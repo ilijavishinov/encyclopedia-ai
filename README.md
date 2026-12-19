@@ -28,6 +28,12 @@ xdg-open index.html          # macOS: open index.html   Windows: start index.htm
 
 On the start page you can search all topics (press `/`), browse the timeline, or follow the learning path from area to area. On a page, **Alt + ← / →** goes to the previous or next topic, and the **Theme** button switches between light and dark.
 
+## Three centuries at a glance
+
+Every dot is a topic, placed in the year the idea appeared. On the start page you can point at a dot to see what it is, and click it to open the page. The years before 1950 are squeezed together to leave room for the busy recent decades.
+
+![Timeline of all topics in 33 areas, from 1700 to 2026: probability and statistics first, machine learning from the 1990s, language models and agents after 2020](docs/timeline.webp)
+
 ## Topics
 
 33 areas, in the order of the learning path:
