@@ -3,7 +3,7 @@
 **798 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
 From Bernoulli's coin flips (1713) to GraphRAG, reasoning models and world models (2026).
 
-![A page of the atlas: plain-language intuition and formulas on the left, a live Gaussian process lab on the right](docs/page.webp)
+![A page of the atlas: plain-language intuition and formulas on the left, a live Gaussian process lab on the right](docs/page-dark.webp)
 
 No install, no build step, no internet connection needed: download it and open `index.html`.
 
@@ -16,7 +16,7 @@ No install, no build step, no internet connection needed: download it and open `
 - **The Python code:** a short script that computes the same graphics with NumPy and Matplotlib, in the folder of the page.
 - **Tooltips:** more than 3,200 technical terms. Hover over an underlined word to see its definition.
 
-![Labs: decision tree, MCMC, community detection, attention, Gaussian splatting, linear regression](docs/labs.webp)
+![Labs: decision tree, MCMC, community detection, attention, GAN, linear regression](docs/labs-dark.webp)
 
 ## Start
 
