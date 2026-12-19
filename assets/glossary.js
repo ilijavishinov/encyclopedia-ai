@@ -3568,5 +3568,14 @@
   G("barren plateau|barren plateaus", "A region where the slope of the loss is almost zero in all directions. For deep random quantum circuits it gets flatter exponentially with the number of qubits.", "quantum-machine-learning");
   G("parameter-shift rule", "A way to get the exact slope of a quantum circuit: run it twice with one angle turned a quarter turn forwards and backwards, and take half the difference.", "quantum-machine-learning");
 
+  G("Lorenz-96|Lorenz 96", "A toy model of the atmosphere: a ring of values pushed by a constant force, chaotic and cheap enough to experiment with.", "weather-climate-ml");
+  G("autoregressive rollout|rollout", "Applying a one-step model to its own output again and again. Small errors are fed back in, so a model can be accurate for one step and still drift or blow up over many.", "weather-climate-ml");
+  G("reanalysis|ERA5", "A record of past weather on a grid, made by fitting a physical model to all the measurements of the time. It is what learned forecasters are trained on.", "weather-climate-ml");
+  G("contact map", "For a protein: which pairs of residues are close in the folded shape. It nearly determines the shape, up to a mirror image.", "protein-structure-prediction");
+  G("multiple sequence alignment|MSA", "The same protein from many species, written one under the other so that corresponding positions line up.", "protein-structure-prediction");
+  G("molecular fingerprint|circular fingerprint|ECFP", "A molecule turned into counts of the small atom neighbourhoods it contains. The standard fixed description of a molecule.", "molecular-ml");
+  G("scaffold split", "Testing a molecular model on whole chemical skeletons it has never seen, instead of on random molecules. Much harder, and much closer to how the model will be used.", "molecular-ml");
+  G("activity cliff", "Two molecules that differ in one small detail but differ enormously in effect. Smooth models average such pairs away.", "molecular-ml");
+
   window.GLOSSARY = out;
 })();

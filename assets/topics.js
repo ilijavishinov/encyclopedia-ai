@@ -2449,6 +2449,9 @@ window.TOPICS = [
   { slug: "protein-structure-prediction", cat: "sci", year: 2021, title: "Protein structure prediction: contacts & folding",
     who: "Anfinsen (1973); Weigt et al. (2009); Jumper et al. (2021)", paper: "Highly accurate protein structure prediction with AlphaFold (2021)",
     blurb: "Read which positions of a protein changed together over evolution, turn that into contacts, and fold a chain." },
+  { slug: "molecular-ml", cat: "sci", year: 2020, title: "Molecular ML: fingerprints, graphs & scaffolds",
+    who: "Morgan (1965); Duvenaud et al. (2015); Stokes et al. (2020)", paper: "A deep learning approach to antibiotic discovery (2020)",
+    blurb: "Turn a molecule into numbers a model can use, and find out why the test score lies." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

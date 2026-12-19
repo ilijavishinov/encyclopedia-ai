@@ -1,6 +1,6 @@
 # Encyclopedia AI: the Interactive ML Atlas
 
-**798 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
+**799 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
 From Bernoulli's coin flips (1713) to GraphRAG, reasoning models and world models (2026).
 
 ![A page of the atlas: plain-language intuition and formulas on the left, a live Gaussian process lab on the right](docs/page-dark.webp)
@@ -14,7 +14,7 @@ No install, no build step, no internet connection needed: download it and open `
 - **The lab:** live graphics with sliders, menus and buttons. Models train in your browser while you watch.
 - **Try this:** experiments with the lab that show the point of the method, and where it fails.
 - **The Python code:** a short script that computes the same graphics with NumPy and Matplotlib, in the folder of the page.
-- **Tooltips:** more than 3,200 technical terms. Hover over an underlined word to see its definition.
+- **Tooltips:** more than 3,300 technical terms. Hover over an underlined word to see its definition.
 
 ![Labs: decision tree, MCMC, community detection, attention, GAN, linear regression](docs/labs-dark.webp)
 
@@ -72,7 +72,7 @@ Every dot is a topic, placed in the year the idea appeared. On the start page yo
 | [Modern Generative Models](topics/30-generative-models) | 23 | [Diffusion models & guidance](topics/30-generative-models/diffusion), [Variational autoencoders](topics/30-generative-models/vae), [Generative adversarial networks](topics/30-generative-models/gan) |
 | [Self-Supervised & World Models](topics/31-self-supervised-world-models) | 10 | [Masked autoencoders (MAE)](topics/31-self-supervised-world-models/mae), [JEPA: predicting in representation space](topics/31-self-supervised-world-models/jepa), [World models: learning to imagine](topics/31-self-supervised-world-models/world-models) |
 | [Multimodal Models](topics/32-multimodal-models) | 9 | [Vision-language models: giving an LLM eyes](topics/32-multimodal-models/vision-language-models), [Text-to-image models: from prompt to picture](topics/32-multimodal-models/text-to-image-models), [Speech recognition: from sound to text](topics/32-multimodal-models/speech-recognition) |
-| [Scientific & Specialized ML](topics/33-scientific-specialized-ml) | 13 | [Physics-informed neural networks](topics/33-scientific-specialized-ml/physics-informed-nn), [Protein structure prediction: contacts & folding](topics/33-scientific-specialized-ml/protein-structure-prediction), [Weather & climate ML: learned forecasts](topics/33-scientific-specialized-ml/weather-climate-ml) |
+| [Scientific & Specialized ML](topics/33-scientific-specialized-ml) | 14 | [Physics-informed neural networks](topics/33-scientific-specialized-ml/physics-informed-nn), [Protein structure prediction: contacts & folding](topics/33-scientific-specialized-ml/protein-structure-prediction), [Weather & climate ML: learned forecasts](topics/33-scientific-specialized-ml/weather-climate-ml) |
 
 The [LLM landscape](topics/29-llm-evaluation-safety/llm-landscape) page compares current language models with their scorecards and shows how they differ.
 
