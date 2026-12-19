@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vision-language models: giving an LLM eyes</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.qa{font-size:14px;margin:8px 2px 0}.qa b{color:var(--accent)}</style>
+</head>
+<body data-topic="vision-language-models" data-noterms="projection, star">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A language model only understands one thing: a row of vectors, one per token. It does not care where those vectors come from. So if you want it to look at a picture, you do not need to rebuild it. You need an <b>interpreter</b>: something that turns each piece of the picture into a vector that "sounds like" words the model already knows. The pieces come from a vision encoder that was trained before, and the interpreter can be tiny, in LLaVA just one matrix. The picture then becomes a few hundred extra tokens in front of your question, and the model's ordinary attention looks things up in them.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Cut the image into patches and run a vision encoder (often CLIP's or SigLIP's ViT). Result: one feature vector per patch.</li>
+      <li>Merge neighbouring patches if there are too many, for example 2 × 2 patches into one.</li>
+      <li>The <b>projector</b> maps every (merged) feature vector to the width of the LLM's word embeddings: $t_i=W x_i$.</li>
+      <li>Put these image tokens into the prompt, next to the embedded words of the question.</li>
+      <li>The LLM reads the mixed sequence and writes its answer token by token, as always.</li>
+      <li>Training stage 1: only the projector learns. Stage 2: the LLM (and often the vision encoder) is fine-tuned on questions and answers about images.</li>
+    </ol>
+  </div>
+  <h2>Frozen (2021) → Flamingo (2022) → LLaVA (2023) → Qwen3-VL (2025)</h2>
+  <p>Tsimpoukelli and colleagues at DeepMind showed in 2021 that a language model with <i>frozen</i> weights can answer questions about images if only the image side is trained. <b>Flamingo</b> (2022) scaled this up: a resampler squeezes every image into 64 tokens, and new cross-attention layers between the frozen LLM layers read them. <b>BLIP-2</b> (2023) used 32 learned query tokens. <b>LLaVA</b> (Liu et al., 2023) showed that a single linear layer is enough when it is followed by instruction tuning, with 158,000 training dialogues that a text-only GPT-4 had written from image descriptions. That simple recipe became the standard. <b>Qwen2-VL</b> (2024) reads images at their own resolution and merges 2 × 2 patches into one token; <b>Qwen3-VL</b> (2025) also feeds features from middle layers of the vision encoder into several LLM layers. Other models, such as Chameleon (Meta, 2024), are trained on mixed text and image tokens from the start.</p>
+  $$\big[\,\underbrace{W x_1,\;\dots,\;W x_N}_{\text{image tokens}},\;\underbrace{e(q_1),\;\dots,\;e(q_m)}_{\text{question}}\,\big]\;\longrightarrow\;\text{LLM}\;\longrightarrow\;p(y_1\mid\text{image},\text{question})$$
+  <span class="fx"><b>In words:</b> The LLM receives one long sequence. The first $N$ vectors are translated image patches, the rest are ordinary word embeddings. Nothing inside the LLM has to change, because both kinds have the same length.<span class="sym">$x_i$ — vision features of patch $i$; $W$ — the projector (a matrix, or a small MLP); $e(q_j)$ — embedding of question token $j$; $y_1$ — first token of the answer</span></span>
+  $$\min_{W}\;-\sum_{(\text{image},\,q,\,y)}\;\sum_{t}\log p_\theta\big(y_t\mid W X,\;q,\;y_{1:t-1}\big),\qquad \theta\ \text{frozen}$$
+  <span class="fx"><b>In words:</b> The projector is trained with the LLM's normal objective: make the correct answer likely. The error signal travels backwards <i>through</i> the frozen LLM and changes only $W$. So the LLM teaches the projector which vectors it understands. In stage 2 the weights $\theta$ are trained as well.<span class="sym">$X$ — all patch features of the image; $\theta$ — weights of the LLM; $y_{1:t-1}$ — the answer so far</span></span>
+  $$N=\frac{H}{P\,m}\cdot\frac{B}{P\,m}$$
+  <span class="fx"><b>In words:</b> The number of image tokens is the number of merged patches. Doubling the side length of the picture costs four times as many tokens; merging 2 × 2 patches saves a factor of 4. LLaVA-1.5 uses 336 × 336 pixels with 14-pixel patches and no merging, so 576 tokens. With $m=2$, a photo of 1120 × 1120 pixels needs 1,600 tokens.<span class="sym">$H,B$ — height and breadth of the image in pixels; $P$ — patch size; $m$ — merge factor per side</span></span>
+  <p><b>Three ways to connect.</b> Tokens in the prompt (LLaVA, Qwen-VL) are simple and keep all details, but they fill the context window. A resampler with a fixed number of query tokens (Flamingo, BLIP-2) has a constant cost, but small print can get lost. Cross-attention layers (Flamingo) leave the text sequence short, at the price of extra layers in the LLM.</p>
+  <p><b>Typical weaknesses.</b> Counting, reading small text, spatial relations, and "which property belongs to which object" when two objects share a token. Many errors start before the LLM: what the encoder or the merging has thrown away cannot be recovered by a clever prompt. VLMs also inherit language habits and may describe things that are usually there instead of things that are there.</p>
+  <p><b>About the data.</b> Everything in the lab is simulated. The "vision encoder" gives each colour and each shape its own random direction and adds noise. The "LLM" is one fixed attention step with eight random word vectors, and it never changes. Only the projector is trained. Real systems have the same structure, but far richer features, and the projected tokens of real models rarely look like clean single words.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press "Untrained projector". The tokens on the right resemble no word at all, and the answers are guesses (28% right). Now train. After about 40 steps the model answers all 300 test questions correctly, and the patch with the star reads "yellow star". The LLM itself was never changed.</li>
+      <li>Merge 2 × 2 patches: 9 tokens instead of 36, and accuracy falls to about 90%. In the first picture the star and the triangle now share one token. Click the triangle: the model says "yellow", the colour of the star. All mistakes are of this kind. With a token of its own an object is always described correctly, with a shared token only about 40% of the time.</li>
+      <li>Merge 3 × 3 patches (80%), then the whole image (about one in three). A single vector may still tell <i>which</i> colours and shapes are present, but no longer which belongs to which, so the model can only guess among the three objects.</li>
+      <li>Go back to 36 tokens and use 20 training pairs: accuracy stays below 50%, because some words were hardly ever practised. 100 pairs are already enough here. Then take 2,000 pairs and raise the noise to 0.3: only about 83% are right. No projector can repair what the encoder did not see.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Tsimpoukelli et al., "Multimodal few-shot learning with frozen language models", NeurIPS (2021); J.-B. Alayrac et al., "Flamingo: a visual language model for few-shot learning", NeurIPS (2022); J. Li et al., "BLIP-2", ICML (2023); H. Liu et al., "Visual instruction tuning", NeurIPS (2023); H. Liu et al., "Improved baselines with visual instruction tuning" (LLaVA-1.5, 2023); P. Wang et al., "Qwen2-VL", arXiv:2409.12191 (2024); Chameleon Team, "Chameleon: mixed-modal early-fusion foundation models" (2024); Qwen Team, "Qwen3-VL technical report", arXiv:2511.21631 (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div class="qa" id="qa"></div><div class="cap">Left: the image, cut into 36 patches; dark patches get little attention for this question. Right: every image token, labelled with the LLM words it strongly resembles (empty = none). Click an object to ask about it.</div></div>
+  <div class="row2"><div class="viz"><canvas id="b"></canvas><div class="cap">The LLM's answer (✓ = true answer)</div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg"></div></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const G = 6, NP = G * G, DV = 16, DE = 20, BETA = 6, GAMMA = 6, MAXS = 400, BATCH = 32;
+const COLS = ["red", "blue", "green", "yellow"], SHPS = ["circle", "square", "triangle", "star"], WORDS = [...COLS, ...SHPS];
+const hue = (i) => L.col(["s8", "s1", "s3", "s4"][i]);
+const Rw = L.Random(11), unit = (n) => { const v = L.range(n).map(() => Rw.n()), s = L.norm(v); return v.map((x) => x / s); };
+const E = WORDS.map(() => unit(DE)), M = WORDS.map(() => unit(DV)); // frozen: the LLM's word vectors, and the vision encoder's direction for each property
+function scene(R) { // three objects with different colours and different shapes in different patches
+  const cells = []; while (cells.length < 3) { const p = R.int(NP); if (!cells.includes(p)) cells.push(p); }
+  const cs = R.shuffle([0, 1, 2, 3]), ss = R.shuffle([0, 1, 2, 3]), nz = new Float32Array(NP * DV); for (let i = 0; i < nz.length; i++) nz[i] = R.n();
+  return { obj: cells.map((p, i) => ({ p, c: cs[i], s: ss[i] })), nz, pick: R.int(3), dir: R.int(2) };
+}
+const Rd = L.Random(5), POOL = L.range(2000).map(() => scene(Rd)), TEST = L.range(300).map(() => scene(Rd));
+let W, m1, m2, step, hist, cur = scene(L.Random(2)), seed = 2, Rb, T, DIN, mg;
+const ui = L.controls("#ctl", {
+  mg: { type: "select", label: "image tokens", value: "1", options: { 1: "36: one per patch", 2: "9: merge 2 × 2 patches", 3: "4: merge 3 × 3 patches", 6: "1: the whole image added up" } },
+  n: { type: "select", label: "training pairs", value: "2000", options: { 20: "20", 100: "100", 500: "500", 2000: "2000" } },
+  nz: { label: "noise of the vision encoder", min: 0, max: 0.4, step: 0.05, value: 0.05 },
+  ask: { type: "select", label: "ask for", value: "0", options: { 0: "the colour of a shape", 1: "the shape of a colour" } },
+  btns: { type: "buttons", items: [{ label: "▶ Train projector", primary: true, id: "play", onClick: () => {} }, { label: "Untrained projector", id: "reset", onClick: () => { loop.stop(); init(); draw(); } }, { label: "New image", onClick: () => { cur = scene(L.Random(++seed)); draw(); } }] },
+}, (k) => { if (k === "mg" || k === "n") { init(); loop.start(); ui.els.play.textContent = "⏸ Pause"; } draw(); });
+function init() {
+  mg = +ui.v.mg; T = (G / mg) ** 2; DIN = DV; const R = L.Random(7);
+  W = new Float64Array(DE * DIN).map(() => R.n() * 0.02); m1 = new Float64Array(W.length); m2 = new Float64Array(W.length); step = 0; hist = []; Rb = L.Random(3); hist.push([0, testAcc()]);
+}
+function tokensIn(sc) { // what the projector receives: the features of each patch; merged patches are added up
+  const X = new Float64Array(T * DIN), s = ui.v.nz, at = {}; sc.obj.forEach((o) => (at[o.p] = o));
+  for (let p = 0; p < NP; p++) { const r = Math.floor(p / G), c = p % G, o = at[p], t = Math.floor(r / mg) * (G / mg) + Math.floor(c / mg);
+    for (let d = 0; d < DV; d++) X[t * DIN + d] += (o ? M[o.c][d] + M[4 + o.s][d] : 0) + s * sc.nz[p * DV + d]; }
+  return X;
+}
+function llm(Z, q, cand) { // the frozen language model: one attention step, then compare with the possible answers
+  const sc = new Array(T); for (let t = 0; t < T; t++) { let s = 0; for (let d = 0; d < DE; d++) s += Z[t * DE + d] * q[d]; sc[t] = BETA * s; }
+  const a = L.softmax(sc), out = new Float64Array(DE); for (let t = 0; t < T; t++) for (let d = 0; d < DE; d++) out[d] += a[t] * Z[t * DE + d];
+  return { a, out, p: L.softmax(cand.map((e) => GAMMA * L.dot(e, out))) };
+}
+function project(X) { const Z = new Float64Array(T * DE); for (let t = 0; t < T; t++) for (let d = 0; d < DE; d++) { let s = 0; const w = d * DIN, x = t * DIN; for (let k = 0; k < DIN; k++) s += W[w + k] * X[x + k]; Z[t * DE + d] = s; } return Z; }
+const quest = (sc, o, dir) => (dir ? { q: E[o.c], cand: E.slice(4), y: o.s } : { q: E[4 + o.s], cand: E.slice(0, 4), y: o.c });
+function testAcc() { let ok = 0; for (const sc of TEST) { const Q = quest(sc, sc.obj[sc.pick], sc.dir), r = llm(project(tokensIn(sc)), Q.q, Q.cand); ok += L.argmax(r.p) === Q.y; } return ok / TEST.length; }
+function trainStep() {
+  const g = new Float64Array(W.length), N = +ui.v.n;
+  for (let b = 0; b < BATCH; b++) {
+    const sc = POOL[Rb.int(N)], Q = quest(sc, sc.obj[sc.pick], sc.dir), X = tokensIn(sc), Z = project(X), r = llm(Z, Q.q, Q.cand), go = new Float64Array(DE);
+    r.p.forEach((p, j) => { const e = GAMMA * (p - (j === Q.y ? 1 : 0)); for (let d = 0; d < DE; d++) go[d] += e * Q.cand[j][d]; });
+    const og = L.dot(r.out, go);
+    for (let t = 0; t < T; t++) { let zg = 0; for (let d = 0; d < DE; d++) zg += Z[t * DE + d] * go[d]; const k1 = r.a[t], k2 = BETA * r.a[t] * (zg - og); if (k1 < 1e-5 && Math.abs(k2) < 1e-5) continue;
+      for (let d = 0; d < DE; d++) { const e = (k1 * go[d] + k2 * Q.q[d]) / BATCH, w = d * DIN, x = t * DIN; for (let k = 0; k < DIN; k++) g[w + k] += e * X[x + k]; } }
+  }
+  step++; const c1 = 1 - 0.9 ** step, c2 = 1 - 0.99 ** step, lr = 0.02 * (1 - 0.9 * step / MAXS);
+  for (let i = 0; i < W.length; i++) { m1[i] = 0.9 * m1[i] + 0.1 * g[i]; m2[i] = 0.99 * m2[i] + 0.01 * g[i] * g[i]; W[i] -= lr * (m1[i] / c1) / (Math.sqrt(m2[i] / c2) + 1e-8); }
+  if (step % 20 === 0) hist.push([step, testAcc()]);
+}
+const loop = L.loop(() => { if (step >= MAXS) init(); for (let i = 0; i < 5; i++) trainStep(); draw(); if (step >= MAXS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train projector", "⏸ Pause"]);
+const P = new L.Plot("#c", { height: 270, xlim: [0, 12.6], ylim: [0, 6], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pb = new L.Plot("#b", { height: 170, xlim: [-0.5, 3.5], ylim: [0, 1.12], pad: { l: 40, b: 34 } }), Ph = new L.Plot("#h", { height: 170, xlim: [0, MAXS], ylim: [0, 1.05], pad: { l: 58, b: 34 } });
+P.ondraw = Pb.ondraw = Ph.ondraw = draw;
+P.interact({ click: (x, y) => { const c = Math.floor(x), r = G - 1 - Math.floor(y), i = cur.obj.findIndex((o) => o.p === r * G + c); if (i >= 0) { cur.pick = i; draw(); } } });
+function shape(s, cx, cy, r, color) {
+  if (s === 0) return P.polyline(L.linspace(0, 2 * Math.PI, 40).map((a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)]), { color, width: 1 }), fill(L.linspace(0, 2 * Math.PI, 40).map((a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)]), color);
+  if (s === 1) return P.rect(cx - r * 0.85, cy - r * 0.85, cx + r * 0.85, cy + r * 0.85, { color, alpha: 1 });
+  if (s === 2) return fill([[cx - r, cy - r * 0.8], [cx + r, cy - r * 0.8], [cx, cy + r]], color);
+  fill(L.range(10).map((i) => { const a = Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * 0.45 : r * 1.1; return [cx + q * Math.cos(a), cy + q * Math.sin(a)]; }), color);
+}
+function fill(pts, color) { const c = P.ctx; c.beginPath(); pts.forEach(([x, y], i) => (i ? c.lineTo(P.X(x), P.Y(y)) : c.moveTo(P.X(x), P.Y(y)))); c.closePath(); c.fillStyle = color; c.fill(); }
+function draw() {
+  const dir = +ui.v.ask, o = cur.obj[cur.pick], Q = quest(cur, o, dir), Z = project(tokensIn(cur)), r = llm(Z, Q.q, Q.cand), K = G / mg, amax = Math.max(...r.a);
+  P.clear(); P.rect(0, 0, 6, 6, { color: L.col("neutral"), alpha: 0.35 });
+  cur.obj.forEach((b) => shape(b.s, (b.p % G) + 0.5, G - Math.floor(b.p / G) - 0.5, 0.36, hue(b.c)));
+  L.range(T).forEach((t) => { const x = (t % K) * mg, y = 6 - (Math.floor(t / K) + 1) * mg; P.rect(x, y, x + mg, y + mg, { color: L.col("ink"), alpha: 0.3 * (1 - Math.sqrt(r.a[t] / amax)), stroke: L.col("surface"), width: 1 }); });
+  const px = o.p % G, py = G - 1 - Math.floor(o.p / G); P.rect(px, py, px + 1, py + 1, { fill: false, stroke: L.col("ink"), width: 2 });
+  L.range(T).forEach((t) => { const x = 6.6 + (t % K) * mg, y = 6 - (Math.floor(t / K) + 1) * mg, z = Array.from(Z.subarray(t * DE, (t + 1) * DE));
+    P.rect(x, y, x + mg, y + mg, { color: L.col("accent"), alpha: 0.08 + 0.6 * r.a[t], stroke: L.col("axis"), width: 1 });
+    const sim = E.map((e, i) => [L.dot(e, z), WORDS[i]]).filter((s) => s[0] > 0.6).sort((a, b) => b[0] - a[0]).slice(0, mg === 1 ? 2 : 6);
+    sim.forEach(([v, w], i) => P.text(w, x + mg / 2, y + mg / 2 + ((sim.length - 1) / 2 - i) * 0.32, { size: 10, align: "center", baseline: "middle", color: L.col("ink"), halo: false })); });
+  const names = dir ? SHPS : COLS, best = L.argmax(r.p);
+  document.getElementById("qa").innerHTML = (dir ? `What shape is the <b>${COLS[o.c]}</b> thing?` : `What colour is the <b>${SHPS[o.s]}</b>?`) + ` → "${names[best]}" (${L.pct(r.p[best], 0)}${best === Q.y ? ", correct" : `, wrong: it is ${names[Q.y]}`})`;
+  Pb.clear().axes({ ylabel: "probability", xticks: [0, 1, 2, 3], xfmt: (v) => names[v] || "", yticks: [0, 0.5, 1] });
+  Pb.bars([0, 1, 2, 3], r.p, 0.65, { colors: names.map((_, i) => (dir ? L.col("s1") : hue(i))) }); Pb.text("✓", Q.y, r.p[Q.y] + 0.02, { align: "center", size: 15, baseline: "bottom" });
+  Ph.clear().axes({ xlabel: "training step", ylabel: "test accuracy", yfmt: (v) => L.pct(v, 0), yticks: [0, 0.25, 0.5, 0.75, 1], xticks: [0, 200, 400] });
+  Ph.hline(1 / 3, { color: L.col("ink2"), dash: [4, 4], width: 1.2 }); Ph.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.4 }); const l = hist[hist.length - 1]; Ph.dot(l[0], l[1], { color: L.col("s1"), r: 4 });
+  L.legend("#leg", [{ label: "300 new images", color: L.col("s1"), kind: "line" }, { label: "guess among the 3 objects", color: L.col("ink2"), kind: "dash" }]);
+  const gm = mg === 6 ? "1" : Math.ceil(1120 / 14 / mg) ** 2;
+  L.readout("#ro", { "training step": step, "test accuracy": L.pct(l[1], 0), "trained weights (projector)": W.length.toLocaleString("en"), "image tokens in the prompt": T, "same merging, real 1120 × 1120 photo": `${(+gm).toLocaleString("en")} token${gm === "1" ? "" : "s"}` });
+}
+init(); draw(); L.preview(ui.els.play, () => { trainStep(); return step < MAXS; }, init, { also: [ui.els.reset], draw });
+</script>
+</body></html>

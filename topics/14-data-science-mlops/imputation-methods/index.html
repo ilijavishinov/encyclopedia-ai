@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Imputation in practice: mean, kNN &amp; MICE</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="imputation-methods" data-noterms="weight">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A patient record has a height and an age but no weight. Writing in the average weight is easy and ignores everything you know about this person. A better guess asks: what do <b>similar patients</b> weigh (kNN imputation)? Or: what does the <b>relationship</b> between height, age and weight predict (regression)? The second idea has a chicken-and-egg problem when <i>every</i> column has holes: to predict weight you need height, and sometimes height is missing too. <b>MICE</b> solves it the way you would solve a crossword: pencil in rough guesses everywhere, then go round and round, improving each column with the current version of all the others, until nothing changes.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Mean / median</b>: one number per column. Fast, ignores all relations between columns.</li>
+      <li><b>kNN</b>: measure the distance to other rows on the columns both have, take the $k$ closest rows that know the value, and average it.</li>
+      <li><b>MICE</b>, start: fill every hole with the column mean.</li>
+      <li>For each column in turn: fit a model on the rows where it was observed, using the other columns as inputs, and replace its holes by the predictions.</li>
+      <li>One pass over all columns is a round. Repeat for 5–10 rounds until the fills settle.</li>
+      <li>Learn all of it on training rows only, then apply it unchanged to new rows.</li>
+    </ol>
+  </div>
+  <h2>Gene chips (2001) → chained equations (1999–2011) → missForest (2012)</h2>
+  <p>Early DNA microarrays had scratches and dust, so 5–10% of the spots were unreadable, and the clustering software needed complete tables. <b>Olga Troyanskaya</b> and colleagues compared fills in 2001 and recommended kNN. At the same time survey statisticians needed to fill tables that mix ages, yes/no answers and categories: <b>Trivellore Raghunathan</b> (2001) and <b>Stef van Buuren</b> (MICE, 1999–2011) both proposed one regression per column, chained in rounds. <b>missForest</b> (Stekhoven &amp; Bühlmann, 2012) swaps the regressions for random forests. This page is about the algorithms. Whether filling is <i>legitimate</i>, and how to get honest standard errors, depends on why values are missing: see the page on MCAR, MAR and MNAR.</p>
+  $$d^2(a,b)=\frac{p}{|S_{ab}|}\sum_{j\in S_{ab}}(a_j-b_j)^2,\qquad \hat x_{aj}=\frac1k\sum_{b\,\in\,N_k(a,j)}x_{bj}$$
+  <span class="fx"><b>In words:</b> kNN imputation. Compare two rows only on the columns both of them have, and scale the sum up as if all $p$ columns had been compared. Then average the wanted column over the $k$ nearest rows in which it is known. Columns must be scaled first, otherwise one of them dictates who counts as similar.<span class="sym">$S_{ab}$ — columns observed in both rows; $N_k(a,j)$ — the $k$ closest rows where column $j$ is known</span></span>
+  $$x_j^{\text{mis}}\leftarrow \hat f_j\big(x_1,\dots,x_{j-1},x_{j+1},\dots,x_p\big),\qquad j=1,\dots,p,\ \text{repeated}$$
+  <span class="fx"><b>In words:</b> One round of MICE. Each column gets its own model $\hat f_j$, trained on the rows where that column is really known, with the current fills standing in for holes in the inputs. The model can be anything: linear regression, logistic regression for a yes/no column, a forest.<span class="sym">$x_j^{\text{mis}}$ — the holes of column $j$; $\hat f_j$ — its prediction model, refitted every round</span></span>
+  $$E(\hat x-x)^2=\underbrace{\sigma^2}_{\text{best possible}}\quad\text{or}\quad \underbrace{2\sigma^2}_{\text{prediction + noise}}$$
+  <span class="fx"><b>In words:</b> Two goals that pull apart. The prediction is the closest single guess, but predictions are too tidy: they sit on the curve and have too little spread. Adding random noise of the right size makes the filled column look like real data, and makes each individual fill worse: the error grows by a factor $\sqrt2$. Feed a model: use the prediction. Estimate spreads and correlations: use noise, several times (multiple imputation).<span class="sym">$\sigma^2$ — variance of the value that the other columns cannot explain</span></span>
+  <h2>For prediction models</h2>
+  <p>Always add a 0/1 column "was missing": the gap itself often carries information, for example a test that was never ordered because the doctor was not worried. Gradient-boosted trees (XGBoost, LightGBM) accept gaps directly and learn which branch they should take. If values are missing in training because of a process that will not exist in production, no fill helps.</p>
+  <p><b>About the data.</b> The table is simulated and complete; we then hide some cells. That is the only reason the error of the fills can be measured. With really missing values you can test a method the same way, by hiding cells you do know.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start (linear data, MICE): move the rounds slider from 0 to 10. At round 0 all orange fills lie on the two mean lines. The first round does most of the work, and after about 3 the error curve is flat at roughly half the error of mean filling.</li>
+      <li>Switch the data to "curved". Linear MICE is now only about 10% better than the mean, because a straight line through a wave is nearly flat. kNN follows the curve and cuts the error by about 25%.</li>
+      <li>Try "five groups": kNN has about half the error of the mean, well ahead of MICE. It recognises the group a row belongs to and fills in that group's typical values. Try $k=1$: the error rises to about 0.84, because a single neighbour passes on its own quirks. At $k=40$ it also gets worse, because the group runs out of members and strangers join in.</li>
+      <li>On linear data compare MICE with "MICE + random noise". The error goes up by about 1.4×, as the formula says, but the spread of the fills is closer to the real one. Mean filling has almost no spread at all.</li>
+    </ul>
+  </div>
+  <div class="refs">References: O. Troyanskaya et al., "Missing value estimation methods for DNA microarrays" (Bioinformatics, 2001); T. E. Raghunathan et al., "A multivariate technique for multiply imputing missing values using a sequence of regression models" (Survey Methodology, 2001); S. van Buuren & K. Groothuis-Oudshoorn, "mice: multivariate imputation by chained equations in R" (Journal of Statistical Software, 2011); D. J. Stekhoven & P. Bühlmann, "MissForest" (Bioinformatics, 2012); M. Le Morvan et al., "What's a good imputation to predict with missing values?" (NeurIPS, 2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// four columns that hang together in one of three ways; every cell is hidden with the same probability
+const N = 240, P4 = 4, RT = 10, METH = { mean: "column mean", knn: "kNN", mice: "MICE, linear regressions", miceq: "MICE, with squared terms", noise: "MICE + random noise" };
+let seed = 3, D = null, F = null;
+const ui = L.controls("#ctl", {
+  shape: { type: "select", label: "how the columns are related", options: { lin: "linear", curve: "curved", grp: "five groups" }, value: "lin" },
+  meth: { type: "select", label: "fill the holes with", options: METH, value: "mice" },
+  r: { label: "MICE rounds", min: 0, max: RT, value: 3 },
+  k: { label: "kNN neighbours k", min: 1, max: 40, value: 8 },
+  m: { label: "share of cells missing", min: 0.05, max: 0.6, step: 0.05, value: 0.3, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "▶ Run the rounds", primary: true, id: "play", onClick: () => {} }, { label: "New table", onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k === "shape" || k === "m") init(); if (k === "k") F.knn = [knnFill()]; draw(); });
+function table(R) {
+  const C = [[-1.3, 0.9, 0.2, -1.2], [-0.7, -1.2, 1.3, 0.8], [0.1, 1.3, -1.2, 1.1], [0.8, -0.3, 0.9, -0.9], [1.4, 0.4, -0.5, 0.5]];
+  const X = L.range(N).map(() => {
+    if (ui.v.shape === "lin") { const z = R.n(), w = R.n(); return [z + 0.25 * R.n(), 0.9 * z + 0.4 * w + 0.25 * R.n(), w + 0.25 * R.n(), z - 0.8 * w + 0.25 * R.n()]; }
+    if (ui.v.shape === "curve") { const t = 2 * R.u() - 1; return [t + 0.08 * R.n(), Math.cos(3.5 * t) + 0.12 * R.n(), Math.sin(4.5 * t) + 0.12 * R.n(), Math.cos(6 * t + 1) + 0.12 * R.n()]; }
+    return C[R.int(5)].map((c) => c + 0.2 * R.n());
+  });
+  const m = L.range(P4).map((j) => L.mean(X.map((r) => r[j]))), s = L.range(P4).map((j) => L.std(X.map((r) => r[j]))); return X.map((r) => r.map((v, j) => (v - m[j]) / s[j])); // scaled columns
+}
+function init() {
+  const R = L.Random(seed), X = table(R), hid = X.map(() => { let h; do h = L.range(P4).map(() => R.u() < ui.v.m); while (h.every(Boolean)); return h; }); D = { X, hid };
+  F = { mean: [meanFill()], knn: [knnFill()], mice: mice(false, null), miceq: mice(true, null), noise: mice(false, L.Random(seed + 99)) };
+}
+const colMean = (j) => L.mean(D.X.filter((_, i) => !D.hid[i][j]).map((r) => r[j]));
+const meanFill = () => { const mu = L.range(P4).map(colMean); return D.X.map((r, i) => r.map((v, j) => (D.hid[i][j] ? mu[j] : v))); };
+function knnFill() {
+  const { X, hid } = D, mu = L.range(P4).map(colMean);
+  return X.map((a, i) => { if (!hid[i].some(Boolean)) return a.slice(); const d = X.map((b, q) => { let s = 0, c = 0; if (q === i) return Infinity; for (let j = 0; j < P4; j++) if (!hid[i][j] && !hid[q][j]) { s += (a[j] - b[j]) ** 2; c++; } return c ? s * P4 / c : Infinity; }), ord = L.range(N).sort((p, q) => d[p] - d[q] || p - q);
+    return a.map((v, j) => { if (!hid[i][j]) return v; const nb = ord.filter((q) => !hid[q][j] && isFinite(d[q])).slice(0, ui.v.k); return nb.length ? L.mean(nb.map((q) => X[q][j])) : mu[j]; }); });
+}
+function mice(squares, rng) { // returns the filled table after 0, 1, …, RT rounds
+  const snaps = [meanFill()]; let Z = snaps[0].map((r) => r.slice());
+  for (let t = 0; t < RT; t++) {
+    for (let j = 0; j < P4; j++) {
+      const inp = (r) => { const f = [1]; r.forEach((v, c) => { if (c !== j) { f.push(v); if (squares) f.push(v * v); } }); return f; }, q = squares ? 7 : 4, A = L.zeros(q, q), b = new Array(q).fill(0); let n = 0;
+      Z.forEach((r, i) => { if (D.hid[i][j]) return; const f = inp(r); n++; for (let u = 0; u < q; u++) { b[u] += f[u] * r[j]; for (let v = 0; v < q; v++) A[u][v] += f[u] * f[v]; } }); for (let u = 1; u < q; u++) A[u][u] += 0.5; // a little ridge
+      const w = L.solve(A, b); let s2 = 0; Z.forEach((r, i) => { if (!D.hid[i][j]) s2 += (r[j] - L.dot(w, inp(r))) ** 2; }); const sd = Math.sqrt(s2 / (n - q));
+      Z.forEach((r, i) => { if (D.hid[i][j]) r[j] = L.clamp(L.dot(w, inp(r)), -4, 4) + (rng ? sd * rng.n() : 0); });
+    }
+    snaps.push(Z.map((r) => r.slice()));
+  }
+  return snaps;
+}
+const cells = () => { const c = []; D.hid.forEach((h, i) => h.forEach((v, j) => v && c.push([i, j]))); return c; };
+const rmse = (T) => { const c = cells(); return Math.sqrt(L.sum(c.map(([i, j]) => (T[i][j] - D.X[i][j]) ** 2)) / c.length); };
+const spread = (T) => { const c = cells(); return L.std(c.map(([i, j]) => T[i][j])) / L.std(c.map(([i, j]) => D.X[i][j])); };
+const now = (m) => F[m][Math.min(ui.v.r, F[m].length - 1)];
+let hold = 0; const loop = L.loop(() => { if (++hold % 25) return; if (ui.v.r >= RT) return false; ui.set("r", ui.v.r + 1); draw(); });
+L.playButton(ui.els.play, { start() { if (ui.v.r >= RT) ui.set("r", 0); if (!["mice", "miceq", "noise"].includes(ui.v.meth)) ui.set("meth", "mice"); draw(); loop.start(); }, stop: () => loop.stop(), toggle() { return loop.running ? this.stop() : this.start(); }, get running() { return loop.running; }, set onstop(f) { loop.onstop = f; } }, ["▶ Run the rounds", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 320, xlim: [-3, 3], ylim: [-3, 3], pad: { l: 42, b: 28 } }), Pb = new L.Plot("#b", { height: 190, xlim: [0, RT], ylim: [0, 1.5], pad: { l: 46, b: 28 } });
+Pa.ondraw = Pb.ondraw = draw;
+function draw() {
+  const T = now(ui.v.meth), full = [], part = []; D.X.forEach((r, i) => (D.hid[i][0] || D.hid[i][1] ? part : full).push(i));
+  Pa.clear().axes({ xlabel: "column 1", ylabel: "column 2" }); Pa.vline(colMean(0), { color: L.col("ink2"), dash: [4, 4], width: 1 }).hline(colMean(1), { color: L.col("ink2"), dash: [4, 4], width: 1 });
+  Pa.clip(); part.forEach((i) => Pa.line([D.X[i][0], T[i][0]], [D.X[i][1], T[i][1]], { color: L.col("s2"), width: 1, alpha: 0.35 }));
+  Pa.points(full.map((i) => D.X[i]), { color: L.col("s1"), r: 3.4 }); part.forEach((i) => Pa.marker(D.X[i][0], D.X[i][1], { r: 2.6, color: L.col("ink2"), width: 1, alpha: 0.7 })); Pa.points(part.map((i) => T[i]), { color: L.col("s2"), r: 3.8 }); Pa.clip(false);
+  L.legend("#leg1", [{ label: "both values known", color: L.col("s1"), kind: "dot" }, { label: "at least one filled in", color: L.col("s2"), kind: "dot" }, { label: "where it really was (line = error)", color: L.col("ink2"), kind: "dot" }, { label: "column means", color: L.col("ink2"), kind: "dash" }]);
+  const E = {}; Object.keys(METH).forEach((m) => (E[m] = F[m].map(rmse))); const top = Math.max(...Object.values(E).flat()) * 1.08, rs = L.range(RT + 1);
+  Pb.setLimits([-0.2, RT + 0.2], [0, top]); Pb.clear().axes({ xlabel: "MICE round", ylabel: "error of the fills", xticks: rs });
+  const sty = { mean: ["ink2", [6, 4]], knn: ["s3", [6, 4]], mice: ["s1"], miceq: ["s7"], noise: ["s4"] };
+  Object.keys(METH).forEach((m) => { const hot = m === ui.v.meth, [c, dash] = sty[m], e = dash ? rs.map(() => E[m][0]) : E[m]; Pb.line(rs, e, { color: L.col(c), width: hot ? 3.2 : 1.6, dash, alpha: hot ? 1 : 0.75 }); });
+  if (!sty[ui.v.meth][1]) { Pb.vline(ui.v.r, { color: L.col("ink"), width: 1, dash: [2, 3] }); Pb.dot(ui.v.r, E[ui.v.meth][ui.v.r], { color: L.col(sty[ui.v.meth][0]), r: 5.5 }); }
+  L.legend("#leg2", Object.keys(METH).map((m) => ({ label: m === "knn" ? `kNN, k = ${ui.v.k}` : METH[m], color: L.col(sty[m][0]), kind: sty[m][1] ? "dash" : "line" })));
+  const e = rmse(T); L.readout("#ro", { "error of the fills (RMSE, in SDs)": L.fmt(e, 2), "compared with the mean": L.pct(e / E.mean[0], 0), "spread of the fills ÷ true spread": L.pct(spread(T), 0), "cells filled": cells().length, "rows without any hole": `${D.hid.filter((h) => !h.some(Boolean)).length} of ${N}` });
+}
+init(); draw();
+</script>
+</body></html>

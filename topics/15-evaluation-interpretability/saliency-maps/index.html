@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Saliency maps, Grad-CAM &amp; integrated gradients</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="saliency-maps" data-noterms="heat, reward, rank">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A network looks at a photo and says "dog". Where did it look? Imagine touching one pixel at a time, making it a little brighter, and watching the "dog" score. Pixels that move the score a lot are important, and colouring them gives a <b>saliency map</b>. You do not have to try every pixel: one backward pass gives the gradient for all of them at once. But the raw gradient is noisy and only tells what a <i>tiny</i> change would do. <b>Integrated gradients</b> starts from an empty image, fades the photo in slowly and adds up the gradients on the way, so that the colours sum exactly to the score. <b>Grad-CAM</b> does not go back to the pixels. It stops at the last convolution layer, where the network works with parts and shapes, and gives a blurry but readable "here is the dog".</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Choose the output to explain, for example the score for "plus". Use the score before softmax or sigmoid.</li>
+    <li><b>Gradient:</b> backpropagate from that score to the pixels and take the absolute value. <b>SmoothGrad:</b> average this over many slightly noisy copies of the image.</li>
+    <li><b>Integrated gradients:</b> average the gradient on the straight path from a baseline image to the real one, then multiply by (image − baseline).</li>
+    <li><b>Grad-CAM:</b> multiply each feature map of the last convolution by its average gradient, add them up, keep the positive part, and enlarge the result to image size.</li>
+    <li>Test the map: delete the marked pixels and see whether the score falls. Randomise the network's weights and see whether the map changes.</li>
+  </ol>
+</div>
+<h2>Simonyan (2013) → Grad-CAM & integrated gradients (2017) → sanity checks (2018)</h2>
+<p>Karen Simonyan, Andrea Vedaldi and Andrew Zisserman (2013) showed gradient maps of image classifiers. Bolei Zhou and colleagues (2016) noticed that networks ending in average pooling can already show where a class is (CAM), and Ramprasaath Selvaraju and colleagues (2017) extended this to almost any convolutional network with gradients: Grad-CAM. In the same year, Mukund Sundararajan, Ankur Taly and Qiqi Yan asked which rules a fair attribution should obey and derived integrated gradients from them, and Daniel Smilkov and colleagues proposed SmoothGrad. The field got a cold shower from Julius Adebayo and colleagues (2018). They replaced a trained network's weights by random numbers, and some popular methods still produced nearly the same pretty pictures. Such a map shows the image, not what the network learned.</p>
+$$S_i=\left|\frac{\partial f_c(x)}{\partial x_i}\right|$$
+<span class="fx"><b>In words:</b> the plain saliency map. How much does the score of class $c$ change if pixel $i$ gets a tiny bit brighter or darker? A pixel can matter a lot and still have a gradient of zero, if the network is already fully convinced and one pixel more or less makes no difference.<span class="sym">$f_c$ — score of class $c$; $x_i$ — value of pixel $i$</span></span>
+$$\text{IG}_i=(x_i-x'_i)\int_0^1\frac{\partial f_c\big(x'+\alpha(x-x')\big)}{\partial x_i}\,d\alpha,\qquad \sum_i\text{IG}_i=f_c(x)-f_c(x')$$
+<span class="fx"><b>In words:</b> fade from the baseline $x'$ to the image $x$ and collect the gradient on the way. The second equation is the reward: the attributions add up exactly to the score difference, so nothing is lost or invented. The price is the choice of baseline. A pixel that equals the baseline gets zero, whatever the network thinks about it.<span class="sym">$x'$ — baseline, often a black image; $\alpha$ — how far the image has been faded in</span></span>
+$$\alpha_k=\frac1Z\sum_{u,v}\frac{\partial f_c}{\partial A^k_{uv}},\qquad \text{Grad-CAM}=\operatorname{ReLU}\Big(\sum_k\alpha_kA^k\Big)$$
+<span class="fx"><b>In words:</b> each feature map $A^k$ of the last convolution shows where one kind of pattern was found. Its weight $\alpha_k$ says how much that pattern speaks for class $c$. The weighted sum shows where the evidence is. It has only as many cells as the feature map, here 6 × 6, and is therefore blurry.<span class="sym">$A^k_{uv}$ — activation of map $k$ at position $(u,v)$; $Z$ — number of positions; ReLU — drop negative values</span></span>
+<h2>Reading the maps</h2>
+<p>A map shows <i>where</i>, not <i>why</i>. "The network looks at the head" does not tell whether it sees ears or fur. Different methods disagree, so never show only the one that looks best. Run the two checks of the last step above. Good uses are finding shortcuts, such as a hospital's logo on X-rays, and checking a model on cases where you know the right answer. They are not a proof that a decision was fair or sound.</p>
+<p><b>About the data.</b> The images are simulated: 20 × 20 pixels with a plus, a ring, both or none, plus noise and sometimes a distracting bar. The network (two convolution layers, 760 weights) was trained beforehand by the Python script below and finds the plus in 97% and the ring in 100% of new images. Its weights are stored in the page. All outputs, gradients and maps are computed live in your browser.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Switch between plus and ring. Grad-CAM and integrated gradients move to the other shape (86% and 95% of the heat of integrated gradients is on the right one). The plain gradient is spread over both shapes (35% and 44%).</li>
+    <li>Look at the curves below. Deleting 20 of 400 pixels in the order of integrated gradients pushes the plus score from 8.1 to about −2. Deleting 20 random pixels changes almost nothing (8.0). For Grad-CAM the score falls more slowly, because its blurry spot also covers background.</li>
+    <li>Move the baseline from black (0) to white (1). The sum still matches the score difference exactly, but the bright plus itself gets no colour any more, because its pixels equal the baseline. Only 36% of the heat is left on the plus.</li>
+    <li>Choose the network with random weights. It has learned nothing, and yet integrated gradients still draws the outlines of both shapes. Its map for the plus has a rank correlation of 0.7 with the one from the trained network, Grad-CAM's has 0.01. This is the warning of Adebayo and colleagues.</li>
+  </ul>
+</div>
+<div class="refs">References: K. Simonyan, A. Vedaldi & A. Zisserman, "Deep inside convolutional networks: visualising image classification models and saliency maps" (2013); B. Zhou et al., "Learning deep features for discriminative localization", CVPR (2016); R. Selvaraju et al., "Grad-CAM: visual explanations from deep networks via gradient-based localization", ICCV (2017); M. Sundararajan, A. Taly & Q. Yan, "Axiomatic attribution for deep networks", ICML (2017); D. Smilkov et al., "SmoothGrad: removing noise by adding noise" (2017); J. Adebayo et al., "Sanity checks for saliency maps", NeurIPS (2018).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="im"></canvas><div class="cap">Input image: drag the plus and the ring, or click a pixel to switch it on or off</div></div>
+    <div class="viz"><canvas id="mp"></canvas><div class="cap" id="cap">Four maps for the same question; click one. Percent: share of the colour that lies on the explained shape.</div></div>
+  </div>
+  <div class="viz"><canvas id="d"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const TRAINED = { // learned weights × 100, from the Python script below (seed 0)
+  F1: "-117 3 -111 -32 -97 31 94 32 46 42 -133 41 -165 11 -94 -75 16 -91 27 8 42 102 25 29 34 69 34 25 20 50 50 20 37 46 65 52 40 72 88 100 22 74 102 95 63 23 51 98 92 68 70 36 38 72 54 77 73 46 47 46 61 48 77 54 52 49 87 67 64 31 39 56 56 46 83 1 29 47 8 61 -65 -15 -23 -75 -12 40 50 59 33 85 -89 24 -40 -91 25 -45 -3 -27 -74 0 14 80 41 3 75 -108 -17 -24 -106 35 -61 31 -14 -42 66 -15 72 20 0 78 -84 7 -64 -136 37 -57 -127 59 -132 -77 -23 -13 69 38 17 -33 -36 63 -182 1 17 6 78 28 26 -111 -150 66 -154 -59",
+  b1: "-22 -85 -70 -52 -42 77",
+  F2: "-79 -83 -106 -90 -99 -127 -88 -121 -128 1 63 57 32 52 100 50 66 42 71 57 75 38 60 64 52 44 31 15 -55 -30 -54 -77 -45 -51 -50 -32 -57 -24 -53 -61 -79 -73 -32 -56 -70 -17 -109 -66 -80 -109 -91 -74 -127 -43 -9 -15 14 -34 12 67 -30 46 11 14 -6 -11 -3 -17 -30 53 -18 -66 -9 12 -23 23 18 -3 -18 -31 -26 -62 5 21 -57 -22 -24 -24 -38 9 -2 -27 11 -23 39 21 -31 52 21 -16 27 24 25 11 47 23 22 37 -24 37 -21 -17 -28 -15 -8 9 -19 -11 -34 -23 45 12 -22 -34 -28 -7 -7 -22 -33 19 1 -15 -13 -19 -64 -6 -29 -26 -20 6 -31 -35 3 6 -26 3 -13 -2 -32 8 15 4 3 -80 -2 -9 -11 -19 -8 -1 -12 -17 58 29 68 31 28 38 13 56 53 17 -3 10 45 15 11 14 11 -8 27 -7 23 16 28 4 28 0 33 -6 -3 23 107 77 69 49 59 58 102 59 21 108 38 29 114 64 55 -31 10 -22 -51 40 -13 -42 -16 -55 33 34 39 31 38 34 40 66 28 31 51 36 46 54 0 11 11 21 19 20 4 20 9 29 50 20 18 20 33 34 113 60 88 86 64 78 45 88 33 84 27 71 77 69 69 -30 -17 -94 -53 1 -40 -35 7 -48 -100 -65 -73 -95 -66 -106 -117 -118 -87 24 83 40 53 55 53 60 23 88 39 26 60 53 46 80 51 57 34 -9 -11 -34 -47 -51 -45 -57 -60 -66 -67 -26 -62 -43 -79 -98 -84 -42 -46 -52 -105 -58 -80 -123 -124 -83 -106 -37 11 36 -21 -16 -79 -18 -10 28 -36 -17 -12 -1 -34 -9 44 -38 -23 15 -19 -12 40 -59 -5 29 -66 -3 35 19 -15 -6 17 -1 -13 -6 4 -22 -2 11 -1 -3 30 -17 20 34 -35 9 13 -34 -6 -4 -14 -3 35 -21 60 90 71 59 46 86 73 55 28 4 -27 -43 -8 -2 10 -3 1 -46 -5 4 12 -1 16 -16 4 7 -34 21 2 -27 73 38 28 45 41 64 60 52 68 72 60 30 88 50 70 21 39 58 43 55 43 31 83 12 -11 -3 -12 -23 -15 -1 -27 6 -39 -20 -6 -31 3 -7 -26 -38 -37 -6 -31 -33 -12 35 -2 7 -3 8 -32 -16 -3 -7 -11 -21 -13 -22 -54 -30 2 22 27 -5 9 9 -17 -40 -6 -43 -14 4 -36 -8 15 -1 3 11 72 46 49 43 36 29 19 13 -11 -71 -38 -37 -33 -11 -26 -41 -5 3 -9 -43 -6 -41 -46 -8 -41 -15 30 -15 15 45 24 37 -31 -2 -27 -39 18 -22 -9 43 4 7 -13 -12 -43 36 72 42 71 27 56 51 35 33",
+  b2: "8 35 -8 -66 -71 -10 3 -1 -9 57",
+  W: "-78 -74 -27 106 74 -47 -23 34 0 -86 132 13 -67 -20 42 96 -32 -79 4 -43",
+  c: "-65 -57",
+};
+const S = 20, K1 = 6, K2 = 10, H1 = 16, H2 = 6, METH = ["gradient", "SmoothGrad", "Grad-CAM", "integrated gradients"], MC = ["s1", "s3", "s2", "s7"];
+const parse = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Float64Array.from(v.split(" "), (t) => t / 100)]));
+const net = parse(TRAINED), rnd = (() => { const R = L.Random(8), g = (n, s) => Float64Array.from({ length: n }, () => R.n(0, s)); return { F1: g(150, 0.28), b1: new Float64Array(6), F2: g(540, 0.19), b2: new Float64Array(10), W: g(20, 0.3), c: new Float64Array(2) }; })();
+let P = net, pos = { plus: [5, 13], ring: [14, 5] }, flips = new Set(), img, maps, curves, sel = 3, score = [0, 0], base = 0;
+const ui = L.controls("#ctl", {
+  unit: { type: "select", label: "explain the score for", options: { 0: "plus", 1: "ring" }, value: "0" },
+  net: { type: "select", label: "network", options: { net: "trained", rnd: "random weights (sanity check)" }, value: "net" },
+  show: { type: "select", label: "shapes in the image", options: { both: "plus and ring", plus: "only the plus", ring: "only the ring" }, value: "both" },
+  bl: { label: "baseline grey (integrated gradients)", min: 0, max: 1, step: 0.05, value: 0 },
+  ns: { label: "noise (SmoothGrad)", min: 0, max: 0.6, step: 0.05, value: 0.15 },
+}, () => { compute(); draw(); });
+const plusAt = (x, y, c) => { const a = Math.abs(x - c[0]), b = Math.abs(y - c[1]); return (a < 1 && b <= 3) || (b < 1 && a <= 3) ? 1 : 0; };
+const ringAt = (x, y, c) => L.clamp(1.35 - Math.abs(Math.hypot(x - c[0], y - c[1]) - 2.7), 0, 1);
+function forward(x) { // conv 5×5 → ReLU → max pool 2 → conv 3×3 → ReLU → average → 2 scores
+  const A1 = new Float64Array(K1 * 256), pool = new Float64Array(K1 * 64), win = new Int32Array(K1 * 64), A2 = new Float64Array(K2 * 36), mean = new Float64Array(K2);
+  for (let k = 0; k < K1; k++) for (let r = 0; r < H1; r++) for (let c = 0; c < H1; c++) { let s = P.b1[k]; for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) s += P.F1[k * 25 + i * 5 + j] * x[(r + i) * S + c + j]; A1[k * 256 + r * 16 + c] = s > 0 ? s : 0; }
+  for (let k = 0; k < K1; k++) for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) { let b = -1, w = 0; for (const q of [0, 1, 16, 17]) { const i = k * 256 + r * 32 + c * 2 + q; if (A1[i] > b) { b = A1[i]; w = i; } } pool[k * 64 + r * 8 + c] = b; win[k * 64 + r * 8 + c] = w; }
+  for (let k = 0; k < K2; k++) for (let r = 0; r < H2; r++) for (let c = 0; c < H2; c++) { let s = P.b2[k]; for (let q = 0; q < K1; q++) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) s += P.F2[(k * K1 + q) * 9 + i * 3 + j] * pool[q * 64 + (r + i) * 8 + c + j]; if (s > 0) { A2[k * 36 + r * 6 + c] = s; mean[k] += s / 36; } }
+  const out = [0, 1].map((u) => { let s = P.c[u]; for (let k = 0; k < K2; k++) s += P.W[u * K2 + k] * mean[k]; return s; });
+  return { A1, win, A2, out };
+}
+function backward(F, u) { // chain rule from score u down to the pixels
+  const dp = new Float64Array(K1 * 64), d1 = new Float64Array(K1 * 256), dx = new Float64Array(S * S);
+  for (let k = 0; k < K2; k++) for (let r = 0; r < H2; r++) for (let c = 0; c < H2; c++) { if (F.A2[k * 36 + r * 6 + c] <= 0) continue; const g = P.W[u * K2 + k] / 36; for (let q = 0; q < K1; q++) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) dp[q * 64 + (r + i) * 8 + c + j] += g * P.F2[(k * K1 + q) * 9 + i * 3 + j]; }
+  for (let i = 0; i < dp.length; i++) if (F.A1[F.win[i]] > 0) d1[F.win[i]] = dp[i]; // only the winner of each max pool gets the gradient
+  for (let k = 0; k < K1; k++) for (let r = 0; r < H1; r++) for (let c = 0; c < H1; c++) { const g = d1[k * 256 + r * 16 + c]; if (g) for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) dx[(r + i) * S + c + j] += g * P.F1[k * 25 + i * 5 + j]; }
+  return dx;
+}
+function gradCam(F, u) {
+  const cell = L.range(6).map((r) => L.range(6).map((c) => { let s = 0; for (let k = 0; k < K2; k++) s += (P.W[u * K2 + k] / 36) * F.A2[k * 36 + r * 6 + c]; return Math.max(0, s); })); // this network ends in an average, so the weight α is simply W/36
+  return Float64Array.from({ length: S * S }, (_, i) => { const at = (v) => L.clamp((v - 4.5) / 2, 0, 5), r = at(Math.floor(i / S)), c = at(i % S), r0 = Math.min(4, Math.floor(r)), c0 = Math.min(4, Math.floor(c)), a = r - r0, b = c - c0; return (1 - a) * ((1 - b) * cell[r0][c0] + b * cell[r0][c0 + 1]) + a * ((1 - b) * cell[r0 + 1][c0] + b * cell[r0 + 1][c0 + 1]); });
+}
+function explain(x, u) {
+  const F = forward(x), g = backward(F, u), R = L.Random(5), sm = new Float64Array(400), ig = new Float64Array(400), n = 25, b = ui.v.bl;
+  for (let t = 0; t < n; t++) { const a = backward(forward(x.map((v) => v + ui.v.ns * R.n())), u), al = (t + 0.5) / n, c = backward(forward(x.map((v) => b + al * (v - b))), u); for (let i = 0; i < 400; i++) { sm[i] += a[i] / n; ig[i] += (c[i] * (x[i] - b)) / n; } }
+  return [g.map(Math.abs), sm.map(Math.abs), gradCam(F, u), ig];
+}
+function compute() {
+  const R = L.Random(2), u = +ui.v.unit, s = ui.v.show; P = ui.v.net === "net" ? net : rnd;
+  img = Float64Array.from({ length: 400 }, (_, i) => { const c = i % S, r = Math.floor(i / S); let v = 0.05 * R.n() + (s !== "ring" ? plusAt(c, r, pos.plus) : 0) + (s !== "plus" ? ringAt(c, r, pos.ring) : 0); if (flips.has(i)) v = v > 0.5 ? 0 : 1; return v; });
+  maps = explain(img, u); score = forward(img).out; base = forward(new Float64Array(400).fill(ui.v.bl)).out[u];
+  const rank = (m) => L.range(400).sort((a, b) => m[b] - m[a]), rand = R.shuffle(L.range(400));
+  curves = [...maps.map(rank), rand].map((o) => { const x = img.slice(), out = [score[u]]; for (let k = 0; k < 100; k++) { x[o[k]] = 0; if (k % 5 === 4) out.push(forward(x).out[u]); } return out; });
+}
+const I = new L.Plot("#im", { aspect: 1, xlim: [-0.5, S - 0.5], ylim: [S - 0.5, -0.5], pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Q = new L.Plot("#mp", { aspect: 1, xlim: [0, 2], ylim: [0, 2.2], pad: { l: 2, r: 2, t: 2, b: 2 } });
+const D = new L.Plot("#d", { height: 200, xlim: [0, 100], ylim: [-5, 10], pad: { l: 48, b: 34 } });
+I.ondraw = Q.ondraw = D.ondraw = draw; let drag = null;
+I.interact({
+  down: (x, y) => { drag = ["plus", "ring"].find((k) => (ui.v.show === "both" || ui.v.show === k) && Math.hypot(x - pos[k][0], y - pos[k][1]) < 4) || null; return !!drag; },
+  drag: (x, y) => { const p = [L.clamp(Math.round(x), 3, 16), L.clamp(Math.round(y), 3, 16)]; if (p[0] !== pos[drag][0] || p[1] !== pos[drag][1]) { pos[drag] = p; flips.clear(); compute(); draw(); } },
+  click: (x, y) => { const i = L.clamp(Math.round(y), 0, 19) * S + L.clamp(Math.round(x), 0, 19); flips.has(i) ? flips.delete(i) : flips.add(i); compute(); draw(); },
+});
+Q.interact({ click: (x, y) => { sel = (x > 1 ? 1 : 0) + (y < 1.1 ? 2 : 0); draw(); } });
+const grid = (m) => L.range(S).map((r) => Array.from(m.slice(r * S, r * S + S)));
+function heat(m) { // share of the positive heat on the explained shape
+  const c = pos[ui.v.unit === "0" ? "plus" : "ring"]; let a = 0, t = 0; m.forEach((v, i) => { if (v > 0) { t += v; if (Math.hypot((i % S) - c[0], Math.floor(i / S) - c[1]) < 4.5) a += v; } }); return t ? a / t : NaN;
+}
+function ticks(lo, hi) { const q = (hi - lo) / 5, p = 10 ** Math.floor(Math.log10(q)), st = [1, 2, 5, 10].find((k) => k * p >= q) * p, out = []; for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) out.push(Math.round(v / p) * p); return out; }
+function spearman(a, b) { const rk = (m) => { const o = L.range(400).sort((i, j) => Math.abs(m[i]) - Math.abs(m[j])), r = new Array(400); o.forEach((i, k) => (r[i] = k - 199.5)); return r; }; const x = rk(a), y = rk(b); return L.dot(x, y) / L.dot(x, x); }
+function draw() {
+  const u = +ui.v.unit, name = u ? "ring" : "plus", present = ui.v.show === "both" || ui.v.show === name;
+  I.clear(); I.matrix(grid(img), (v) => { const t = Math.round(255 * L.clamp(v, 0, 1)); return [t, t, t]; }, [-0.5, -0.5, S - 0.5, S - 0.5]);
+  Q.clear(); maps.forEach((m, k) => {
+    const x = k % 2, y = k < 2 ? 1.1 : 0, top = L.quantile(Array.from(m, Math.abs).sort((a, b) => a - b), 0.995) || 1;
+    Q.matrix(grid(m), (v) => L.div(L.clamp(v / top, -1, 1)), [x + 0.03, y + 0.02, x + 0.97, y + 0.96]); Q.rect(x + 0.03, y + 0.02, x + 0.97, y + 0.96, { fill: false, stroke: L.col(k === sel ? MC[k] : "axis"), width: k === sel ? 3 : 1 });
+    const h = heat(m); Q.text(METH[k] + (present ? ` ${L.pct(h, 0)}` : ""), x + 0.5, y + 1.03, { align: "center", size: 11.5, weight: k === sel ? 700 : 400, color: L.col(k === sel ? MC[k] : "ink2") });
+  });
+  const xs = L.range(21).map((i) => i * 5), all = curves.flat(); D.setLimits(null, [Math.min(...all, 0) * 1.08 - 0.02, Math.max(...all, 0) * 1.08 + 0.02]);
+  D.clear().axes({ xlabel: "most important pixels deleted (of 400)", ylabel: `score for ${name}`, yticks: ticks(...D.ylim) }); D.hline(0, { color: L.col("ink2"), width: 1, dash: [3, 3] });
+  curves.forEach((c, k) => D.line(xs, c, { color: L.col(k === 4 ? "ink2" : MC[k]), width: k === sel ? 3.2 : 1.7, dash: k === 4 ? [5, 4] : null }));
+  L.legend("#leg", [...METH.map((m, k) => ({ label: m, color: L.col(MC[k]), kind: "line" })), { label: "random order", color: L.col("ink2"), kind: "dash" }]);
+  const m = maps[sel], r = { "score for plus / ring": `${L.fmt(score[0], 1)} / ${L.fmt(score[1], 1)}`, [`${METH[sel]}: colour on the ${name}`]: present ? L.pct(heat(m), 0) : "not in the image", "score after deleting 20 pixels": L.fmt(curves[sel][4], 1), "sum of integrated gradients": L.fmt(L.sum(Array.from(maps[3])), 1), "score − baseline score": L.fmt(score[u] - base, 1) };
+  if (P === rnd) { P = net; const t = explain(img, u); P = rnd; r["rank correlation with the trained network's map"] = L.fmt(spearman(t[sel], m), 2); }
+  L.readout("#ro", r);
+}
+compute(); draw();
+</script>
+</body></html>

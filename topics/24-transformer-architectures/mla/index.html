@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-head latent attention (MLA)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="mla">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>GQA shrinks the KV cache by making heads <i>share</i> keys and values, which loses some flexibility. DeepSeek's <b>multi-head latent attention</b> takes a different route: <i>compress</i>. Each token's keys and values for all heads are generated from one small "latent" vector. Only that latent is cached, and the per-head keys and values are re-expanded from it by learned up-projection matrices when needed. It's like storing a zip file instead of the full document. It works because the K/V information across heads is highly redundant (low-rank). A neat algebra trick ("absorption") folds the up-projections into the query and output matrices, so the expansion never has to be materialised at inference.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Down-project the hidden state to a latent: $\mathbf c_t=W^{DKV}\mathbf h_t$ (e.g. 512 numbers instead of 2 × 128 heads × 128).</li>
+      <li>Cache only $\mathbf c_t$ (plus a small shared RoPE key, see below).</li>
+      <li>Up-project per head when attending: $\mathbf k_t^{(i)}=W^{UK}_i\mathbf c_t$, $\mathbf v_t^{(i)}=W^{UV}_i\mathbf c_t$.</li>
+      <li>Absorb: $\mathbf q^\top\mathbf k=\mathbf q^\top W^{UK}_i\mathbf c=(W^{UK\top}_i\mathbf q)^\top\mathbf c$, so attention can run directly in latent space.</li>
+    </ol>
+  </div>
+  <h2>DeepSeek-V2 (2024), V3 and R1 (2025)</h2>
+  <p>MLA was introduced in DeepSeek-V2. It cut the KV cache by 93% vs their MHA baseline while <i>improving</i> quality over GQA. Because RoPE rotates keys by position, the absorption trick breaks for rotated dimensions. MLA therefore uses <b>decoupled RoPE</b>: a small extra key part (64 dims) carries position and is shared across heads. MLA is used in DeepSeek-V3/R1, Kimi K2 and several other 2025–26 models. TransMLA and MHA2MLA (2025) convert existing GQA models to MLA after training.</p>
+  $$\mathbf c^{KV}_t=W^{DKV}\mathbf h_t\in\mathbb R^{d_c},\qquad \big[\mathbf k^{(1)}_t;\dots;\mathbf k^{(n_h)}_t\big]=W^{UK}\mathbf c^{KV}_t,\qquad \big[\mathbf v^{(1)}_t;\dots\big]=W^{UV}\mathbf c^{KV}_t$$
+  <span class="fx"><b>In words:</b> One small latent vector per token is the only thing stored. All heads' keys and values are linear functions of it, so their combined rank is at most $d_c$.<span class="sym">$d_c$ — latent width (DeepSeek-V3: 512); $n_h$ — heads (128); $\mathbf h_t$ — token's hidden state</span></span>
+  $$\text{cache per token per layer: MHA }2n_hd_h,\quad\text{GQA }2n_gd_h,\quad\text{MLA }d_c+d_h^R$$
+  <span class="fx"><b>In words:</b> With DeepSeek-V3's sizes ($n_h=128$, $d_h=128$, $d_c=512$, $d_h^R=64$), MHA would cache 32,768 numbers per token per layer and MLA caches 576, about 57× less. That is comparable to GQA with only ~2 groups, but with better quality.<span class="sym">$d_h^R$ — decoupled RoPE key width; $n_g$ — GQA groups</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The singular-value bars show how much K/V information each latent direction carries for a synthetic multi-head layer. About 98% of the energy is in the first 12 directions, because the toy layer was built with a shared structure of rank 12 plus a little noise.</li>
+      <li>Slide the latent width $d_c$ and watch the attention-output error (MLA vs exact) fall quickly until $d_c=12$ and slowly after that. At $d_c=16$ it is 13% (other random layers: usually 12–15%) with a cache 16× smaller than full K/V.</li>
+      <li>Make the heads "more independent" (less shared structure). Now compression costs more accuracy, because the low-rank assumption weakens: at 0.5 the error with $d_c=16$ is usually 52–64%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: DeepSeek-AI, "DeepSeek-V2: a strong, economical, and efficient mixture-of-experts language model" (2024); DeepSeek-AI, "DeepSeek-V3 technical report" (2024); F. Meng et al., "TransMLA: multi-head latent attention is all you need" (2025); T. Ji et al., "Towards economical inference: enabling DeepSeek's MLA in any transformer-based LLMs" (MHA2MLA, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="sv"></canvas><div class="cap">Singular values of the stacked K/V projection (all heads). Shaded = kept by MLA with latent width d_c.</div></div>
+  <div class="viz"><canvas id="e"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div class="cap">Cache per token per layer (numbers stored), DeepSeek-V3-sized layer</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const D = 64, NH = 8, DH = 16, T = 40;
+let svd = null, Wk = null, Wv = null, Hs = null, Q = null, errs = null;
+const ui = L.controls("#ctl", {
+  dc: { label: "latent width d_c", min: 1, max: 64, value: 16 },
+  indep: { label: "head independence (0 = shared structure)", min: 0, max: 1, step: 0.05, value: 0.15 },
+  btns: { type: "buttons", items: [{ label: "New random layer", primary: true, onClick: () => { seed++; build(); draw(); } }] },
+}, (k) => { if (k === "indep") build(); draw(); });
+let seed = 21;
+function build() {
+  const R = L.Random(seed), r0 = 12, ind = ui.v.indep;
+  // shared low-rank basis + head-specific noise
+  const B = L.range(r0).map(() => L.range(D).map(() => R.n())), mk = () => L.range(NH * DH).map(() => { const a = L.range(r0).map(() => R.n() / Math.sqrt(r0)); return L.range(D).map((j) => (1 - ind) * L.sum(a.map((v, k) => v * B[k][j])) + ind * R.n() * 0.9); });
+  Wk = mk(); Wv = mk(); // (NH*DH) x D
+  Hs = L.range(T).map(() => L.range(D).map(() => R.n() / Math.sqrt(D) * 2)); Q = L.range(NH).map(() => L.range(DH).map(() => R.n()));
+  // stacked [Wk; Wv] (2*NH*DH x D): low-rank approx via SVD of its D x D Gram
+  const W = Wk.concat(Wv), G = L.matmul(L.T(W), W), e = L.eigSym(G);
+  svd = { vals: e.values.map((v) => Math.sqrt(Math.max(0, v))), V: e.vectors };
+  errs = L.range(D).map((i) => attnErr(i + 1));
+}
+function project(W, r) { // W (m x D) -> W V_r V_r^T  (best rank-r, latent = V_r^T h)
+  const Vr = L.range(D).map((j) => L.range(r).map((k) => svd.V[j][k]));
+  const P = L.matmul(Vr, L.T(Vr)); return L.matmul(W, P);
+}
+function attnOut(Wk_, Wv_) {
+  const K = Hs.map((h) => L.matvec(Wk_, h)), V = Hs.map((h) => L.matvec(Wv_, h)), out = [];
+  for (let i = 0; i < NH; i++) { const s = K.map((k) => L.dot(Q[i], k.slice(i * DH, (i + 1) * DH)) / Math.sqrt(DH)), m = Math.max(...s), w = s.map((v) => Math.exp(v - m)), z = L.sum(w); for (let d = 0; d < DH; d++) out.push(L.sum(V.map((v, t) => (w[t] / z) * v[i * DH + d]))); }
+  return out;
+}
+let exact = null;
+function attnErr(r) { if (!exact || attnErr.seed !== seed + ":" + ui.v.indep) { exact = attnOut(Wk, Wv); attnErr.seed = seed + ":" + ui.v.indep; } const a = attnOut(project(Wk, r), project(Wv, r)); return Math.sqrt(L.sum(a.map((v, i) => (v - exact[i]) ** 2)) / L.sum(exact.map((v) => v * v))); }
+const Ps = new L.Plot("#sv", { height: 150, xlim: [0, D + 1], ylim: [0, 1], pad: { l: 40, b: 24 } });
+const Pe = new L.Plot("#e", { height: 170, xlim: [1, D], ylim: [0, 1], pad: { l: 54, b: 26 } });
+const Pb = new L.Plot("#b", { height: 150, xlim: [0, 1], ylim: [-0.6, 3.6], pad: { l: 110, b: 24 } });
+Ps.ondraw = Pe.ondraw = Pb.ondraw = draw;
+function draw() {
+  const dc = ui.v.dc, sv = svd.vals, tot = L.sum(sv.map((v) => v * v));
+  Ps.setLimits([0, D + 1], [0, sv[0] * 1.05]); Ps.clear().axes({ xlabel: "latent direction" });
+  Ps.bars(L.range(D).map((i) => i + 1), sv, 0.8, { colors: sv.map((_, i) => L.col(i < dc ? "s1" : "neutral")) });
+  Pe.setLimits([1, D], [0, Math.min(1.2, Math.max(...errs) * 1.1)]); Pe.clear().axes({ xlabel: "latent width d_c", ylabel: "rel. error", yfmt: (v) => L.pct(v, 0) });
+  const ex = L.range(D).map((i) => 1 - L.sum(sv.slice(0, i + 1).map((v) => v * v)) / tot);
+  Pe.line(L.range(D).map((i) => i + 1), ex.map(Math.sqrt), { color: L.col("s3"), width: 1.8, dash: [5, 4] });
+  Pe.line(L.range(D).map((i) => i + 1), errs, { color: L.col("s1"), width: 2.4 }); Pe.vline(dc, { color: L.col("ink"), width: 1.2 }); Pe.dot(dc, errs[dc - 1], { color: L.col("s1"), r: 5 });
+  L.legend("#leg", [{ label: "attention-output error (MLA vs full K/V)", color: L.col("s1"), kind: "line" }, { label: "unexplained K/V energy (√)", color: L.col("s3"), kind: "dash" }]);
+  // DeepSeek-V3 cache comparison
+  const nh = 128, dh = 128, items = [["MHA", 2 * nh * dh, "s4"], ["GQA, 8 groups", 2 * 8 * dh, "s2"], ["MQA", 2 * dh, "s3"], ["MLA (512 + 64)", 512 + 64, "s1"]];
+  Pb.setLimits([0, 1.15], [-0.6, 3.6]); Pb.clear(); const lmax = Math.log10(2 * nh * dh);
+  items.forEach(([n, v, c], i) => { const y = 3 - i, w = Math.log10(v) / lmax; Pb.rect(0, y - 0.32, w, y + 0.32, { color: L.col(c), alpha: 1 }); Pb.text(n, 0, y, { dx: -6, align: "right", size: 11 }); Pb.text(v.toLocaleString(), w, y, { dx: 6, size: 11, weight: 600 }); });
+  Pb.text("(log-scaled bars)", 1, -0.45, { align: "right", size: 10, color: L.col("ink2") });
+  L.readout("#ro", { "toy layer": `${NH} heads × ${DH} dims, hidden ${D}`, "cache per token: full K/V": 2 * NH * DH, "cache per token: MLA latent": dc, "compression": L.fmt((2 * NH * DH) / dc, 1) + "×", "attention error at this d_c": L.pct(errs[dc - 1], 1) });
+}
+build(); draw();
+</script>
+</body></html>

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bayesian optimization</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="bayesian-optimization">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Some functions are expensive to evaluate: training a neural net with given hyperparameters takes hours, and running a chemistry experiment takes days. You can't afford to try thousands of settings. Bayesian optimization keeps a probabilistic guess (a Gaussian process) of the whole function, including where it is unsure. Then it asks: which single next point is most worth trying? The answer balances "looks good" (exploit) against "we know little there" (explore).</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Evaluate the black-box function at a few starting points.</li>
+      <li>Fit a Gaussian process: a mean prediction plus an uncertainty band.</li>
+      <li>Compute an acquisition function (Expected Improvement, UCB, …) everywhere. It is cheap.</li>
+      <li>Evaluate the real function where the acquisition is highest, add the result, refit and repeat.</li>
+    </ol>
+  </div>
+  <h2>Optimizing what you can't differentiate</h2>
+  <p>The ideas go back to Kushner (1964) and Močkus (1975). Jones, Schonlau and Welch's EGO algorithm (1998) made Expected Improvement standard. Snoek, Larochelle and Adams (2012) applied it to machine-learning hyperparameters, and it now underlies tools like Google Vizier, Ax/BoTorch and Optuna's GP sampler.</p>
+  $$\text{EI}(x)=\mathbb E\big[\max(0,\ f(x)-f^*-\xi)\big]=(\mu(x)-f^*-\xi)\,\Phi(z)+\sigma(x)\,\varphi(z),\qquad z=\frac{\mu(x)-f^*-\xi}{\sigma(x)}$$
+  <span class="fx"><b>In words:</b> Expected Improvement is the average amount by which the function at $x$ would beat the best value seen so far, given the GP's belief. It is large where the predicted mean is high (first term) or where uncertainty is large (second term).<span class="sym">$\mu(x),\sigma(x)$ — GP posterior mean and sd; $f^*$ — best observed value</span><span class="sym">$\Phi,\varphi$ — standard normal CDF and density; $\xi$ — small exploration bonus</span></span>
+  $$\text{UCB}(x)=\mu(x)+\kappa\,\sigma(x)$$
+  <span class="fx"><b>In words:</b> Upper confidence bound is optimism in the face of uncertainty: score each point by an optimistic plausible value. κ sets how adventurous the search is (the same idea as UCB for bandits).<span class="sym">$\kappa$ — exploration weight</span></span>
+  <h3>In practice</h3>
+  <ul>
+    <li>It works best in low dimensions (≲20) with expensive evaluations. GP fitting costs $O(n^3)$, which is fine for hundreds of points.</li>
+    <li>Variants include batch/parallel proposals, noisy objectives, constraints, multi-fidelity (cheap approximations such as Hyperband/BOHB) and TPE (tree-structured Parzen estimators).</li>
+    <li>For neural-network hyperparameters, random search is a strong baseline (Bergstra & Bengio, 2012), and BO tends to win when each run is very expensive.</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press "Next evaluation" repeatedly. The first two picks explore the wide-uncertainty gap on the left, and the third lands next to the peak. The large bonus (slider at 2, so ξ = 0.2) then keeps the search exploring. Set the slider to 0 and press "Restart": from the seventh pick on, most evaluations go to the peak itself (x ≈ 0.71).</li>
+      <li>Use UCB with κ = 0 (pure exploitation). It can get stuck on a local bump. With κ = 5 it explores everywhere.</li>
+      <li>Shrink the GP length-scale. The model expects wiggles and explores more evenly.</li>
+    </ul>
+  </div>
+  <div class="refs">References: H. Kushner (1964); J. Močkus (1975); D. Jones, M. Schonlau & W. Welch, "Efficient global optimization of expensive black-box functions" (1998); J. Snoek, H. Larochelle & R. Adams, "Practical Bayesian optimization of machine learning algorithms", NeurIPS (2012); B. Shahriari et al., "Taking the human out of the loop", <i>Proc. IEEE</i> (2016).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="a"></canvas><div class="cap" id="acap">Acquisition function (next point = its maximum)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const f = (x) => Math.exp(-((x - 0.72) ** 2) / 0.006) * 1.0 + 0.55 * Math.exp(-((x - 0.25) ** 2) / 0.02) + 0.18 * Math.sin(14 * x) - 0.1;
+const XS = L.linspace(0, 1, 300), FMAX = Math.max(...XS.map(f));
+let obs = [];
+const ui = L.controls("#ctl", {
+  acq: { type: "select", label: "acquisition", value: "ei", options: { ei: "Expected Improvement", ucb: "Upper Confidence Bound", pi: "Probability of Improvement" } },
+  kappa: { label: "UCB κ / EI ξ×10", min: 0, max: 5, step: 0.05, value: 2 },
+  ell: { label: "GP length-scale ℓ", min: 0.02, max: 0.4, step: 0.005, value: 0.08 },
+  btns: { type: "buttons", items: [{ label: "Next evaluation", primary: true, onClick: () => { next(); draw(); } }, { label: "▶ Auto", id: "play", onClick: () => {} }, { label: "Restart", onClick: () => { restart(); draw(); } }] },
+}, draw);
+function restart() { obs = [0.08, 0.5, 0.95].map((x) => [x, f(x)]); }
+function gp() {
+  const ell = ui.v.ell, A2 = 0.25, k = (a, b) => A2 * Math.exp(-((a - b) ** 2) / (2 * ell * ell)), sn = 1e-5;
+  const K = obs.map((p, i) => obs.map((q, j) => k(p[0], q[0]) + (i === j ? sn : 0))), Lc = L.cholesky(K);
+  const ym = L.mean(obs.map((p) => p[1])), y = obs.map((p) => p[1] - ym), al = L.cholSolve(Lc, y);
+  return XS.map((x) => { const ks = obs.map((p) => k(x, p[0])), mu = ym + L.dot(ks, al), v = L.forwardSolve(Lc, ks); return [mu, Math.sqrt(Math.max(1e-12, A2 - L.dot(v, v)))]; });
+}
+function acq(G) {
+  const best = Math.max(...obs.map((p) => p[1])), a = ui.v.acq, kap = ui.v.kappa;
+  return G.map(([m, s]) => { if (a === "ucb") return m + kap * s; const xi = kap / 10, z = (m - best - xi) / s; return a === "ei" ? (m - best - xi) * L.normCdf(z) + s * L.normPdf(z, 0, 1) : L.normCdf(z); });
+}
+function next() { const A = acq(gp()), i = L.argmax(A); obs.push([XS[i], f(XS[i])]); }
+let t = 0;
+const loop = L.loop((dt) => { t += dt; if (t > 0.6) { t = 0; next(); draw(); } if (obs.length > 25) return false; });
+L.playButton(ui.els.play, loop, ["▶ Auto", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 320, xlim: [0, 1], ylim: [-0.8, 1.6], pad: { l: 36, b: 28 } });
+const Pa = new L.Plot("#a", { height: 150, xlim: [0, 1], ylim: [0, 1], pad: { l: 44, b: 26 } });
+P.ondraw = Pa.ondraw = draw;
+function draw() {
+  const G = gp(), A = acq(G), mu = G.map((g) => g[0]), sd = G.map((g) => g[1]);
+  P.clear().axes({ xlabel: "x" });
+  P.band(XS, mu.map((m, i) => m - 2 * sd[i]), mu.map((m, i) => m + 2 * sd[i]), { color: L.col("s1"), alpha: 0.18 });
+  P.fn(f, { color: L.col("s3"), width: 1.6, dash: [5, 4] });
+  P.line(XS, mu, { color: L.col("s1"), width: 2.4 });
+  P.points(obs.slice(0, -1), { color: L.col("s2"), r: 4.5 });
+  const last = obs[obs.length - 1]; P.dot(last[0], last[1], { color: L.col("s2"), r: 7, ringWidth: 2, stroke: L.col("ink") });
+  const ib = L.argmax(A); P.vline(XS[ib], { color: L.col("s4"), dash: [3, 3], width: 1.4 });
+  L.legend("#leg", [{ label: "hidden objective f(x)", color: L.col("s3"), kind: "dash" }, { label: "GP mean ± 2 sd", color: L.col("s1"), kind: "line" }, { label: "evaluations (ringed = latest)", color: L.col("s2"), kind: "dot" }, { label: "next proposal", color: L.col("s4"), kind: "dash" }]);
+  const amax = Math.max(...A), amin = Math.min(...A, 0);
+  Pa.setLimits(null, [amin, amax * 1.1 + 1e-9]); Pa.clear().axes({ xlabel: "x", yfmt: (v) => L.fmt(v, 2) });
+  Pa.area(XS, A, { color: L.col("s4"), alpha: 0.3, base: amin }); Pa.line(XS, A, { color: L.col("s4"), width: 2 }); Pa.vline(XS[ib], { color: L.col("s4"), dash: [3, 3], width: 1.4 });
+  const best = Math.max(...obs.map((p) => p[1]));
+  L.readout("#ro", { evaluations: obs.length, "best found": L.fmt(best, 4), "true maximum": L.fmt(FMAX, 4), "simple regret": L.fmt(FMAX - best, 4) });
+}
+restart(); draw();
+</script>
+</body></html>

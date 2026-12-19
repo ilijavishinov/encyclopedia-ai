@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlashAttention: tiling and online softmax</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="flash-attention">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>On a GPU, arithmetic is cheap and moving data is expensive. The GPU has a tiny, very fast on-chip memory (SRAM) and a large, much slower main memory (HBM). Naive attention computes the full $N\times N$ score matrix, writes it to HBM, reads it back for the softmax, writes the probabilities, then reads them again to multiply by V. For long sequences that traffic dominates. <b>FlashAttention</b> never builds the big matrix. It loads small tiles of Q, K and V into SRAM, computes the partial result, and keeps a running softmax that is corrected as new tiles arrive (the <b>online softmax</b> trick). The result is <i>exactly</i> the same attention output, with memory linear in N and several times faster.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split Q into row blocks and K, V into column blocks small enough for SRAM.</li>
+      <li>For a Q block, keep a running max $m$, running normaliser $\ell$ and running output $\mathbf o$.</li>
+      <li>For each K/V block: compute scores $S=QK_j^\top$, the new max $m'$, rescale the old $\ell$ and $\mathbf o$ by $e^{m-m'}$, and add the new block's contribution.</li>
+      <li>After the last block, divide $\mathbf o$ by $\ell$. Only O (N × d) is written back to HBM.</li>
+    </ol>
+  </div>
+  <h2>Dao et al. (2022) → FlashAttention-2, -3 (2023–24)</h2>
+  <p>FlashAttention made attention <i>IO-aware</i>: it counts memory reads and writes, not just FLOPs. It enabled the jump from 2k to 32k+ context windows and is now built into PyTorch (<code>scaled_dot_product_attention</code>) and every inference engine. FlashAttention-2 improved parallelism across the sequence; FlashAttention-3 (Hopper GPUs) overlaps matrix multiplies with softmax and uses FP8. The online-softmax trick itself comes from Milakov & Gimelshein (2018). The same "tile + rescale" idea powers FlashDecoding and Ring Attention for very long contexts.</p>
+  $$m^{(j)}=\max\big(m^{(j-1)},\ \max_k S_{k}^{(j)}\big),\quad \ell^{(j)}=e^{m^{(j-1)}-m^{(j)}}\ell^{(j-1)}+\sum_ke^{S^{(j)}_k-m^{(j)}}$$
+  <span class="fx"><b>In words:</b> When a new block brings a bigger score, everything accumulated so far was computed relative to an old, smaller max. Multiplying by $e^{m_{\text{old}}-m_{\text{new}}}$ re-expresses it relative to the new max, so the sum stays exact and nothing overflows.<span class="sym">$m$ — running max of scores; $\ell$ — running sum of exponentials; $S^{(j)}$ — scores against key block $j$</span></span>
+  $$\mathbf o^{(j)}=e^{m^{(j-1)}-m^{(j)}}\mathbf o^{(j-1)}+\sum_ke^{S^{(j)}_k-m^{(j)}}\mathbf v_k,\qquad \text{output}=\mathbf o^{(\text{last})}/\ell^{(\text{last})}$$
+  <span class="fx"><b>In words:</b> The weighted sum of values is rescaled the same way and normalised once at the end. The result equals $\text{softmax}(QK^\top)V$ up to floating-point rounding.<span class="sym">$\mathbf o$ — un-normalised output accumulator; $\mathbf v_k$ — value vectors in the block</span></span>
+  $$\text{HBM traffic: standard }\Theta(Nd+N^2),\qquad\text{Flash }\Theta\big(N^2d^2/M\big)$$
+  <span class="fx"><b>In words:</b> Standard attention reads and writes the N² matrix. FlashAttention re-reads K and V once per Q block, which is far less when SRAM size M is much larger than d².<span class="sym">$M$ — SRAM size (numbers); $d$ — head dimension</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ to stream key blocks for the highlighted query block. Watch the running max jump and the earlier partial sums get rescaled. The output error vs exact attention ends at ~1e-16.</li>
+      <li>Increase N. With a fixed block size the HBM traffic of both methods grows like N², but Flash moves about half as many bytes here (d = 8, block size B = 8): it re-reads K and V once per query block instead of passing four times over the score matrix. The saving is about 2B/d, so with real sizes (d = 64, B = 256) it is about 8×. Only the extra <i>memory</i> of Flash grows linearly with N.</li>
+      <li>Shrink the block size to 4. More passes, more rescaling and almost no traffic saved any more, but the answer stays identical.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Milakov & N. Gimelshein, "Online normalizer calculation for softmax" (2018); T. Dao, D. Fu, S. Ermon, A. Rudra & C. Ré, "FlashAttention: fast and memory-efficient exact attention with IO-awareness", NeurIPS (2022); T. Dao, "FlashAttention-2" (2023); J. Shah et al., "FlashAttention-3" (2024); H. Liu et al., "Ring attention with blockwise transformers" (2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div class="cap">Running statistics for query row 1 of the highlighted block, after each key block</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const d = 8;
+let Q, K, V, S, step = 0, hist = [];
+const ui = L.controls("#ctl", {
+  N: { label: "sequence length N", min: 16, max: 64, step: 8, value: 32 },
+  B: { label: "block size", min: 4, max: 16, step: 4, value: 8 },
+  qb: { label: "query block to process", min: 0, max: 7, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Stream key blocks", primary: true, id: "play", onClick: () => {} }, { label: "Step", onClick: () => { advance(); draw(); } }, { label: "Reset / new data", onClick: () => { gen(); draw(); } }] },
+}, (k) => { if (k === "N") gen(); reset(); draw(); });
+function gen() { const R = L.Random(Math.floor(L.R.u() * 1e6)), N = ui.v.N; Q = L.range(N).map(() => L.range(d).map(() => R.n())); K = L.range(N).map(() => L.range(d).map(() => R.n())); V = L.range(N).map(() => L.range(d).map(() => R.n())); S = Q.map((q) => K.map((k) => L.dot(q, k) / Math.sqrt(d))); reset(); }
+let st = null;
+function reset() { const B = ui.v.B, nb = Math.ceil(ui.v.N / B); if (ui.v.qb >= nb) ui.set("qb", nb - 1, false); st = L.range(B).map(() => ({ m: -Infinity, l: 0, o: new Array(d).fill(0) })); step = 0; hist = []; }
+function advance() {
+  const B = ui.v.B, N = ui.v.N, nb = Math.ceil(N / B); if (step >= nb) return false; const q0 = ui.v.qb * B;
+  for (let r = 0; r < B && q0 + r < N; r++) { const s = st[r], row = S[q0 + r].slice(step * B, Math.min(N, (step + 1) * B)), mNew = Math.max(s.m, ...row), sc = Math.exp(s.m - mNew);
+    s.l = s.l * sc + L.sum(row.map((v) => Math.exp(v - mNew))); s.o = s.o.map((v, c) => v * sc + L.sum(row.map((x, k) => Math.exp(x - mNew) * V[step * B + k][c]))); s.m = mNew; }
+  step++; const s0 = st[0]; hist.push({ m: s0.m, l: s0.l }); return true;
+}
+function err() { const B = ui.v.B, q0 = ui.v.qb * B; let e = 0; for (let r = 0; r < B && q0 + r < ui.v.N; r++) { const row = S[q0 + r], m = Math.max(...row), w = row.map((v) => Math.exp(v - m)), z = L.sum(w); for (let c = 0; c < d; c++) { const ex = L.sum(w.map((x, k) => (x / z) * V[k][c])), fl = st[r].o[c] / st[r].l; e = Math.max(e, Math.abs(ex - fl)); } } return e; }
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 0.6) { acc = 0; const ok = advance(); draw(); if (!ok) return false; } });
+L.playButton(ui.els.play, loop, ["▶ Stream key blocks", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { height: 320, xlim: [0, 1], ylim: [0, 1], equal: true, pad: { l: 30, r: 8, t: 22, b: 8 } });
+const Pt = new L.Plot("#t", { height: 150, xlim: [0, 8], ylim: [0, 1], pad: { l: 44, b: 26 } });
+Pm.ondraw = Pt.ondraw = draw;
+function draw() {
+  const N = ui.v.N, B = ui.v.B, nb = Math.ceil(N / B), qb = ui.v.qb;
+  Pm.setLimits([0, N], [0, N]); Pm.clear();
+  const lo = L.hex2rgb(L.col("surface")), hi = L.hex2rgb(L.col("s1")), mx = Math.max(...S.flat().map(Math.abs));
+  Pm.matrix(S, (v, r, c) => { const inQ = Math.floor(r / B) === qb, done = inQ && Math.floor(c / B) < step; return L.mix(lo, hi, done ? 0.3 + 0.7 * Math.abs(v) / mx : inQ ? 0.08 + 0.17 * Math.abs(v) / mx : 0.03 + 0.12 * Math.abs(v) / mx); }, [0, 0, N, N]);
+  for (let b = 0; b <= nb; b++) { Pm.vline(b * B, { color: L.col("grid"), width: 1 }); Pm.hline(N - b * B, { color: L.col("grid"), width: 1 }); }
+  Pm.rect(0, N - (qb + 1) * B, N, N - qb * B, { fill: false, stroke: L.col("s2"), width: 2.5 });
+  if (step > 0 && step <= nb) Pm.rect((step - 1) * B, N - (qb + 1) * B, step * B, N - qb * B, { fill: false, stroke: L.col("ink"), width: 3 });
+  Pm.text("keys →", N / 2, N, { dy: -8, align: "center", size: 11 }); Pm.text("queries ↓", 0, N / 2, { dx: -4, align: "right", size: 11 });
+  L.legend("#leg", [{ label: "score tiles already processed (in SRAM, never written to HBM)", color: L.col("s1") }, { label: "current query block", color: L.col("s2"), kind: "line" }, { label: "current key/value tile", color: L.col("ink"), kind: "line" }]);
+  Pt.setLimits([0.5, nb + 0.5], [0, Math.max(1, ...hist.map((h) => Math.max(h.m, Math.log(h.l + 1e-9) + 0.5)), 3) * 1.1]); Pt.clear().axes({ xlabel: "key blocks processed", xticks: L.range(nb).map((i) => i + 1) });
+  if (hist.length) { Pt.line(hist.map((_, i) => i + 1), hist.map((h) => h.m), { color: L.col("s4"), width: 2.2 }); Pt.points(hist.map((h, i) => [i + 1, h.m]), { color: L.col("s4"), r: 4 }); Pt.line(hist.map((_, i) => i + 1), hist.map((h) => Math.log(h.l)), { color: L.col("s3"), width: 2.2 }); Pt.points(hist.map((h, i) => [i + 1, Math.log(h.l)]), { color: L.col("s3"), r: 4 }); Pt.text("running max m", hist.length, hist[hist.length - 1].m, { dx: 8, size: 10 }); Pt.text("log ℓ", hist.length, Math.log(hist[hist.length - 1].l), { dx: 8, size: 10 }); }
+  const M = 4096, bytes = 2, stdT = (4 * N * d + 4 * N * N) * bytes, /* Q, K, V, O + write S, read S, write P, read P */ flT = (N * d + Math.ceil(N / B) * 2 * N * d + N * d) * bytes;
+  const big = (n) => (n * n * 4) / 1e9;
+  L.readout("#ro", { "key blocks done": `${step} / ${nb}`, "max |flash − exact| (this Q block)": step === nb ? err().toExponential(1) : "finish all blocks", "HBM bytes, standard (this N)": stdT.toLocaleString(), "HBM bytes, Flash (this N, block)": flT.toLocaleString(), "N² score matrix at N = 128k (fp32)": L.fmt(big(131072), 0) + " GB, never stored by Flash" });
+}
+gen(); draw();
+</script>
+</body></html>

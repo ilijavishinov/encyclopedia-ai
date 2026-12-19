@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BPE tokenization</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>
+  .toks { line-height: 2.1; font-family: ui-monospace, monospace; font-size: 13.5px; margin-top: 10px; }
+  .toks span { padding: 2px 1px; border-radius: 4px; margin-right: 1px; white-space: pre; }
+  .merges { font-family: ui-monospace, monospace; font-size: 12.5px; max-height: 150px; overflow: auto; background: var(--soft); border-radius: 8px; padding: 8px 10px; margin-top: 10px; }
+  .merges div.cur { color: var(--accent-ink); font-weight: 700; }
+</style>
+</head>
+<body data-topic="tokenization">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A model can't read letters directly and a vocabulary of every possible word would be infinite. Byte-pair encoding finds a middle ground: start from single characters and repeatedly glue together the pair that appears most often. Common words become one token, rare words are spelled with a few sub-word pieces.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split the training text into characters (or bytes).</li>
+      <li>Count all adjacent pairs; merge the most frequent pair into a new token.</li>
+      <li>Repeat until the vocabulary reaches the target size.</li>
+      <li>To tokenize new text, apply the learned merges in the same order.</li>
+    </ol>
+  </div>
+  <h2>How text becomes numbers</h2>
+  <p>A language model sees integer IDs, not characters. Two extreme options both have problems. With <b>words</b> as units, the vocabulary explodes and words never seen before become <code>[UNK]</code>. With <b>characters</b> or bytes, sequences become very long and attention cost grows as $O(n^2)$. <b>Subword</b> tokenization sits between them: frequent words become single tokens and rare words split into pieces.</p>
+  <h3>Byte-pair encoding</h3>
+  <p>BPE was originally a compression algorithm (Gage, 1994). Sennrich et al. (2016) adapted it for neural machine translation:</p>
+  <ol>
+    <li>Start with a vocabulary of single characters (GPT-2 onward uses the 256 bytes, so any input can be encoded).</li>
+    <li>Count every adjacent pair of symbols in the training corpus.</li>
+    <li><b>Merge</b> the most frequent pair $(a,b)$ into a new symbol $ab$ and add it to the vocabulary.</li>
+    <li>Repeat until the vocabulary reaches its target size (GPT-2: about 50k; modern LLMs: 100k–200k).</li>
+  </ol>
+  <p>To tokenize new text, apply the learned merges in the same order. The result is deterministic and greedy.</p>
+  <h3>Why tokenization matters</h3>
+  <ul>
+    <li><b>Compression</b>: English averages about 4 characters per token. Languages under-represented in the tokenizer's training data need more tokens for the same content, which costs more and fills the context faster.</li>
+    <li><b>Quirks</b>: models struggle to count letters ("how many r's in strawberry?") because they never see individual letters. Numbers split unpredictably, which hurts arithmetic.</li>
+    <li>Alternatives include WordPiece (BERT), which chooses merges by likelihood instead of frequency, and SentencePiece / Unigram LM (Kudo, 2018), which prunes a large vocabulary probabilistically.</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Step through merges one at a time. Each merge creates a new token, which is highlighted in the list.</li>
+      <li>Slide the number of merges up and watch the token count fall and the characters-per-token ratio rise.</li>
+      <li>Type a word that never appears in the training text in the test box. It still tokenizes, as smaller pieces.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P. Gage, "A New Algorithm for Data Compression" (1994); R. Sennrich, B. Haddow & A. Birch, ACL (2016); A. Radford et al., GPT-2 (2019); T. Kudo, ACL (2018).</div>
+</article>
+<aside class="lab">
+  <div class="controls" id="ctl"></div>
+  <div class="cap" style="margin-top:8px">Training text tokenized with the current merges (each colour = one token):</div>
+  <div class="toks" id="tr"></div>
+  <div class="cap" style="margin-top:8px">Test text:</div>
+  <div class="toks" id="te"></div>
+  <div class="merges" id="ml"></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Total training tokens vs number of merges</div></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const TRAIN = "the lowest newer wider low lower newest widest the low slow slower slowest new news newer the lower lowest wide wider widest";
+let merges = [], curve = [];
+const ui = L.controls("#ctl", {
+  text: { type: "textarea", label: "training corpus", value: TRAIN, wide: true, rows: 3 },
+  test: { type: "text", label: "test text", value: "the newest slowness is unlowered", wide: true },
+  M: { label: "number of merges", min: 0, max: 40, value: 8 },
+  btns: { type: "buttons", items: [{ label: "+1 merge", primary: true, onClick: () => ui.set("M", Math.min(40, ui.v.M + 1), true) }, { label: "−1", onClick: () => ui.set("M", Math.max(0, ui.v.M - 1), true) }] },
+}, (k) => { if (k === "text") learn(); draw(); });
+const words = (s) => s.toLowerCase().split(/\s+/).filter(Boolean).map((w) => "▁" + w);
+function learn() {
+  const W = {}; words(ui.v.text).forEach((w) => (W[w] = (W[w] || 0) + 1));
+  let seqs = Object.entries(W).map(([w, c]) => [Array.from(w), c]);
+  merges = []; curve = [L.sum(seqs.map(([s, c]) => s.length * c))];
+  for (let m = 0; m < 40; m++) {
+    const P = {};
+    seqs.forEach(([s, c]) => { for (let i = 0; i < s.length - 1; i++) { const k = s[i] + "\u0000" + s[i + 1]; P[k] = (P[k] || 0) + c; } });
+    const best = Object.entries(P).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0];
+    if (!best || best[1] < 2) break;
+    const [a, b] = best[0].split("\u0000");
+    merges.push({ a, b, count: best[1] });
+    seqs = seqs.map(([s, c]) => [apply1(s, a, b), c]);
+    curve.push(L.sum(seqs.map(([s, c]) => s.length * c)));
+  }
+}
+function apply1(s, a, b) { const o = []; for (let i = 0; i < s.length; i++) { if (i < s.length - 1 && s[i] === a && s[i + 1] === b) { o.push(a + b); i++; } else o.push(s[i]); } return o; }
+function tokenize(text, M) { return words(text).map((w) => { let s = Array.from(w); for (let m = 0; m < Math.min(M, merges.length); m++) s = apply1(s, merges[m].a, merges[m].b); return s; }); }
+function hue(tok) { let h = 0; for (const ch of tok) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h; }
+function render(el, toks) {
+  const dark = L.isDark(), pal = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"].map((k) => L.hex2rgb(L.col(k))), bg = L.hex2rgb(L.col("surface"));
+  el.innerHTML = toks.map((w) => w.map((t) => `<span style="background:${L.rgbStr(L.mix(bg, pal[hue(t) % 8], dark ? 0.45 : 0.28))}">${t.replace(/</g, "&lt;")}</span>`).join("")).join(" ");
+}
+const Pc = new L.Plot("#c", { height: 120, pad: { l: 40, b: 24 } });
+Pc.ondraw = draw;
+function draw() {
+  const M = Math.min(ui.v.M, merges.length);
+  const tr = tokenize(ui.v.text, M), te = tokenize(ui.v.test, M);
+  render(document.getElementById("tr"), tr); render(document.getElementById("te"), te);
+  document.getElementById("ml").innerHTML = merges.length ? merges.map((m, i) => `<div class="${i === M - 1 ? "cur" : ""}" style="opacity:${i < M ? 1 : 0.4}">${i + 1}. ${m.a} + ${m.b} → ${m.a + m.b}  (×${m.count})</div>`).join("") : "no pairs occur twice";
+  Pc.setLimits([0, Math.max(5, curve.length - 1)], [0, curve[0] * 1.05]);
+  Pc.clear().axes({ xlabel: "merges" });
+  Pc.line(L.range(curve.length), curve, { color: L.col("s1"), width: 2 });
+  Pc.dot(M, curve[M], { color: L.col("s2"), r: 5 });
+  const vocab = new Set(Array.from(ui.v.text.toLowerCase().replace(/\s+/g, "")).concat(["▁"])).size + M;
+  const nt = L.sum(tr.map((w) => w.length)), nc = ui.v.text.replace(/\s+/g, "").length;
+  L.readout("#ro", { "vocabulary size": vocab, "training tokens": nt, "chars / token": (nc / nt).toFixed(2), "test tokens": L.sum(te.map((w) => w.length)) });
+}
+learn(); draw();
+</script>
+</body></html>

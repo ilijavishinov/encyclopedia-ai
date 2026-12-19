@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test-time compute</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="test-time-compute">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Instead of training a bigger model, let the model think longer or try more times at answer time. Sample many solutions and take a majority vote, or let a verifier pick the best. If the model is right more often than any single wrong answer, voting turns a shaky model into a reliable one.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Sample $N$ independent answers (or reasoning chains).</li>
+      <li>Best-of-N with a verifier: keep the highest-scored one.</li>
+      <li>Majority vote: keep the most common final answer.</li>
+      <li>Accuracy rises with $N$ until it saturates — compute spent at inference, not training.</li>
+    </ol>
+  </div>
+  <h2>Thinking longer instead of training bigger</h2>
+  <p>Scaling laws (earlier page) are about <i>training</i> compute. Since 2024, a second axis has become central: spending more compute at <b>inference</b>, by sampling many attempts, voting, verifying, or reasoning in long chains of thought. Reasoning models such as OpenAI o1/o3 and DeepSeek-R1 are trained with RL to use this budget well. This page models the simplest strategies.</p>
+  <h3>Setup</h3>
+  <p>For one question, the model gives the correct answer with probability $p$. Wrong answers are spread over several distractors, one of which is an <b>attractive</b> mistake with probability $q$. We draw $N$ independent samples.</p>
+  <h3>Three ways to use N samples</h3>
+  <ul>
+    <li><b>pass@N</b> (an oracle that checks every sample): $\;1-(1-p)^N$. This is an upper bound, and is realistic only when answers can be checked, as with unit tests or proofs.</li>
+    <li><b>Majority vote / self-consistency</b> (Wang et al., 2022): answer with the most common sample. If $p&gt;q$, accuracy goes to 1 as $N$ grows, by the law of large numbers. If $p&lt;q$, voting <i>locks in</i> the attractive mistake.</li>
+    <li><b>Best-of-N with a verifier</b> (Cobbe et al., 2021): a reward model scores each sample, $s\sim\mathcal N(d'\cdot\mathbb 1[\text{correct}],1)$, and we choose the highest-scoring one. It improves with $N$, but only very slowly when the verifier is weak (small $d'$). Real verifiers can plateau or even get worse at large $N$, because a long search finds wrong answers that fool them: reward hacking at inference time.</li>
+  </ul>
+  $$\text{pass@}N=1-(1-p)^N,\qquad \text{vote@}N\to\begin{cases}1&p&gt;q\\0&p&lt;q\end{cases}$$
+  <span class="fx"><b>In words:</b> pass@N: the chance at least one of $N$ samples is right. Majority vote converges to 1 if the right answer is the most common, else to 0.<span class="sym">$p$ — probability one sample is correct; $q$ — probability of the most common wrong answer</span></span>
+  <p>Snell et al. (2024) showed that allocating test-time compute <b>adaptively</b> by question difficulty can match a 14× larger model. For easy questions a few samples are enough. For hard ones, revision and search help more. The curves below are log-linear in $N$ at first, the same "smooth return on compute" seen in training scaling laws.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set p = 0.3 and q = 0.2. Voting climbs steadily toward 100% as N grows.</li>
+      <li>Set q above p, so the model is confidently wrong. Voting gets <i>worse</i> with N while pass@N still rises. The gap between them shows the value of a verifier.</li>
+      <li>Lower the verifier quality d′ to 0.5 and best-of-N flattens out. Raise it to 3 and it tracks pass@N.</li>
+      <li>Press <i>Simulate one question</i> to see an actual vote histogram for N = 32.</li>
+    </ul>
+  </div>
+  <div class="refs">References: K. Cobbe et al., "Training Verifiers to Solve Math Word Problems" (2021); X. Wang et al., "Self-Consistency Improves Chain of Thought Reasoning" (2022); B. Brown et al., "Large Language Monkeys" (2024); C. Snell et al., "Scaling LLM Test-Time Compute Optimally…" (2024); OpenAI, "Learning to Reason with LLMs" (2024); DeepSeek-AI, DeepSeek-R1 (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div class="cap" id="hcap">Press "Simulate one question" to draw N = 32 samples</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NS = [1, 2, 4, 8, 16, 32, 64, 128, 256];
+let curves = null, sim = null;
+const ui = L.controls("#ctl", {
+  p: { label: "p: per-sample accuracy", min: 0.02, max: 0.9, step: 0.01, value: 0.3 },
+  q: { label: "q: attractive wrong answer prob.", min: 0, max: 0.6, step: 0.01, value: 0.2 },
+  m: { label: "other distractors", min: 1, max: 30, value: 10 },
+  d: { label: "verifier quality d′", min: 0, max: 4, step: 0.1, value: 1.2 },
+  btns: { type: "buttons", items: [{ label: "Simulate one question", primary: true, onClick: () => { simulate(); draw(); } }] },
+}, () => { compute(); sim = null; draw(); });
+function dist() { const { p, q, m } = ui.v, qq = Math.min(q, 1 - p), rest = Math.max(0, 1 - p - qq); return [p, qq].concat(L.range(m).map(() => rest / m)); }
+function compute() {
+  const R = L.Random(1), pr = dist(), TR = 800, d = ui.v.d;
+  const vote = NS.map(() => 0), bon = NS.map(() => 0);
+  for (let t = 0; t < TR; t++) {
+    const ans = L.range(256).map(() => R.categorical(pr)), sc = ans.map((a) => R.n(a === 0 ? d : 0, 1));
+    NS.forEach((N, k) => {
+      const cnt = {}; let best = -1, bi = -Infinity;
+      for (let i = 0; i < N; i++) { cnt[ans[i]] = (cnt[ans[i]] || 0) + 1 + R.u() * 1e-6; if (sc[i] > bi) { bi = sc[i]; best = ans[i]; } }
+      const top = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0];
+      if (+top === 0) vote[k]++; if (best === 0) bon[k]++;
+    });
+  }
+  curves = { pass: NS.map((N) => 1 - (1 - ui.v.p) ** N), vote: vote.map((v) => v / TR), bon: bon.map((v) => v / TR) };
+}
+function simulate() { const pr = dist(), ans = L.range(32).map(() => L.R.categorical(pr)); const cnt = new Array(pr.length).fill(0); ans.forEach((a) => cnt[a]++); sim = cnt; }
+const Pc = new L.Plot("#c", { height: 280, xlim: [0, 8], ylim: [0, 1.02], pad: { l: 40, b: 28 } });
+const Ph = new L.Plot("#h", { height: 150, pad: { l: 34, b: 34 } });
+Pc.ondraw = Ph.ondraw = draw;
+function draw() {
+  const xs = L.range(NS.length);
+  Pc.clear().axes({ xlabel: "samples N (log₂)", xticks: xs, xfmt: (v) => String(NS[v]), yfmt: (v) => L.pct(v, 0) });
+  Pc.hline(ui.v.p, { color: L.col("ink2"), dash: [2, 3], width: 1 });
+  [["pass", "s3", "pass@N (oracle)"], ["vote", "s1", "majority vote"], ["bon", "s2", "best-of-N (verifier)"]].forEach(([k, c]) => { Pc.line(xs, curves[k], { color: L.col(c), width: 2.4 }); Pc.points(xs.map((x) => [x, curves[k][x]]), { color: L.col(c), r: 3.5 }); });
+  Pc.text("single sample = p", 8, ui.v.p, { align: "right", dy: -8, size: 10.5, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "pass@N (oracle verifier)", color: L.col("s3"), kind: "line" }, { label: "majority vote", color: L.col("s1"), kind: "line" }, { label: "best-of-N with imperfect verifier", color: L.col("s2"), kind: "line" }]);
+  Ph.clear();
+  if (sim) {
+    const n = sim.length, labels = ["correct", "attractive"].concat(L.range(n - 2).map((i) => "d" + (i + 1)));
+    Ph.setLimits([-0.6, n - 0.4], [0, Math.max(...sim) + 1]);
+    Ph.axes({ xticks: L.range(n), xfmt: (v) => (v < 2 ? labels[v] : n > 12 ? "" : labels[v]) });
+    Ph.bars(L.range(n), sim, 0.75, { colors: L.range(n).map((i) => (i === 0 ? L.col("s3") : i === 1 ? L.col("bad") : L.col("neutral"))) });
+    const win = L.argmax(sim);
+    document.getElementById("hcap").textContent = `Vote counts for one question (N = 32): majority picks "${labels[win]}" → ${win === 0 ? "correct ✓" : "wrong ✗"}`;
+  } else Ph.axes({});
+  const k32 = NS.indexOf(32);
+  L.readout("#ro", { "pass@32": L.pct(curves.pass[k32]), "vote@32": L.pct(curves.vote[k32]), "best-of-32": L.pct(curves.bon[k32]), "voting works?": ui.v.p > Math.max(...dist().slice(1)) ? "yes (p beats every wrong answer)" : "no: locks in the most common mistake" });
+}
+compute(); draw();
+</script>
+</body></html>

@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long-context extension: ALiBi, position interpolation, NTK scaling &amp; YaRN</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="long-context-extension" data-noterms="window, hand, turn, turns, clock">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>With rotary position encoding (RoPE), a model measures the distance between two tokens with a row of clocks. The first hand races around every six tokens, the last needs tens of thousands of tokens for one turn. Now train on texts of 1,000 tokens. The fast hands go round many times, so the model has seen them in every position. The slow hands only ever crawl through the first few minutes of their dial. Feed the model 4,000 tokens, and those slow hands move into a part of the dial it has <b>never seen</b>. Heads that learned "far away means ignore it" from those hands suddenly get nonsense readings. The cures all do the same thing: run the slow hands slower, so that a longer text still ends inside the familiar part of the dial. The art is to leave the fast hands alone, because they tell the model which word came directly before which.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>RoPE turns coordinate pair $i$ by the angle $\Delta\cdot\theta_i$ for two tokens at distance $\Delta$. The speeds $\theta_i$ fall from 1 to about 1/10,000.</li>
+      <li>Let $s$ be the stretch: new length divided by trained length.</li>
+      <li><b>Position interpolation</b> divides all speeds by $s$. No angle is new, but neighbours become blurred.</li>
+      <li><b>NTK-aware scaling</b> raises the base instead, so fast hands keep their speed and slow hands slow down.</li>
+      <li><b>YaRN</b> decides hand by hand: keep the ones that made many turns in training, slow the ones that did not finish one, blend in between. It also sharpens the attention scores a little.</li>
+      <li>Usually a short fine-tuning on long texts follows.</li>
+    </ol>
+  </div>
+  <h2>ALiBi (2021) → a busy summer (2023) → Llama 3.1 (2024)</h2>
+  <p>Ofir Press, Noah Smith and Mike Lewis (2021) asked for models that "train short, test long". Their <b>ALiBi</b> has no clocks at all: every head subtracts a penalty proportional to the distance from its scores. A straight line continues in an obvious way, so nothing strange happens beyond the trained length. But most open models used RoPE, and retraining them was out of the question. In June 2023 Shouyuan Chen and colleagues at Meta published <b>position interpolation</b>, and a hobbyist known as kaiokendev found the same trick independently. Within weeks another forum user, bloc97, proposed the NTK-aware variant. Bowen Peng, Jeffrey Quesnelle, Honglu Fan and Enrico Shippole turned these threads into <b>YaRN</b> (2023).</p>
+  <p>The idea is now routine. Code Llama (2023) raised the RoPE base to one million and fine-tuned. Llama 3.1 (2024) slows its slow hands by a factor of 8 and keeps the fast ones to get from 8,192 to 131,072 tokens. LongRoPE (2024) searches a separate factor for every hand.</p>
+  $$\text{score}(\Delta)=\sum_i\big[a_i\cos(\theta_i\Delta)+b_i\sin(\theta_i\Delta)\big],\qquad \theta_i=b^{-2i/d}$$
+  <span class="fx"><b>In words:</b> What a RoPE head can express about distance: a weighted sum of waves with fixed speeds. Training shapes the weights so that the sum is right for distances up to $L$. Nothing controls what the sum does after that.<span class="sym">$\Delta$ — distance in tokens; $\theta_i$ — speed of pair $i$ (radians per token); $a_i,b_i$ — come from the query and the key; $b$ — base, often 10,000; $d$ — head dimension</span></span>
+  $$\theta_i^{\text{PI}}=\frac{\theta_i}{s},\qquad \theta_i^{\text{NTK}}=\big(b\,s^{\,d/(d-2)}\big)^{-2i/d}$$
+  <span class="fx"><b>In words:</b> Position interpolation slows all hands equally, so the whole long text is squeezed into the trained range, like zooming out on a map. The NTK-aware rule changes the base. The exponent $d/(d-2)$ is chosen so that the fastest hand keeps its speed exactly and the slowest is slowed by exactly $s$.<span class="sym">$s=L'/L$ — stretch factor</span></span>
+  $$\theta_i^{\text{YaRN}}=(1-\gamma_i)\frac{\theta_i}{s}+\gamma_i\,\theta_i,\quad \gamma_i=\operatorname{clip}\!\Big(\frac{r_i-1}{32-1},0,1\Big),\quad r_i=\frac{L\,\theta_i}{2\pi}$$
+  <span class="fx"><b>In words:</b> $r_i$ counts how many turns the hand made during training. More than 32 turns: the hand has been everywhere, keep it. Less than one turn: part of the dial is unknown, slow it down fully. In between: blend. In addition, all scores are multiplied by $(0.1\ln s+1)^2$, because a softmax over more tokens spreads out and needs sharpening.<span class="sym">$\gamma_i$ — 1 = keep, 0 = slow down; 1 and 32 are the values the authors recommend for Llama models</span></span>
+  $$\text{ALiBi: }\; a_{ij}\propto\exp\big(q_i^{\top}k_j/\sqrt d-m\,(i-j)\big)$$
+  <span class="fx"><b>In words:</b> No rotation. Each head has a fixed slope $m$, and a token $n$ steps back loses $m\,n$ points. Steep heads look nearby, flat heads look far. It extrapolates gracefully, but it builds in the belief that closer is better, which hurts when the needed fact is far away.<span class="sym">$m$ — slope, different for every head, not learned; $i-j$ — distance</span></span>
+  <div class="callout"><b>A longer window is not a longer memory.</b> These methods keep the attention scores sane. Whether a model really <i>uses</i> a fact 80,000 tokens back depends on training with long texts, and is measured separately (for example with needle-in-a-haystack tests).</div>
+  <p><b>About the data.</b> There is no trained language model here. The lab builds two typical heads from the RoPE waves: one that looks exactly one token back, and one whose weights were fitted, only on distances inside the trained length, to attend evenly to a local window and to nothing else. What happens beyond is computed, not drawn by hand.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with "no change" and move the distance slider past the trained length. The slow hands on the right leave the shaded arc and turn red: unknown territory. In the bottom plot the local head's score shoots up there, and 99% of its attention lands on tokens it should ignore.</li>
+      <li>Switch to position interpolation. The bottom curve is repaired. But look at the middle plot: the head that should look at the previous token now looks 4 tokens back. Every fine distance is off by the stretch factor.</li>
+      <li>NTK-aware: the previous-token head is right again and the local head is mostly repaired. Raise the stretch to 8 and it breaks, because the middle hands are not slowed enough.</li>
+      <li>YaRN handles both heads, also at 8. The price is visible too: the local window became wider than it was in training, which is one reason for the fine-tuning step.</li>
+    </ul>
+  </div>
+  <div class="refs">References: O. Press, N. A. Smith & M. Lewis, "Train short, test long: attention with linear biases enables input length extrapolation" (2021; ICLR 2022); S. Chen et al., "Extending context window of large language models via positional interpolation" (2023); B. Peng, J. Quesnelle, H. Fan & E. Shippole, "YaRN: efficient context window extension of large language models" (2023; ICLR 2024); B. Rozière et al., "Code Llama" (2023); Y. Ding et al., "LongRoPE" (2024); Llama Team, "The Llama 3 herd of models" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="d"></canvas></div>
+  <div class="viz"><canvas id="p"></canvas></div>
+  <div class="viz"><canvas id="l"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const PAIRS = 16, DIM = 32, BASE = 1e4, TAU = 2 * Math.PI, TH = L.range(PAIRS).map((i) => BASE ** (-2 * i / DIM)), SHOW = [0, 2, 4, 6, 8, 10, 12, 14];
+let U = null; // set once the controls exist
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "method", options: { none: "no change", pi: "position interpolation", ntk: "NTK-aware scaling", yarn: "YaRN", alibi: "ALiBi (trained that way)" }, value: "none" },
+  s: { label: "stretch: new ÷ trained length", min: 1, max: 16, step: 1, value: 4, fmt: (v) => v + "×" },
+  dist: { label: "distance shown on the dials", min: 0, max: 100, step: 1, value: 70, fmt: () => Math.round(distNow()) + " tokens" },
+  len: { type: "select", label: "trained context length", options: { 256: "256 tokens", 1024: "1,024 tokens", 4096: "4,096 tokens" }, value: "1024" },
+  win: { type: "select", label: "local head's window", options: { 16: "16 tokens", 64: "64 tokens", 256: "256 tokens" }, value: "64" },
+}, () => draw());
+U = ui;
+function distNow() { const N = U ? +U.v.len * U.v.s : 4096, v = U ? U.v.dist : 70; return N * v / 100; }
+function speeds(m, s, len) {
+  if (m === "pi") return [TH.map((t) => t / s), 1];
+  if (m === "ntk") return [L.range(PAIRS).map((i) => (BASE * s ** (DIM / (DIM - 2))) ** (-2 * i / DIM)), 1];
+  if (m === "yarn") return [TH.map((t) => { const g = L.clamp((len * t / TAU - 1) / 31, 0, 1); return (1 - g) * t / s + g * t; }), (0.1 * Math.log(s) + 1) ** 2];
+  return [TH, 1];
+}
+const feat = (d, th) => { const f = new Float64Array(DIM); for (let i = 0; i < PAIRS; i++) { f[i] = Math.cos(d * th[i]); f[i + PAIRS] = Math.sin(d * th[i]); } return f; };
+const cache = {};
+function fitLocal(len, win) { // ridge regression on distances 0..len-1 only: score 0 inside the window, -8 outside
+  const key = len + "," + win; if (cache[key]) return cache[key];
+  const A = L.zeros(DIM, DIM), b = new Array(DIM).fill(0);
+  for (let d = 0; d < len; d++) { const f = feat(d, TH), y = d < win ? 0 : -8; for (let i = 0; i < DIM; i++) { b[i] += f[i] * y; for (let j = 0; j <= i; j++) A[i][j] += f[i] * f[j]; } }
+  for (let i = 0; i < DIM; i++) { for (let j = 0; j < i; j++) A[j][i] = A[i][j]; A[i][i] += 0.01 * len; }
+  return (cache[key] = L.solve(A, b));
+}
+const F1 = feat(1, TH), prevScore = (d, th) => 2 * L.dot(Array.from(feat(d, th)), Array.from(F1));
+const Pd = new L.Plot("#d", { height: 128, xlim: [0, 8], ylim: [0, 1], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pp = new L.Plot("#p", { height: 165, xlim: [-0.6, 12.6], ylim: [0, 1], pad: { l: 44, r: 10, t: 24, b: 28 } });
+const Pl = new L.Plot("#l", { height: 215, pad: { l: 44, r: 10, t: 24, b: 28 } });
+Pd.ondraw = Pp.ondraw = Pl.ondraw = draw;
+Pl.interact({ down: (x) => { setD(x); return true; }, drag: (x) => setD(x) });
+function setD(x) { ui.set("dist", Math.round(L.clamp(x / (+ui.v.len * ui.v.s), 0, 1) * 100), true); }
+function draw() {
+  const { method: m, s } = ui.v, len = +ui.v.len, win = +ui.v.win, N = len * s, [th, sharp] = speeds(m, s, len), D = distNow(), alibi = m === "alibi", w = fitLocal(len, win), slope = 8 / (2 * win), red = L.col("s8"), blue = L.col("s1"), gray = L.col("ink2");
+  // dials
+  Pd.clear(); const c = Pd.ctx, rad = Math.min(Pd.sx(1) / 2 - 6, 36); let out = 0;
+  if (alibi) Pd.text("ALiBi has no clocks: the score simply falls with distance", 4, 0.5, { align: "center", size: 13, color: gray });
+  else SHOW.forEach((i, j) => {
+    const x = Pd.X(j + 0.5), y = 56, seen = TH[i] * (len - 1), a = th[i] * D, unknown = seen < TAU && (a % TAU) > seen + 1e-9, hc = unknown ? red : blue; if (unknown) out++;
+    c.save(); c.beginPath(); c.arc(x, y, rad, 0, TAU); c.strokeStyle = L.col("axis"); c.lineWidth = 1.5; c.stroke();
+    c.beginPath(); c.moveTo(x, y); c.arc(x, y, rad, -Math.PI / 2, -Math.PI / 2 + Math.min(TAU, seen)); c.closePath(); c.fillStyle = L.rgba(L.col("s1"), 0.2); c.fill();
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.sin(a) * rad * 0.92, y - Math.cos(a) * rad * 0.92); c.strokeStyle = hc; c.lineWidth = 3.2; c.lineCap = "round"; c.stroke(); c.beginPath(); c.arc(x, y, 3.4, 0, TAU); c.fillStyle = hc; c.fill(); c.restore();
+    const turn = TAU / th[i]; Pd.text(`1 turn:`, j + 0.5, 0, { align: "center", size: 10.5, color: gray, dy: -17 }); Pd.text(turn < 1e4 ? Math.round(turn).toLocaleString("en") : Math.round(turn / 1000) + "k", j + 0.5, 0, { align: "center", size: 11.5, weight: 600, color: th[i] < TH[i] * 0.999 ? L.col("s3") : L.col("ink"), dy: -3 });
+  });
+  // previous-token head
+  const all = []; const step = Math.max(1, Math.floor(N / 8192)); for (let d = 0; d < N; d += d < 2 * win ? 1 : step) all.push([d, d < 2 * win ? 1 : step]);
+  const soft = (sc) => { const mx = Math.max(...sc), e = sc.map((v, i) => Math.exp(v - mx) * all[i][1]), z = L.sum(e); return e.map((v) => v / z); };
+  const train = L.softmax(L.range(len > 1024 ? 1024 : len).map((d) => prevScore(d, TH))), now = alibi ? null : soft(all.map(([d]) => sharp * prevScore(d, th)));
+  Pp.setLimits([-0.6, 12.6], [0, 1]); Pp.clear().axes({ xlabel: "tokens back", ylabel: "attention", xticks: L.range(0, 12) }); Pp.text("A head that should look exactly 1 token back", 44, 11, { px: true, size: 12, weight: 600 });
+  Pp.bars(L.range(13).map((d) => d - 0.2), train.slice(0, 13), 0.38, { color: L.rgba(L.col("ink2"), 0.4) });
+  let peak = 1; if (now) { Pp.bars(L.range(13).map((d) => d + 0.2), now.slice(0, 13), 0.38, { color: blue }); peak = L.argmax(now); peak = all[peak][0]; if (peak > 12) Pp.text(`peak at ${peak} tokens back →`, 12.4, 0.5, { align: "right", size: 12, color: red }); } else Pp.text("ALiBi alone cannot say \"exactly 1 back\": other parts of the model must do it", 12.4, 0.6, { align: "right", size: 12, color: gray });
+  // local head
+  const score = (d) => (alibi ? -slope * d : sharp * L.dot(Array.from(feat(d, th)), w)), sc = all.map(([d]) => score(d)), p = soft(sc), xs = L.linspace(0, N - 1, 700), ys = xs.map((x) => score(Math.round(x)));
+  const lo = alibi ? -24 : Math.min(-12, ...ys) - 1, hi = Math.max(3, ...ys) + 2; Pl.setLimits([0, N], [lo, hi]);
+  Pl.clear().axes({ xlabel: "tokens back", ylabel: "score", xfmt: (v) => v.toLocaleString("en") }); Pl.text(`A head that should attend to the last ${win} tokens and nothing else`, 44, 11, { px: true, size: 12, weight: 600 });
+  Pl.rect(0, lo, len, hi, { color: L.col("s1"), alpha: 0.1 }); Pl.text("trained range", len * 0.5, lo, { dy: -6, align: "center", size: 11, color: gray });
+  Pl.line([0, win, win, N], [0, 0, alibi ? -8 : -8, -8], { color: gray, dash: [5, 4], width: 1.4 });
+  Pl.clip(); if (s > 1) { const k = xs.findIndex((x) => x >= len); Pl.line(xs.slice(0, k + 1), ys.slice(0, k + 1), { color: blue, width: 2 }); Pl.line(xs.slice(k), ys.slice(k), { color: m === "none" ? red : blue, width: 2 }); } else Pl.line(xs, ys, { color: blue, width: 2 }); Pl.clip(false);
+  Pl.vline(D, { color: L.col("ink"), width: 1.2, dash: [2, 3] });
+  let beyond = 0, inside = 0; p.forEach((v, i) => { if (all[i][0] >= len) beyond += v; if (all[i][0] < win) inside += v; });
+  L.legend("#leg", [{ label: "angles / distances seen in training", color: L.rgba(L.col("s1"), 0.3) }, { label: "in training", color: L.rgba(L.col("ink2"), 0.4) }, { label: "after the extension", color: blue }, { label: "never seen", color: red, kind: "line" }, { label: "intended score", color: gray, kind: "dash" }]);
+  L.readout("#ro", { "trained → now": `${len.toLocaleString("en")} → ${N.toLocaleString("en")}`, "previous-token head looks": alibi ? "–" : `${peak} back`, "local head: attention beyond training": L.pct(beyond, 0), "local head: inside its window": L.pct(inside, 0), "dials in unknown territory": alibi ? "–" : `${out} of 8` });
+}
+draw();
+</script>
+</body></html>

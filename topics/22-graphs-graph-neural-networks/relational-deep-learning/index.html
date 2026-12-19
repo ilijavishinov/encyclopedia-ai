@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relational deep learning: a database as one big graph</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.rdl-sql{font:12px/1.5 var(--mono);background:var(--soft);border-radius:8px;padding:10px 12px;overflow:auto;margin:10px 0}</style>
+</head>
+<body data-topic="relational-deep-learning" data-noterms="key, keys, head, moment">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A company wants to know which customers will come back next month. The answer is hidden in its database, but not in the customer table. It is spread over orders, products, ratings and returns. A data scientist usually spends weeks on boiling all this down to one wide table: "number of orders in the last 30 days", "average price", … Every such column is a guess about what might matter.</p>
+    <p><b>Relational deep learning</b> skips the wide table. A database already <i>is</i> a graph: a row points to other rows through its foreign keys. An order points to the customer who placed it and to the product that was bought. So we treat rows as nodes and these pointers as links, and let a <b>graph neural network</b> collect what it needs, step by step: from the customer to her orders, from there to the products, and on to what <i>other</i> people said about them.</p>
+    <p>One rule must never be broken: at the moment of the prediction the future does not exist yet. The model may only look at rows that are older.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Turn every row of every table into a node. Its columns (numbers, categories, text, time) become the node's features.</li>
+      <li>Turn every pair <i>foreign key → primary key</i> into a link, usable in both directions. Each kind of link keeps its own type.</li>
+      <li>Write a <i>training table</i>: who (a customer), when (a date $T$), and what happened afterwards (bought something within 30 days?). SQL can do this from the history.</li>
+      <li>For each row of the training table, collect the rows within a few hops that are <b>older than $T$</b>.</li>
+      <li>Run message passing on this small graph and predict the answer. Train everything end to end.</li>
+      <li>Test on dates <i>after</i> all training dates, as in real life.</li>
+    </ol>
+  </div>
+  <h2>Codd (1970) → automated features (2015) → relational deep learning (2023–2024) → relational foundation models</h2>
+  <p>Edgar Codd's relational model from 1970 still stores most of the world's business data, yet most deep learning passed it by: networks want one table. In 2015 James Max Kanter and Kalyan Veeramachaneni automated part of the manual work; their <i>Deep Feature Synthesis</i> walks along the keys and generates sums, counts and averages. Milan Cvitkovic (2020) proposed to feed the linked rows to a <b>graph neural network</b> instead. Matthias Fey, Weihua Hu, Jure Leskovec and colleagues turned this into a full program in a position paper (first online in late 2023, ICML 2024), together with the benchmark <b>RelBench</b>. Since then attention has partly replaced message passing (Relational Graph Transformer, 2025), and models such as the Relational Transformer (2025) are pretrained on many databases and applied to new ones without training.</p>
+  $$\mathcal V=\text{all rows},\qquad \mathcal E=\{(r,s)\;:\;\text{a foreign key of row } r \text{ equals the primary key of row } s\}$$
+  <span class="fx"><b>In words:</b> the <i>relational entity graph</i>. Nothing has to be designed or extracted; the database schema already says what is linked to what. Tables without a key to each other are connected only through other tables.<span class="sym">$\mathcal V$ — nodes; $\mathcal E$ — links; foreign key — a column that holds the id of a row in another table; primary key — the id column of a table</span></span>
+  $$\mathbf h_v^{(l+1)}=\phi\Big(\mathbf h_v^{(l)},\;\Big\{\;\underset{u\in\mathcal N_R(v),\;t_u\le T}{\mathrm{AGG}}\;\psi_R\big(\mathbf h_u^{(l)}\big)\;\Big\}_{R}\Big)$$
+  <span class="fx"><b>In words:</b> message passing for several kinds of links, with a clock. For every type of link $R$ combine the messages of the linked rows, but only of rows that already existed at time $T$. Then merge the results of all link types. With $l$ layers the customer sees $l$ joins far.<span class="sym">$\mathcal N_R(v)$ — rows connected to row $v$ by link type $R$; $t_u$ — time stamp of row $u$; $T$ — time of the prediction; $\psi_R$ — learned message for this link type; AGG — sum, mean or maximum</span></span>
+  <h3>The same thing in SQL</h3>
+  <p>One message passing step is a join followed by a <code>GROUP BY</code>. The signal three hops away in this lab would need a query like the one below. Nobody writes it unless they already suspect that bad products drive customers away.</p>
+  <div class="rdl-sql">SELECT mine.customer_id, AVG(others.rating)<br>FROM orders AS mine<br>JOIN orders AS others ON others.product_id = mine.product_id<br>WHERE mine.time &lt; :T AND others.time &lt; :T<br>&nbsp;&nbsp;AND others.customer_id &lt;&gt; mine.customer_id<br>GROUP BY mine.customer_id</div>
+  <h2>Pitfalls</h2>
+  <p>The most expensive mistake is <b>data leakage</b> through time: a counter that silently includes next month's orders, a status column that was updated later. The validation looks brilliant and the model fails in production. Second, more hops are not always better. The number of rows explodes (a popular product links to thousands of orders), so real systems <i>sample</i> neighbours. Third, keep a simple rival: boosted trees on a few good hand-made columns are hard to beat when the signal sits in the first hop.</p>
+  <p><b>About the data.</b> The shop is simulated: 400 customers, 40 products, 3,300 to 4,100 orders in 240 days. Built in on purpose: most products go through a bad phase of 50–90 days, a bad product makes its buyer stay away for a while, and only some orders get a rating. To keep the lab fast, its graph model uses fixed summaries (sums and averages that fade with time) at every hop and learns only the final layer; a real system learns all steps. The bars show the <b>AUC</b> on three later dates.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Move the hops from 0 to 3. The customer row alone is almost useless (AUC 0.55). Her own orders help a little (0.59), the products' price and category add next to nothing (0.60). The jump comes at hop 3 (0.72): now the ratings of <i>other</i> buyers reveal which of her products were bad at the time.</li>
+      <li>Set the share of rated orders to 100%. Now her own ratings tell the story, one hop gives 0.74 and three hops only 0.75. At 5% it is the other way round: 0.55 with one hop, 0.66 with three. Distant tables pay off when the near ones are silent.</li>
+      <li>Back at 25%, untick "only use rows older than T". The test now reports 0.85, because the model can peek at the orders it should predict. In real use, where the future is missing, the same model falls to 0.53: worse than without this "improvement", and close to guessing.</li>
+      <li>Press "Another customer" a few times at three hops and follow the dashed lines. A purchase in the middle of red dots is a bad experience, even if this customer never rated anything.</li>
+      <li>Press "Another shop": in all five shops we checked, three hops (0.67–0.72) beat one hop (0.58–0.61).</li>
+    </ul>
+  </div>
+  <div class="refs">References: E. F. Codd, "A relational model of data for large shared data banks" (CACM, 1970); J. M. Kanter &amp; K. Veeramachaneni, "Deep feature synthesis: towards automating data science endeavors" (DSAA, 2015); M. Cvitkovic, "Supervised learning on relational databases with graph neural networks" (2020); M. Fey et al., "Position: relational deep learning: graph representation learning on relational databases" (ICML, 2024); J. Robinson et al., "RelBench: a benchmark for deep learning on relational databases" (NeurIPS, 2024); V. P. Dwivedi et al., "Relational graph transformer" (2025); R. Ranjan et al., "Relational transformer: toward zero-shot foundation models for relational data" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg"></div></div>
+  <div class="row2"><div class="viz"><canvas id="s"></canvas></div><div class="viz"><canvas id="b"></canvas></div></div>
+  <div id="leg2"></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const C = 400, PR = 40, DAYS = 240, TRAIN = [60, 90, 120, 150], TEST = [180, 195, 210], COLS = [4, 8, 12, 14]; // COLS: number of columns available after 0, 1, 2, 3 hops
+const ui = L.controls("#ctl", {
+  hop: { label: "hops (joins) the model may follow", min: 0, max: 3, value: 3 },
+  T: { label: "day of the prediction T (picture)", min: 60, max: 210, step: 5, value: 150 },
+  rated: { label: "share of orders with a rating", min: 0.05, max: 1, step: 0.05, value: 0.25, fmt: (v) => L.pct(v, 0) },
+  time: { type: "check", label: "only use rows older than T", value: true },
+  btns: { type: "buttons", items: [{ label: "Another customer", primary: true, onClick: () => { nextCustomer(); draw(); } }, { label: "Another shop", onClick: () => { seed++; build(); draw(); } }] },
+}, (k) => { if (k === "rated") build(); draw(); });
+let seed = 1, O, byC, byP, region, join, cat, price, aucs, models, who = 0;
+const FADE = new Float64Array(400).map((_, i) => Math.exp(-i / 25)), NEAR = new Float64Array(400).map((_, i) => Math.exp(-i / 15));
+function build() {
+  const R = L.Random(seed); O = []; region = L.range(C).map(() => R.int(3)); join = L.range(C).map(() => R.int(60)); const base = region.map((r) => Math.log(0.09) + 0.4 * (r - 1) + R.n(0, 0.5)); cat = L.range(PR).map((p) => p % 4); price = L.range(PR).map(() => Math.exp(R.n(0, 0.5))); const pw = L.range(PR).map(() => Math.exp(R.n(0, 0.5))), start = L.range(PR).map(() => (R.u() < 0.8 ? R.int(DAYS - 30) : 9999)), len = L.range(PR).map(() => 50 + R.int(40)), taste = L.range(C).map(() => { const g = L.range(4).map(() => R.gamma(0.6, 1) + 1e-9); return L.range(PR).map((p) => g[cat[p]] * pw[p]); }), mood = new Float64Array(C);
+  for (let d = 0; d < DAYS; d++) for (let c = 0; c < C; c++) { mood[c] *= Math.exp(-1 / 60); const go = R.u(), r = R.u(), star = R.int(2); if (d < join[c] || go > Math.exp(base[c] - mood[c])) continue; const p = R.categorical(taste[c]), bad = d >= start[p] && d < start[p] + len[p]; O.push({ c, p, d, r: r < ui.v.rated ? (bad ? 1 : 4) + star : 0 }); if (bad) mood[c] += 3; }
+  byC = L.range(C).map(() => []); byP = L.range(PR).map(() => []); O.forEach((o, i) => { byC[o.c].push(i); byP[o.p].push(i); }); fitAll(); who = -1; nextCustomer(); }
+function table(T, leak) { // one row per customer, one block of columns per hop
+  const q = new Float64Array(O.length); byP.forEach((ids) => { const rated = ids.filter((i) => O[i].r && (leak || O[i].d < T)); ids.forEach((i) => { if (!leak && O[i].d >= T) return; let a = 0, b = 0.3; rated.forEach((j) => { if (O[j].c === O[i].c) return; const w = NEAR[Math.abs(O[i].d - O[j].d)]; a += w * (O[j].r - 3); b += w; }); q[i] = a / b; }); });
+  return L.range(C).map((c) => { let n30 = 0, all = 0, last = 200, tot = 0, rs = 0, rw = 0, pr = 0, qs = 0; const ct = [0, 0, 0, 0]; byC[c].forEach((i) => { const o = O[i]; if (!leak && o.d >= T) return; const age = Math.abs(T - o.d), w = FADE[age]; all++; if (age <= 30) n30++; if (age < last) last = age; tot += w; if (o.r) { rs += w * (o.r - 3); rw += w; } pr += w * price[o.p]; ct[cat[o.p]] += w; qs += w * q[i]; });
+    return [1, +(region[c] === 1), +(region[c] === 2), (T - join[c]) / 100, Math.log1p(n30), Math.log1p(all), Math.exp(-last / 20), rs / (rw + 0.3), pr / (tot + 0.1), ct[1] / (tot + 0.1), ct[2] / (tot + 0.1), ct[3] / (tot + 0.1), qs, qs / (tot + 0.1)]; }); }
+const label = (T) => byC.map((ids) => +ids.some((i) => O[i].d >= T && O[i].d < T + 30));
+function fit(X, y, k) { // logistic regression by Newton's method on the first k columns
+  const mu = L.range(k).map((j) => (j ? L.mean(X.map((r) => r[j])) : 0)), sd = L.range(k).map((j) => (j ? L.std(X.map((r) => r[j])) + 1e-9 : 1)), Z = X.map((r) => mu.map((m, j) => (r[j] - m) / sd[j])); let w = new Array(k).fill(0);
+  for (let it = 0; it < 8; it++) { const A = L.zeros(k, k), g = w.map((x) => -x); Z.forEach((z, i) => { let s = 0; for (let j = 0; j < k; j++) s += z[j] * w[j]; const p = L.sigmoid(s), v = p * (1 - p); for (let a = 0; a < k; a++) { g[a] += (y[i] - p) * z[a]; const t = v * z[a]; for (let b = 0; b <= a; b++) A[a][b] += t * z[b]; } }); for (let a = 0; a < k; a++) { A[a][a]++; for (let b = 0; b < a; b++) A[b][a] = A[a][b]; } const dw = L.solve(A, g); w = w.map((x, j) => x + dw[j]); }
+  return (r) => { let s = 0; for (let j = 0; j < k; j++) s += (w[j] * (r[j] - mu[j])) / sd[j]; return s; }; }
+function auc(s, y) { const o = L.range(s.length).sort((a, b) => s[a] - s[b]); let r = 0, n = 0; o.forEach((i, k) => { if (y[i]) { r += k + 1; n++; } }); return (r - (n * (n + 1)) / 2) / (n * (s.length - n)); }
+function fitAll() { const X = TRAIN.map((T) => table(T)), XL = TRAIN.map((T) => table(T, true)), V = TEST.map((T) => table(T)), VL = TEST.map((T) => table(T, true)), y = TRAIN.flatMap(label), yt = TEST.map(label), av = (f, A) => L.mean(A.map((M, i) => auc(M.map(f), yt[i]))); models = []; aucs = COLS.map((k) => { const f = fit(X.flat(), y, k), g = fit(XL.flat(), y, k); models.push([f, g]); return { ok: av(f, V), seen: av(g, VL), real: av(g, V) }; }); }
+function nextCustomer() { const T = ui.v.T; do who = (who + 1) % C; while (byC[who].filter((i) => O[i].d < T && O[i].d > T - 80).length < 4 || new Set(byC[who].filter((i) => O[i].d < T).map((i) => O[i].p)).size < 4); }
+const G = new L.Plot("#g", { height: 330, xlim: [0, DAYS], ylim: [0, 8], pad: { l: 92, r: 10, t: 20, b: 30 } }), S = new L.Plot("#s", { height: 215, xlim: [0, 1], ylim: [0, 1], pad: { l: 6, r: 6, t: 6, b: 6 } }), B = new L.Plot("#b", { height: 215, xlim: [-0.5, 3.5], ylim: [0.45, 1], pad: { l: 46, r: 8, b: 30 } });
+G.ondraw = S.ondraw = B.ondraw = draw;
+function draw() {
+  const T = ui.v.T, h = ui.v.hop, strict = ui.v.time, ok = (o) => !strict || o.d < T, mine = byC[who].map((i) => O[i]), prods = [...new Set(mine.filter(ok).reverse().map((o) => o.p))].slice(0, 6), y = (p) => 5.6 - prods.indexOf(p), col = (o) => (o.r ? L.col(o.r > 3 ? "s3" : "s8") : L.col("surface"));
+  G.clear().axes({ xlabel: "day", y: false, yticks: [] }); if (strict) G.rect(T, 0, DAYS, 8, { color: L.col("ink2"), alpha: 0.16 }); G.rect(T, 6.45, T + 30, 7.6, { color: L.col("s4"), alpha: 0.35 }); G.text("to predict", T + 2, 7.82, { size: 11, color: L.col("ink2") }); G.vline(T, { color: L.col("ink"), width: 2 }); G.text(`T = ${T}`, T - 3, 7.82, { size: 12, weight: 700, align: "right" });
+  const lab = (s, yy, on, b) => G.text(s, -4, yy, { size: 11.5, weight: b ? 700 : 400, align: "right", color: L.col(on ? "ink" : "ink2") }); lab(`customer ${who + 1}`, 7, true, true); prods.forEach((p) => lab(`product ${p + 1}`, y(p), h >= 2)); G.line([0, DAYS], [7, 7], { color: L.col("ink2"), width: 1 });
+  prods.forEach((p) => { G.line([0, DAYS], [y(p), y(p)], { color: L.col(h >= 2 ? "ink2" : "grid"), width: h >= 2 ? 1.2 : 1 }); byP[p].forEach((i) => { const o = O[i]; if (o.c === who) return; const on = h >= 3 && ok(o); G.dot(o.d, y(p), { r: o.r ? 4 : 2.6, color: o.r ? col(o) : L.col("ink2"), alpha: on ? 1 : 0.18 }); }); });
+  mine.forEach((o) => { const on = h >= 1 && ok(o); if (prods.includes(o.p)) G.line([o.d, o.d], [7, y(o.p)], { color: L.col("s1"), width: 1.6, alpha: on && h >= 2 ? 0.75 : 0.15, dash: [4, 3] }); G.dot(o.d, 7, { r: 6.5, color: col(o), stroke: L.col("ink"), ringWidth: 1.6, alpha: on ? 1 : 0.3 }); if (prods.includes(o.p)) G.dot(o.d, y(o.p), { r: 5, color: L.col("s1"), alpha: on && h >= 2 ? 1 : 0.2 }); });
+  L.legend("#leg", [{ label: "rating 4–5", color: L.col("s3"), kind: "dot" }, { label: "rating 1–2", color: L.col("s8"), kind: "dot" }, { label: "small grey / white: no rating", color: L.col("ink2"), kind: "dot" }, { label: "which product this customer bought", color: L.col("s1"), kind: "dash" }, { label: "pale: not visible to the model", color: L.rgba(L.col("ink2"), 0.3), kind: "dot" }]);
+  const use = mine.filter(ok), allp = new Set(use.map((o) => o.p)), third = L.sum([...allp].map((p) => byP[p].filter((i) => O[i].c !== who && ok(O[i])).length)), boxes = [["customer", 1, 0.16, 0.8], ["her orders", use.length, 0.16, 0.25], ["their products", allp.size, 0.74, 0.25], ["orders of others", third, 0.74, 0.8]]; S.clear();
+  [[0, 1], [1, 2], [2, 3]].forEach(([a, b], k) => { const p = boxes[a], q = boxes[b], on = h > k, v = p[2] === q[2]; S.arrow(p[2] + (v ? 0.06 : 0.2), p[3] + (v ? (q[3] > p[3] ? 0.15 : -0.15) : 0), q[2] + (v ? 0.06 : -0.12), q[3] + (v ? (q[3] > p[3] ? -0.15 : 0.15) : 0), { color: L.col(on ? "s1" : "ink2"), width: on ? 3 : 1.2, alpha: on ? 1 : 0.4 }); S.text(`hop ${k + 1}`, (p[2] + q[2]) / 2 + (v ? 0.09 : 0.04), (p[3] + q[3]) / 2 + (v ? 0 : 0.07), { size: 11, align: v ? "left" : "center", color: L.col(on ? "s1" : "ink2") }); });
+  boxes.forEach(([t, n, x, yy], k) => { const on = h >= k; S.rect(x - 0.13, yy - 0.14, x + 0.23, yy + 0.14, { color: L.col(on ? "s1" : "neutral"), alpha: on ? 0.16 : 0.3, stroke: L.col(on ? "s1" : "ink2"), width: on ? 2 : 1 }); S.text(t, x + 0.05, yy + 0.05, { size: 12, weight: 600, align: "center", color: L.col(on ? "ink" : "ink2") }); S.text(`${n} row${n === 1 ? "" : "s"}`, x + 0.05, yy - 0.07, { size: 11.5, align: "center", color: L.col("ink2") }); });
+  B.clear().axes({ xlabel: "hops", ylabel: "AUC", xticks: [0, 1, 2, 3], yticks: [0.5, 0.6, 0.7, 0.8, 0.9, 1] }); B.hline(0.5, { color: L.col("ink2"), dash: [4, 4], width: 1.4 }); aucs.forEach((a, k) => { const al = k === h ? 1 : 0.4, bar = (x, v, c, w) => { B.rect(x - w / 2, 0.45, x + w / 2, v, { color: L.col(c), alpha: al }); B.text(v.toFixed(2), x, v, { size: 11, align: "center", dy: -8, weight: k === h ? 700 : 400 }); }; if (strict) bar(k, a.ok, "s1", 0.6); else { bar(k - 0.2, a.seen, "s8", 0.36); bar(k + 0.2, a.real, "s2", 0.36); } });
+  L.legend("#leg2", [...(strict ? [{ label: "AUC on later dates", color: L.col("s1") }] : [{ label: "AUC in the test that also sees the future", color: L.col("s8") }, { label: "AUC in real use, when the future is missing", color: L.col("s2") }]), { label: "0.5 = guessing", color: L.col("ink2"), kind: "dash" }]);
+  const row = table(T, false)[who], p = L.sigmoid(models[h][strict ? 0 : 1](row)), came = mine.some((o) => o.d >= T && o.d < T + 30), a = aucs[h]; L.readout("#ro", { "chance to order in 30 days": L.pct(p, 0), "what happened": came ? "ordered again" : "stayed away", "rows the model can see": 1 + (h > 0 ? use.length : 0) + (h > 1 ? allp.size : 0) + (h > 2 ? third : 0), ...(strict ? { "AUC": L.fmt(a.ok, 3) } : { "AUC in the leaky test": L.fmt(a.seen, 3), "AUC in real use": L.fmt(a.real, 3) }), "customers who order again": L.pct(L.mean(TEST.flatMap(label)), 0), "orders in the database": O.length });
+}
+build(); draw();
+</script>
+</body></html>

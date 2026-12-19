@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixed-precision training &amp; loss scaling</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="mixed-precision" data-noterms="precision, mixed, significant">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A neural network spends nearly all of its time multiplying big matrices, and it does not need nine correct digits to do so. Numbers with half the bits take half the memory and run much faster on modern chips. But two parts of training are delicate. <b>Gradients can be tiny</b>: a 16-bit number cannot represent anything much below 0.00000006, so small gradients silently become zero. And <b>updates are tiny compared with the weights</b>: adding 0.0001 to 1.0 in a coarse format gives exactly 1.0 again, like trying to weigh a letter on a bathroom scale. Mixed precision keeps a careful 32-bit notebook for the weights, does the heavy arithmetic in a small format, and moves the gradients into the range of that format by multiplying the loss with a large number first.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Keep the <b>master weights</b> in 32 bits. Make a rounded low-precision copy for this step.</li>
+      <li>Run the forward pass with the copy: matrix products in FP16, bfloat16 or FP8, delicate sums (softmax, normalization, the loss) in 32 bits.</li>
+      <li>Multiply the loss by a <b>loss scale</b> $S$, for example 65,536. By the chain rule, all gradients grow by the same factor and leave the danger zone near zero.</li>
+      <li>Run the backward pass in low precision. Then divide the gradients by $S$ in 32 bits.</li>
+      <li>If any gradient is infinite, $S$ was too large: skip this update and halve $S$. After many good steps in a row, double it (<b>dynamic loss scaling</b>).</li>
+      <li>Let the optimizer update the 32-bit master weights.</li>
+    </ol>
+  </div>
+  <h2>Micikevicius et al. (2017) → bfloat16 (2018) → FP8 (2022) → 4 bits (2025)</h2>
+  <p>Around 2015, Courbariaux, Bengio and David and, separately, Gupta and colleagues at IBM trained networks with low-precision arithmetic, with special tricks or small models. A joint NVIDIA and Baidu team (Micikevicius et al., 2017) made it routine. With three ingredients, FP16 arithmetic, 32-bit master weights and loss scaling, many standard models reached the same accuracy as in FP32. Google took another route in its TPUs: <b>bfloat16</b> has the exponent of FP32 and only 8 significant bits. Its range is so large that gradients do not underflow, so loss scaling is unnecessary. That convenience made it the standard for training large models.</p>
+  <p>The bits kept shrinking. NVIDIA, Arm and Intel proposed two FP8 formats in 2022, and DeepSeek-V3 (2024) was trained largely in FP8. With so few exponent bits a single loss scale is not enough: every tensor, or block of a tensor, gets its own scale. In 2025 NVIDIA reported pretraining a 12-billion-parameter model in the 4-bit format NVFP4 with a loss comparable to FP8. The number formats themselves are explained in <a href="../../04-numerical-methods-optimization/floating-point/index.html">floating point</a>.</p>
+  $$\frac{\partial (S\cdot L)}{\partial w}=S\,\frac{\partial L}{\partial w}\qquad\Longrightarrow\qquad g=\frac1S\,\operatorname{fl}_{16}\!\left(S\,\frac{\partial L}{\partial w}\right)$$
+  <span class="fx"><b>In words:</b> loss scaling. Scaling the loss scales every gradient by the same factor, so the relative sizes do not change. All that changes is <i>where on the number line</i> the rounding happens. Dividing by $S$ afterwards in 32 bits restores the true gradient.<span class="sym">$L$ — loss; $S$ — loss scale, usually a power of two so that multiplying adds no rounding error; $w$ — a weight; $\operatorname{fl}_{16}$ — rounding to the 16-bit format</span></span>
+  $$\operatorname{fl}(w-\Delta)=w\qquad\text{whenever}\qquad |\Delta|\lt\tfrac14\,\epsilon\,|w|$$
+  <span class="fx"><b>In words:</b> why master weights are needed. If the update is smaller than about half the gap to the next representable number, rounding returns the old weight and learning stands still. The gap of bfloat16 near 1 is 0.8% of the weight, and typical updates are far smaller. In 32 bits the small updates add up until they are large enough to change the rounded copy.<span class="sym">$\Delta$ — update (learning rate × step); $\epsilon$ — machine epsilon, $2^{-10}$ for FP16, $2^{-7}$ for bfloat16, $2^{-3}$ for FP8 E4M3. The gap lies between $\tfrac12\epsilon|w|$ and $\epsilon|w|$, hence the safe ¼</span></span>
+  $$S\leftarrow\begin{cases}S/2&\text{if a gradient overflowed (skip the step)}\\2S&\text{after }n\text{ good steps in a row}\\S&\text{otherwise}\end{cases}$$
+  <span class="fx"><b>In words:</b> dynamic loss scaling searches for the largest safe scale by itself. It keeps creeping up until something overflows, backs off, and starts again. The occasional skipped step is the price.<span class="sym">$n$ — growth interval, 2,000 steps by default in PyTorch, 25 in this short lab run</span></span>
+  <h2>In practice</h2>
+  <p>Frameworks do all this with a few lines ("automatic mixed precision"). Order matters: unscale the gradients <i>before</i> <a href="../../19-training-deep-networks/bptt-gradient-clipping/index.html">clipping</a> them, otherwise the threshold means something else. If the dynamic scale collapses towards 1, the cause is usually a real numerical problem, such as a division by zero, and not the format. Weights, activations and gradients shrink in memory, but the master weights and the optimizer state stay in 32 bits, so the total saving is less than half.</p>
+  <p><b>About the toy.</b> A small network (1–24–24–1, tanh) learns a wavy curve with Adam for 600 steps. The lab really rounds: weights, activations and gradients are rounded to the chosen format after each matrix product, while the sums inside a product are exact, similar to real hardware. A toy network has large gradients. To imitate a deep one, the loss is multiplied by a small constant ("size of the gradients"). With exact arithmetic this would change nothing, because Adam ignores the overall scale, so every difference you see is rounding.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li><b>Underflow.</b> The page starts with FP16 and no loss scaling. The purple histogram sits in the red zone, 99.9% of the backward signals are rounded to zero, and the final loss (0.09) is about 14 times that of FP32 (0.007). The network still learns a little, because the largest signals survive.</li>
+      <li><b>Scale the loss.</b> Choose "fixed S" with S = 2¹⁶. The histogram moves 16 powers of two to the right, out of the red, and the curve falls exactly onto the FP32 one. Now raise S to 2⁴⁰: the first backward pass overflows and the run is dead.</li>
+      <li><b>Let it find S.</b> Choose "dynamic S" and set the size of the gradients to 1. The scale climbs until something overflows (red crosses), drops by half and climbs again. 16 of 600 steps are skipped, and the final loss is still close to FP32.</li>
+      <li><b>Remove the master weights.</b> Switch to bfloat16 with scaling off and gradients × 10⁻⁶. It matches FP32 without any scaling. Then untick "keep 32-bit master weights": the loss stalls about 3 times higher, since small updates are rounded away. In FP8 the same mistake ruins training (0.24), while with master weights it ends near 0.01.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Courbariaux, Y. Bengio & J.-P. David, "Training deep neural networks with low precision multiplications" (2014); S. Gupta et al., "Deep learning with limited numerical precision", ICML (2015); P. Micikevicius et al., "Mixed precision training", ICLR (2018, arXiv 2017); D. Kalamkar et al., "A study of BFLOAT16 for deep learning training" (2019); P. Micikevicius et al., "FP8 formats for deep learning" (2022); DeepSeek-AI, "DeepSeek-V3 technical report" (2024); NVIDIA, "Pretraining large language models with NVFP4" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="h"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const STEPS = 600, HID = 24, BATCH = 24, GROW = 25, SZ = [1, HID, HID, 1];
+const FMT = { fp32: { name: "FP32", m: 23, emin: -126, max: 3.4e38, bytes: 4 }, bf16: { name: "bfloat16", m: 7, emin: -126, max: 3.39e38, bytes: 2 }, fp16: { name: "FP16", m: 10, emin: -14, max: 65504, bytes: 2 }, fp8: { name: "FP8 E4M3", m: 3, emin: -6, max: 448, bytes: 1, tensor: true } };
+for (const k in FMT) { const f = FMT[k]; f.norm = 2 ** f.emin; f.sub = 2 ** (f.emin - f.m); f.c = 2 ** (52 - f.m) + 1; f.k = 1.5 * 2 ** 52 * f.sub; }
+const sup = (v) => String(v).replace(/[-−]/, "⁻").replace(".", "·").replace(/\d/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]);
+let ref = null, run = null, shown = STEPS, seed = 3, refId = "", timer = null;
+const ui = L.controls("#ctl", {
+  fmt: { type: "select", label: "format of the arithmetic", options: { fp16: "FP16 (5 exponent + 10 mantissa bits)", bf16: "bfloat16 (8 + 7 bits)", fp8: "FP8 E4M3 (4 + 3 bits), one scale per tensor", fp32: "FP32 (8 + 23 bits)" }, value: "fp16" },
+  mode: { type: "select", label: "loss scaling", options: { none: "off (S = 1)", fixed: "fixed S", dyn: "dynamic S" }, value: "none" },
+  lS: { label: "fixed loss scale S", min: 0, max: 40, value: 16, fmt: (v) => `2${sup(v)}` },
+  mag: { label: "size of the gradients", min: -8, max: 0, step: 0.5, value: -6, fmt: (v) => (v ? `× 10${sup(v)}` : "× 1") },
+  master: { type: "check", label: "keep 32-bit master weights", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Replay training", primary: true, id: "play", onClick: () => {} }, { label: "New start", onClick: () => { seed++; compute(); draw(); } }] },
+}, () => { shown = STEPS; compute(); draw(); });
+function rnd(x, f) { // round to the nearest number of the format; beyond the largest one: infinity
+  if (f.m === 23) return Math.fround(x);
+  const a = x < 0 ? -x : x; let r; if (a >= f.norm) { const c = x * f.c; r = c - (c - x); } else r = x + f.k - f.k;
+  return r > f.max ? Infinity : r < -f.max ? -Infinity : r;
+}
+function roundAll(src, dst, f) { // FP8 gets one power-of-two scale per tensor, so that its largest entry fits
+  let s = 1; if (f.tensor) { let mx = 0; for (let i = 0; i < src.length; i++) mx = Math.max(mx, Math.abs(src[i])); if (mx > 0) s = 2 ** Math.floor(Math.log2(f.max / mx)); }
+  for (let i = 0; i < src.length; i++) dst[i] = s === 1 ? rnd(src[i], f) : rnd(src[i] * s, f) / s;
+}
+const target = (x) => Math.sin(4 * x) * 0.8 + 0.3 * Math.cos(9 * x);
+function train(f, o) { // o: { mode, S, mag, master, seed }
+  const R = L.Random(o.seed), W = [], Wc = [], M = [], V = [], G = [], Gr = []; // each layer: (inputs + bias) x outputs, stored row by row per output
+  for (let l = 0; l < 3; l++) { const n = (SZ[l] + 1) * SZ[l + 1], w = new Float64Array(n); for (let i = 0; i < n; i++) w[i] = (l ? Math.sqrt(1 / SZ[l]) : 2.5) * R.n(); if (!o.master) roundAll(w, w, f); W.push(w); for (const a of [Wc, M, V, G, Gr]) a.push(new Float64Array(n)); }
+  const A = SZ.map((n) => new Float64Array(n * BATCH)), D = SZ.map((n) => new Float64Array(n * BATCH)), y = new Float64Array(BATCH), out = { loss: [], S: [], skips: 0, hist: new Float64Array(80), zero: 0, total: 0 };
+  let S = o.mode === "none" ? 1 : o.mode === "fixed" ? o.S : 65536, good = 0, t = 0, avg = 0;
+  for (let step = 0; step < STEPS; step++) {
+    for (let l = 0; l < 3; l++) roundAll(W[l], Wc[l], f);
+    for (let b = 0; b < BATCH; b++) { const x = 2 * R.u() - 1; A[0][b] = x; y[b] = target(x); }
+    for (let l = 0; l < 3; l++) { const n = SZ[l], q = SZ[l + 1], w = Wc[l], a = A[l], z = A[l + 1]; for (let b = 0; b < BATCH; b++) for (let j = 0; j < q; j++) { let s = 0, p = j * (n + 1); const r = b * n; for (let i = 0; i < n; i++) s += w[p + i] * a[r + i]; s += w[p + n]; z[b * q + j] = l < 2 ? Math.tanh(s) : s; } roundAll(z, z, f); }
+    let loss = 0; for (let b = 0; b < BATCH; b++) { const e = A[3][b] - y[b]; loss += (e * e) / BATCH; D[3][b] = (S * o.mag * 2 * e) / BATCH; }
+    avg = step ? 0.95 * avg + 0.05 * loss : loss; out.loss.push(isFinite(avg) ? avg : NaN); out.S.push(S); roundAll(D[3], D[3], f); let bad = false;
+    for (let l = 2; l >= 0; l--) {
+      const n = SZ[l], q = SZ[l + 1], w = Wc[l], a = A[l], d = D[l + 1], e = D[l], g = G[l]; g.fill(0); if (l) e.fill(0);
+      for (let b = 0; b < BATCH; b++) for (let j = 0; j < q; j++) { const v = d[b * q + j], p = j * (n + 1), r = b * n; if (v === 0) continue; for (let i = 0; i < n; i++) { g[p + i] += v * a[r + i]; if (l) e[r + i] += v * w[p + i]; } g[p + n] += v; }
+      if (l) { for (let i = 0; i < e.length; i++) e[i] *= 1 - a[i] * a[i]; const look = step % 20 === 0; if (look) for (let i = 0; i < e.length; i++) { const v = Math.abs(e[i]); if (v > 0) { const k = Math.floor(Math.log2(v / S)) + 60; if (k >= 0 && k < 80) out.hist[k]++; } }
+        roundAll(e, e, f); if (look) for (let i = 0; i < e.length; i++) if (Math.abs(a[i]) < 1) { out.total++; if (e[i] === 0) out.zero++; } } // a fully saturated tanh has slope 0 anyway: not counted
+      roundAll(g, Gr[l], f); for (let i = 0; i < g.length; i++) if (!isFinite(Gr[l][i])) bad = true;
+    }
+    if (bad && o.mode === "dyn") { S /= 2; good = 0; out.skips++; continue; }
+    t++; const lr = 0.004 * (1 - 0.95 * (step / STEPS)), c1 = 1 - 0.9 ** t, c2 = 1 - 0.999 ** t;
+    for (let l = 0; l < 3; l++) { const w = W[l], g = Gr[l], m = M[l], v = V[l]; for (let i = 0; i < w.length; i++) { const gi = g[i] / S / o.mag; m[i] += 0.1 * (gi - m[i]); v[i] += 0.001 * (gi * gi - v[i]); w[i] -= (lr * m[i]) / c1 / (Math.sqrt(v[i] / c2) + 1e-8); } if (!o.master) roundAll(w, w, f); }
+    if (bad) { while (out.loss.length < STEPS) { out.loss.push(NaN); out.S.push(S); } out.dead = step; break; }
+    if (o.mode === "dyn" && ++good >= GROW) { S *= 2; good = 0; }
+  }
+  return out;
+}
+function compute() {
+  const id = `${seed}`; if (id !== refId) { ref = train(FMT.fp32, { mode: "none", mag: 1, master: true, seed }); refId = id; }
+  run = train(FMT[ui.v.fmt], { mode: ui.v.mode, S: 2 ** ui.v.lS, mag: 10 ** ui.v.mag, master: ui.v.master, seed });
+}
+const Ph = new L.Plot("#h", { height: 190, xlim: [-60, 20], ylim: [0, 1], pad: { l: 50, b: 34 } }), Pc = new L.Plot("#c", { height: 215, xlim: [0, STEPS], ylim: [-4, 0], pad: { l: 50, b: 34 } }), Ps = new L.Plot("#s", { height: 115, xlim: [0, STEPS], ylim: [0, 40], pad: { l: 50, b: 30, t: 8 } });
+Ph.ondraw = Pc.ondraw = Ps.ondraw = draw; const last = (a) => a[a.length - 1];
+function draw() {
+  const f = FMT[ui.v.fmt], S = run.S[Math.min(shown, STEPS) - 1], sh = Math.log2(S), lmag = Math.log2(10 ** ui.v.mag), H = ref.hist, tot = L.sum(H), top = (Math.max(...H) / tot) * 1.25, X0 = -62, X1 = 24; // gradient sizes come from the FP32 run
+  Ph.setLimits([X0, X1], [0, top]); Ph.clear().axes({ xlabel: "size of the backward signals (power of 2)", ylabel: "share", yfmt: (v) => L.pct(v, 0) }); Ph.clip(true);
+  const lo = Math.log2(f.sub) - 1, nm = f.emin, hi = Math.log2(f.max), c = L.col("s8");
+  if (!f.tensor) { if (lo > X0) { Ph.rect(X0, 0, lo, top, { color: c, alpha: 0.16 }); Ph.text("rounds to 0", lo, top, { align: "right", dx: -6, dy: 14, size: 11.5 }); Ph.rect(lo, 0, nm, top, { color: L.col("s4"), alpha: 0.18 }); Ph.text("few bits", (lo + nm) / 2, top, { align: "center", dy: 14, size: 11.5 }); } if (hi < X1) { Ph.rect(hi, 0, X1, top, { color: c, alpha: 0.16 }); Ph.text("overflow", hi, top, { dx: 5, dy: 14, size: 11.5 }); } }
+  else Ph.text("each tensor is moved to just below FP8's largest number, 448", X0 + 2, top, { dy: 14, size: 11.5 });
+  const xs = L.range(80).map((i) => i - 59.5), hs = Array.from(H, (v) => v / tot); if (sh !== 0) Ph.bars(xs.map((x) => x + lmag), hs, 0.95, { color: L.rgba(L.col("ink2"), 0.35) }); Ph.bars(xs.map((x) => x + lmag + sh), hs, 0.95, { color: L.col("s7") }); Ph.clip(false);
+  L.legend("#leg1", [{ label: sh !== 0 ? `gradients × loss scale 2${sup(Math.round(sh))}` : "gradients", color: L.col("s7") }].concat(sh !== 0 ? [{ label: "without scaling", color: L.rgba(L.col("ink2"), 0.35) }] : [], f.tensor || lo <= X0 ? [] : [{ label: `outside the range of ${f.name}`, color: L.rgba(c, 0.25) }, { label: "fewer correct bits", color: L.rgba(L.col("s4"), 0.35) }]));
+  const lg = (v) => Math.log10(v), n = shown, ok = run.loss.slice(0, n).filter((v) => isFinite(v)), fin = ref.loss.concat(run.loss).filter((v) => isFinite(v)), y0 = Math.floor(lg(Math.min(...fin)) * 2) / 2, y1 = Math.ceil(lg(Math.max(...fin.map((v) => Math.min(v, 100)))) * 2) / 2;
+  Pc.setLimits([0, STEPS], [y0, y1]); Pc.clear().axes({ xlabel: "training step", ylabel: "loss (log₁₀)" }); Pc.clip(true); Pc.line(L.range(n), ref.loss.slice(0, n).map(lg), { color: L.col("ink"), width: 2, dash: [6, 4] }); Pc.line(L.range(ok.length), ok.map((v) => Math.min(y1 + 1, lg(v))), { color: L.col("s7"), width: 2.4 }); Pc.clip(false);
+  if (run.dead !== undefined && n > run.dead) { const q = last(ok); Pc.cross(run.dead, lg(q), { size: 7, color: c }); Pc.text("overflow: the weights become NaN", run.dead, lg(q), { dx: 14, size: 12, weight: 600 }); }
+  L.legend("#leg2", [{ label: "everything in FP32", color: L.col("ink"), kind: "dash" }, { label: `${f.name}${f.name === "FP32" ? "" : ui.v.master ? " + 32-bit master weights" : ", weights too"}`, color: L.col("s7"), kind: "line" }]);
+  const ls = run.S.slice(0, n).map((v) => Math.log2(v)), sm = Math.max(8, ...run.S.map((v) => Math.log2(v))) * 1.12; Ps.setLimits([0, STEPS], [-1, sm]); Ps.clear().axes({ xlabel: "training step", ylabel: "log₂ S" }); Ps.line(L.range(ls.length), ls, { color: L.col("s2"), width: 2 });
+  for (let i = 1; i < ls.length; i++) if (ls[i] < ls[i - 1]) Ps.cross(i, ls[i - 1], { size: 4, color: c });
+  L.legend("#leg3", [{ label: "loss scale", color: L.col("s2"), kind: "line" }].concat(run.skips ? [{ label: "× overflow: step skipped, scale halved", color: c, kind: "line" }] : []));
+  const e1 = last(ok), done = run.dead === undefined; L.readout("#ro", { "final loss: FP32": L.fmt(last(ref.loss), 5), [`final loss: ${f.name}`]: done ? L.fmt(e1, 5) : "failed", "backward signals lost (rounded to 0)": L.pct(run.zero / Math.max(1, run.total)), "steps skipped": run.skips, "bytes per activation": `${f.bytes} (FP32: 4)` });
+}
+const loop = L.loop(() => { if (shown >= STEPS) shown = 0; shown = Math.min(STEPS, shown + 8); draw(); if (shown >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Replay training", "⏸ Pause"]);
+compute(); draw();
+</script>
+</body></html>

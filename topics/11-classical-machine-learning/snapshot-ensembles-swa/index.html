@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Snapshot ensembles &amp; stochastic weight averaging</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="snapshot-ensembles-swa" data-noterms="weight">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A deep ensemble needs five training runs. Can one run do? Picture training as a hiker in foggy mountains looking for low ground. With a small step size the hiker settles in one valley. Two tricks use the same hike better. <b>Snapshot ensembles</b>: whenever the hiker has settled, take a photo (save the weights), then kick them out with a burst of huge steps, and let them settle again, hopefully in <i>another</i> valley. In the end, let all photos vote. <b>Stochastic weight averaging</b> (SWA): don't let the hiker settle at all. With a medium step size they keep bouncing around the walls of one broad valley, and the <i>average</i> of all their positions is close to the valley floor, a place they never actually stood on. The first trick averages predictions, the second averages weights. Which one works depends on whether the checkpoints share a valley.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Snapshot ensemble</b>: split the training budget into $C$ cycles. In each cycle the learning rate starts high and falls to zero along a cosine.</li>
+    <li>Save the network at the end of every cycle, just before the learning rate jumps up again.</li>
+    <li>At test time average the <b>predictions</b> of the saved networks. Training costs one run, inference costs $C$ networks.</li>
+    <li><b>SWA</b>: train normally for about 75% of the budget, then hold the learning rate at a fairly high constant value.</li>
+    <li>From then on keep a running average of the <b>weights</b>. After training, recompute the batch-norm statistics for the averaged network, if it has any.</li>
+    <li>At test time use the averaged network: one network, no extra cost.</li>
+  </ol>
+</div>
+<h2>Polyak & Ruppert (1992) → snapshot ensembles (2017) → SWA (2018) → model soups (2022)</h2>
+<p>David Ruppert (1988) and Boris Polyak with Anatoli Juditsky (1992) proved that averaging the iterates of stochastic gradient descent cancels its noise in convex problems. For deep networks nobody expected this to work, since their loss is anything but convex. Gao Huang, Yixuan Li and colleagues (2017) used warm restarts of the learning rate (Loshchilov and Hutter's cosine cycles) to collect several networks in one run: "train 1, get M for free". A year later two papers with the same core authors changed the picture: Garipov, Izmailov and colleagues (2018) found that good solutions are connected by low-loss paths, and Pavel Izmailov and colleagues (2018) showed that simply averaging weights along the path lands in a flatter, better-generalising spot. SWA is built into PyTorch. Its relatives are everywhere: diffusion models and self-supervised learners keep an <b>exponential moving average</b> of the weights, and <b>model soups</b> (2022) average several fine-tuned copies of one pretrained model.</p>
+$$\eta(t)=\frac{\eta_0}{2}\left(\cos\!\Big(\frac{\pi\,\operatorname{mod}(t,\,T/C)}{T/C}\Big)+1\right)$$
+<span class="fx"><b>In words:</b> The snapshot schedule. Within a cycle the learning rate glides from $\eta_0$ to almost zero, then snaps back. The high phase is the kick that throws the network out of its valley; the low phase lets it converge, so each snapshot is a finished model.<span class="sym">$t$ — training step; $T$ — total number of steps; $C$ — number of cycles; $\eta_0$ — peak learning rate</span></span>
+$$w_{\text{SWA}}\leftarrow\frac{n\,w_{\text{SWA}}+w}{n+1}$$
+<span class="fx"><b>In words:</b> A running mean of the weights, updated every few steps. It needs memory for one extra copy of the network and almost no computing time.<span class="sym">$w$ — current weights; $n$ — number of checkpoints averaged so far</span></span>
+$$\underbrace{f(x;\bar w)}_{\text{average the weights}}=\underbrace{\tfrac1n\sum_i f(x;w_i)}_{\text{average the predictions}}+\;O(\Delta^2),\qquad \Delta=\max_i\|w_i-\bar w\|$$
+<span class="fx"><b>In words:</b> Why SWA deserves to be called an ensemble. If all checkpoints are close together, the network is nearly linear in its weights over that small region, so averaging weights gives the same outputs as averaging predictions, at the price of one network. Once the checkpoints sit in different valleys, $\Delta$ is large and the equality breaks down completely.<span class="sym">$f(x;w)$ — network output for input $x$ with weights $w$; $\bar w$ — average of the checkpoints $w_i$; $\Delta$ — their largest distance from the average</span></span>
+<div class="callout"><b>Choosing.</b> If you can serve several networks, snapshots with a high peak learning rate are the cheap version of a deep ensemble (a real one is still better, since its members are more diverse). If you can serve only one network, use SWA or an exponential moving average; the last quarter of training is enough. Do not average the weights of snapshots that were kicked into different valleys, and don't forget the batch-norm update.</div>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Start settings (peak rate 0.3): each restart throws the network out of its valley. Snapshots 3, 4 and 5 sit in low places, while the average of their weights (red cross) lies on the ridge between them, with a higher loss. Averaging their <i>predictions</i> is what pays: over 24 runs the snapshot ensemble cuts the test loss by 13% (0.323 against 0.371 for the standard schedule); averaging the snapshots' weights makes it 43% worse.</li>
+    <li>Lower the peak rate to 0.05. The kicks are now too weak to leave the valley. The weight average becomes harmless (0.372), but the snapshot ensemble gains less (0.358 against 0.375), because the snapshots resemble each other.</li>
+    <li>Set the peak rate to 0.2 and switch to <b>SWA</b>. SGD keeps bouncing around the sides of one basin, and its average lands near the middle. The last weights alone have a loss of 0.378, their average 0.324, 6% better than the standard schedule, with a single network to serve.</li>
+    <li>Push the rate to 0.5: now even the SWA phase jumps between valleys, and the averaged network is far worse than the standard one (0.55 against 0.38). The snapshot ensemble still works (0.34). With rate 0.3 and 10 cycles it gets better still (0.304), at the cost of serving 10 networks.</li>
+  </ul>
+</div>
+<div class="refs">References: B. Polyak & A. Juditsky, "Acceleration of stochastic approximation by averaging", <i>SIAM J. Control Optim.</i> (1992); I. Loshchilov & F. Hutter, "SGDR: stochastic gradient descent with warm restarts", ICLR (2017); G. Huang et al., "Snapshot ensembles: train 1, get M for free", ICLR (2017); T. Garipov et al., "Loss surfaces, mode connectivity, and fast ensembling of DNNs", NeurIPS (2018); P. Izmailov et al., "Averaging weights leads to wider optima and better generalization", UAI (2018); M. Wortsman et al., "Model soups", ICML (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div><div class="cap" id="cap2"></div></div>
+  <div class="viz"><canvas id="e"></canvas><div class="cap" id="cap3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const T = 3000, BS = 10, H = 20, NTR = 90, NTE = 600, WD = 1e-3, MU = 0.9, KEEP = 10, EV = 60, RUNS = 24;
+const ui = L.controls("#ctl", {
+  way: { type: "select", label: "training run on screen", options: { cyc: "snapshot ensemble (cyclic rate)", swa: "SWA (constant rate at the end)" }, value: "cyc" },
+  lr: { label: "peak learning rate η₀", min: 0.05, max: 0.5, step: 0.05, value: 0.3 },
+  C: { label: "cycles C (snapshots)", min: 3, max: 10, value: 5 },
+  map: { type: "select", label: "landscape", options: { te: "loss on test data", tr: "loss on training data" }, value: "te" },
+  t: { label: "training step", min: 0, max: T, step: 30, value: T },
+  btns: { type: "buttons", items: [{ label: "▶ Replay", primary: true, id: "play", onClick: () => {} }, { label: "New run", onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k === "lr" || k === "C") init(); if (k === "way" || k === "map") plane(); draw(); });
+let seed = 14, D, te, run, land, mc;
+// A 2-H-H-1 tanh network trained by SGD with momentum, in flat arrays for speed
+const NW = 3 * H + H * (H + 1) + H + 1, O2 = 3 * H, O3 = O2 + H * (H + 1), A = new Float64Array(H), Bb = new Float64Array(H), DA = new Float64Array(H);
+function start(R) { const w = new Float64Array(NW); for (let i = 0; i < H; i++) { for (let j = 0; j < 3; j++) w[3 * i + j] = R.n(0, 4); for (let j = 0; j < H; j++) w[O2 + i * (H + 1) + j] = R.n(0, 1.2 / Math.sqrt(H)); w[O2 + i * (H + 1) + H] = R.n(0, 0.3); w[O3 + i] = R.n(0, 1 / Math.sqrt(H)); } return w; }
+function out(w, x, y) { for (let i = 0; i < H; i++) A[i] = Math.tanh(w[3 * i] * x + w[3 * i + 1] * y + w[3 * i + 2]); let s = w[O3 + H]; for (let i = 0; i < H; i++) { const k = O2 + i * (H + 1); let z = w[k + H]; for (let j = 0; j < H; j++) z += w[k + j] * A[j]; Bb[i] = Math.tanh(z); s += w[O3 + i] * Bb[i]; } return s; }
+function backprop(w, g, x, y, t) { const d = 1 / (1 + Math.exp(-out(w, x, y))) - t; g[O3 + H] += d; DA.fill(0); for (let i = 0; i < H; i++) { g[O3 + i] += d * Bb[i]; const k = O2 + i * (H + 1), e = d * w[O3 + i] * (1 - Bb[i] * Bb[i]); g[k + H] += e; for (let j = 0; j < H; j++) { g[k + j] += e * A[j]; DA[j] += e * w[k + j]; } } for (let j = 0; j < H; j++) { const e = DA[j] * (1 - A[j] * A[j]); g[3 * j] += e * x; g[3 * j + 1] += e * y; g[3 * j + 2] += e; } }
+const RATE = { // the three learning-rate schedules, all with the same budget of T steps
+  std: (s) => (s < T / 2 ? 1 : s < 0.9 * T ? 1 - 0.99 * (s / T - 0.5) / 0.4 : 0.01),
+  swa: (s) => (s < T / 2 ? 1 : s < 0.75 * T ? 1 - 0.5 * (s / T - 0.5) / 0.25 : 0.5),
+  cyc: (s) => { const P = T / ui.v.C; return (Math.cos(Math.PI * (s % P) / P) + 1) / 2; } };
+function sgd(D, sd, kind) { // returns the weights after every KEEP steps
+  const w = start(L.Random(sd)), R = L.Random(sd + 77), g = new Float64Array(NW), m = new Float64Array(NW), path = [w.slice()];
+  for (let s = 0; s < T; s++) { for (let b = 0; b < BS; b++) { const [x, y, c] = D[R.int(D.length)]; backprop(w, g, x, y, c); } const lr = ui.v.lr * RATE[kind](s); for (let i = 0; i < NW; i++) { m[i] = MU * m[i] + g[i] / BS + WD * w[i]; w[i] -= lr * m[i]; g[i] = 0; } if ((s + 1) % KEEP === 0) path.push(w.slice()); }
+  return path;
+}
+const ISLES = [[-0.9, 0.5, 0], [-0.2, -0.7, 0], [0.8, 0.55, 0], [-0.75, -0.35, 1], [0.25, 0.4, 1], [0.85, -0.45, 1]];
+const islands = (R, n) => L.range(n).map((i) => { const k = ISLES[i % 6]; return [k[0] + R.n(0, 0.24), k[1] + R.n(0, 0.24), k[2]]; });
+const sg = (z) => 1 / (1 + Math.exp(-z)), prob = (w) => te.map(([x, y]) => sg(out(w, x, y))), nll = (p) => { let s = 0; for (let i = 0; i < p.length; i++) s -= Math.log(Math.max(1e-12, te[i][2] ? p[i] : 1 - p[i])); return s / p.length; };
+const meanW = (W) => { const a = new Float64Array(NW); for (const w of W) for (let i = 0; i < NW; i++) a[i] += w[i] / W.length; return a; }, meanP = (P) => P[0].map((_, i) => { let s = 0; for (const p of P) s += p[i]; return s / P.length; });
+const snapSteps = () => L.range(ui.v.C).map((c) => Math.round((c + 1) * T / ui.v.C / KEEP)), avgFrom = 0.75 * T / KEEP;
+function final(D, sd) { // test loss of the six ways to finish
+  return finish({ std: sgd(D, sd, "std"), swa: sgd(D, sd, "swa"), cyc: sgd(D, sd, "cyc") });
+}
+function finish(p) {
+  const sn = snapSteps().map((i) => p.cyc[i]), last = (q) => nll(prob(q.at(-1)));
+  return { p, sn, L: [last(p.std), last(p.swa), nll(prob(meanW(p.swa.slice(avgFrom + 1)))), last(p.cyc), nll(meanP(sn.map(prob))), nll(prob(meanW(sn)))] };
+}
+const NAMES = ["standard decay, last weights", "constant rate, last weights", "SWA: averaged weights", "cyclic rate, last snapshot", "snapshots: averaged predictions", "snapshots: averaged weights"], COL = ["ink2", "ink2", "s1", "ink2", "s7", "s8"];
+function init() {
+  D = islands(L.Random(50 + seed), NTR); te = islands(L.Random(6), NTE); run = final(D, seed); ui.set("t", T);
+  const I = L.range(T / EV + 1), at = (path) => I.map((i) => nll(prob(path[i * EV / KEEP]))), ss = snapSteps(), SP = run.sn.map(prob);
+  run.I = I.map((i) => i * EV); run.curve = { std: at(run.p.std), swa: at(run.p.swa), cyc: at(run.p.cyc) };
+  run.swaAvg = I.filter((i) => i * EV > 0.75 * T).map((i) => [i * EV, nll(prob(meanW(run.p.swa.slice(avgFrom + 1, i * EV / KEEP + 1))))]);
+  run.ens = ss.map((s, c) => [s * KEEP, nll(meanP(SP.slice(0, c + 1)))]); run.sw = ss.map((s, c) => [s * KEEP, nll(prob(meanW(run.sn.slice(0, c + 1))))]);
+  plane(); mc = { n: 1, s: run.L.slice() }; loop2.start();
+}
+function plane() { // the loss on the plane through three points of weight space
+  const c = ui.v.way === "cyc", P = run.p[ui.v.way], avg = c ? meanW(run.sn.slice(-3)) : meanW(P.slice(avgFrom + 1)), Q = c ? run.sn.slice(-3) : [P[avgFrom + 1 + 24], P.at(-1)];
+  const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => { let s = 0; for (let i = 0; i < NW; i++) s += a[i] * b[i]; return s; }, u = sub(Q[0], avg), nu = Math.sqrt(dot(u, u)), U = u.map((v) => v / nu), v0 = sub(Q[1], avg), k = dot(v0, U), v = v0.map((z, i) => z - k * U[i]), nv = Math.sqrt(dot(v, v)), V = v.map((z) => z / nv);
+  const pj = (w) => { const d = sub(w, avg); return [dot(d, U), dot(d, V)]; }, pts = Q.map(pj), r = 1.7 * Math.max(...pts.flat().map(Math.abs)), nx = 37, ny = 25, set = ui.v.map === "te" ? te.slice(0, 180) : D, w = new Float64Array(NW);
+  const ys = r * 0.62, G = L.range(ny).map((j) => L.range(nx).map((i) => { const a = -r + 2 * r * i / (nx - 1), b = -ys + 2 * ys * j / (ny - 1); for (let q = 0; q < NW; q++) w[q] = avg[q] + a * U[q] + b * V[q]; let s = 0; for (const [x, y, t] of set) { const z = out(w, x, y); s += Math.log(1 + Math.exp(t ? -z : z)); } return Math.log(Math.min(1e4, s / set.length)); }));
+  const from = c ? snapSteps().at(-3) : avgFrom + 1, tr = []; for (let i = from; i < P.length; i++) tr.push([i * KEEP, ...pj(P[i])]);
+  land = { G, r, ys, nx, ny, pts, tr, lo: Math.min(...G.flat()), c, steps: c ? snapSteps().slice(-3).map((s) => s * KEEP) : [(avgFrom + 25) * KEEP, T] };
+}
+const loop2 = L.loop(() => { if (mc.n >= RUNS) return false; // repeat everything on new data for the bottom plot
+  mc.p = mc.p || {}; const kind = ["std", "swa", "cyc"].find((k) => !mc.p[k]); // one training run per frame, then the scores
+  if (kind) { mc.D = mc.D || islands(L.Random(500 + mc.n), NTR); mc.p[kind] = sgd(mc.D, 300 + mc.n, kind); return; }
+  finish(mc.p).L.forEach((v, i) => { mc.s[i] += v; }); mc.p = mc.D = null; mc.n++; drawBars(); });
+const loop = L.loop(() => { if (ui.v.t >= T) return false; ui.set("t", Math.min(T, ui.v.t + 30)); drawTop(); drawMap(); if (ui.v.t >= T) return false; });
+L.playButton(ui.els.play, loop, ["▶ Replay", "⏸ Pause"]); const click0 = ui.els.play.onclick; ui.els.play.onclick = () => { if (!loop.running && ui.v.t >= T) ui.set("t", 0); click0(); };
+const Pa = new L.Plot("#a", { height: 215, xlim: [0, T], ylim: [0, 1], pad: { l: 48, b: 28 } }), Pb = new L.Plot("#b", { height: 300, xlim: [-1, 1], ylim: [-1, 1], pad: { l: 14, b: 12, r: 14, t: 12 } }), Pe = new L.Plot("#e", { height: 180, xlim: [0, 1], ylim: [0, 6], pad: { l: 208, b: 28, r: 46 } });
+Pa.ondraw = Pb.ondraw = Pe.ondraw = draw;
+function draw() { drawTop(); drawMap(); drawBars(); }
+function drawTop() {
+  const w = ui.v.way, t = ui.v.t, k = run.I.filter((s) => s <= t).length, top = 1.0; Pa.setLimits([0, T], [0, top]); Pa.clear().axes({ xlabel: "training step", ylabel: "log loss on test data" });
+  const xs = L.range(301).map((i) => i * T / 300); Pa.area(xs, xs.map((s) => 0.22 * RATE[w](Math.min(T - 1, s))), { color: L.col("s4"), alpha: 0.4 }); Pa.vline(t, { color: L.col("ink2"), width: 1, dash: [4, 4] });
+  Pa.clip(true); const cut = (a) => a.slice(0, k), ln = (p, o) => { const q = p.filter((v) => v[0] <= t); if (q.length > 1) Pa.polyline(q, o); Pa.points(q.filter(() => w === "cyc"), { r: 4.5, color: o.color }); };
+  Pa.line(cut(run.I), cut(run.curve.std), { color: L.col("ink2"), width: 1.3, dash: [3, 3] }); Pa.line(cut(run.I), cut(run.curve[w]), { color: L.col("s2"), width: 1.6 });
+  if (w === "cyc") { ln(run.sw, { color: L.col("s8"), width: 2 }); ln(run.ens, { color: L.col("s7"), width: 2.6 }); } else ln(run.swaAvg, { color: L.col("s1"), width: 3 });
+  Pa.clip(false);
+  L.legend("#leg1", [{ label: "learning rate", color: L.rgba(L.col("s4"), 0.5) }, { label: "current weights", color: L.col("s2"), kind: "line" }, ...(w === "cyc" ? [{ label: "snapshots so far: average predictions", color: L.col("s7"), kind: "line" }, { label: "average weights", color: L.col("s8"), kind: "line" }] : [{ label: "SWA: running average of the weights", color: L.col("s1"), kind: "line" }]), { label: "standard decay", color: L.col("ink2"), kind: "dash" }]);
+}
+function drawMap() {
+  const M = land, sf = L.hex2rgb(L.col("surface")), c = L.hex2rgb(L.col("s1")); Pb.setLimits([-M.r, M.r], [-M.ys, M.ys]); Pb.clear();
+  const g = (x, y) => { const u = L.clamp((x + M.r) / (2 * M.r) * (M.nx - 1), 0, M.nx - 1.001), v = L.clamp((y + M.ys) / (2 * M.ys) * (M.ny - 1), 0, M.ny - 1.001), i = Math.floor(u), j = Math.floor(v), a = u - i, b = v - j; return (M.G[j][i] * (1 - a) + M.G[j][i + 1] * a) * (1 - b) + (M.G[j + 1][i] * (1 - a) + M.G[j + 1][i + 1] * a) * b; };
+  Pb.field((x, y) => L.mix(sf, c, Math.min(1, (g(x, y) - M.lo) / 2.6) * 0.75), { res: 4 }); Pb.clip(true); Pb.contour(g, L.range(9).map((i) => M.lo + 0.08 + 0.3 * i), { color: L.rgba(L.col("ink2"), 0.45), width: 0.8, step: 5 });
+  const tr = M.tr.filter((p) => p[0] <= ui.v.t).map((p) => [p[1], p[2]]); if (tr.length > 1) Pb.polyline(tr, { color: L.col("s2"), width: 1.1, alpha: 0.75 }); Pb.clip(false);
+  M.pts.forEach((p, i) => { if (M.steps[i] <= ui.v.t) { Pb.dot(p[0], p[1], { r: 7, color: L.col(M.c ? "s7" : "s2") }); if (M.c) Pb.text("snapshot " + (ui.v.C - 2 + i), p[0], p[1], { dx: 10, dy: -8, size: 11.5, weight: 600, color: L.col("ink") }); } });
+  if (ui.v.t >= T) { Pb.cross(0, 0, { size: 8, color: L.col(M.c ? "s8" : "ink"), width: 3.5 }); Pb.text(M.c ? "average of their weights" : "SWA", 0, 0, { dx: 12, dy: 12, size: 11.5, weight: 600, color: L.col("ink") }); }
+  L.legend("#leg2", [{ label: "more blue = higher loss", color: L.col("s1") }, { label: "path of SGD (projected)", color: L.col("s2"), kind: "line" }, { label: M.c ? "last three snapshots" : "two of the averaged weight vectors", color: L.col(M.c ? "s7" : "s2"), kind: "dot" }]);
+  document.getElementById("cap2").textContent = M.c ? "Slice through weight space (501 dimensions) containing the last three snapshots and the average of their weights." : "Slice through weight space (501 dimensions) containing the SWA average and two of the weight vectors that went into it.";
+}
+function drawBars() {
+  const e = mc.s.map((v) => v / mc.n), hi = Math.min(Math.max(...e), 2 * e[0]); Pe.setLimits([0, hi * 1.05], [0, 6]); Pe.clear().axes({ xlabel: "log loss on test data", ylabel: "", yticks: [] });
+  e.forEach((v, i) => { const y = 5 - i; Pe.rect(0, y + 0.18, Math.min(v, hi), y + 0.82, { color: L.col(COL[i]), alpha: COL[i] === "ink2" ? 0.45 : 1 }); Pe.text(NAMES[i], Pe.X(0) - 8, Pe.Y(y + 0.5), { px: true, align: "right", baseline: "middle", size: 11.5, color: L.col("ink") }); Pe.text(L.fmt(v, 3), Math.min(v, hi), y + 0.5, { dx: 5, baseline: "middle", size: 11.5, color: L.col("ink2") }); });
+  document.getElementById("cap3").textContent = `Average of ${mc.n} complete training run${mc.n > 1 ? "s" : ""} on different data (counting up to ${RUNS}). Every method has the same training budget.`;
+  const g = (i) => `${e[i] < e[0] ? "−" : "+"}${L.pct(Math.abs(1 - e[i] / e[0]), 0)}`; L.readout("#ro", { "standard decay": L.fmt(e[0], 3), "SWA": `${L.fmt(e[2], 3)} (${g(2)})`, "snapshot ensemble": `${L.fmt(e[4], 3)} (${g(4)})`, "snapshots, weights averaged": `${L.fmt(e[5], 3)} (${g(5)})`, "networks to serve": `SWA 1, snapshots ${ui.v.C}` });
+}
+init(); draw();
+</script>
+</body></html>

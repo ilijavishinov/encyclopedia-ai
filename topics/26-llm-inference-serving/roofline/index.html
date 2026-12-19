@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roofline model &amp; arithmetic intensity</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="roofline" data-noterms="kernel, intensity, upgrade">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A chip has two speed limits: how fast it can <b>calculate</b> and how fast it can <b>fetch numbers</b> from memory. Which one you hit depends on your program. Think of a kitchen with very fast cooks and one delivery door. If every delivered ingredient needs a lot of cooking, the cooks are the limit. If each ingredient only needs one cut with the knife, the cooks wait at the door. The decisive number is <b>how much calculation you do per byte you fetch</b>. It is called arithmetic intensity. Draw the achievable speed against it and you get the picture of a roof: a slope on the left (the door is the limit) and a flat part on the right (the cooks are the limit).</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Look up two numbers of the chip: peak calculations per second $F$ and memory bandwidth BW.</li>
+      <li>Count for your operation: how many calculations, and how many bytes must come from main memory?</li>
+      <li>Divide: $I=$ calculations / bytes.</li>
+      <li>Find $I$ on the horizontal axis. The roof above it is the best speed you can hope for.</li>
+      <li>Left of the corner: save bytes or buy bandwidth. Right of the corner: save calculations or buy computing power.</li>
+    </ol>
+  </div>
+  <h2>Berkeley (2009) → the memory wall of LLMs</h2>
+  <p>Samuel Williams, Andrew Waterman and David Patterson at UC Berkeley introduced the roofline to help programmers of the first multicore chips decide what to optimise. The idea is simple and honest: it gives an upper bound, not a prediction. It became standard in scientific computing and is now the quickest way to understand LLM serving. The reason is a long trend: the computing power of chips has grown much faster than their memory bandwidth, so the corner of the roof keeps moving to the right and more and more programs end up under the slope.</p>
+  $$P(I)=\min\big(F,\ I\cdot \text{BW}\big),\qquad I=\frac{\text{calculations}}{\text{bytes fetched}}$$
+  <span class="fx"><b>In words:</b> If each byte is used for $I$ calculations and BW bytes arrive per second, you can do at most $I\cdot\text{BW}$ calculations per second. You also can never exceed the chip's peak. The lower of the two is your ceiling.<span class="sym">$P$ — achievable speed (calculations per second, FLOP/s); $F$ — peak speed; BW — memory bandwidth in bytes per second; $I$ — arithmetic intensity in FLOP per byte</span></span>
+  $$I^*=\frac{F}{\text{BW}}$$
+  <span class="fx"><b>In words:</b> The corner of the roof, also called machine balance. An operation needs at least this intensity to keep the chip busy. For an H100 with 989 TFLOP/s and 3.35 TB/s it is 295: every byte that is fetched must be used about 300 times.<span class="sym">$I^*$ — intensity at which both limits are equal</span></span>
+  <h2>Where LLM operations sit</h2>
+  $$I_{\text{weights}}=\frac{2\,N\,b}{N\,s}=\frac{2b}{s},\qquad I_{\text{cache}}=\frac{4\,n_{\text{layers}}\,d\;T}{\text{KV bytes per token}\cdot T}$$
+  <span class="fx"><b>In words:</b> Left: every weight is fetched once and used for one multiplication and one addition per token in the batch. One user with 16-bit weights gives 2·1/2 = 1 FLOP per byte, 300 times too little. Batching $b$ users, or reading $b$ prompt tokens at once, multiplies the intensity by $b$. Right: the KV cache belongs to one user only, so batching does not help. The length $T$ cancels, and what remains is a small constant: 1 for standard attention, 4 when four query heads share one cached head.<span class="sym">$N$ — number of weights; $s$ — bytes per weight; $b$ — tokens processed together; $d$ — model width; $T$ — cached tokens</span></span>
+  <p>This explains most tricks in LLM serving. <b>Batching</b> moves decoding to the right. <b>Quantization</b> to 4 bits does the same by shrinking $s$. <b>Grouped-query attention</b> and <b>MLA</b> shrink the cache. <b>Speculative decoding</b> turns several slow decode steps into one step with more tokens. Reading a prompt is far to the right anyway.</p>
+  <p><b>Limits of the picture.</b> Real code stays below the roof, often at half of the peak, because of caches, scheduling and communication between chips. The bound assumes that fetching and calculating overlap perfectly. And a high position is not a goal in itself: an algorithm with more calculations per byte can look better here and still take longer.</p>
+  <p><b>About the numbers in the lab.</b> GPU values are data-sheet values for dense 16-bit arithmetic. The desktop values are typical ones. The model has 8 billion weights, 32 layers, width 4,096 and 131 kB of KV cache per token (four query heads share one cached head).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set the batch to 1 on the H100. The decode point sits at intensity 1 and reaches 3.4 of 989 TFLOP/s: 0.3% of the chip. The prompt with 1,000 tokens sits on the flat roof.</li>
+      <li>Move the batch to 64. The orange point climbs the slope, the pink one (reading the KV cache) does not move at all.</li>
+      <li>Compare the upgrades in the lower plot. Twice the computing power changes nothing for decoding here, twice the memory bandwidth doubles the tokens per second at every batch size.</li>
+      <li>Set the context to 100 tokens. Now a batch above about 400 reaches the flat roof and more computing power starts to help. At 1,000 tokens or more that never happens, whatever the batch, because the caches alone keep the intensity below the corner.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Williams, A. Waterman & D. Patterson, "Roofline: an insightful visual performance model for multicore architectures" (CACM, 2009); A. Gholami et al., "AI and memory wall" (IEEE Micro, 2024); R. Pope et al., "Efficiently scaling transformer inference" (2022); Z. Yuan et al., "LLM inference unveiled: survey and roofline model insights" (2024); NVIDIA H100, H200 and B200 data sheets. See also <a href="../../26-llm-inference-serving/prefill-decode/index.html">prefill vs decode</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="r"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const CHIPS = { h100: { name: "NVIDIA H100 (2022)", f: 989e12, bw: 3.35e12 }, h200: { name: "NVIDIA H200 (2023)", f: 989e12, bw: 4.8e12 }, b200: { name: "NVIDIA B200 (2024)", f: 2250e12, bw: 8e12 }, cpu: { name: "desktop CPU (typical)", f: 1.5e12, bw: 0.09e12 } };
+const N = 8e9, KV = 131072, ATT = 4 * 32 * 4096; // weights, cache bytes per token, attention FLOP per cached token
+const ui = L.controls("#ctl", {
+  chip: { type: "select", label: "chip", options: Object.fromEntries(Object.entries(CHIPS).map(([k, c]) => [k, c.name])), value: "h100" },
+  s: { type: "select", label: "weights stored in", options: { 2: "16 bits", 1: "8 bits", 0.5: "4 bits" }, value: "2" },
+  b: { label: "users decoded together (batch)", min: 0, max: 9, step: 0.5, value: 3, fmt: (v) => String(Math.round(2 ** v)) },
+  T: { label: "context per user (tokens)", min: 2, max: 4.5, step: 0.05, value: 3, fmt: (v) => Math.round(10 ** v).toLocaleString("en") },
+  P: { label: "prompt length (tokens)", min: 1, max: 4, step: 0.05, value: 3, fmt: (v) => Math.round(10 ** v).toLocaleString("en") },
+}, () => draw());
+let probe = null; // intensity chosen by clicking
+const roof = (c, I) => Math.min(c.f, I * c.bw), lg = Math.log10;
+function rate(c, b, T, s) { const fl = b * (2 * N + ATT * T), by = N * s + b * T * KV; return { tps: b / Math.max(fl / c.f, by / c.bw), I: fl / by, fl, by }; } // tokens per second
+const Pr = new L.Plot("#r", { height: 320, xlim: [-1, 4.3], ylim: [-1, 3.6], pad: { l: 58, b: 32 } });
+const Pt = new L.Plot("#t", { height: 210, xlim: [0, 9], ylim: [1, 5], pad: { l: 58, b: 32 } });
+Pr.ondraw = Pt.ondraw = draw;
+Pr.interact({ click: (x) => { probe = probe !== null && Math.abs(probe - x) < 0.08 ? null : x; draw(); } });
+const si = (v) => (v >= 1e12 ? L.fmt(v / 1e12, v < 1e13 ? 1 : 0) + " T" : L.fmt(v / 1e9, 0) + " G") + "FLOP/s";
+function draw() {
+  const c = CHIPS[ui.v.chip], s = +ui.v.s, b = Math.round(2 ** ui.v.b), T = Math.round(10 ** ui.v.T), Pn = Math.round(10 ** ui.v.P), star = c.f / c.bw, u = (v) => lg(v / 1e12);
+  const top = u(c.f), y0 = u(roof(c, 0.1)) - 0.2; Pr.setLimits([-1, 4.5], [y0, top + 0.55]);
+  const yt = L.range(Math.ceil(y0), Math.floor(top + 0.55) + 1);
+  Pr.clear().axes({ xlabel: "calculations per byte fetched (FLOP/byte)", ylabel: "speed (TFLOP/s)", xticks: [-1, 0, 1, 2, 3, 4], yticks: yt, xfmt: (v) => (10 ** v).toLocaleString("en"), yfmt: (v) => (10 ** v).toLocaleString("en") });
+  const xs = [-1, lg(star), 4.5]; Pr.area(xs, xs.map((x) => u(roof(c, 10 ** x))), { base: y0, color: L.col("s1"), alpha: 0.08 });
+  Pr.line([-1, lg(star)], [u(roof(c, 0.1)), top], { color: L.col("s1"), width: 3 }); Pr.line([lg(star), 4.5], [top, top], { color: L.col("s2"), width: 3 });
+  Pr.vline(lg(star), { color: L.col("ink2"), width: 1, dash: [4, 4] }); Pr.text(`corner: ${L.fmt(star, 0)} FLOP/byte`, lg(star), y0 + 0.12, { size: 11, align: "right", dx: -6, color: L.col("ink2") });
+  Pr.text(`memory limit: ${L.fmt(c.bw / 1e12, 2)} TB/s`, -0.93, u(roof(c, 10 ** 0.5)), { size: 11.5, color: L.col("ink") }); Pr.text(`compute limit: ${si(c.f)}`, 4.4, top, { size: 11.5, align: "right", dy: -9, color: L.col("ink") });
+  const pts = [["reading the KV cache", ATT / KV, "s5"], ["decode, 1 user", 2 / s, "s3"], [`decode, batch of ${b}`, 2 * b / s, "s2"], [`prompt, ${Pn.toLocaleString("en")} tokens at once`, 2 * Pn / s, "s7"]];
+  pts.forEach(([, I, col]) => { const y = u(roof(c, I)); Pr.line([lg(I), lg(I)], [y0, y], { color: L.col(col), width: 1.2, alpha: 0.6 }); Pr.dot(lg(I), y, { color: L.col(col), r: 7 }); });
+  if (probe !== null) { const y = u(roof(c, 10 ** probe)); Pr.marker(probe, y, { r: 8, color: L.col("ink") }); Pr.text(`${L.fmt(10 ** probe, 10 ** probe < 10 ? 1 : 0)} FLOP/byte → at most ${si(roof(c, 10 ** probe))}`, probe, y, { align: probe > 2 ? "right" : "left", dy: 20, dx: probe > 2 ? -4 : 8, size: 11.5, weight: 600 }); }
+  L.legend("#leg1", pts.map(([label, , col]) => ({ label, color: L.col(col), kind: "dot" })));
+  const bs = L.linspace(0, 9, 91), ser = [["this chip", c, "ink", []], ["2× computing power", { f: 2 * c.f, bw: c.bw }, "s2", [7, 5]], ["2× memory bandwidth", { f: c.f, bw: 2 * c.bw }, "s1", []]], Y = ser.map(([, q]) => bs.map((v) => lg(rate(q, 2 ** v, T, s).tps)));
+  const lo = Math.min(...Y.flat()), hi = Math.max(...Y.flat()); Pt.setLimits([0, 9], [lo - 0.15, hi + 0.2]);
+  Pt.clear().axes({ xlabel: "users decoded together (batch)", ylabel: "tokens per second", xticks: L.range(10), xfmt: (v) => String(2 ** v), yticks: L.range(Math.ceil(lo - 0.15), Math.floor(hi + 0.2) + 1), yfmt: (v) => (10 ** v).toLocaleString("en") });
+  Pt.vline(ui.v.b, { color: L.col("neutral"), width: 12, alpha: 0.5 });
+  [2, 0, 1].forEach((i) => Pt.line(bs, Y[i], { color: L.col(ser[i][2]), width: i === 1 ? 2.6 : 2.4, dash: ser[i][3] }));
+  L.legend("#leg2", ser.map(([label, , col, d]) => ({ label, color: L.col(col), kind: d.length ? "dash" : "line" })));
+  const r = rate(c, b, T, s), lim = (2 * N + ATT * T) / (T * KV);
+  L.readout("#ro", { "whole decode step": L.fmt(r.I, 1) + " FLOP/byte", "part of the peak that is usable": L.pct(roof(c, r.I) / c.f, 1), "tokens per second (all users)": Math.round(r.tps).toLocaleString("en"), "highest intensity any batch can reach": `${Math.round(lim).toLocaleString("en")} (corner ${L.fmt(star, 0)})`, "limited by": r.I < star ? "memory" : "arithmetic" });
+}
+draw();
+</script>
+</body></html>

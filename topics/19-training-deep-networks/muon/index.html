@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muon: orthogonalized momentum optimizer</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="muon">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Adam treats every weight as an independent number and rescales each one by its own gradient history. But a layer's weights form a <i>matrix</i>, a linear map, and gradient updates for matrices tend to be dominated by a few directions: a handful of large singular values, with many tiny ones that barely get updated. <b>Muon</b> takes the momentum matrix and replaces it with the nearest <b>orthogonal</b> matrix: same "directions", but every singular value set to 1. Every direction in the layer then learns at the same speed, like equalising the bass and treble of the update. It is computed cheaply with a few Newton–Schulz matrix multiplications, no SVD needed.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Accumulate momentum: $M_t=\mu M_{t-1}+G_t$ (G = gradient of a weight matrix).</li>
+      <li>Orthogonalise: $O_t\approx UV^\top$ where $M_t=U\Sigma V^\top$, via 5 Newton–Schulz iterations.</li>
+      <li>Update: $W\leftarrow W-\eta\,\sqrt{\max(1,\,n_{\text{out}}/n_{\text{in}})}\,O_t$ (plus weight decay).</li>
+      <li>Use Muon for 2-D hidden weight matrices; keep AdamW for embeddings, norms and biases.</li>
+    </ol>
+  </div>
+  <h2>Jordan et al. (2024) → Moonshot's Kimi K2 (2025)</h2>
+  <p>Keller Jordan introduced Muon in late 2024 and used it to set NanoGPT and CIFAR-10 speed-run records. It descends from Shampoo and spectral-norm steepest descent (Bernstein & Newhouse, 2024): Muon is steepest descent under the spectral norm. Moonshot AI scaled it to a 1T-parameter MoE (Kimi K2, 2025) with "MuonClip" (QK-clipping to prevent attention-logit blow-ups), reporting about 2× compute efficiency over AdamW; several 2025–26 open models followed.</p>
+  $$O=\arg\min_{O^\top O=I}\|O-M\|_F=UV^\top\quad\text{for }M=U\Sigma V^\top$$
+  <span class="fx"><b>In words:</b> The closest orthogonal matrix to the momentum keeps its singular vectors (directions) and sets all singular values to 1. Strong and weak directions get updated equally.<span class="sym">$U,\Sigma,V$ — SVD of the momentum; $\|\cdot\|_F$ — Frobenius norm</span></span>
+  $$X_{k+1}=aX_k+b\,(X_kX_k^\top)X_k+c\,(X_kX_k^\top)^2X_k,\qquad X_0=M/\|M\|_F$$
+  <span class="fx"><b>In words:</b> Newton–Schulz iteration: an odd matrix polynomial applied repeatedly pushes every singular value toward 1 without computing an SVD. Muon's coefficients $(a,b,c)=(3.4445,-4.7750,2.0315)$ are tuned for speed: values land roughly in [0.7, 1.2] after 5 steps, which is good enough.<span class="sym">$X_k$ — iterate; $a,b,c$ — polynomial coefficients</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Bottom panel: the momentum's singular values (grey) span orders of magnitude. After 5 Newton–Schulz steps (blue) nearly all are close to 1; only the very weakest directions need more steps. Change the iteration count to see convergence.</li>
+      <li>Press ▶ to train a linear layer on badly conditioned data with SGD-momentum, Adam and Muon (each with a tuned learning rate and linear decay). SGD-momentum is fastest early on, but Muon finishes near 10⁻⁷ of the initial loss because it improves every direction at the same rate.</li>
+      <li>Set the condition number to 3: SGD and Adam end around 10⁻³, stuck on the weak directions, while Muon still reaches about 4·10⁻⁸ (with other random data, the middle half of the runs ended between 10⁻⁷ and 2·10⁻⁵). At 0 (well-conditioned), plain SGD-momentum wins. Muon's edge is specifically about lopsided (ill-conditioned) matrix updates, which are typical in real networks.</li>
+    </ul>
+  </div>
+  <div class="refs">References: K. Jordan et al., "Muon: an optimizer for hidden layers in neural networks" (blog, 2024); J. Bernstein & L. Newhouse, "Old optimizer, new norm: an anthology" (2024); V. Gupta, T. Koren & Y. Singer, "Shampoo" (2018); J. Liu et al., "Muon is scalable for LLM training" (Moonshot AI, 2025); Kimi Team, "Kimi K2: open agentic intelligence" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const D = 16;
+let Wt = null, X = null, opts = null, step = 0, hist = [];
+const ui = L.controls("#ctl", {
+  cond: { label: "input condition number (log₁₀)", min: 0, max: 3, step: 0.1, value: 2 },
+  ns: { label: "Newton–Schulz iterations", min: 0, max: 10, value: 5 },
+  btns: { type: "buttons", items: [{ label: "▶ Train all three", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "cond") init(); draw(); });
+function init() {
+  const R = L.Random(3); Wt = L.range(D).map(() => L.range(D).map(() => R.n())); const sc = L.range(D).map((i) => 10 ** (-ui.v.cond * i / (D - 1) / 2));
+  const Q = L.eigSym(L.matmul(L.range(D).map(() => L.range(D).map(() => R.n())), L.T(L.range(D).map(() => L.range(D).map(() => R.n()))))).vectors;
+  X = L.range(256).map(() => { const z = L.range(D).map((i) => R.n() * sc[i]); return L.range(D).map((r) => L.sum(z.map((v, i) => Q[r][i] * v))); });
+  const Z = () => L.range(D).map(() => new Array(D).fill(0));
+  opts = { sgd: { W: Z(), M: Z(), lr: 0.5 }, adam: { W: Z(), M: Z(), V: Z(), lr: 0.05 }, muon: { W: Z(), M: Z(), lr: 0.08 } }; step = 0; hist = [];
+}
+const loss = (W) => L.mean(X.map((x) => { const y = L.matvec(W, x), t = L.matvec(Wt, x); return L.sum(y.map((v, i) => (v - t[i]) ** 2)); }));
+const grad = (W) => { const G = L.range(D).map(() => new Array(D).fill(0)); X.forEach((x) => { const y = L.matvec(W, x), t = L.matvec(Wt, x); for (let i = 0; i < D; i++) { const e = (2 * (y[i] - t[i])) / X.length; for (let j = 0; j < D; j++) G[i][j] += e * x[j]; } }); return G; };
+function newtonSchulz(M, steps) { const a = 3.4445, b = -4.775, c = 2.0315, fn = Math.sqrt(L.sum(M.flat().map((v) => v * v))) || 1; let Xk = M.map((r) => r.map((v) => v / fn)); for (let k = 0; k < steps; k++) { const A = L.matmul(Xk, L.T(Xk)), B = A.map((r, i) => r.map((v, j) => b * v + c * L.sum(A[i].map((x, m) => x * A[m][j])))); const BX = L.matmul(B, Xk); Xk = Xk.map((r, i) => r.map((v, j) => a * v + BX[i][j])); } return Xk; }
+const svals = (M) => L.eigSym(L.matmul(M, L.T(M))).values.map((v) => Math.sqrt(Math.max(0, v)));
+function stepAll() {
+  step++; const dec = Math.max(0.02, 1 - step / 300); // linear LR decay for all three
+  { const o = opts.sgd, G = grad(o.W); o.M = o.M.map((r, i) => r.map((v, j) => 0.9 * v + G[i][j])); o.W = o.W.map((r, i) => r.map((v, j) => v - dec * o.lr * 0.1 * o.M[i][j])); }
+  { const o = opts.adam, G = grad(o.W); o.M = o.M.map((r, i) => r.map((v, j) => 0.9 * v + 0.1 * G[i][j])); o.V = o.V.map((r, i) => r.map((v, j) => 0.999 * v + 0.001 * G[i][j] ** 2)); const b1 = 1 - 0.9 ** step, b2 = 1 - 0.999 ** step; o.W = o.W.map((r, i) => r.map((v, j) => v - (dec * o.lr * o.M[i][j] / b1) / (Math.sqrt(o.V[i][j] / b2) + 1e-8))); }
+  { const o = opts.muon, G = grad(o.W); o.M = o.M.map((r, i) => r.map((v, j) => 0.9 * v + G[i][j])); const Nest = o.M.map((r, i) => r.map((v, j) => G[i][j] + 0.9 * v)), O = newtonSchulz(Nest, Math.max(1, ui.v.ns)); o.W = o.W.map((r, i) => r.map((v, j) => v - dec * o.lr * O[i][j])); }
+  hist.push([step, loss(opts.sgd.W), loss(opts.adam.W), loss(opts.muon.W)]);
+}
+const loop = L.loop(() => { for (let i = 0; i < 3; i++) stepAll(); draw(); if (step >= 300) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train all three", "⏸ Pause"]);
+const Pc = new L.Plot("#c", { height: 210, xlim: [0, 300], ylim: [-3, 2], pad: { l: 48, b: 26 } });
+const Ps = new L.Plot("#s", { height: 170, xlim: [0.5, D + 0.5], ylim: [-3, 1], pad: { l: 48, b: 26 } });
+Pc.ondraw = Ps.ondraw = draw;
+function draw() {
+  const l0 = loss(Wt.map((r) => r.map(() => 0))), lg = (v) => Math.log10(Math.max(1e-8, v / l0));
+  Pc.setLimits([0, Math.max(50, step)], [-8.2, 0.2]); Pc.clear().axes({ xlabel: "step", ylabel: "log₁₀ loss / initial", yfmt: (v) => L.fmt(v, 0) });
+  [["s4", 1], ["s3", 2], ["s1", 3]].forEach(([c, j]) => { if (hist.length > 1) Pc.line(hist.map((h) => h[0]), hist.map((h) => lg(h[j])), { color: L.col(c), width: 2.3 }); });
+  L.legend("#leg", [{ label: "SGD + momentum", color: L.col("s4"), kind: "line" }, { label: "Adam", color: L.col("s3"), kind: "line" }, { label: "Muon", color: L.col("s1"), kind: "line" }]);
+  const M = opts.muon.M.flat().some((v) => v !== 0) ? opts.muon.M : grad(opts.muon.W), sv = svals(M).sort((a, b) => b - a), smax = sv[0] || 1, so = svals(newtonSchulz(M, ui.v.ns)).sort((a, b) => b - a), lgs = (v) => Math.log10(Math.max(1e-4, v));
+  Ps.setLimits([0.5, D + 0.5], [-4.2, 0.6]); Ps.clear().axes({ xlabel: "singular value index", ylabel: "log₁₀ σ", xticks: [1, 4, 8, 12, 16], yfmt: (v) => L.fmt(v, 0) });
+  Ps.hline(0, { color: L.col("ink2"), dash: [4, 4], width: 1 });
+  Ps.bars(L.range(D).map((i) => i + 1 - 0.2), sv.map((v) => lgs(v / smax)), 0.38, { color: L.col("neutral"), base: -4.2 }); Ps.bars(L.range(D).map((i) => i + 1 + 0.2), so.map(lgs), 0.38, { color: L.col("s1"), base: -4.2 });
+  L.legend("#leg2", [{ label: "momentum matrix σ (normalised to max)", color: L.col("neutral") }, { label: `after ${ui.v.ns} Newton–Schulz steps`, color: L.col("s1") }, { label: "σ = 1", color: L.col("ink2"), kind: "dash" }]);
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { step, "loss/initial: SGD-m": h ? L.fmt(h[1] / l0, 4) : "1", "Adam": h ? L.fmt(h[2] / l0, 4) : "1", "Muon": h ? L.fmt(h[3] / l0, 4) : "1", "orthogonalised σ range": `${L.fmt(Math.min(...so), 2)} – ${L.fmt(Math.max(...so), 2)}` });
+}
+init(); draw();
+L.preview(ui.els.play, () => { stepAll(); return step < 300; }, init, { draw });
+</script>
+</body></html>

@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RLHF & DPO</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rlhf">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>It's hard to write down "a good answer", but easy for people to say which of two answers they prefer. RLHF learns a reward model from those comparisons and then tunes the language model to score highly — while a leash (the KL penalty) keeps it from drifting into weird text that fools the reward model.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Collect pairs of responses and human preferences.</li>
+      <li>Fit a reward model with the Bradley–Terry loss.</li>
+      <li>Optimize the policy to maximize reward minus β × KL from the reference model (PPO).</li>
+      <li>Or skip the reward model: DPO directly raises the likelihood of preferred over rejected answers.</li>
+    </ol>
+  </div>
+  <h2>Teaching models what people prefer</h2>
+  <p>A pretrained language model imitates internet text. To make it a helpful, honest assistant we need to optimize for <b>human judgement</b>. It is hard to write that down as a formula, but it is easy to collect as <b>comparisons</b>: "response A is better than response B".</p>
+  <h3>Step 1: a reward model from preferences</h3>
+  <p>The <b>Bradley–Terry</b> model (1952) assumes each response $y$ has a latent quality $r(y)$ and that people prefer A over B with probability</p>
+  $$P(y_A\succ y_B)=\sigma\big(r(y_A)-r(y_B)\big)$$
+  <span class="fx"><b>In words:</b> Bradley–Terry: the probability A is preferred to B is the sigmoid of their reward difference.<span class="sym">$r(y)$ — reward score of response $y$; $\succ$ — "is preferred to"</span></span>
+  <p>Fit $r_\phi$ by logistic regression on many labelled pairs. Its accuracy is limited by the number of comparisons and by label noise. The lab fits it from simulated comparisons.</p>
+  <h3>Step 2: optimize the policy, but stay close to the reference</h3>
+  <p>Maximize the learned reward while penalizing drift from the reference (SFT) model $\pi_{\text{ref}}$:</p>
+  $$\max_\pi\ \mathbb E_{y\sim\pi}\big[r_\phi(y)\big]-\beta\,\mathrm{KL}\big(\pi\,\|\,\pi_{\text{ref}}\big)\quad\Longrightarrow\quad \pi^*(y)=\frac{1}{Z}\,\pi_{\text{ref}}(y)\,e^{r_\phi(y)/\beta}$$
+  <span class="fx"><b>In words:</b> The KL-regularized objective and its exact solution: reweight the reference model by exponentiated reward.<span class="sym">$\pi$ — the policy (model); $\pi_{\text{ref}}$ — the starting model; $\beta$ — leash strength; $Z$ — normalizer</span></span>
+  <p>InstructGPT and ChatGPT (2022) approximated this with PPO, a policy-gradient RL algorithm, hence "RL from human feedback". The KL term matters. The reward model is only an imperfect proxy, so pushing too hard on it (small $\beta$) leads to <b>reward hacking</b>: the proxy reward keeps rising while the true quality falls (Gao et al., 2022). The bottom chart reproduces this curve.</p>
+  <h3>DPO: skip the reward model (Rafailov et al., 2023)</h3>
+  <p>Invert the closed form, $r(y)=\beta\log\frac{\pi(y)}{\pi_{\text{ref}}(y)}+\beta\log Z$, and substitute it into Bradley–Terry. $Z$ cancels in the difference:</p>
+  $$\mathcal L_{\text{DPO}}=-\mathbb E\Big[\log\sigma\Big(\beta\log\frac{\pi_\theta(y_w)}{\pi_{\text{ref}}(y_w)}-\beta\log\frac{\pi_\theta(y_l)}{\pi_{\text{ref}}(y_l)}\Big)\Big]$$
+  <span class="fx"><b>In words:</b> DPO: a logistic loss on the difference of log-probability ratios for the winning and losing responses.<span class="sym">$y_w, y_l$ — preferred (winner) and rejected (loser) responses</span></span>
+  <p>This is a simple classification loss on the policy itself, with no sampling and no RL loop. The lab trains DPO directly on the same comparisons. It converges to the same policy as the RLHF closed form.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Twelve candidate responses with a <b>true</b> quality (black ticks) that the reference model does not track well.</li>
+      <li>With few comparisons, the learned reward (orange dots) is noisy, and one poor response is overrated by a <i>systematic bias</i> (for example, labellers favouring longer or more confident answers).</li>
+      <li>Decrease β. The policy concentrates on whatever the reward model likes best. Watch the true reward in the bottom chart first rise, then fall: overoptimization.</li>
+      <li>Press <i>Run DPO</i>. The purple bars approach the RLHF closed form without ever fitting a reward model.</li>
+    </ul>
+  </div>
+  <div class="refs">References: R. Bradley & M. Terry, <i>Biometrika</i> 39 (1952); P. Christiano et al., "Deep RL from Human Preferences", NeurIPS (2017); L. Ouyang et al., InstructGPT (2022); L. Gao, J. Schulman & J. Hilton, "Scaling Laws for Reward Model Overoptimization" (2022); R. Rafailov et al., DPO, NeurIPS (2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="b"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="o"></canvas><div class="cap">As β decreases (stronger optimization; right = smaller β): proxy reward (orange) keeps rising, true reward (black) peaks then falls</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const K = 12;
+const R0 = L.Random(12);
+const trueR = L.range(K).map(() => R0.n(0, 1));
+const refLogit = L.range(K).map((i) => 0.6 * trueR[i] + R0.n(0, 0.9));
+const piRef = L.softmax(refLogit);
+// a below-average response that the reference model produces only occasionally: labellers over-rate it,
+// and the policy only piles onto it when β is small (reward over-optimization)
+const BIASED = (L.range(K).filter((i) => piRef[i] > 0.035 && piRef[i] < 0.12 && trueR[i] < 0).sort((a, b) => trueR[a] - trueR[b])[0]) ?? L.argmin(trueR);
+let rhat = new Array(K).fill(0), dpo = refLogit.slice(), pairs = [], dpoSteps = 0, seed = 7;
+const ui = L.controls("#ctl", {
+  n: { label: "number of human comparisons", min: 10, max: 2000, step: 10, value: 400 },
+  bias: { label: `labeller bias toward response #${BIASED + 1} (a bad one)`, min: 0, max: 5, step: 0.1, value: 2.5 },
+  beta: { label: "β (KL strength)", min: 0.02, max: 5, step: 0.01, value: 0.5 },
+  btns: { type: "buttons", items: [{ label: "New comparisons", onClick: () => { seed++; collect(); fitRM(); resetDPO(); draw(); } }, { label: "▶ Run DPO", primary: true, id: "play", onClick: () => {} }, { label: "Reset DPO", onClick: () => { resetDPO(); draw(); } }] },
+}, (k) => { if (k === "n" || k === "bias") { collect(); fitRM(); } resetDPO(); draw(); });
+const perceived = (i) => trueR[i] + (i === BIASED ? ui.v.bias : 0);
+function collect() {
+  const RR = L.Random(seed); pairs = [];
+  for (let t = 0; t < ui.v.n; t++) {
+    const a = RR.categorical(piRef), b = RR.categorical(piRef); if (a === b) { t--; continue; }
+    pairs.push(RR.u() < L.sigmoid(perceived(a) - perceived(b)) ? [a, b] : [b, a]);
+  }
+}
+function fitRM() {
+  rhat = new Array(K).fill(0);
+  for (let it = 0; it < 300; it++) {
+    const g = new Array(K).fill(0);
+    pairs.forEach(([w, l]) => { const p = L.sigmoid(rhat[w] - rhat[l]); g[w] -= 1 - p; g[l] += 1 - p; });
+    for (let i = 0; i < K; i++) rhat[i] -= ((0.5 * g[i]) / pairs.length) * K;
+    const m = L.mean(rhat); rhat = rhat.map((v) => v - m);
+  }
+}
+const policy = (r, beta) => L.softmax(refLogit.map((z, i) => z + r[i] / beta));
+function resetDPO() { dpo = refLogit.slice(); dpoSteps = 0; }
+function dpoStep() {
+  const beta = ui.v.beta, g = new Array(K).fill(0);
+  const lp = (() => { const z = dpo, m = Math.max(...z), ls = m + Math.log(L.sum(z.map((v) => Math.exp(v - m)))); return z.map((v) => v - ls); })();
+  const lr0 = (() => { const z = refLogit, m = Math.max(...z), ls = m + Math.log(L.sum(z.map((v) => Math.exp(v - m)))); return z.map((v) => v - ls); })();
+  const pi = lp.map(Math.exp);
+  pairs.forEach(([w, l]) => {
+    const h = beta * (lp[w] - lr0[w]) - beta * (lp[l] - lr0[l]), c = -(1 - L.sigmoid(h)) * beta;
+    // d log pi(y)/d z_j = 1[y=j] - pi_j ; difference cancels the -pi terms
+    g[w] += c; g[l] -= c;
+  });
+  for (let i = 0; i < K; i++) dpo[i] -= ((0.5 / beta ** 2) * g[i]) / pairs.length; // step size 0.5/β²: same speed for every β
+  dpoSteps++;
+}
+const loop = L.loop(() => { for (let k = 0; k < 20; k++) dpoStep(); draw(); if (dpoSteps > 20000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run DPO", "⏸ Pause"]);
+const Pb = new L.Plot("#b", { height: 300, pad: { l: 40, b: 30 } });
+const Po = new L.Plot("#o", { height: 160, pad: { l: 40, b: 26 } });
+Pb.ondraw = Po.ondraw = draw;
+function draw() {
+  const beta = ui.v.beta, pi = policy(rhat, beta), pd = L.softmax(dpo), w = 0.22;
+  const yTop = Math.max(0.3, ...pi, ...pd, ...piRef) / 0.7;
+  Pb.setLimits([-0.6, K - 0.4], [0, yTop]);
+  Pb.clear().axes({ xticks: L.range(K), xfmt: (v) => "#" + (v + 1), yticks: [0, 0.2, 0.4, 0.6, 0.8, 1].filter((v) => v <= yTop * 0.72), yfmt: (v) => L.pct(v, 0) });
+  Pb.rect(-0.6, yTop * 0.74, K - 0.4, yTop, { color: L.col("soft"), alpha: 0.9 });
+  Pb.bars(L.range(K).map((i) => i - w), piRef, w, { color: L.col("neutral") });
+  Pb.bars(L.range(K), pi, w, { color: L.col("s1") });
+  Pb.bars(L.range(K).map((i) => i + w), pd, w, { color: L.col("s7") });
+  // rewards on a secondary visual scale mapped into top band
+  const yr = (v) => yTop * (0.865 + 0.045 * L.clamp(v, -2.6, 2.6));
+  L.range(K).forEach((i) => { Pb.line([i - 0.35, i + 0.35], [yr(trueR[i]), yr(trueR[i])], { color: L.col("ink"), width: 2.5 }); Pb.dot(i, yr(rhat[i]), { color: L.col("s2"), r: 4.5 }); });
+  Pb.text("rewards (top band): ▬ true · ● learned", -0.5, Pb.ylim[1], { dy: 8, size: 10.5, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "π_ref (SFT model)", color: L.col("neutral") }, { label: "RLHF optimum π* ∝ π_ref·exp(r̂/β)", color: L.col("s1") }, { label: `DPO policy (${dpoSteps} steps)`, color: L.col("s7") }, { label: "learned reward r̂", color: L.col("s2"), kind: "dot" }]);
+  // overoptimization curve over log beta
+  const lb = L.linspace(Math.log10(5), Math.log10(0.02), 80);
+  const proxy = lb.map((l) => L.sum(policy(rhat, 10 ** l).map((p, i) => p * rhat[i])));
+  const tru = lb.map((l) => L.sum(policy(rhat, 10 ** l).map((p, i) => p * trueR[i])));
+  const kl = (p) => L.sum(p.map((v, i) => (v > 0 ? v * Math.log(v / piRef[i]) : 0)));
+  const xs = lb.map((l) => -l);
+  Po.setLimits([-Math.log10(5), -Math.log10(0.02)], [Math.min(...tru, ...proxy) - 0.2, Math.max(...tru, ...proxy) + 0.2]);
+  Po.clear().axes({ xlabel: "β (log scale)", xticks: [-0.5, 0, 0.5, 1, 1.5], xfmt: (v) => L.fmt(10 ** -v, 2) });
+  Po.line(xs, proxy, { color: L.col("s2"), width: 2.2 }).line(xs, tru, { color: L.col("ink"), width: 2.2 });
+  Po.vline(-Math.log10(beta), { color: L.col("s1"), width: 1.5, dash: [4, 3] });
+  const best = trueR.indexOf(Math.max(...trueR));
+  L.readout("#ro", { "RM pair accuracy": L.pct(L.mean(pairs.map(([w, l]) => (rhat[w] > rhat[l] ? 1 : 0)))), "KL(π*‖π_ref)": kl(pi).toFixed(3), "true reward of π*": L.sum(pi.map((p, i) => p * trueR[i])).toFixed(3), "best response": "#" + (best + 1) });
+}
+collect(); fitRM(); draw();
+</script>
+</body></html>

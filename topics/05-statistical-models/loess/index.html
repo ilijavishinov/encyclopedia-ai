@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LOESS: local regression</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="loess">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To estimate the curve at one spot, look only at the data nearby, giving the closest points the most say, and fit a small straight line through them. Slide that window along and repeat everywhere. The string of local fits traces a smooth curve that bends wherever the data bend, with no global formula. Points flagged as outliers can then be down-weighted and the fit redone.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Pick a target $x_0$ and take the nearest fraction $f$ (the span) of the data.</li>
+      <li>Weight them with the tricube kernel: weight 1 at $x_0$, falling smoothly to 0 at the window edge.</li>
+      <li>Fit a weighted line (or parabola). Its value at $x_0$ is the smoothed value.</li>
+      <li>Repeat for every $x_0$. Optionally, compute residuals, down-weight large ones (bisquare) and refit for robustness.</li>
+    </ol>
+  </div>
+  <h2>Locally weighted scatterplot smoothing (Cleveland, 1979)</h2>
+  <p>William Cleveland introduced LOWESS as a tool for <i>seeing</i> trends in scatterplots, and LOESS (Cleveland & Devlin, 1988) generalized it. At each target point it solves a tiny weighted regression:</p>
+  $$\hat f(x_0)=\hat a_0,\qquad (\hat a_0,\hat a_1)=\arg\min_{a_0,a_1}\sum_i w_i(x_0)\big(y_i-a_0-a_1(x_i-x_0)\big)^2$$
+  <span class="fx"><b>In words:</b> Fit a straight line centred at $x_0$, with each point weighted by its closeness to $x_0$. The line's intercept is the curve's height at $x_0$.<span class="sym">$w_i(x_0)$ — weight of point $i$ when estimating at $x_0$</span><span class="sym">$a_0$ — local level; $a_1$ — local slope</span></span>
+  $$w_i(x_0)=\Big(1-\Big|\frac{x_i-x_0}{h(x_0)}\Big|^3\Big)^3\ \text{ for } |x_i-x_0|&lt;h(x_0),\ \text{else } 0$$
+  <span class="fx"><b>In words:</b> The tricube weight is flat near the centre and drops smoothly to zero at the window's edge.<span class="sym">$h(x_0)$ — distance to the $\lceil fn\rceil$-th nearest neighbour, so the window adapts: wide where data are sparse, narrow where dense</span></span>
+  <h3>Robustness iterations</h3>
+  <p>After a first pass, compute residuals $r_i$ and give each point a bisquare robustness weight $\delta_i=\big(1-(r_i/6\,\text{MAD})^2\big)^2$, where MAD is the median absolute residual. Refit with weights $w_i\delta_i$. Two or three rounds make the curve ignore gross outliers.</p>
+  <ul>
+    <li>Local linear fits fix the "boundary bias" of moving averages, which flatten out at the edges.</li>
+    <li>Cost is $O(n^2)$ naively. It is used for exploration and seasonal decomposition (STL), less for prediction in high dimensions, where neighbourhoods are empty (the curse of dimensionality).</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Drag the target slider. The highlighted window, the point weights (dot sizes) and the local line all move together.</li>
+      <li>Shrink the span to 0.1. The curve gets jumpy. Raise it to 1 and the waves are smoothed away: only a nearly straight curve with one gentle bend is left.</li>
+      <li>Add outliers. The plain fit gets pulled toward them; tick "robust" and it snaps back.</li>
+      <li>Compare degree 0 (a weighted moving average) with degree 1 at the edges of the data.</li>
+    </ul>
+  </div>
+  <div class="refs">References: W. S. Cleveland, "Robust locally weighted regression and smoothing scatterplots", <i>JASA</i> (1979); W. Cleveland & S. Devlin, <i>JASA</i> (1988); R. Cleveland et al., "STL: a seasonal-trend decomposition procedure based on loess" (1990).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let xs = [], ys = [], out = [];
+const ui = L.controls("#ctl", {
+  span: { label: "span f (fraction of data)", min: 0.08, max: 1, step: 0.01, value: 0.3 },
+  deg: { type: "select", label: "local polynomial degree", value: "1", options: { "0": "0 (weighted average)", "1": "1 (local line)", "2": "2 (local parabola)" } },
+  x0: { label: "target x₀", min: 0, max: 10, step: 0.05, value: 4 },
+  outl: { label: "number of outliers", min: 0, max: 15, value: 5 },
+  robust: { type: "check", label: "robust (3 bisquare iterations)", value: true },
+  btns: { type: "buttons", items: [{ label: "New data", primary: true, onClick: () => { gen(); draw(); } }] },
+}, (k) => { if (k === "outl") gen(); draw(); });
+function gen() { xs = L.range(100).map(() => 10 * L.R.u()).sort((a, b) => a - b); ys = xs.map((x) => Math.sin(x * 0.9) + 0.1 * x + L.R.n(0, 0.25)); out = L.range(ui.v.outl).map(() => L.R.int(xs.length)); out.forEach((i) => (ys[i] += (L.R.u() < 0.5 ? 1 : -1) * (2 + 1.5 * L.R.u()))); }
+function localFit(x0, rw) {
+  const n = xs.length, q = Math.max(3, Math.ceil(ui.v.span * n)), d = xs.map((x) => Math.abs(x - x0)), h = d.slice().sort((a, b) => a - b)[q - 1] * 1.0001 + 1e-9;
+  const w = d.map((di, i) => (di < h ? (1 - (di / h) ** 3) ** 3 : 0) * rw[i]), p = +ui.v.deg;
+  const A = L.zeros(p + 1, p + 1), c = new Array(p + 1).fill(0);
+  xs.forEach((x, i) => { if (!w[i]) return; const r = L.range(p + 1).map((k) => (x - x0) ** k); for (let a = 0; a <= p; a++) { c[a] += w[i] * r[a] * ys[i]; for (let b = 0; b <= p; b++) A[a][b] += w[i] * r[a] * r[b]; } });
+  for (let a = 0; a <= p; a++) A[a][a] += 1e-9;
+  return { coef: L.solve(A, c), w, h };
+}
+function smooth(robust) {
+  let rw = xs.map(() => 1);
+  const iters = robust ? 3 : 0;
+  for (let it = 0; it <= iters; it++) {
+    const fitted = xs.map((x) => localFit(x, rw).coef[0]);
+    if (it === iters) return rw;
+    const res = ys.map((y, i) => y - fitted[i]), mad = L.quantile(res.map(Math.abs).sort((a, b) => a - b), 0.5) || 1e-9;
+    rw = res.map((r) => { const u = r / (6 * mad); return Math.abs(u) < 1 ? (1 - u * u) ** 2 : 0; });
+  }
+}
+const P = new L.Plot("#p", { height: 440, xlim: [0, 10], ylim: [-3.5, 4.5], pad: { l: 36, b: 28 } });
+P.ondraw = draw;
+function draw() {
+  const rw = smooth(ui.v.robust), x0 = ui.v.x0, lf = localFit(x0, rw);
+  P.clear().axes({ xlabel: "x" });
+  P.rect(x0 - lf.h, -10, x0 + lf.h, 10, { color: L.col("s4"), alpha: 0.08 });
+  xs.forEach((x, i) => P.dot(x, ys[i], { color: rw[i] < 0.05 ? L.col("bad") : L.col("s1"), r: 2.5 + 6 * lf.w[i], alpha: lf.w[i] > 0 ? 1 : 0.45 }));
+  const gx = L.linspace(0, 10, 160); P.line(gx, gx.map((x) => localFit(x, rw).coef[0]), { color: L.col("s2"), width: 3 });
+  const p = +ui.v.deg, lx = L.linspace(x0 - lf.h, x0 + lf.h, 40); P.line(lx, lx.map((x) => L.sum(lf.coef.map((c, k) => c * (x - x0) ** k))), { color: L.col("s4"), width: 2.2, dash: [6, 4] });
+  P.dot(x0, lf.coef[0], { color: L.col("s4"), r: 7, ringWidth: 2 });
+  L.legend("#leg", [{ label: "LOESS curve", color: L.col("s2"), kind: "line" }, { label: "local fit at x₀ (window shaded)", color: L.col("s4"), kind: "dash" }, { label: "dot size = tricube weight", color: L.col("s1"), kind: "dot" }, { label: "down-weighted outliers", color: L.col("bad"), kind: "dot" }]);
+  L.readout("#ro", { "f̂(x₀)": L.fmt(lf.coef[0], 3), "window half-width h": L.fmt(lf.h, 2), "points in window": lf.w.filter((v) => v > 0).length, "points flagged (weight≈0)": rw.filter((v) => v < 0.05).length });
+}
+gen(); draw();
+</script>
+</body></html>

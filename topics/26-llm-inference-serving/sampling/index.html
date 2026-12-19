@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decoding & sampling</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="sampling">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A language model hands you a probability for every possible next token. How you pick from that list changes everything: always taking the top choice is safe but repetitive; sampling freely is creative but can wander into nonsense. Temperature reshapes the list; top-k and top-p cut off the unreliable tail.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Divide logits by temperature $T$, then softmax.</li>
+      <li>Optionally keep only the top $k$ tokens, or the smallest set whose probability reaches $p$.</li>
+      <li>Renormalize what's left and draw a token at random.</li>
+      <li>Append it and repeat.</li>
+    </ol>
+  </div>
+  <h2>From probabilities to text</h2>
+  <p>At each step a language model outputs <b>logits</b> $z_1,\dots,z_V$, one per vocabulary token. How we turn them into an actual next token, the <b>decoding strategy</b>, changes the output a great deal, from repetitive and safe to creative or incoherent.</p>
+  <h3>Temperature</h3>
+  $$p_i=\frac{e^{z_i/T}}{\sum_j e^{z_j/T}}$$
+  <span class="fx"><b>In words:</b> Temperature softmax: $T&lt;1$ sharpens toward the top token, $T&gt;1$ flattens toward uniform.<span class="sym">$z_i$ — logit of token $i$; $T$ — temperature</span></span>
+  <p>$T\to0$ gives <b>greedy</b> decoding (always the argmax). $T=1$ gives the model's own distribution. $T&gt;1$ flattens it toward uniform. Greedy and beam search tend to produce dull, repetitive loops. Holtzman et al. (2019) called this <i>neural text degeneration</i>.</p>
+  <h3>Truncation: top-k and top-p</h3>
+  <p>Pure sampling at $T=1$ has a long tail. Thousands of individually unlikely tokens together carry real probability mass, and sampling one of them can derail the text. Truncation removes the tail and renormalizes:</p>
+  <ul>
+    <li><b>Top-k</b> (Fan et al., 2018): keep the $k$ most likely tokens. A fixed $k$ is too many when the model is confident and too few when it is not.</li>
+    <li><b>Top-p / nucleus</b> (Holtzman et al., 2019): keep the smallest set whose cumulative probability is at least $p$, so the set grows and shrinks with uncertainty:
+    $$V_p=\min\Big\{S:\ \sum_{i\in S}p_i\ge p\Big\}\ \text{(taking tokens in order of probability)}$$
+  <span class="fx"><b>In words:</b> Nucleus (top-p) sampling keeps the smallest set of most-likely tokens whose total probability is at least $p$.<span class="sym">$V_p$ — the nucleus; $p$ — cumulative probability threshold</span></span></li>
+    <li><b>Min-p</b> (2024): keep tokens with $p_i\ge p_{\min}\cdot p_{\max}$, a threshold that scales with the model's confidence.</li>
+  </ul>
+  <p>The order matters. Common implementations apply temperature, then top-k, then top-p or min-p, then sample.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Pick a context. <i>"The capital of France is"</i> gives a peaked distribution. <i>"My favourite colour is"</i> gives a flat one.</li>
+      <li>With top-p = 0.9, compare how many tokens survive in the peaked versus flat context. Top-k cannot adapt like this.</li>
+      <li>Press <i>Sample ×200</i> to see the empirical frequencies match the final (purple) distribution.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. Fan, M. Lewis & Y. Dauphin, ACL (2018); A. Holtzman et al., "The Curious Case of Neural Text Degeneration", ICLR (2020; arXiv 2019); N. Nguyen et al., min-p sampling (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div class="mono-out" id="out"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// Illustrative hand-made logits (not from a real model)
+const CTX = {
+  paris: { prompt: "The capital of France is", toks: ["Paris", "the", "a", "located", "Lyon", "France", "not", "one", "known", "beautiful", "in", "called", "Marseille", "home", "also", "rich"], z: [6.8, 5.2, 4.6, 4.1, 3, 2.8, 2.6, 2.5, 2.3, 2.2, 2, 1.9, 1.6, 1.5, 1.4, 1] },
+  colour: { prompt: "My favourite colour is", toks: ["blue", "green", "red", "purple", "black", "yellow", "orange", "pink", "white", "teal", "grey", "definitely", "probably", "the", "a", "not"], z: [4.2, 3.9, 3.7, 3.5, 3.2, 3.1, 3, 2.9, 2.8, 2.3, 2.2, 2.6, 2.1, 1.8, 1.5, 1.3] },
+  story: { prompt: "Once upon a time, there was a", toks: ["little", "young", "princess", "king", "girl", "boy", "small", "man", "dragon", "beautiful", "very", "farmer", "wise", "cat", "poor", "great"], z: [5, 4.6, 4.3, 4.2, 4.1, 3.9, 3.7, 3.6, 3.5, 3.4, 3.2, 3.1, 3, 2.9, 2.8, 2.7] },
+};
+let counts = null;
+const ui = L.controls("#ctl", {
+  ctx: { type: "select", label: "context", value: "paris", options: Object.fromEntries(Object.entries(CTX).map(([k, c]) => [k, `"${c.prompt} …"`])) },
+  T: { label: "temperature T", min: 0.05, max: 3, step: 0.05, value: 1 },
+  topk: { label: "top-k (16 = off)", min: 1, max: 16, value: 16 },
+  topp: { label: "top-p (1 = off)", min: 0.05, max: 1, step: 0.01, value: 1 },
+  minp: { label: "min-p (0 = off)", min: 0, max: 0.5, step: 0.01, value: 0 },
+  btns: { type: "buttons", items: [{ label: "Sample ×1", primary: true, onClick: () => sample(1) }, { label: "Sample ×200", onClick: () => sample(200) }, { label: "Clear", onClick: () => { counts = null; draw(); } }] },
+}, () => { counts = null; draw(); });
+function dists() {
+  const c = CTX[ui.v.ctx], p = L.softmax(c.z, ui.v.T);
+  const order = L.range(p.length).sort((a, b) => p[b] - p[a]);
+  const keep = new Array(p.length).fill(true);
+  order.forEach((i, r) => { if (r >= ui.v.topk) keep[i] = false; });
+  // top-p works on what top-k left over, renormalized to 1 (that is why the order matters)
+  const mass = L.sum(p.filter((_, i) => keep[i])); let cum = 0;
+  if (ui.v.topp < 1) order.forEach((i) => { if (!keep[i]) return; if (cum >= ui.v.topp * mass - 1e-12) keep[i] = false; cum += p[i]; });
+  const pmax = Math.max(...p); p.forEach((v, i) => { if (v < ui.v.minp * pmax) keep[i] = false; });
+  const s = L.sum(p.map((v, i) => (keep[i] ? v : 0)));
+  return { c, base: L.softmax(c.z, 1), p, keep, q: p.map((v, i) => (keep[i] ? v / s : 0)), order };
+}
+function sample(n) {
+  const d = dists(); counts = counts || new Array(d.p.length).fill(0);
+  let last; for (let k = 0; k < n; k++) { last = L.R.categorical(d.q); counts[last]++; }
+  document.getElementById("out").textContent = `${d.c.prompt} ${d.c.toks[last]}`;
+  draw();
+}
+const P = new L.Plot("#p", { height: 360, pad: { l: 40, b: 70 } });
+P.ondraw = draw;
+function draw() {
+  const d = dists(), n = d.p.length, ord = L.range(n);
+  P.setLimits([-0.6, n - 0.4], [0, Math.min(1, Math.max(...d.q, ...d.base) * 1.12)]);
+  P.clear().axes({ xticks: [], yfmt: (v) => L.pct(v, 0) });
+  const w = 0.27;
+  P.bars(ord.map((i) => i - w), ord.map((i) => d.base[i]), w, { color: L.col("ink2") });
+  P.bars(ord.map((i) => i), ord.map((i) => d.p[i]), w, { colors: ord.map((i) => (d.keep[i] ? L.col("s1") : L.col("grid"))) });
+  P.bars(ord.map((i) => i + w), ord.map((i) => d.q[i]), w, { color: L.col("s7") });
+  if (counts) { const tot = L.sum(counts); ord.forEach((i) => counts[i] && P.line([i + w - 0.17, i + w + 0.17], [counts[i] / tot, counts[i] / tot], { color: L.col("ink"), width: 2.5 })); }
+  const c = P.ctx;
+  d.c.toks.forEach((t, i) => { c.save(); c.translate(P.X(i), P.Y(0) + 8); c.rotate(-Math.PI / 4); c.fillStyle = d.keep[i] ? L.col("ink") : L.col("ink2"); c.globalAlpha = d.keep[i] ? 1 : 0.5; c.font = "12px sans-serif"; c.textAlign = "right"; c.textBaseline = "middle"; c.fillText(t, 0, 0); c.restore(); });
+  L.legend("#leg", [{ label: "model p (T = 1)", color: L.col("ink2") }, { label: "after temperature (grey = cut)", color: L.col("s1") }, { label: "final renormalized q", color: L.col("s7") }].concat(counts ? [{ label: "empirical frequency", color: L.col("ink"), kind: "line" }] : []));
+  const H = (p) => -L.sum(p.map((v) => (v > 0 ? v * Math.log2(v) : 0)));
+  L.readout("#ro", { "tokens kept": d.keep.filter(Boolean).length + " / " + n, "entropy of q (bits)": H(d.q).toFixed(2), "P(top token)": L.pct(Math.max(...d.q)), samples: counts ? L.sum(counts) : 0 });
+  if (!counts) document.getElementById("out").textContent = d.c.prompt + " …";
+}
+draw();
+</script>
+</body></html>

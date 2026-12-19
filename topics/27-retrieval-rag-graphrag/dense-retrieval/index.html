@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dense retrieval &amp; bi-encoders</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="dense-retrieval" data-noterms="rank, batch, density, reward">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Keyword search fails when the question and the answer use different words: "heart attack" against "myocardial infarction". <b>Dense retrieval</b> trains a network to turn each text into one vector so that a question lands next to the passage that answers it, whatever the words. It is called a <b>bi-encoder</b> because question and passage are encoded separately and only meet at the end, in a single dot product. That separation is the whole trick: all passages can be encoded once, in advance, and searched with a vector index.</p>
+    <p>How does it learn? Like a game of matching pairs. Lay out 32 questions and their 32 answers; each question must pick its own answer, and the other 31 serve as wrong choices. If the wrong choices are all about different subjects, spotting the subject is enough to win and the player stops improving. Only <b>hard negatives</b>, wrong answers about the <i>same</i> subject, force the model to read the details.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Encode the question, $\mathbf q=E_Q(q)$, and the passage, $\mathbf d=E_D(d)$, each into one vector (often the same network).</li>
+      <li>Score the pair with a dot product or cosine, $s=\mathbf q\cdot\mathbf d$.</li>
+      <li>Train on batches of (question, right passage) pairs: pull each pair together, push every other passage of the batch away.</li>
+      <li>Add hard negatives: passages that a keyword search or an earlier version of the model ranks high although they are wrong.</li>
+      <li>Encode the whole collection once, build a vector index, and at query time encode only the question.</li>
+    </ol>
+  </div>
+  <h2>DSSM (2013) → DPR (2020) → LLM-based embedders (2024–)</h2>
+  <p>Microsoft's DSSM (Huang et al., 2013) trained two small networks on search clicks. For years, though, BM25 stayed the retriever to beat in question answering. Vladimir Karpukhin and colleagues changed that with <b>DPR</b>: two BERT encoders, in-batch negatives plus one BM25 hard negative per question, and no exotic pretraining. ANCE (Xiong et al., 2020) mined negatives with the model itself while it trained, and RocketQA (Qu et al., 2021) removed "negatives" that were in fact correct answers. Today's embedding models (E5, GTE, BGE, Qwen3-Embedding) use the same recipe with unlabeled web pairs first, then curated data with hard negatives, often on top of a language model.</p>
+  <p>The BEIR benchmark (Thakur et al., 2021) exposed the weak side: several dense models that beat BM25 on their training domain lost to it on new ones. A word the encoder never learned has no useful place on the map, while keyword search handles it by simple matching.</p>
+  $$\mathcal L_i=-\log\frac{e^{s(q_i,d_i)/\tau}}{\sum_{j} e^{s(q_i,d_j)/\tau}}$$
+  <span class="fx"><b>In words:</b> Contrastive loss: treat the passages of the batch as the options of a multiple-choice question and reward probability on the right one. A bigger batch means more options and a harder exam.<span class="sym">$d_i$ — the right passage for $q_i$; $d_j$ — all passages in the batch, including hard negatives; $\tau$ — temperature: small values punish near misses hardest</span></span>
+  $$\frac{\partial\mathcal L_i}{\partial s(q_i,d_j)}=\frac{1}{\tau}\,\big(p_{ij}-\mathbb 1[j=i]\big)$$
+  <span class="fx"><b>In words:</b> Each wrong passage is pushed away in proportion to the probability the model currently gives it. An easy negative with $p\approx0$ teaches nothing. This is why hard negatives matter more than many negatives.<span class="sym">$p_{ij}$ — softmax probability of passage $j$ for question $i$; $\mathbb 1[j=i]$ — 1 for the right passage, else 0</span></span>
+  $$S=QD^\top\quad\Rightarrow\quad \operatorname{rank}(S)\le \dim$$
+  <span class="fx"><b>In words:</b> All scores of all questions against all passages form a table that is a product of two thin matrices. With vectors of fixed length, only so many different top-$k$ lists are possible, however well you train. Weller et al. (2025) showed that current embedding models fail on very simple sentences for this reason. <a href="../../27-retrieval-rag-graphrag/late-interaction/index.html">Late interaction</a> and <a href="../../27-retrieval-rag-graphrag/rerankers/index.html">rerankers</a> escape the limit.<span class="sym">$S$ — questions × passages score table; $Q,D$ — matrices of embeddings; dim — embedding length</span></span>
+  <h2>In practice</h2>
+  <p>Start from a strong pretrained embedder, and measure it on your own questions before fine-tuning. If you fine-tune, a few thousand good pairs with hard negatives beat many easy ones, but check the hard negatives: some will be unlabelled correct answers, and training on them hurts. Without labelled questions, let a language model write them and a reranker grade them (GPL, Wang et al., 2022). Keep BM25 in the mix for names, codes and new vocabulary (<a href="../../27-retrieval-rag-graphrag/hybrid-search/index.html">hybrid search</a>).</p>
+  <p><b>About the data.</b> The lab trains a real but tiny bi-encoder (a 24-number vector per word, averaged) on an invented language: 240 passages = 30 topics × 8 details. Every idea has two words; passages use one, questions mostly the other, with a probability you set. The "new domain" has 30 other topics whose words never occur in training. These gaps were built in on purpose; real encoders share word pieces across domains and degrade more gently.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Default run: the right <i>topic</i> is first for every question, but the right passage only 73% of the time. In the picture the crosses sit inside the orange boxes: right subject, wrong detail.</li>
+      <li>Switch to "batch + hard negatives". Each question now also sees a passage on the same topic with another detail, and the right passage comes first 97% of the time after the same 600 steps (the thin grey line is the previous run).</li>
+      <li>Back to batch negatives, vary the batch size: 2, 8 and 32 give 26%, 51% and about 100%. A large batch contains same-topic passages by chance, so it supplies some hard negatives for free.</li>
+      <li>Watch the orange curve: on the new domain the trained model ends at only 15–19%, far below BM25 (dashed, 46%). Set "question reuses the passage's word" to 0% and BM25 collapses while the trained domain still works; at 100% BM25 alone is nearly perfect.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P.-S. Huang et al., "Learning deep structured semantic models for web search using clickthrough data" (CIKM, 2013); V. Karpukhin et al., "Dense passage retrieval for open-domain question answering" (EMNLP, 2020); L. Xiong et al., "Approximate nearest neighbor negative contrastive learning for dense text retrieval" (2020; ICLR 2021); Y. Qu et al., "RocketQA" (NAACL, 2021); N. Thakur et al., "BEIR: a heterogeneous benchmark for zero-shot evaluation of information retrieval models" (2021); K. Wang et al., "GPL: generative pseudo labeling" (NAACL, 2022); L. Wang et al., "Text embeddings by weakly-supervised contrastive pre-training" (2022); Y. Zhang et al., "Qwen3 Embedding" (arXiv 2506.05176, 2025); O. Weller et al., "On the theoretical limitations of embedding-based retrieval" (arXiv 2508.21038, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---------- an invented language ----------
+// A passage = 3 topic words + 1 detail word + filler. Every idea has two words: passages use one, questions mostly the other.
+const DIM = 24, TOPICS = 30, DET = 8, PER = 3 + DET, FILL = 40, STEPS = 600, QN = 120; // topics 0-29: training domain, 30-59: new domain
+const ideas = 2 * TOPICS * PER, V = ideas * 2 + FILL; // word 2i = the passages' word for idea i, 2i+1 = its synonym
+const docOf = (t, a) => { const R = L.Random(1000 + t * 50 + a); return [0, 1, 2, 3 + a].map((i) => 2 * (t * PER + i)).concat(L.range(3).map(() => ideas * 2 + R.int(FILL))); };
+const question = (t, a, same, R) => [...R.shuffle([0, 1, 2]).slice(0, 2), 3 + a].map((i) => 2 * (t * PER + i) + (R.u() < same ? 0 : 1)).concat([0, 1].map(() => ideas * 2 + R.int(FILL)));
+const coll = (t0) => { const o = []; for (let t = t0; t < t0 + TOPICS; t++) for (let a = 0; a < DET; a++) o.push({ t, a, w: docOf(t, a) }); return o; };
+const HOME = coll(0), AWAY = coll(TOPICS);
+// ---------- BM25 baseline ----------
+function bm25(docs, q) { const df = docs.df || (docs.df = docs.reduce((m, d) => { new Set(d.w).forEach((w) => (m[w] = (m[w] || 0) + 1)); return m; }, {})), n = docs.length; return docs.map((d) => { let s = 0; q.forEach((w) => { const f = d.w.filter((x) => x === w).length; if (f) s += Math.log(1 + (n - df[w] + 0.5) / (df[w] + 0.5)) * f * 2.2 / (f + 1.2); }); return s; }); }
+// ---------- the bi-encoder: a word-vector table, averaged and normalised ----------
+let E, G2, steps, hist, ghost = null, R, tests, base;
+const enc = (w) => { const v = new Float64Array(DIM); for (const i of w) for (let k = 0; k < DIM; k++) v[k] += E[i * DIM + k] / w.length; let n = 0; for (let k = 0; k < DIM; k++) n += v[k] * v[k]; n = Math.sqrt(n) || 1; for (let k = 0; k < DIM; k++) v[k] /= n; v.n = n; return v; };
+const dot = (a, b) => { let s = 0; for (let k = 0; k < DIM; k++) s += a[k] * b[k]; return s; };
+function trainStep() {
+  const { tau, hard, same } = ui.v, B = 2 ** ui.v.B, ids = new Set(); while (ids.size < B) ids.add(R.int(HOME.length));
+  const pos = [...ids].map((i) => HOME[i]), docs = pos.slice(); if (hard === "hard") pos.forEach((d) => docs.push(HOME[d.t * DET + (d.a + 1 + R.int(DET - 1)) % DET])); // same topic, other detail
+  const qw = pos.map((d) => question(d.t, d.a, same, R)), q = qw.map(enc), d = docs.map((x) => enc(x.w)), gq = q.map(() => new Float64Array(DIM)), gd = d.map(() => new Float64Array(DIM)), G = new Float64Array(E.length);
+  q.forEach((qi, i) => { const p = L.softmax(d.map((x) => dot(qi, x) / tau)); p.forEach((pj, j) => { const g = (pj - (i === j ? 1 : 0)) / tau / B; for (let k = 0; k < DIM; k++) { gq[i][k] += g * d[j][k]; gd[j][k] += g * qi[k]; } }); });
+  const back = (w, u, g) => { const a = dot(g, u); for (const i of w) for (let k = 0; k < DIM; k++) G[i * DIM + k] += (g[k] - a * u[k]) / u.n / w.length; };
+  qw.forEach((w, i) => back(w, q[i], gq[i])); docs.forEach((x, j) => back(x.w, d[j], gd[j]));
+  steps++; new Set([...qw.flat(), ...docs.flatMap((x) => x.w)]).forEach((i) => { for (let k = i * DIM; k < (i + 1) * DIM; k++) { G2[k] += G[k] * G[k]; E[k] -= 0.05 * G[k] / (Math.sqrt(G2[k]) + 1e-8); } }); // Adagrad
+}
+const hitsOf = (docs, Q, score) => { let one = 0, topic = 0; Q.forEach((q) => { const s = score(q.w), b = L.argmax(s); one += b === q.i; topic += docs[b].t === docs[q.i].t; }); return [one / Q.length, topic / Q.length]; };
+function evaluate(docs, Q) { const D = docs.map((d) => enc(d.w)); return hitsOf(docs, Q, (w) => { const u = enc(w); return D.map((x) => dot(u, x)); }); }
+function record() { const [a, t] = evaluate(HOME, tests.home), [b] = evaluate(AWAY, tests.away); hist.push([steps, a, b, t]); }
+function init() {
+  R = L.Random(7); E = new Float64Array(V * DIM).map(() => R.n(0, 0.3)); G2 = new Float64Array(E.length); steps = 0; hist = [];
+  const T = L.Random(99), mk = (docs) => L.range(QN).map(() => { const i = T.int(docs.length); return { i, w: question(docs[i].t, docs[i].a, ui.v.same, T) }; }); tests = { home: mk(HOME), away: mk(AWAY) };
+  base = [hitsOf(HOME, tests.home, (w) => bm25(HOME, w))[0], hitsOf(AWAY, tests.away, (w) => bm25(AWAY, w))[0]]; record();
+}
+function run(n) { for (let i = 0; i < n && steps < STEPS; i++) { trainStep(); if (steps % 50 === 0) record(); } }
+const ui = L.controls("#ctl", {
+  hard: { type: "select", label: "wrong passages shown in training", options: { batch: "other passages of the batch", hard: "batch + hard negatives (same topic)" }, value: "batch" },
+  B: { label: "batch size", min: 1, max: 5, value: 4, fmt: (v) => 2 ** v },
+  tau: { label: "temperature τ", min: 0.02, max: 0.5, step: 0.02, value: 0.1 },
+  same: { label: "question reuses the passage's word", min: 0, max: 1, step: 0.05, value: 0.4, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }] },
+}, () => { if (steps >= STEPS) ghost = hist; init(); run(50); draw(); pace = 50; loop.start(); ui.els.play.textContent = "⏸ Pause"; });
+let pace = 4; // training steps per frame
+const loop = L.loop(() => { run(pace); draw(); if (steps >= STEPS) return false; });
+const go = loop.start; loop.start = () => { if (steps >= STEPS) { ghost = null; pace = 4; init(); } return go(); };
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+const SHOW = L.range(4).flatMap((t) => L.range(6).map((a) => [t * 7 + 1, a]));
+const Pm = new L.Plot("#m", { height: 320, xlim: [0, 24], ylim: [0, 24], equal: true, pad: { l: 60, r: 10, t: 10, b: 34 } });
+const Ph = new L.Plot("#h", { height: 225, xlim: [0, STEPS], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Pm.ondraw = Ph.ondraw = draw;
+function draw() {
+  const T = L.Random(5), q = SHOW.map(([t, a]) => enc(question(t, a, ui.v.same, T))), d = SHOW.map(([t, a]) => enc(docOf(t, a))), M = q.map((u) => d.map((v) => dot(u, v)));
+  Pm.clear(); Pm.matrix(M, (v) => L.seq(L.clamp((v + 0.1) / 1.1, 0, 1)), [0, 0, 24, 24]);
+  for (let b = 0; b < 4; b++) Pm.rect(6 * b, 24 - 6 * b - 6, 6 * b + 6, 24 - 6 * b, { alpha: 0, stroke: L.col("s2"), width: 1.6 });
+  M.forEach((r, i) => { const j = L.argmax(r); if (j === i) Pm.dot(j + 0.5, 23.5 - i, { r: 3.4, color: L.col("s3") }); else Pm.cross(j + 0.5, 23.5 - i, { size: 4, width: 2, color: L.col("s8") }); });
+  L.range(4).forEach((b) => { Pm.text("topic " + "ABCD"[b], 6 * b + 3, 0, { align: "center", dy: 13, size: 11, color: L.col("ink2") }); Pm.text("topic " + "ABCD"[b], 0, 21 - 6 * b, { align: "right", dx: -7, size: 11, color: L.col("ink2") }); });
+  Pm.text("passages", 12, 0, { align: "center", dy: 27, size: 11, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: `similarity (${L.isDark() ? "bright" : "dark"} = high)`, color: L.rgbStr(L.seq(0.75)) }, { label: "best passage is right", color: L.col("s3"), kind: "dot" }, { label: "best passage is wrong", color: L.col("s8"), kind: "dot" }, { label: "same topic", color: L.col("s2"), kind: "line" }]);
+  document.getElementById("cap").textContent = `24 test questions (rows) against 24 passages: 4 topics with 6 details each. Right answers lie on the diagonal. Training step ${steps}.`;
+  Ph.clear().axes({ xlabel: "training step", ylabel: "right passage ranked 1st", yfmt: (v) => L.pct(v, 0) });
+  const xs = hist.map((h) => h[0]);
+  Ph.hline(base[0], { color: L.col("s1"), dash: [5, 4], width: 1.6 }); Ph.hline(base[1], { color: L.col("s2"), dash: [5, 4], width: 1.6 });
+  if (ghost) Ph.line(ghost.map((h) => h[0]), ghost.map((h) => h[1]), { color: L.col("ink2"), width: 1.4, alpha: 0.7 });
+  Ph.line(xs, hist.map((h) => h[3]), { color: L.col("s4"), width: 1.8 });
+  Ph.line(xs, hist.map((h) => h[1]), { color: L.col("s1"), width: 2.6 }); Ph.line(xs, hist.map((h) => h[2]), { color: L.col("s2"), width: 2.6 });
+  L.legend("#leg2", [{ label: "trained domain", color: L.col("s1"), kind: "line" }, { label: "new domain", color: L.col("s2"), kind: "line" }, { label: "BM25 on the same questions", color: L.col("ink2"), kind: "dash" }, { label: "trained domain: topic right", color: L.col("s4"), kind: "line" }].concat(ghost ? [{ label: "previous run (trained domain)", color: L.col("ink2"), kind: "line" }] : []));
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { step: steps, "trained domain: right passage 1st": L.pct(h[1], 0), "… right topic 1st": L.pct(h[3], 0), "new domain: right passage 1st": L.pct(h[2], 0), "BM25: trained / new": `${L.pct(base[0], 0)} / ${L.pct(base[1], 0)}` });
+}
+init(); run(STEPS); draw();
+</script>
+</body></html>

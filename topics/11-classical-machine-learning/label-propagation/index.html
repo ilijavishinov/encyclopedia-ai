@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Label propagation (semi-supervised learning)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="label-propagation">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Labels are expensive, unlabeled data is cheap. If you have only a handful of labeled points but thousands of unlabeled ones, the unlabeled points still tell you the <i>shape</i> of the data. Connect each point to its nearest neighbours, then let the labels spread like dye through water. Each unlabeled point repeatedly takes on the average colour of its neighbours, with the labeled points fixed as sources. Colour flows easily along dense regions and barely leaks across gaps, so the boundary ends up in the empty space between clusters.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Build a graph: connect each point to its $k$ nearest neighbours, with weights $w_{ij}=e^{-\|x_i-x_j\|^2/2\sigma^2}$.</li>
+      <li>Give labeled points their one-hot label and unlabeled points a neutral start.</li>
+      <li>Repeat: each point's label distribution becomes the weighted average of its neighbours'. Then reset the labeled points (clamping).</li>
+      <li>At convergence, predict the class with the highest score for each unlabeled point.</li>
+    </ol>
+  </div>
+  <h2>Zhu & Ghahramani (2002)</h2>
+  <p>Xiaojin Zhu and Zoubin Ghahramani introduced label propagation; Zhou et al. (2004) proposed the "label spreading" variant with soft clamping. The fixed point is a <b>harmonic function</b> on the graph (Zhu, Ghahramani & Lafferty, 2003), the same equation as electric potential in a resistor network.</p>
+  $$F^{(t+1)}=D^{-1}W\,F^{(t)},\qquad F_{\text{labeled}}\leftarrow Y_{\text{labeled}}$$
+  <span class="fx"><b>In words:</b> Each row of $F$ holds a point's class scores. Multiplying by the row-normalised affinity matrix replaces each point's scores with the weighted average of its neighbours'. Labeled rows are then reset to their true labels.<span class="sym">$W$ — affinity (edge-weight) matrix; $D$ — diagonal degree matrix, $D_{ii}=\sum_j W_{ij}$</span><span class="sym">$F$ — $n\times C$ matrix of label scores</span></span>
+  $$f_u=(D_{uu}-W_{uu})^{-1}W_{ul}\,f_l\quad\Longleftrightarrow\quad f(i)=\frac{\sum_j w_{ij}f(j)}{\sum_j w_{ij}}\ \ \forall\,i\text{ unlabeled}$$
+  <span class="fx"><b>In words:</b> The converged solution is harmonic: every unlabeled point's value equals the weighted average of its neighbours'. It minimises the graph energy $\sum_{ij}w_{ij}(f_i-f_j)^2$, so labels change as little as possible along strong edges.<span class="sym">$u,l$ — unlabeled and labeled index blocks</span></span>
+  <h3>The cluster assumption</h3>
+  <p>Semi-supervised learning works when decision boundaries lie in low-density regions. When classes overlap heavily, unlabeled data can't help, and a wrong graph (too large σ or k, bridging clusters) can make things worse. Modern descendants include graph neural networks, pseudo-labelling and consistency regularisation (FixMatch).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With just 2 labels per class on the two moons, press ▶. Colour flows along each moon.</li>
+      <li>Compare with "nearest labeled point" (the readout). It cuts straight across the moons and gets many wrong.</li>
+      <li>Increase k to 30. More edges bridge the moons, but with σ = 0.15 these long edges weigh little, so accuracy hardly changes. Now raise σ to 1: the bridges count in full and colour leaks across. In 200 simulated draws the median accuracy after 400 iterations fell from 97% to 89%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: X. Zhu & Z. Ghahramani, "Learning from labeled and unlabeled data with label propagation", CMU-CALD-02-107 (2002); X. Zhu, Z. Ghahramani & J. Lafferty, "Semi-supervised learning using Gaussian fields and harmonic functions", ICML (2003); D. Zhou et al., "Learning with local and global consistency", NeurIPS (2004).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let X = [], Y = [], lab = [], F = [], nbr = [], it = 0;
+const ui = L.controls("#ctl", {
+  data: { type: "select", label: "dataset", value: "moons", options: { moons: "two moons", circles: "circles", spiral: "spiral" } },
+  nl: { label: "labeled points per class", min: 1, max: 15, value: 2 },
+  k: { label: "neighbours k", min: 2, max: 40, value: 8 },
+  sig: { label: "kernel width σ", min: 0.02, max: 1, step: 0.01, value: 0.15 },
+  btns: { type: "buttons", items: [{ label: "+1 iteration", onClick: () => { step(); draw(); } }, { label: "▶ Propagate", primary: true, id: "play", onClick: () => {} }, { label: "New labels", onClick: () => { pick(); reset(); draw(); } }] },
+}, (key) => { if (key === "data") { gen(); pick(); } if (key === "nl") pick(); graph(); reset(); draw(); });
+function gen() { const n = 360, d = ui.v.data, D = d === "moons" ? L.data.moons(n, L.R, 0.1) : d === "circles" ? L.data.circles(n, L.R, 0.06) : L.data.spiral(n, L.R); X = D.X; Y = D.y; }
+function pick() { lab = X.map(() => false); [0, 1].forEach((c) => { const idx = L.R.shuffle(L.range(X.length).filter((i) => Y[i] === c)); idx.slice(0, ui.v.nl).forEach((i) => (lab[i] = true)); }); }
+function graph() {
+  const n = X.length, k = ui.v.k, s2 = 2 * ui.v.sig ** 2;
+  const W = L.range(n).map(() => new Map());
+  for (let i = 0; i < n; i++) { const d = L.range(n).map((j) => [j, (X[i][0] - X[j][0]) ** 2 + (X[i][1] - X[j][1]) ** 2]).sort((a, b) => a[1] - b[1]).slice(1, k + 1); d.forEach(([j, dd]) => { const w = Math.exp(-dd / s2); W[i].set(j, w); W[j].set(i, w); }); }
+  nbr = W.map((m) => [...m.entries()]);
+}
+function reset() { F = X.map((_, i) => (lab[i] ? (Y[i] ? [0, 1] : [1, 0]) : [0.5, 0.5])); it = 0; }
+function step() { F = F.map((f, i) => { if (lab[i]) return f; let a = 0, b = 0, s = 0; nbr[i].forEach(([j, w]) => { a += w * F[j][0]; b += w * F[j][1]; s += w; }); return s > 1e-300 ? [a / s, b / s] : f; }); it++; }
+let t0 = 0;
+const loop = L.loop((dt) => { t0 += dt; if (t0 > 0.04) { t0 = 0; for (let i = 0; i < 2; i++) step(); draw(); } if (it >= 400) return false; });
+L.playButton(ui.els.play, loop, ["▶ Propagate", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 440, xlim: [-1.3, 1.3], ylim: [-1.3, 1.3], equal: true, pad: { l: 30, b: 24 } });
+P.ondraw = draw;
+function draw() {
+  const xs = X.map((p) => p[0]), ys = X.map((p) => p[1]), m = 0.12;
+  P.setLimits([Math.min(...xs) - m, Math.max(...xs) + m], [Math.min(...ys) - m, Math.max(...ys) + m]);
+  P.clear().axes({ grid: false });
+  const c0 = L.hex2rgb(L.col("s1")), c1 = L.hex2rgb(L.col("s2")), nu = L.hex2rgb(L.col("neutral"));
+  const ctx = P.ctx; ctx.save(); ctx.strokeStyle = L.col("grid"); ctx.lineWidth = 0.6; ctx.beginPath();
+  nbr.forEach((ns, i) => ns.forEach(([j]) => { if (j > i) { ctx.moveTo(P.X(X[i][0]), P.Y(X[i][1])); ctx.lineTo(P.X(X[j][0]), P.Y(X[j][1])); } })); ctx.stroke(); ctx.restore();
+  const colOf = (f) => { const s = f[0] + f[1] || 1, p = f[1] / s, conf = Math.abs(p - 0.5) * 2; return L.rgbStr(L.mix(nu, p > 0.5 ? c1 : c0, Math.min(1, conf * 1.6))); };
+  P.points(X.filter((_, i) => !lab[i]), { colors: F.filter((_, i) => !lab[i]).map(colOf), r: 4 });
+  P.points(X.filter((_, i) => lab[i]), { colors: X.map((_, i) => i).filter((i) => lab[i]).map((i) => L.col(Y[i] ? "s2" : "s1")), r: 8, stroke: L.col("ink"), ringWidth: 2 });
+  L.legend("#leg", [{ label: "class A", color: L.col("s1"), kind: "dot" }, { label: "class B", color: L.col("s2"), kind: "dot" }, { label: "grey = undecided", color: L.col("neutral"), kind: "dot" }, { label: "big ringed = labeled", color: L.col("ink"), kind: "dot" }, { label: "kNN graph edges", color: L.col("grid"), kind: "line" }]);
+  const U = L.range(X.length).filter((i) => !lab[i]), L1 = L.range(X.length).filter((i) => lab[i]);
+  const accLP = L.mean(U.map((i) => +((F[i][1] > F[i][0] ? 1 : 0) === Y[i])));
+  const accNN = L.mean(U.map((i) => { let b = -1, bd = Infinity; L1.forEach((j) => { const d = (X[i][0] - X[j][0]) ** 2 + (X[i][1] - X[j][1]) ** 2; if (d < bd) { bd = d; b = j; } }); return +(Y[b] === Y[i]); }));
+  const undecided = L.mean(U.map((i) => +(Math.abs(F[i][0] - F[i][1]) < 1e-6)));
+  L.readout("#ro", { iterations: it, "label propagation accuracy": L.pct(accLP, 1), "nearest-labeled-point accuracy": L.pct(accNN, 1), "still undecided": L.pct(undecided, 0) });
+}
+gen(); pick(); graph(); reset(); for (let i = 0; i < 6; i++) step(); draw();
+</script>
+</body></html>

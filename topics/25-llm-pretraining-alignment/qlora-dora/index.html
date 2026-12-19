@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QLoRA, DoRA &amp; adapters</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="qlora-dora" data-noterms="precision">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Fine-tuning a big model is expensive for a dull reason: memory. Every weight needs its value, a gradient and two running averages for the Adam optimizer. <b>Parameter-efficient fine-tuning</b> leaves the big model untouched and trains a small part bolted onto it, as you would clip a lens onto a camera instead of rebuilding the camera. The family differs in <i>what</i> is bolted on. <b>Adapters</b> insert tiny extra layers. <b>LoRA</b> adds a thin low-rank correction to each weight matrix. <b>QLoRA</b> adds the observation that a frozen model never needs fine updates, so it can be stored in just 4 bits per weight. <b>DoRA</b> adds a separate volume knob for each column, because LoRA is clumsy at simply making a column of weights longer or shorter.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Freeze the pretrained weights $W_0$. No gradients or optimizer states are stored for them.</li>
+      <li>QLoRA: compress $W_0$ to 4 bits, in blocks of 64 weights that share one scale factor.</li>
+      <li>Add a trainable low-rank part $BA$ in 16-bit or higher precision. $B$ starts at zero, so nothing changes at first.</li>
+      <li>In the forward pass, decompress $W_0$ on the fly, add $BA$ and compute as usual.</li>
+      <li>DoRA: additionally learn the length $m_j$ of each weight column, separately from its direction.</li>
+      <li>Update only the small parts. Save a file of megabytes for each task instead of a full model copy.</li>
+    </ol>
+  </div>
+  <h2>Adapters (2019) → LoRA (2021) → QLoRA (2023) → DoRA (2024)</h2>
+  <p>Neil Houlsby and colleagues at Google inserted small bottleneck layers, called <b>adapters</b>, into BERT and came close to full fine-tuning while training a few percent of the parameters. The drawback is extra layers, and so extra latency, at inference. <a href="../../25-llm-pretraining-alignment/lora/index.html">LoRA</a> removed that by adding a correction that can be merged into the weights. Tim Dettmers and colleagues combined it with 4-bit storage in <b>QLoRA</b>. They reported that fine-tuning a 65B model needs less than 48 GB of GPU memory instead of more than 780 GB, with no loss in quality compared with a 16-bit base. Shih-Yang Liu and colleagues (NVIDIA, 2024) compared LoRA with full fine-tuning and saw that the two change the length and direction of weight columns in different proportions. <b>DoRA</b> separates the two. A relative, <b>(IA)³</b> (Liu et al., 2022), trains nothing but such scaling factors.</p>
+  $$\begin{gathered}\hat W_0=s\cdot q_{k},\qquad k=\arg\min_i\Big|\frac{W_0}{s}-q_i\Big|\\[4pt]q_i\approx\Phi^{-1}\!\big(\text{evenly spaced quantiles}\big)\end{gathered}$$
+  <span class="fx"><b>In words:</b> 4-bit NormalFloat (NF4). Divide a block of weights by its largest absolute value, then replace each by the nearest of 16 allowed values. Neural network weights are roughly bell-shaped, so the 16 values are spaced like the quantiles of a bell curve: dense near zero, where most weights are, and sparse in the tails. (The published levels also include an exact zero.)<span class="sym">$s$ — scale of the block (its largest absolute weight); $q_i$ — the 16 levels between −1 and 1; $k$ — the stored 4-bit code; $\Phi^{-1}$ — inverse of the normal distribution function</span></span>
+  $$y=\big(\hat W_0+BA\big)\,x$$
+  <span class="fx"><b>In words:</b> QLoRA's forward pass: the decompressed frozen weights plus the trainable low-rank correction. Gradients flow through $\hat W_0$ to earlier layers, but only $A$ and $B$ are updated.<span class="sym">$B$ ($d\times r$), $A$ ($r\times k$) — trainable factors of rank $r$; $x,y$ — layer input and output</span></span>
+  $$W'=m\cdot\frac{W_0+BA}{\|W_0+BA\|_c}$$
+  <span class="fx"><b>In words:</b> DoRA. First compute LoRA's adapted matrix, then rescale every column to length 1 so that only its direction is left, then multiply by a learned length. One number for each column can now do what would take LoRA a full-rank change. During training the norm in the denominator is treated as a constant when computing gradients, which saves memory.<span class="sym">$m$ — vector of learned column lengths, started at the lengths of $W_0$'s columns; $\|\cdot\|_c$ — length of each column</span></span>
+  <h2>What to use when</h2>
+  <p>LoRA on a 16-bit base is the default if the model fits in memory. Use a 4-bit base if it does not: each step is somewhat slower because of the decompression. DoRA costs extra time in training and nothing after merging. It helps most at small ranks. All of them change behaviour and style well. None is a good way to add large amounts of new knowledge. If you merge a QLoRA adapter, merge it into the base precision you will serve, and evaluate the merged model again: rounding the merged weights to 4 bits can undo part of what was learned.</p>
+  <p><b>About the data.</b> The middle plot trains real LoRA, DoRA and full updates, but for one random 24 × 24 matrix. I built its target as the pretrained matrix plus a change of rank 3, followed by random rescaling of each column by the amount you choose. That rescaling is what DoRA is designed for. How much of it real tasks need varies. In real models, 4-bit noise is also small compared with what fine-tuning has to change; here both are visible on purpose.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Top plot: switch the base between <b>NF4</b> and <b>INT4</b>. Both use 4 bits. NF4's levels follow the bell curve, so its rounding error is about 15% smaller for these bell-shaped weights. With 2 bits the error is more than five times that of NF4.</li>
+      <li>Middle plot, default settings: LoRA gets stuck, because rescaling all 24 columns is not a low-rank change. DoRA ends far lower. Set the column rescaling to 0: the advantage disappears.</li>
+      <li>Set rank 8, rescaling 0 and the base to 16-bit: LoRA reaches practically zero error. Now switch the base to 2-bit. The rounding error is a full-rank mess, which a low-rank correction can only partly repair: it stops at the dashed floor.</li>
+      <li>Bottom plot: choose the <b>65B</b> model. Full fine-tuning needs about 780 GB, LoRA on a 16-bit base still about 130 GB, and the 4-bit base fits under the 48 GB line.</li>
+    </ul>
+  </div>
+  <div class="refs">References: N. Houlsby et al., "Parameter-efficient transfer learning for NLP" (ICML 2019); E. Hu et al., "LoRA: low-rank adaptation of large language models" (ICLR 2022; arXiv 2021); H. Liu et al., "Few-shot parameter-efficient fine-tuning is better and cheaper than in-context learning" ((IA)³, NeurIPS 2022); T. Dettmers et al., "QLoRA: efficient finetuning of quantized LLMs" (NeurIPS 2023); S.-Y. Liu et al., "DoRA: weight-decomposed low-rank adaptation" (ICML 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="q"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="m"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NF4 = [-1, -0.6961928, -0.52507305, -0.3949175, -0.28444138, -0.18477343, -0.09105004, 0, 0.0795803, 0.1609302, 0.2461123, 0.33791524, 0.44070983, 0.562617, 0.72295684, 1];
+const LEVELS = { fp16: null, nf4: NF4, int4: L.range(15).map((i) => (i - 7) / 7), b2: [-1, -1 / 3, 1 / 3, 1] }, BN = { fp16: "16-bit", nf4: "NF4", int4: "INT4", b2: "2-bit" };
+const near = (v, q) => q.reduce((a, b) => (Math.abs(b - v) < Math.abs(a - v) ? b : a));
+function quant(flat, q) { if (!q) return flat.slice(); const out = []; for (let i = 0; i < flat.length; i += 64) { const b = flat.slice(i, i + 64), s = Math.max(...b.map(Math.abs)); b.forEach((v) => out.push(s * near(v / s, q))); } return out; }
+const D = 24, TRUE_R = 3, STEPS = 400, R0 = L.Random(4), sd = 1 / Math.sqrt(D);
+const W0 = L.range(D * D).map(() => R0.n(0, sd)), U = L.range(D * TRUE_R).map(() => R0.n(0, 1)), V = L.range(TRUE_R * D).map(() => R0.n(0, 1)), xi = L.range(D).map(() => L.clamp(R0.n(), -2, 2)), A0 = L.range(D * 24).map(() => R0.n(0, 1));
+const BIG = L.range(4096).map(() => R0.n()); // a larger set of bell-shaped weights for the top plot
+const target = (mag) => W0.map((w, n) => { const i = (n / D) | 0, j = n % D; let c = 0; for (let r = 0; r < TRUE_R; r++) c += U[i * TRUE_R + r] * V[r * D + j]; return (w + 0.35 * sd * c) * (1 + mag * xi[j]); });
+function adam(p) { const m = new Float64Array(p.length), v = new Float64Array(p.length); let t = 0; return (g, lr) => { t++; const a = 1 - 0.9 ** t, b = 1 - 0.999 ** t; for (let i = 0; i < p.length; i++) { m[i] += 0.1 * (g[i] - m[i]); v[i] += 0.001 * (g[i] * g[i] - v[i]); p[i] -= (lr * (m[i] / a)) / (Math.sqrt(v[i] / b) + 1e-8); } }; }
+// minimise ||W_eff - W*||^2: the expected squared output error for inputs with independent unit-variance entries
+function train(kind, base, Wt, r) {
+  const B = new Float64Array(D * r), A = Float64Array.from({ length: r * D }, (_, i) => A0[i] / Math.sqrt(r) * 0.3), W = Float64Array.from(base), G = new Float64Array(D * D), Veff = new Float64Array(D * D), curve = [];
+  const cn = (X) => L.range(D).map((j) => { let s = 0; for (let i = 0; i < D; i++) s += X[i * D + j] ** 2; return Math.sqrt(s); }), mag = Float64Array.from(cn(base)), oB = adam(B), oA = adam(A), oW = adam(W), oM = adam(mag);
+  const den = L.sum(Wt.map((v, i) => (v - W0[i]) ** 2));
+  for (let s = 0; s <= STEPS; s++) {
+    let loss = 0, nrm = null; const lr = 0.02 * (1 - 0.95 * s / STEPS);
+    if (kind === "full") Veff.set(W); else for (let i = 0; i < D; i++) for (let j = 0; j < D; j++) { let c = base[i * D + j]; for (let k = 0; k < r; k++) c += B[i * r + k] * A[k * D + j]; Veff[i * D + j] = c; }
+    if (kind === "dora") nrm = cn(Veff);
+    for (let n = 0; n < D * D; n++) { const j = n % D, e = (nrm ? (mag[j] / nrm[j]) * Veff[n] : Veff[n]) - Wt[n]; loss += e * e; G[n] = 2 * e; }
+    if (s % 4 === 0) curve.push(loss / den);
+    if (kind === "full") { oW(G, lr); continue; }
+    if (nrm) { const gm = new Float64Array(D); for (let n = 0; n < D * D; n++) { const j = n % D; gm[j] += (G[n] * Veff[n]) / nrm[j]; G[n] *= mag[j] / nrm[j]; } oM(gm, lr); }
+    const gB = new Float64Array(D * r), gA = new Float64Array(r * D);
+    for (let i = 0; i < D; i++) for (let j = 0; j < D; j++) { const g = G[i * D + j]; for (let k = 0; k < r; k++) { gB[i * r + k] += g * A[k * D + j]; gA[k * D + j] += g * B[i * r + k]; } }
+    oB(gB, lr); oA(gA, lr);
+  }
+  return curve;
+}
+const MODELS = { "7B": [7, 4096, 32, 11008], "13B": [13, 5120, 40, 13824], "33B": [33, 6656, 60, 17920], "65B": [65, 8192, 80, 22016] }; // LLaMA: billions, width, layers, feed-forward width
+const ui = L.controls("#ctl", {
+  base: { type: "select", label: "precision of the frozen base", options: { nf4: "4-bit NF4 (QLoRA)", int4: "4-bit evenly spaced (INT4)", b2: "2-bit (too coarse)", fp16: "16-bit (plain LoRA / DoRA)" }, value: "nf4" },
+  r: { label: "rank r (toy matrix)", min: 1, max: 12, step: 1, value: 4 },
+  mag: { label: "column rescaling the task needs", min: 0, max: 0.5, step: 0.05, value: 0.3 },
+  size: { type: "select", label: "model size (bottom plot, r = 16)", options: { "7B": "7B", "13B": "13B", "33B": "33B", "65B": "65B" }, value: "65B" },
+}, () => draw());
+const Pq = new L.Plot("#q", { height: 160, pad: { l: 46, b: 26 } }), Pc = new L.Plot("#c", { height: 220, pad: { l: 58, b: 26 } }), Pm = new L.Plot("#m", { height: 150, pad: { l: 92, b: 26 } });
+Pq.ondraw = Pc.ondraw = Pm.ondraw = draw;
+function draw() {
+  const q = LEVELS[ui.v.base], r = ui.v.r, name = BN[ui.v.base];
+  // top: where the levels sit on the bell curve
+  const norm = []; for (let i = 0; i < BIG.length; i += 64) { const b = BIG.slice(i, i + 64), s = Math.max(...b.map(Math.abs)); b.forEach((v) => norm.push(v / s)); }
+  const H = L.histogram(norm, -1, 1, 50), top = Math.max(...H.counts) * 1.15, err = (lv) => { const z = quant(BIG, lv); return Math.sqrt(L.mean(z.map((v, i) => (v - BIG[i]) ** 2))); };
+  Pq.setLimits([-1.04, 1.04], [0, top]); Pq.clear().axes({ xlabel: "weight ÷ largest in its block", ylabel: "count" });
+  Pq.bars(H.centers, H.counts, H.width * 0.95, { color: L.rgba(L.col("ink2"), 0.35) }); if (q) q.forEach((v) => Pq.vline(v, { color: L.col("s1"), width: 1.6 }));
+  L.legend("#leg1", [{ label: "pretrained weights", color: L.rgba(L.col("ink2"), 0.35) }].concat(q ? [{ label: `the ${q.length} values ${name} can store`, color: L.col("s1"), kind: "line" }] : []));
+  // middle: training curves
+  const Wt = target(ui.v.mag), Wq = quant(W0, q), den = L.sum(Wt.map((v, i) => (v - W0[i]) ** 2)), xs = L.range(STEPS / 4 + 1).map((i) => i * 4), lg = (c) => c.map((v) => Math.log10(Math.max(1e-5, v)));
+  const C = { full: train("full", W0, Wt, r), lora: train("lora", Wq, Wt, r), dora: train("dora", Wq, Wt, r) };
+  const Rm = L.range(D).map((i) => L.range(D).map((j) => Wt[i * D + j] - Wq[i * D + j])), ev = L.eigSym(L.matmul(Rm, L.T(Rm))).values.slice().sort((a, b) => b - a), floor = Math.max(1e-5, L.sum(ev.slice(r)) / den);
+  Pc.setLimits([0, STEPS], [-4, 0.4]); Pc.clear().axes({ xlabel: "training step", ylabel: "error left (start = 1)", yticks: [-4, -3, -2, -1, 0], yfmt: (v) => ["0.0001", "0.001", "0.01", "0.1", "1"][v + 4] });
+  Pc.clip(true); Pc.hline(Math.max(-3.97, Math.log10(floor)), { color: L.col("s1"), dash: [5, 4], width: 1.3 });
+  Pc.line(xs, lg(C.full), { color: L.col("ink2"), width: 1.8 }).line(xs, lg(C.lora), { color: L.col("s1"), width: 2.4 }).line(xs, lg(C.dora), { color: L.col("s2"), width: 2.4 }); Pc.clip(false);
+  L.legend("#leg", [{ label: "full fine-tuning (16-bit)", color: L.col("ink2"), kind: "line" }, { label: `LoRA on ${name} base`, color: L.col("s1"), kind: "line" }, { label: `DoRA on ${name} base`, color: L.col("s2"), kind: "line" }, { label: `best possible rank-${r} correction`, color: L.col("s1"), kind: "dash" }]);
+  // bottom: memory in GB. full: 2 B weight + 2 B gradient + 8 B Adam; adapters: 16 B for each trained number; 4-bit base: 4.127 bits
+  const [bil, w, lay, ff] = MODELS[ui.v.size], nA = 16 * lay * (11 * w + 3 * ff) / 1e9, rows = [["full", [2 * bil, 2 * bil, 8 * bil]], ["LoRA, 16-bit", [2 * bil, 4 * nA, 12 * nA]], ["QLoRA, 4-bit", [bil * 4.127 / 8, 4 * nA, 12 * nA]]], mx = Math.max(60, 12 * bil) * 1.12;
+  Pm.setLimits([0, mx], [-0.6, 2.6]); Pm.clear().axes({ xlabel: "GPU memory (GB)", yticks: [0, 1, 2], yfmt: (v) => rows[2 - v] ? rows[2 - v][0] : "" });
+  Pm.vline(48, { color: L.col("ink"), dash: [4, 4], width: 1.4 });
+  rows.forEach(([n, p], i) => { let x = 0; p.forEach((g, k) => { Pm.rect(x, 2 - i - 0.32, x + g, 2 - i + 0.32, { color: L.col(["s1", "s3", "s4"][k]), alpha: 1 }); x += g; }); Pm.text(L.fmt(x, 0) + " GB", x < 48 && x + mx * 0.12 > 48 ? 48 : x, 2 - i, { dx: 6, size: 12, baseline: "middle" }); });
+  L.legend("#leg3", [{ label: "weights", color: L.col("s1") }, { label: "gradients", color: L.col("s3") }, { label: "Adam states", color: L.col("s4") }, { label: "one 48 GB GPU", color: L.col("ink"), kind: "dash" }]);
+  const last = (c) => c[c.length - 1];
+  L.readout("#ro", { [`rounding error, ${name}`]: q ? L.fmt(err(q), 3) + " σ" : "≈ 0", "NF4 / INT4 error": `${L.fmt(err(NF4), 3)} / ${L.fmt(err(LEVELS.int4), 3)} σ`, "error left: LoRA": L.fmt(last(C.lora), 4), "error left: DoRA": L.fmt(last(C.dora), 4), "trained numbers (toy)": `LoRA ${2 * D * r}, DoRA ${2 * D * r + D}, full ${D * D}` });
+}
+draw();
+</script>
+</body></html>

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learning to rank</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="learning-to-rank" data-noterms="rank, policy, position, query, queries, key">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A search engine does not need to know <i>how good</i> a page is in absolute terms. It only has to put the better page above the worse one, and it has to get the first few places right, because hardly anyone scrolls down. Ordinary regression optimises something else: it spends effort on predicting the exact grade of page number 80.</p>
+    <p>Think of a teacher who must pick the three best essays from a pile. Marking every essay in absolute points is hard, and strict and generous days mix up the marks between piles. Comparing two essays <i>from the same pile</i> is easier and fairer. And time is best spent on the comparisons that could change the top three. These are exactly the steps from <b>pointwise</b> to <b>pairwise</b> to <b>listwise</b> learning to rank.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Collect queries with a list of documents each, and a relevance grade for each document (from human judges or clicks).</li>
+      <li>Give every query–document pair a score $s=f(\mathbf x)$ from its features: text match, links, freshness, …</li>
+      <li><b>Pointwise</b>: make $s$ predict the grade. <b>Pairwise</b> (RankNet): for two documents of one query, push the better one up and the worse one down.</li>
+      <li><b>LambdaRank</b>: weight each push by how much the quality of the list would change if the two swapped places.</li>
+      <li>Sort by score and measure the result with a top-heavy metric such as NDCG.</li>
+    </ol>
+  </div>
+  <h2>RankSVM (2002) → RankNet (2005) → LambdaMART (2010)</h2>
+  <p>Until about 2000, ranking formulas such as BM25 were tuned by hand. Thorsten Joachims turned clicks into training data in 2002: if you skip result 1 and click on result 3, you prefer 3 over 1. At Microsoft, Chris Burges and colleagues trained a neural network on such pairs, <b>RankNet</b> (2005). They noticed that the network worked hard on pairs far down the list, so a year later they simply multiplied the gradients by the change in NDCG. <b>LambdaRank</b> was a trick without a known loss function, and it worked very well. Combined with boosted regression trees it became <b>LambdaMART</b>, which won the Yahoo! Learning to Rank Challenge in 2010 and is still the standard for tabular ranking features (in LightGBM and XGBoost). Zhe Cao and colleagues proposed the listwise <b>ListNet</b> in 2007. The same pairwise loss lives on in the reward models that steer language models.</p>
+  $$\text{NDCG@}k=\frac{\text{DCG@}k}{\text{best possible DCG@}k},\qquad \text{DCG@}k=\sum_{r=1}^{k}\frac{2^{g_r}-1}{\log_2(r+1)}$$
+  <span class="fx"><b>In words:</b> How good is a ranked list? Each document earns points for its grade, and the points are discounted the further down it appears. Dividing by the score of the perfect order makes queries comparable: 1 is perfect. NDCG depends only on the order, so it is flat almost everywhere and jumps when two documents swap. You cannot follow its gradient directly.<span class="sym">$g_r$ — grade of the document at position $r$ (0 = irrelevant); $k$ — how many positions count</span></span>
+  $$P(i\succ j)=\frac1{1+e^{-(s_i-s_j)}},\qquad C=\sum_{(i,j):\,g_i>g_j}\ln\!\big(1+e^{-(s_i-s_j)}\big)$$
+  <span class="fx"><b>In words:</b> RankNet. The score difference gives the probability that $i$ belongs above $j$, as in the Elo rating of chess players. The cost is the log loss of all pairs in which one document is really better. Only differences <i>within</i> a query count, so anything that shifts all scores of a query cancels out.<span class="sym">$s_i$ — score of document $i$; $i\succ j$ — "$i$ ranks above $j$"; $g_i$ — its grade</span></span>
+  $$\lambda_{ij}=\frac{\big|\Delta\text{NDCG}_{ij}\big|}{1+e^{\,s_i-s_j}},\qquad \lambda_i=\sum_{j:\,g_i>g_j}\lambda_{ij}-\sum_{j:\,g_j>g_i}\lambda_{ji}$$
+  <span class="fx"><b>In words:</b> LambdaRank writes down the forces instead of a loss. Each pair pushes its two documents apart. The push is strong if the pair is in the wrong order <i>and</i> a swap would change NDCG a lot, that is, near the top and with very different grades. The total $\lambda_i$ is the arrow you see on each document in the lab. In LambdaMART each new tree is fitted to these arrows.<span class="sym">$\Delta\text{NDCG}_{ij}$ — change in NDCG if $i$ and $j$ swapped places; $\lambda_i>0$ — push document $i$ up</span></span>
+  $$C_{\text{ListNet}}=-\sum_i\frac{e^{g_i}}{\sum_j e^{g_j}}\,\ln\frac{e^{s_i}}{\sum_j e^{s_j}}$$
+  <span class="fx"><b>In words:</b> ListNet compares two probability distributions over the whole list: how likely each document is to be ranked first according to the grades, and according to the scores. It is the ordinary softmax cross-entropy with soft targets. High grades dominate, so it is top-heavy by nature.<span class="sym">$g_i$ — grade; $s_i$ — score; both sums run over the documents of one query</span></span>
+  <h2>Things that go wrong in practice</h2>
+  <p>Clicks are <b>biased</b>: people click what is shown on top, so a model trained on raw clicks learns to repeat the old ranking. The usual correction weights each click by the inverse of the probability that the position was looked at. Split training and test data by <b>query</b>, never by document. Grades on an absolute scale differ between queries and judges, which hurts pointwise models most. Finally, offline NDCG is only a proxy; serious systems confirm changes with interleaving or A/B tests.</p>
+  <h2>What the lab simulates</h2>
+  <p>60 training queries with 12 pages each. Every page has two features. <b>Text match</b> separates junk from acceptable pages, <b>authority</b> separates acceptable from excellent ones. A linear model can only choose how to mix the two. The slider "differences between queries" adds a trap: some queries consist of common words, so <i>all</i> their pages match well although few of them are good.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Compare RankNet and LambdaRank in the readouts. Both put 87% of all pairs in the right order, but LambdaRank has the better top three (0.779 against 0.751). Set k to 1 and the gap grows (0.730 against 0.683). The curve shows why: LambdaRank gives authority more weight, the feature that finds the excellent pages.</li>
+      <li>Switch the arrows between RankNet and LambdaRank. RankNet spends 31% of its total push on the top three positions, LambdaRank 57%.</li>
+      <li>Move "differences between queries" to 2. Pointwise regression collapses to 0.387 and orders 54% of the pairs correctly, hardly better than a coin. It has compared pages <i>across</i> queries and concluded that a good text match is a bad sign. The other three only compare within a query and lose at most 0.05.</li>
+      <li>Move the same slider to 0. Now pointwise regression is as good as LambdaRank (0.772 each). Its weakness is the comparison between queries, not regression as such.</li>
+      <li>Press "Start over", then "Train all four", and watch the dots climb the hill. Press "New data" a few times: LambdaRank usually ends within 0.01 of the best possible mix.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Joachims, "Optimizing search engines using clickthrough data" (KDD, 2002); K. Järvelin & J. Kekäläinen, "Cumulated gain-based evaluation of IR techniques" (2002); C. Burges et al., "Learning to rank using gradient descent" (ICML, 2005); C. Burges, R. Ragno & Q. V. Le, "Learning to rank with nonsmooth cost functions" (NIPS, 2006); Z. Cao et al., "Learning to rank: from pairwise approach to listwise approach" (ICML, 2007); T.-Y. Liu, "Learning to rank for information retrieval" (2009); C. Burges, "From RankNet to LambdaRank to LambdaMART: an overview" (Microsoft Research, 2010).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="a"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div class="note" id="note"></div>
+</aside>
+</div>
+<script>
+const Q = 60, QT = 400, M = 12, NM = { point: ["pointwise regression", "s4"], pair: ["pairwise (RankNet)", "s1"], lam: ["LambdaRank", "s3"], list: ["listwise (ListNet)", "s7"] }, KS = Object.keys(NM), END = 250;
+let tr, te, W, opt, it, land, seed = 2;
+const ui = L.controls("#ctl", {
+  how: { type: "select", label: "ranked list and arrows of", options: Object.fromEntries(KS.map((k) => [k, NM[k][0]])), value: "lam" },
+  q: { label: "query shown", min: 1, max: 20, step: 1, value: 1 },
+  k: { label: "NDCG cut-off k", min: 1, max: 12, step: 1, value: 3 },
+  c: { label: "differences between queries", min: 0, max: 2, step: 0.1, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Train all four", primary: true, id: "play", onClick: () => {} }, { label: "Start over", onClick: () => { loop.stop(); reset(); draw(); } }, { label: "Trained", onClick: () => { loop.stop(); while (it < END) step(); draw(); } }, { label: "New data", onClick: () => { loop.stop(); seed++; init(); draw(); } }] },
+}, (k) => { if (k === "c") init(); if (k === "k") { landscape(); reset(); while (it < END) step(); } draw(); });
+// Feature 1 (text match) tells junk from acceptable pages, feature 2 (authority) tells acceptable from excellent ones.
+// Long queries (h high) have higher text-match values for every page, but fewer good pages.
+function gen(n, R) { return L.range(n).map(() => { const h = ui.v.c * R.n(), x = [], g = []; for (let i = 0; i < M; i++) { const a = R.n(), b = R.n(); x.push([a + h, b]); g.push(a + 0.5 * R.n() < 0.35 + 0.5 * h ? 0 : 1 + (b + 0.5 * R.n() > 0 ? 1 : 0) + (b + 0.5 * R.n() > 0.9 ? 1 : 0)); } return { x, g, ideal: g.slice().sort((p, q) => q - p) }; }); }
+const gain = (g) => 2 ** g - 1, disc = (r) => (r < ui.v.k ? 1 / Math.log2(r + 2) : 0), idcg = (d) => d.ideal.reduce((s, g, r) => s + gain(g) * disc(r), 0);
+const orderOf = (s) => L.range(M).sort((i, j) => s[j] - s[i] || i - j);
+const ndcg = (d, s) => { const z = idcg(d); if (!z) return null; return orderOf(s).reduce((t, i, r) => t + gain(d.g[i]) * disc(r), 0) / z; };
+const score = (w, x) => w[0] * x[0] + w[1] * x[1];
+const meanNdcg = (w, D) => { const v = D.map((d) => ndcg(d, d.x.map((x) => score(w, x)))).filter((u) => u !== null); return L.mean(v); };
+const pairAcc = (w, D) => { let ok = 0, n = 0; D.forEach((d) => { const s = d.x.map((x) => score(w, x)); for (let i = 0; i < M; i++) for (let j = 0; j < M; j++) if (d.g[i] > d.g[j]) { n++; ok += s[i] > s[j]; } }); return ok / n; };
+function push(k, d, w) { // the force on every document's score: minus the gradient of the cost (for LambdaRank: the lambdas)
+  const s = d.x.map((x) => score(w, x) + w[2]), f = new Array(M).fill(0);
+  if (k === "point") return s.map((v, i) => (d.g[i] - v) / 4);
+  if (k === "list") { const p = L.softmax(d.g), q = L.softmax(s); return p.map((v, i) => v - q[i]); }
+  const z = k === "lam" ? idcg(d) : 1, pos = []; orderOf(s).forEach((i, r) => (pos[i] = r)); if (!z) return f;
+  for (let i = 0; i < M; i++) for (let j = 0; j < M; j++) if (d.g[i] > d.g[j]) { let l = 1 / (1 + Math.exp(s[i] - s[j])); if (k === "lam") l *= Math.abs((gain(d.g[i]) - gain(d.g[j])) * (disc(pos[i]) - disc(pos[j]))) / z; else l /= M; f[i] += l; f[j] -= l; }
+  return f;
+}
+function step() { // one Adam step on all training queries, for every method
+  it++; const lr = 0.06 * (1 - it / (END + 20));
+  for (const k of KS) { const w = W[k], o = opt[k], g = [0, 0, 0]; tr.forEach((d) => { const f = push(k, d, w); for (let i = 0; i < M; i++) { g[0] += f[i] * d.x[i][0]; g[1] += f[i] * d.x[i][1]; g[2] += k === "point" ? f[i] : 0; } }); for (let a = 0; a < 3; a++) { const u = g[a] / Q - 1e-3 * w[a]; o.m[a] = 0.9 * o.m[a] + 0.1 * u; o.v[a] = 0.99 * o.v[a] + 0.01 * u * u; w[a] += lr * o.m[a] / (1 - 0.9 ** it) / (Math.sqrt(o.v[a] / (1 - 0.99 ** it)) + 1e-8); } }
+}
+const TH = L.linspace(-45, 150, 79), ang = (w) => { let a = Math.atan2(w[1], w[0]) * 180 / Math.PI; return L.clamp(a < -100 ? a + 360 : a, -44, 149); }, dir = (t) => [Math.cos(t * Math.PI / 180), Math.sin(t * Math.PI / 180), 0];
+function landscape() { land = TH.map((t) => meanNdcg(dir(t), te)); }
+function reset() { it = 0; W = {}; opt = {}; KS.forEach((k) => { W[k] = [-0.05, 0.005, 0]; opt[k] = { m: [0, 0, 0], v: [0, 0, 0] }; }); }
+function init() { tr = gen(Q, L.Random(seed)); te = gen(QT, L.Random(600 + seed)); landscape(); reset(); while (it < END) step(); }
+const loop = L.loop(() => { if (it >= END) reset(); for (let i = 0; i < 3 && it < END; i++) step(); draw(); if (it >= END) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train all four", "⏸ Pause"]);
+const P = new L.Plot("#c", { height: 260, xlim: [0.3, M + 0.7], ylim: [-3, 9.4], pad: { l: 46, b: 28, t: 10 } }), A = new L.Plot("#a", { height: 230, xlim: [-45, 150], ylim: [0.3, 1], pad: { l: 50, b: 28 } });
+P.ondraw = A.ondraw = draw;
+function draw() {
+  const k = ui.v.how, d = te[ui.v.q - 1], w = W[k], s = d.x.map((x) => score(w, x) + w[2]), o = orderOf(s), f = push(k, d, w), mx = Math.max(1e-9, ...f.map(Math.abs)), gc = ["ink2", "s4", "s2", "s8"], nd = ndcg(d, s);
+  P.clear().axes({ grid: false, xlabel: "position in the ranked list", ylabel: "points 2ᵍ − 1", xticks: L.range(M).map((i) => i + 1), yticks: [0, 1, 3, 7] });
+  P.rect(0.4, -3, ui.v.k + 0.5, 9.4, { color: L.col("s1"), alpha: 0.07 }); P.text(`counts for NDCG@${ui.v.k}`, 0.5, 8.9, { size: 11, color: L.col("ink2") });
+  P.line(L.linspace(1, M, 80), L.linspace(1, M, 80).map((r) => 7 / Math.log2(r + 1)), { color: L.col("s1"), width: 1.5, dash: [5, 4], alpha: 0.8 });
+  o.forEach((i, r) => { const g = d.g[i]; P.bars([r + 1], [Math.max(gain(g), 0.12)], 0.72, { color: L.col(gc[g]) }); P.text(`${g}`, r + 1, gain(g), { align: "center", dy: -9, weight: 700 }); const a = 1.15 * f[i] / mx; if (Math.abs(a) > 0.05) P.arrow(r + 1, -1.6 - a, r + 1, -1.6 + a, { color: L.col(a > 0 ? "s6" : "ink2"), width: 2.6, head: 8 }); else P.dot(r + 1, -1.6, { r: 2, color: L.col("axis") }); });
+  P.hline(0, { color: L.col("axis"), width: 1 });
+  L.legend("#leg", [0, 1, 2, 3].map((g) => ({ label: ["grade 0: junk", "1: acceptable", "2: good", "3: excellent"][g], color: L.col(gc[g]) })).concat([{ label: "weight of the position", color: L.col("s1"), kind: "dash" }, { label: "arrows: training pushes this page up / down", color: L.col("s6"), kind: "line" }]));
+  const lo = Math.floor(Math.min(...land) * 20) / 20, hi = Math.ceil(Math.max(...land) * 20 + 0.6) / 20; A.setLimits([-45, 150], [lo, hi]); A.clear().axes({ xlabel: "direction of the weights", ylabel: `NDCG@${ui.v.k}, new queries`, xticks: [0, 45, 90], xfmt: (t) => ({ 0: "text match only", 45: "half and half", 90: "authority only" })[t] });
+  A.line(TH, land, { color: L.col("ink"), width: 2.2 }); KS.forEach((m) => { const t = ang(W[m]), v = meanNdcg(W[m], te); A.vline(t, { color: L.col(NM[m][1]), width: m === k ? 3 : 1.6, dash: m === k ? [] : [4, 3] }); A.dot(t, v, { r: m === k ? 8 : 6, color: L.col(NM[m][1]) }); });
+  L.legend("#leg2", [{ label: "quality of every possible mix of the two features", color: L.col("ink"), kind: "line" }].concat(KS.map((m) => ({ label: NM[m][0], color: L.col(NM[m][1]), kind: "dot" }))));
+  const ro = { [`this list, NDCG@${ui.v.k}`]: nd === null ? "no relevant page" : nd.toFixed(3), "training step": it }; KS.forEach((m) => (ro[NM[m][0]] = `${meanNdcg(W[m], te).toFixed(3)} · ${L.pct(pairAcc(W[m], te), 0)}`)); L.readout("#ro", ro); document.getElementById("note").textContent = `Methods: mean NDCG@${ui.v.k} on ${QT} new queries · share of pairs in the right order. Best possible mix: ${Math.max(...land).toFixed(3)}.`;
+}
+init(); draw();
+</script>
+</body></html>

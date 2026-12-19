@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image &amp; video generation metrics: FID, IS, precision/recall, CLIPScore</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="image-gen-metrics">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>There is no single "right answer" for a generated image, so we judge a generator by its <i>distribution</i> of outputs. Push many real and many generated images through a pretrained vision network and treat its features as coordinates: each image becomes a point, each set becomes a cloud. A good generator's cloud covers the real cloud, no more and no less. Two different failures are possible: generating implausible images (points where no real image lives, low <b>fidelity</b>) and generating too little variety (parts of the real cloud left empty, low <b>diversity</b>, e.g. mode collapse). <b>FID</b> compresses both into one distance between two Gaussians fitted to the clouds; <b>precision and recall</b> keep them apart. For text-to-image models a third question matters: does the image match the prompt? <b>CLIPScore</b> measures that with a joint image–text embedding.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Generate a large sample (FID is usually computed on 10k–50k images) and take an equally large real reference set.</li>
+    <li>Embed every image with a fixed network: Inception-v3's pool layer (2048-d) for FID and IS; CLIP or DINOv2 in newer metrics.</li>
+    <li>FID: fit a mean and covariance to each cloud and compute the Fréchet distance between the two Gaussians (lower is better).</li>
+    <li>Precision/recall: around each real point draw a ball reaching its $k$-th nearest real neighbour; precision is the share of generated points inside the real balls, recall the share of real points inside the generated balls.</li>
+    <li>For prompt alignment, score each image against its prompt with CLIPScore or a VQA-based check; confirm with human preference studies.</li>
+  </ol>
+</div>
+<h2>Inception Score (2016) → FID (2017) → precision &amp; recall (2018–19) → CLIPScore (2021)</h2>
+<p>Salimans et al. (2016) proposed the <b>Inception Score</b>: a good generator's images should each be confidently classified (sharp) and spread over many classes (diverse). It ignores the real data entirely. Heusel et al. (2017) introduced the <b>Fréchet Inception Distance</b>, which compares against real images and became the standard GAN and diffusion metric. Its single number hides <i>why</i> a model is worse, so Sajjadi et al. (2018) and Kynkäänniemi et al. (2019) defined precision and recall for distributions; BigGAN's truncation trick (Brock et al., 2019) showed you can trade one for the other. FID is biased upward for small samples (Bińkowski et al., 2018, who proposed the unbiased KID; Chong &amp; Forsyth, 2020). Its Inception features are dated and correlate imperfectly with human judgement (Stein et al., 2023, who recommend DINOv2 features; CMMD, Jayasumana et al., 2024). For text-to-image, CLIPScore (Hessel et al., 2021), compositional checks like GenEval (2023) and learned human-preference models (ImageReward, PickScore, HPSv2, 2023) are used. Video adds temporal consistency: FVD (Unterthiner et al., 2018) applies the FID recipe to video features, and VBench (2024) breaks quality into many dimensions.</p>
+$$\text{FID}=\big\|\mu_r-\mu_g\big\|^2+\operatorname{Tr}\!\Big(\Sigma_r+\Sigma_g-2\big(\Sigma_r\Sigma_g\big)^{1/2}\Big)$$
+<span class="fx"><b>In words:</b> Fit a Gaussian to the real features and one to the generated features; FID is the Fréchet (Wasserstein-2) distance between them: how far the centres are, plus how different the spreads and orientations are. Because it only sees means and covariances, two very different clouds with the same mean and covariance get FID ≈ 0. Rich non-linear features make such coincidences unlikely, which is why the choice of embedding network matters. The lab computes FID on 24 fixed random non-linear features of the 2-D points, a stand-in for Inception features.<span class="sym">$\mu_r,\Sigma_r$ — mean and covariance of real features; $\mu_g,\Sigma_g$ — of generated features</span></span>
+$$\text{IS}=\exp\Big(\mathbb E_{x\sim p_g}\,\mathrm{KL}\big(p(y\mid x)\,\big\|\,p(y)\big)\Big)$$
+<span class="fx"><b>In words:</b> High when each image gets a confident class prediction (peaked $p(y\mid x)$) and the classes over all images are spread out (flat $p(y)$). Its maximum is the number of classes. It never looks at real images, so a model that outputs one perfect image per class gets a top score.<span class="sym">$p(y\mid x)$ — classifier's class probabilities for image $x$; $p(y)$ — their average over generated images</span></span>
+$$\text{precision}=\frac1M\sum_{j=1}^{M}\mathbb 1\big[g_j\in\textstyle\bigcup_i B(r_i,\rho_k(r_i))\big],\qquad \text{recall}=\frac1N\sum_{i=1}^{N}\mathbb 1\big[r_i\in\textstyle\bigcup_j B(g_j,\rho_k(g_j))\big]$$
+<span class="fx"><b>In words:</b> The real data "manifold" is approximated by balls around real points, each with radius equal to the distance to its $k$-th nearest real neighbour. Precision asks how many generated points land on the real manifold (are they realistic?); recall asks how many real points are covered by the generated manifold (is all the variety there?).<span class="sym">$r_i$ — real features; $g_j$ — generated features; $\rho_k$ — distance to the $k$-th nearest neighbour in the same set; $B$ — ball</span></span>
+$$\text{CLIPScore}(x,c)=w\cdot\max\big(\cos(E_I(x),E_T(c)),\,0\big),\qquad w=2.5$$
+<span class="fx"><b>In words:</b> Embed the image and its caption with CLIP and take their cosine similarity (rescaled). It needs no reference images and measures prompt alignment, not image quality. CLIP is weak at counting, spatial relations and attribute binding, so compositional benchmarks complement it.<span class="sym">$E_I, E_T$ — CLIP image and text encoders; $c$ — the prompt</span></span>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Lower the truncation ψ from 1 to 0.4: samples crowd into the centres of the modes. Precision rises to about 0.99 while recall falls to about 0.49, and FID grows from about 0.13 to 0.63. The middle plot shows the whole trade-off; FID (bottom) is lowest near ψ = 1.</li>
+    <li>One number hides which failure you have: ψ = 0.7 and ψ = 1.45 both give FID ≈ 0.26 (dashed line), but the first has lost diversity (recall 0.83) and the second produces off-manifold samples (precision 0.93).</li>
+    <li>Choose "drops 4 modes, alternating": recall falls to 0.5 and the Inception Score from about 7.7 to 4.1. FID on the non-linear features notices (about 2.7), but the readout "FID on raw 2-D coordinates" stays at about 0.008, because the remaining modes keep the same mean and covariance. The contiguous drop gives 0.52 there. FID is only as good as the features it is computed on.</li>
+    <li>Back to the faithful generator, set samples to 100: FID rises to about 0.67 although the generator did not change (0.13 at 600). Compare FIDs only at equal sample size. "Collapsed to one mode" keeps precision near 0.98 with recall 0.19 and IS about 1.</li>
+  </ul>
+</div>
+<div class="refs">References: T. Salimans et al., "Improved techniques for training GANs" (Inception Score, NeurIPS 2016); M. Heusel et al., "GANs trained by a two time-scale update rule converge to a local Nash equilibrium" (FID, NeurIPS 2017); M. S. M. Sajjadi et al., "Assessing generative models via precision and recall" (NeurIPS 2018); T. Kynkäänniemi et al., "Improved precision and recall metric for assessing generative models" (NeurIPS 2019); A. Brock, J. Donahue &amp; K. Simonyan, "Large scale GAN training for high fidelity natural image synthesis" (BigGAN, ICLR 2019); M. Bińkowski et al., "Demystifying MMD GANs" (KID, ICLR 2018); M. J. Chong &amp; D. Forsyth, "Effectively unbiased FID and Inception Score" (CVPR 2020); J. Hessel et al., "CLIPScore: a reference-free evaluation metric for image captioning" (EMNLP 2021); T. Unterthiner et al., "Towards accurate generative models of video: a new metric and challenges" (FVD, 2018); G. Stein et al., "Exposing flaws of generative model evaluation metrics and their unfair treatment of diffusion models" (NeurIPS 2023); S. Jayasumana et al., "Rethinking FID: towards a better evaluation metric for image generation" (CVPR 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="f"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// A 2-D stand-in for images: real data = 8 Gaussian modes on a ring. The generator samples some of the modes, with its
+// spread scaled by the truncation psi. FID is computed on DF fixed random non-linear features (our "embedding network").
+const KM = 8, SD = 0.15, NR = 1000, NMAX = 1000, K = 3, PSIS = L.linspace(0.3, 1.6, 11);
+const C = L.range(KM).map((m) => [Math.cos((2 * Math.PI * m) / KM), Math.sin((2 * Math.PI * m) / KM)]);
+const GENS = { all: ["faithful (all 8 modes)", [0, 1, 2, 3, 4, 5, 6, 7]], alt: ["drops 4 modes, alternating", [0, 2, 4, 6]], half: ["drops 4 modes, contiguous", [0, 1, 2, 3]], one: ["collapsed to one mode", [0]] };
+const DF = 24;
+let real, realB, rRad, gz, gu, gen, Wf, Bf, realF = null, sweep = null, sweepKey = "";
+const ui = L.controls("#ctl", {
+  gen: { type: "select", label: "generator", options: Object.fromEntries(Object.entries(GENS).map(([k, v]) => [k, v[0]])), value: "all" },
+  psi: { label: "truncation ψ (sample spread)", min: 0.3, max: 1.6, step: 0.05, value: 1 },
+  n: { label: "samples per set", min: 100, max: 1000, step: 50, value: 600 },
+  balls: { type: "check", label: "show k-NN balls of real points", value: false },
+}, () => { compute(); draw(); });
+function init() {
+  const R = L.Random(21);
+  real = L.range(NR).map(() => { const c = C[R.int(KM)]; return [c[0] + SD * R.n(), c[1] + SD * R.n()]; });
+  gz = L.range(NMAX).map(() => [R.n(), R.n()]); gu = L.range(NMAX).map(() => R.u());
+  Wf = L.range(DF).map(() => [R.n() / 0.4, R.n() / 0.4]); Bf = L.range(DF).map(() => R.u() * 2 * Math.PI);
+  const R2 = L.Random(5); realB = L.range(NMAX).map(() => { const c = C[R2.int(KM)]; return [c[0] + SD * R2.n(), c[1] + SD * R2.n()]; });
+}
+const sample = (g, psi, n) => { const S = GENS[g][1]; return L.range(n).map((i) => { const c = C[S[Math.floor(gu[i] * S.length)]]; return [c[0] + psi * SD * gz[i][0], c[1] + psi * SD * gz[i][1]]; }); };
+function kRad(P) { return P.map((p, i) => { const best = [Infinity, Infinity, Infinity]; for (let j = 0; j < P.length; j++) { if (j === i) continue; const d = (p[0] - P[j][0]) ** 2 + (p[1] - P[j][1]) ** 2; if (d < best[K - 1]) { best[K - 1] = d; best.sort((a, b) => a - b); } } return best[K - 1]; }); }
+const covered = (Q, P, rad) => L.mean(Q.map((q) => { for (let j = 0; j < P.length; j++) if ((q[0] - P[j][0]) ** 2 + (q[1] - P[j][1]) ** 2 <= rad[j]) return 1; return 0; }));
+function gauss(P) { const n = P.length, m = [L.mean(P.map((p) => p[0])), L.mean(P.map((p) => p[1]))]; let a = 0, b = 0, d = 0; for (const p of P) { const x = p[0] - m[0], y = p[1] - m[1]; a += x * x; b += x * y; d += y * y; } return { m, S: [[a / (n - 1), b / (n - 1)], [b / (n - 1), d / (n - 1)]] }; }
+const feat = (P) => P.map((p) => Wf.map((w, j) => Math.cos(w[0] * p[0] + w[1] * p[1] + Bf[j])));
+function gaussD(F) { const n = F.length, d = F[0].length, m = L.range(d).map((j) => L.mean(F.map((f) => f[j]))), S = L.zeros(d, d);
+  for (const f of F) for (let i = 0; i < d; i++) { const a = f[i] - m[i]; for (let j = i; j < d; j++) S[i][j] += a * (f[j] - m[j]); }
+  for (let i = 0; i < d; i++) for (let j = i; j < d; j++) S[j][i] = S[i][j] /= n - 1; return { m, S }; }
+function sqrtSym(A) { const { values, vectors: V } = L.eigSym(A), d = A.length, s = values.map((v) => Math.sqrt(Math.max(0, v))); return L.range(d).map((i) => L.range(d).map((j) => L.sum(s.map((sk, k) => V[i][k] * sk * V[j][k])))); }
+function fidF(Fr, Fg) { // Frechet distance between Gaussian fits in feature space
+  const a = gaussD(Fr), b = gaussD(Fg), sA = sqrtSym(a.S), ev = L.eigSym(L.matmul(L.matmul(sA, b.S), sA)).values, tr = (S) => L.sum(S.map((r, i) => r[i]));
+  return L.sum(a.m.map((v, i) => (v - b.m[i]) ** 2)) + tr(a.S) + tr(b.S) - 2 * L.sum(ev.map((v) => Math.sqrt(Math.max(0, v)))); }
+function fid(P, Q) { const g1 = gauss(P), g2 = gauss(Q), A = g1.S, B = g2.S, M = L.matmul(A, B), tr = M[0][0] + M[1][1], det = M[0][0] * M[1][1] - M[0][1] * M[1][0];
+  return (g1.m[0] - g2.m[0]) ** 2 + (g1.m[1] - g2.m[1]) ** 2 + A[0][0] + A[1][1] + B[0][0] + B[1][1] - 2 * Math.sqrt(Math.max(0, tr + 2 * Math.sqrt(Math.max(0, det)))); }
+function inceptionScore(G) { // "classifier" = Bayes posterior over the 8 real modes
+  const post = G.map((x) => L.softmax(C.map((c) => -((x[0] - c[0]) ** 2 + (x[1] - c[1]) ** 2) / (2 * SD * SD)))), py = L.range(KM).map((k) => L.mean(post.map((p) => p[k])));
+  return Math.exp(L.mean(post.map((p) => L.sum(p.map((v, k) => (v > 1e-12 ? v * Math.log(v / py[k]) : 0))))));
+}
+function metrics(G, R, rr) { return { P: covered(G, R, rr), Rc: covered(R, G, kRad(G)), F: fidF(realF, feat(G)), F2: fid(R, G), IS: inceptionScore(G) }; }
+function compute() {
+  const n = ui.v.n, R = real.slice(0, n), rr = kRad(R); rRad = rr; realF = feat(R);
+  gen = sample(ui.v.gen, ui.v.psi, n);
+  const key = ui.v.gen + "|" + n;
+  if (key !== sweepKey) { sweep = PSIS.map((p) => metrics(sample(ui.v.gen, p, n), R, rr)); sweepKey = key; }
+}
+const Pa = new L.Plot("#a", { height: 250, xlim: [-1.6, 1.6], ylim: [-1.4, 1.4], equal: true, pad: { l: 40, b: 26 } });
+const Pb = new L.Plot("#b", { height: 170, xlim: [0.3, 1.6], ylim: [0, 1.02], pad: { l: 48, b: 28 } });
+const Pf = new L.Plot("#f", { height: 150, xlim: [0.3, 1.6], ylim: [0, 1], pad: { l: 48, b: 28 } });
+Pa.ondraw = Pb.ondraw = Pf.ondraw = draw;
+function draw() {
+  const n = ui.v.n, R = real.slice(0, n), m = metrics(gen, R, rRad); 
+  Pa.clear().axes({ xlabel: "feature 1", ylabel: "feature 2" });
+  if (ui.v.balls) { const c = Pa.ctx; c.save(); c.fillStyle = L.rgba(L.col("ink2"), 0.08); R.forEach((p, i) => { c.beginPath(); c.arc(Pa.X(p[0]), Pa.Y(p[1]), Pa.sx(Math.sqrt(rRad[i])), 0, 2 * Math.PI); c.fill(); }); c.restore(); }
+  Pa.points(gen, { r: 2.6, color: L.col("s1"), alpha: 0.6, ring: false }); Pa.points(R, { r: 1.7, color: L.col("ink"), alpha: 0.7, ring: false });
+  L.legend("#leg1", [{ label: "real images (features)", color: L.col("ink"), kind: "dot" }, { label: "generated images", color: L.col("s1"), kind: "dot" }].concat(ui.v.balls ? [{ label: `k-NN balls (k = ${K}): the real "manifold"`, color: L.rgba(L.col("ink2"), 0.25) }] : []));
+  Pb.clear().axes({ xlabel: "truncation ψ", ylabel: "score", yfmt: (v) => L.fmt(v, 2) });
+  Pb.vline(ui.v.psi, { color: L.col("ink2"), dash: [2, 3], width: 1.2 });
+  Pb.line(PSIS, sweep.map((s) => s.P), { color: L.col("s3"), width: 2.4 }); Pb.line(PSIS, sweep.map((s) => s.Rc), { color: L.col("s5"), width: 2.4 });
+  Pb.dot(ui.v.psi, m.P, { color: L.col("s3"), r: 4.5 }); Pb.dot(ui.v.psi, m.Rc, { color: L.col("s5"), r: 4.5 });
+  L.legend("#leg2", [{ label: "precision (fidelity)", color: L.col("s3"), kind: "line" }, { label: "recall (diversity)", color: L.col("s5"), kind: "line" }, { label: "your ψ", color: L.col("ink2"), kind: "dash" }]);
+  const fm = Math.max(0.05, ...sweep.map((s) => s.F)) * 1.1;
+  Pf.setLimits([0.3, 1.6], [0, fm]); Pf.clear().axes({ xlabel: "truncation ψ", ylabel: "FID (lower = better)", yfmt: (v) => L.fmt(v, 2) });
+  Pf.vline(ui.v.psi, { color: L.col("ink2"), dash: [2, 3], width: 1.2 });
+  Pf.line(PSIS, sweep.map((s) => s.F), { color: L.col("s2"), width: 2.4 }); Pf.dot(ui.v.psi, m.F, { color: L.col("s2"), r: 4.5 });
+  Pf.hline(m.F, { color: L.col("s2"), dash: [4, 4], width: 1 });
+  L.legend("#leg3", [{ label: `FID on ${DF} non-linear features`, color: L.col("s2"), kind: "line" }, { label: "same FID as yours", color: L.col("s2"), kind: "dash" }]);
+  L.readout("#ro", { precision: L.fmt(m.P, 3), recall: L.fmt(m.Rc, 3), "FID (features)": L.fmt(m.F, 3), "FID on raw 2-D coordinates": L.fmt(m.F2, 3), "Inception Score (max 8)": L.fmt(m.IS, 2), "FID floor: real vs fresh real": L.fmt(fidF(realF, feat(realB.slice(0, n))), 3) });
+}
+init(); compute(); draw();
+</script>
+</body></html>

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Product quantization &amp; IVF</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="ivf-pq" data-noterms="rank, density, precision, codeword, recall, residual, sketch">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A billion embeddings of 768 numbers need about 3 terabytes of memory. Two old tricks make that manageable. The first is <b>sorting into cells</b>: like a library with shelves by subject, you group the vectors around a few hundred or thousand centres and, for each question, only walk to the closest shelves. That is the <b>inverted file</b>, IVF.</p>
+    <p>The second is <b>describing instead of storing</b>. A police sketch artist does not draw a face from scratch: she picks eyes no. 12, nose no. 5 and mouth no. 31 from catalogues. Three small numbers give 32,768 different faces. <b>Product quantization</b> (PQ) cuts each vector into pieces and replaces every piece with the number of the most similar piece in a small learned catalogue. A vector of 3,072 bytes becomes a code of, say, 96 bytes, and distances are added up from a small table without ever unpacking it.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Run k-means to get $n_{\text{list}}$ cell centres; put each vector in the list of its nearest centre.</li>
+      <li>Subtract the centre. Cut what is left (the residual) into $m$ pieces, and learn a catalogue of $2^b$ typical pieces (<b>codewords</b>) for each position, again with k-means.</li>
+      <li>Store for each vector only its $m$ codeword numbers: $m\,b$ bits.</li>
+      <li>For a query, pick the $n_{\text{probe}}$ nearest cells. For each, fill a table with the distance from every query piece to every codeword.</li>
+      <li>A vector's approximate distance is the sum of $m$ table entries. Keep the best $R$ and, if the original vectors are on disk, <b>re-rank</b> those $R$ exactly.</li>
+    </ol>
+  </div>
+  <h2>Video Google (2003) → Jégou et al. (2011) → RaBitQ (2024)</h2>
+  <p>Josef Sivic and Andrew Zisserman (2003) borrowed the inverted file from text search to find objects in films. Hervé Jégou, Matthijs Douze and Cordelia Schmid combined it with product quantization for collections of billions of image descriptors; Jégou and Douze later co-wrote the FAISS library. Refinements followed: OPQ (Ge et al., 2013) rotates the data so the pieces carry equal information; ScaNN (Guo et al., 2020) penalises the errors that change the ranking most; DiskANN (2019) keeps PQ codes in memory and the full vectors on SSD. <b>RaBitQ</b> (Gao & Long, 2024) rotates randomly and stores one bit per dimension, with an unbiased distance estimate and a proven error bound that PQ lacks.</p>
+  $$\mathbf x\approx\big(\mathbf c^{(1)}_{i_1},\ \mathbf c^{(2)}_{i_2},\ \dots,\ \mathbf c^{(m)}_{i_m}\big),\qquad \text{code}=(i_1,\dots,i_m),\quad m\,b\text{ bits}$$
+  <span class="fx"><b>In words:</b> Each piece of the vector is swapped for its nearest codeword, and only the codeword numbers are kept. With $m$ catalogues of $2^b$ entries you can describe $2^{mb}$ different vectors while learning just $m\cdot2^b$ codewords. One flat catalogue of that size could never be trained or stored.<span class="sym">$m$ — number of pieces; $b$ — bits per piece (8 is typical); $\mathbf c^{(j)}_{i}$ — codeword $i$ of catalogue $j$</span></span>
+  $$\|\mathbf q-\mathbf x\|^2\approx\sum_{j=1}^{m}\underbrace{\big\|\mathbf q^{(j)}-\mathbf c^{(j)}_{i_j}\big\|^2}_{\text{looked up in a table}}$$
+  <span class="fx"><b>In words:</b> Squared distance is a sum over coordinates, so it is also a sum over pieces. All possible terms are computed once per query (and cell) and stored; after that each vector costs only $m$ look-ups and additions. The query itself stays uncompressed, which is why this is called <i>asymmetric</i> distance.<span class="sym">$\mathbf q^{(j)}$ — piece $j$ of the query (minus the cell centre when residuals are coded)</span></span>
+  $$\text{work}\approx n_{\text{list}}+N\,\frac{n_{\text{probe}}}{n_{\text{list}}}\quad\Rightarrow\quad\text{smallest at } n_{\text{list}}=\sqrt{N\,n_{\text{probe}}}$$
+  <span class="fx"><b>In words:</b> You first compare the query with all the centres, then with the vectors in the probed cells. More cells make the second part cheaper and the first dearer, and the balance lies near the square root of the collection size.<span class="sym">$N$ — number of vectors; $n_{\text{list}}$ — cells; $n_{\text{probe}}$ — cells searched</span></span>
+  <h2>IVF-PQ or HNSW?</h2>
+  <p><a href="../../27-retrieval-rag-graphrag/hnsw/index.html">HNSW</a> usually needs fewer distance computations for the same recall (share of the true nearest vectors found), but keeps full vectors and links in RAM. IVF-PQ is the choice when memory is the limit, when vectors arrive in bulk, or on GPUs, which like its long regular scans. Two warnings. Centres and catalogues are learned: if new data drifts away from the training sample, recall decays silently and the index must be retrained. And compression errors are large compared with the differences between the top results, so plan the re-ranking step from the start.</p>
+  <p><b>About the data.</b> Generated vectors: 600 points in 2-D for the picture; 4,000 vectors in 32 dimensions for the rest, in 40 groups whose coordinates are correlated (6 hidden factors), as in real embeddings. Catalogues have at most 64 entries here because the data set is tiny; real systems use 256.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set "cells searched" to 1 and drag the query towards a border: red rings appear, true neighbours that sit just across the line. In the 32-D test, 1, 4 and 8 of 32 cells give 69%, 90% and 98% recall, while scanning 3%, 15% and 30% of the vectors.</li>
+      <li>Look at the yellow curve: with codes alone recall levels off near 67% even when every cell is searched. The coding error, not the cells, is the limit. Re-ranking the top 50 with full vectors brings it back to the green curve.</li>
+      <li>At 4 cells, lower R from 50 to 10: re-ranking then only reorders the same ten results, and recall falls from 90% to 64%. The rougher the code, the larger R must be: with 4 pieces of 2 bits (one byte per vector!) R = 50 gives 75% and R = 200 gives 89%.</li>
+      <li>Same memory, two ways: 4 pieces of 6 bits against 8 pieces of 3 bits (3 bytes each). The few large catalogues win, 65% to 53% with codes alone (in other random draws the lead was 0 to 7 points). That is one reason why 8 bits per piece became the standard.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Sivic & A. Zisserman, "Video Google: a text retrieval approach to object matching in videos" (ICCV, 2003); H. Jégou, M. Douze & C. Schmid, "Product quantization for nearest neighbor search" (IEEE TPAMI, 2011); T. Ge et al., "Optimized product quantization" (CVPR, 2013); S. J. Subramanya et al., "DiskANN" (NeurIPS, 2019); R. Guo et al., "Accelerating large-scale inference with anisotropic vector quantization" (ICML, 2020); J. Gao & C. Long, "RaBitQ: quantizing high-dimensional vectors with a theoretical error bound for approximate nearest neighbor search" (SIGMOD, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="v"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="p"></canvas><div id="leg2"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="r"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const K = 10, WX = 2.8, N2 = 600, N = 4000, D = 32, Q = 40;
+// ---------- k-means on flat arrays (n rows of d numbers) ----------
+function nearest(X, i, C, d, k) { let b = 0, bd = Infinity; for (let c = 0; c < k; c++) { let s = 0; for (let j = 0; j < d && s < bd; j++) { const e = X[i * d + j] - C[c * d + j]; s += e * e; } if (s < bd) { bd = s; b = c; } } return b; }
+function kmeans(X, n, d, k, iters, seed) {
+  const R = L.Random(seed), C = new Float32Array(k * d), step = Math.max(1, Math.floor(n / 1200)), used = Math.floor(n / step);
+  R.shuffle(L.range(used)).slice(0, k).forEach((i, c) => { for (let j = 0; j < d; j++) C[c * d + j] = X[i * step * d + j]; });
+  for (let t = 0; t < iters; t++) { const S = new Float64Array(k * d), m = new Int32Array(k); for (let i = 0; i < used; i++) { const c = nearest(X, i * step, C, d, k); m[c]++; for (let j = 0; j < d; j++) S[c * d + j] += X[i * step * d + j]; } for (let c = 0; c < k; c++) if (m[c]) for (let j = 0; j < d; j++) C[c * d + j] = S[c * d + j] / m[c]; }
+  return C;
+}
+// ---------- data ----------
+const P2 = (() => { const R = L.Random(3), C = L.range(9).map(() => [WX * (0.07 + 0.86 * R.u()), 0.1 + 0.8 * R.u()]), X = new Float32Array(N2 * 2); for (let i = 0; i < N2; i++) { const c = C[i % 9]; for (let j = 0; j < 2; j++) X[2 * i + j] = (i % 4 ? L.clamp(c[j] + R.n() * (j ? 0.09 : 0.16), 0.01, j ? 0.99 : WX - 0.01) : R.u() * (j ? 1 : WX)); } return X; })();
+const H = (() => { // 40 groups, 6 hidden factors shared by the 32 coordinates, a little noise
+  const R = L.Random(5), C = L.range(40).map(() => L.range(D).map(() => R.n())), B = L.range(D).map(() => L.range(6).map(() => R.n() * 0.4));
+  const make = (n) => { const X = new Float32Array(n * D); for (let i = 0; i < n; i++) { const c = C[R.int(40)], z = L.range(6).map(() => R.n()); for (let j = 0; j < D; j++) X[i * D + j] = c[j] + L.dot(B[j], z) + 0.15 * R.n(); } return X; };
+  const X = make(N), q = make(Q), ex = L.range(Q).map((k) => { const o = new Float32Array(N); for (let i = 0; i < N; i++) { let s = 0; for (let j = 0; j < D; j++) { const e = q[k * D + j] - X[i * D + j]; s += e * e; } o[i] = s; } return o; });
+  return { X, q, ex, truth: ex.map((e) => new Set(topK(e, null, 0, K))) };
+})();
+function topK(score, pos, p, k) { // indices of the k smallest scores among vectors whose cell is one of the p nearest
+  const id = [], sc = []; for (let i = 0; i < score.length; i++) { if (pos && pos[i] >= p) continue; const s = score[i]; if (id.length === k && s >= sc[k - 1]) continue; let a = id.length; while (a > 0 && sc[a - 1] > s) a--; id.splice(a, 0, i); sc.splice(a, 0, s); if (id.length > k) { id.pop(); sc.pop(); } } return id;
+}
+// ---------- the index ----------
+const cells = {}, pqs = {};
+function ivf(n) { if (cells[n]) return cells[n]; const C = kmeans(H.X, N, D, n, 6, 1), a = new Int32Array(N), r = new Float32Array(N * D); for (let i = 0; i < N; i++) { a[i] = nearest(H.X, i, C, D, n); for (let j = 0; j < D; j++) r[i * D + j] = H.X[i * D + j] - C[a[i] * D + j]; } return (cells[n] = { C, a, r, two: kmeans(P2, N2, 2, n, 12, 2) }); }
+function pq(n, m, b) { // catalogues + codes of all residuals, then approximate distances for every query
+  const key = [n, m, b].join(); if (pqs[key]) return pqs[key];
+  const I = ivf(n), k = 1 << b, w = D / m, books = [], codes = new Uint8Array(N * m), sub = new Float32Array(N * w); let err = 0, tot = 0;
+  for (let j = 0; j < m; j++) { for (let i = 0; i < N; i++) for (let u = 0; u < w; u++) sub[i * w + u] = I.r[i * D + j * w + u]; const B = kmeans(sub, N, w, k, 5, 7 + j); books.push(B); for (let i = 0; i < N; i++) { const c = (codes[i * m + j] = nearest(sub, i, B, w, k)); for (let u = 0; u < w; u++) { err += (sub[i * w + u] - B[c * w + u]) ** 2; tot += sub[i * w + u] ** 2; } } }
+  const table = (q, cell) => { const T = new Float32Array(m * k); for (let j = 0; j < m; j++) for (let c = 0; c < k; c++) { let s = 0; for (let u = 0; u < w; u++) { const e = H.q[q * D + j * w + u] - I.C[cell * D + j * w + u] - books[j][c * w + u]; s += e * e; } T[j * k + c] = s; } return T; };
+  const adc = [], pos = [];
+  for (let q = 0; q < Q; q++) { const dc = L.range(n).map((c) => { let s = 0; for (let j = 0; j < D; j++) s += (H.q[q * D + j] - I.C[c * D + j]) ** 2; return s; }), order = L.range(n).sort((x, y) => dc[x] - dc[y]), rk = new Int32Array(n), T = new Array(n); order.forEach((c, i) => (rk[c] = i)); const o = new Float32Array(N), ps = new Int32Array(N); for (let i = 0; i < N; i++) { const c = I.a[i], t = T[c] || (T[c] = table(q, c)); let s = 0; for (let j = 0; j < m; j++) s += t[j * k + codes[i * m + j]]; o[i] = s; ps[i] = rk[c]; } adc.push(o); pos.push(ps); }
+  return (pqs[key] = { books, codes, adc, pos, table, err: err / tot, res: {} });
+}
+function recall(n, m, b, R, p) { // [cells only, + PQ, + PQ and re-ranking, share scanned]
+  const X = pq(n, m, b), key = p + "," + R; if (X.res[key]) return X.res[key]; const o = [0, 0, 0, 0];
+  for (let q = 0; q < Q; q++) { const hit = (l) => l.filter((i) => H.truth[q].has(i)).length / K / Q, cand = topK(X.adc[q], X.pos[q], p, R); o[0] += hit(topK(H.ex[q], X.pos[q], p, K)); o[1] += hit(cand.slice(0, K)); o[2] += hit(cand.sort((x, y) => H.ex[q][x] - H.ex[q][y]).slice(0, K)); let s = 0; for (let i = 0; i < N; i++) s += X.pos[q][i] < p; o[3] += s / N / Q; }
+  return (X.res[key] = o);
+}
+const ui = L.controls("#ctl", {
+  n: { label: "number of cells (nlist)", min: 8, max: 64, step: 8, value: 32 },
+  p: { label: "cells searched (nprobe)", min: 1, max: 32, value: 4 },
+  m: { type: "select", label: "pieces per vector m", options: { 4: "4 pieces of 8 numbers", 8: "8 pieces of 4 numbers", 16: "16 pieces of 2 numbers" }, value: "8" },
+  b: { label: "bits per piece b", min: 2, max: 6, value: 4 },
+  R: { label: "candidates re-ranked exactly R", min: 10, max: 200, step: 10, value: 50 },
+}, () => draw());
+let q2 = [1.3, 0.52], pick = [0, 0];
+const Pv = new L.Plot("#v", { height: 240, xlim: [0, WX], ylim: [0, 1], equal: true, pad: { l: 6, r: 6, t: 6, b: 6 } });
+const Pp = new L.Plot("#p", { height: 250, xlim: [0, D], ylim: [0, 1], pad: { l: 58, r: 8, t: 8, b: 8 } });
+const Pr = new L.Plot("#r", { height: 200, xlim: [0, 6], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Pv.ondraw = drawCells; Pp.ondraw = drawCode; Pr.ondraw = draw;
+const mv = (x, y) => { q2 = [L.clamp(x, 0, WX), L.clamp(y, 0, 1)]; drawCells(); return true; }; Pv.interact({ down: mv, drag: mv });
+Pp.interact({ click: () => { pick = [(pick[0] + 1) % Q, pick[1]]; drawCode(); } });
+function drawCells() {
+  const { n, p } = ui.v, C = ivf(n).two, d = L.range(n).map((c) => Math.hypot(q2[0] - C[2 * c], q2[1] - C[2 * c + 1])), order = L.range(n).sort((a, b) => d[a] - d[b]), on = new Set(order.slice(0, p)), blue = L.hex2rgb(L.col("s1")), grey = L.hex2rgb(L.col("ink2"));
+  Pv.clear();
+  Pv.field((x, y) => { let a = 9, b = 9, c = 0; for (let i = 0; i < n; i++) { const e = (x - C[2 * i]) ** 2 + (y - C[2 * i + 1]) ** 2; if (e < a) { b = a; a = e; c = i; } else if (e < b) b = e; } if (x < 0 || x > WX || y < 0 || y > 1) return [0, 0, 0, 0]; return Math.sqrt(b) - Math.sqrt(a) < 0.011 ? [...grey, 0.45] : on.has(c) ? [...blue, 0.16] : [0, 0, 0, 0]; }, { res: 2, smooth: true });
+  const inn = [], out = [], dist = []; for (let i = 0; i < N2; i++) { const pt = [P2[2 * i], P2[2 * i + 1]]; (on.has(nearest(P2, i, C, 2, n)) ? inn : out).push(pt); dist.push([(pt[0] - q2[0]) ** 2 + (pt[1] - q2[1]) ** 2, on.has(nearest(P2, i, C, 2, n)), pt]); }
+  dist.sort((a, b) => a[0] - b[0]); const top = dist.slice(0, K);
+  Pv.points(out, { r: 2.2, color: L.col("ink2"), ring: false, alpha: 0.5 }); Pv.points(inn, { r: 2.6, color: L.col("s1"), ring: false });
+  for (let c = 0; c < n; c++) Pv.cross(C[2 * c], C[2 * c + 1], { size: 3, width: 1.6, color: L.col("ink") });
+  top.forEach((t) => Pv.marker(t[2][0], t[2][1], { r: 5.5, color: L.col(t[1] ? "s3" : "s8"), width: 2 })); Pv.dot(q2[0], q2[1], { r: 6, color: L.col("s2") });
+  L.legend("#leg1", [{ label: "query (drag)", color: L.col("s2"), kind: "dot" }, { label: "vectors in searched cells", color: L.col("s1"), kind: "dot" }, { label: "true neighbour found", color: L.col("s3"), kind: "dot" }, { label: "true neighbour missed", color: L.col("s8"), kind: "dot" }, { label: "+ cell centre", color: L.col("ink"), kind: "dot" }]);
+}
+function drawCode() {
+  const n = ui.v.n, m = +ui.v.m, b = ui.v.b, I = ivf(n), X = pq(n, m, b), k = 1 << b, w = D / m, q = pick[0], i = topK(H.ex[q], null, 0, 1)[0], cell = I.a[i], T = X.table(q, cell);
+  const orig = L.range(D).map((j) => I.r[i * D + j]), code = L.range(m).map((j) => X.codes[i * m + j]), dec = L.range(D).map((j) => X.books[Math.floor(j / w)][code[Math.floor(j / w)] * w + (j % w)]);
+  const s = 0.2 / Math.max(...orig.map(Math.abs), ...dec.map(Math.abs)), mid = 0.8; Pp.clear();
+  L.range(m).forEach((j) => { if (j % 2 === 0) Pp.rect(j * w, 0, (j + 1) * w, 1, { color: L.col("ink2"), alpha: 0.07 }); });
+  Pp.bars(L.range(D).map((j) => j + 0.5), orig.map((v) => mid + s * v), 0.72, { color: L.col("s1"), base: mid });
+  L.range(D).forEach((j) => Pp.line([j + 0.08, j + 0.92], [mid + s * dec[j], mid + s * dec[j]], { color: L.col("s2"), width: 2.6 }));
+  L.range(m).forEach((j) => Pp.text("#" + code[j], (j + 0.5) * w, 0.535, { align: "center", size: m > 8 ? 11 : 12, weight: 700, color: L.col("s2") }));
+  const mx = Math.max(...T), h = 0.48 / k; // table of squared distances: one column per piece, one row per codeword
+  Pp.matrix(L.range(k).map((r) => L.range(m).map((j) => T[j * k + r])), (v) => L.seq(Math.sqrt(v / mx)), [0, 0, D, 0.48]);
+  L.range(m).forEach((j) => Pp.rect(j * w + 0.06, 0.48 - (code[j] + 1) * h, (j + 1) * w - 0.06, 0.48 - code[j] * h, { alpha: 0, stroke: L.col("s2"), width: 2 }));
+  Pp.text("vector", -0.4, 0.83, { align: "right", size: 11, color: L.col("ink2") }); Pp.text("code", -0.4, 0.535, { align: "right", size: 11, color: L.col("ink2") }); Pp.text("table:", -0.4, 0.29, { align: "right", size: 11, color: L.col("ink2") }); Pp.text(`${k} rows`, -0.4, 0.22, { align: "right", size: 11, color: L.col("ink2") });
+  L.legend("#leg2", [{ label: "residual (32 numbers)", color: L.col("s1") }, { label: "decoded from its code / entries added up", color: L.col("s2"), kind: "line" }, { label: "squared distance, query piece to codeword (" + (L.isDark() ? "bright" : "dark") + " = far)", color: L.rgbStr(L.seq(0.75)) }]);
+  document.getElementById("cap").textContent = `Query ${q + 1} and its true nearest vector: table sum ${L.fmt(L.sum(code.map((c, j) => T[j * k + c])), 2)}, exact squared distance ${L.fmt(H.ex[q][i], 2)}. Click for another pair.`;
+}
+function draw() {
+  const { n, b, R } = ui.v, m = +ui.v.m, p = Math.min(ui.v.p, n), ps = [1, 2, 4, 8, 16, 32, 64].filter((v) => v <= n); if (ps[ps.length - 1] < n) ps.push(n);
+  const C = ps.map((v) => recall(n, m, b, R, v)), me = recall(n, m, b, R, p), bytes = m * b / 8;
+  Pr.setLimits([0, Math.log2(n)], [0, 1.04]); Pr.clear().axes({ xlabel: "cells searched (nprobe, log scale)", ylabel: "recall@10, 32-D", yfmt: (v) => L.pct(v, 0), xticks: ps.map(Math.log2), xfmt: (v) => Math.round(2 ** v) });
+  [["s3", 0], ["s4", 1], ["s1", 2]].forEach(([c, j]) => { const pts = C.map((r, i) => [Math.log2(ps[i]), r[j]]); Pr.polyline(pts, { color: L.col(c), width: j ? 2.2 : 6, alpha: j ? 1 : 0.45 }); Pr.points(pts, { r: 3, color: L.col(c) }); Pr.marker(Math.log2(p), me[j], { r: 6.5, color: L.col(c), width: 2 }); });
+  Pr.vline(Math.log2(p), { color: L.col("ink"), dash: [3, 3], width: 1 });
+  L.legend("#leg3", [{ label: "cells only, full vectors", color: L.col("s3"), kind: "line" }, { label: "cells + codes", color: L.col("s4"), kind: "line" }, { label: `cells + codes + re-rank top ${R}`, color: L.col("s1"), kind: "line" }]);
+  L.readout("#ro", { "recall: cells only": L.pct(me[0], 0), "recall: with codes": L.pct(me[1], 0), "recall: re-ranked": L.pct(me[2], 0), "vectors scanned": L.pct(me[3]), "bytes per vector": `128 → ${L.fmt(bytes, bytes % 1 ? 1 : 0)}`, "1 billion vectors": `128 GB → ${L.fmt(bytes, bytes % 1 ? 1 : 0)} GB`, "coding error (share of residual)": L.pct(pq(n, m, b).err, 0) });
+  drawCells(); drawCode();
+}
+draw();
+</script>
+</body></html>

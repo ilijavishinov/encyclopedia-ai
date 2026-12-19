@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DDIM and fast diffusion samplers (Heun, DPM-Solver++)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="ddim-fast-samplers">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>The first diffusion models took 1000 tiny steps from noise to image, each with a full pass through a big network. It is like walking home in thick fog with a lantern, one careful step at a time, and stumbling at random after each step. <b>DDIM</b> removes the stumbling. Without it, the path from noise to image is a smooth curve, and on a smooth curve you can take long strides. The question becomes a classic one from numerical mathematics: how do you follow a smooth curve accurately with as few looks at the map as possible? Better solvers look ahead once before committing (Heun) or remember the previous direction and bend the next stride accordingly (DPM-Solver++). Nothing is retrained: the same network gives good images in 10 to 25 steps instead of 1000.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Pick a short list of noise levels $\sigma_0&gt;\sigma_1&gt;\dots&gt;\sigma_N=0$.</li>
+      <li>At the current point, ask the network for its best guess of the clean image, $D(\mathbf x,\sigma)$.</li>
+      <li>DDIM: move in a straight line towards that guess, just far enough that the remaining noise has the next level.</li>
+      <li>Second-order solvers correct the straight line for curvature, with a second look (Heun) or with the previous guess (DPM-Solver++ 2M, no extra cost).</li>
+      <li>The last step jumps to the guess itself.</li>
+    </ol>
+  </div>
+  <h2>DDIM (2020) → probability-flow ODE (2021) → DPM-Solver and EDM (2022)</h2>
+  <p>Jiaming Song, Chenlin Meng and Stefano Ermon published DDIM in October 2020. They noticed that the DDPM training loss only depends on how noisy each $\mathbf x_t$ is, not on how the noise levels are linked. So the same network also fits a process with no randomness at all, which they could run on 10 to 50 times fewer steps. Yang Song and colleagues then showed (2021) that this deterministic path solves an ordinary differential equation, which opened the toolbox of numerical analysis. Cheng Lu and colleagues' <b>DPM-Solver</b> (2022) and <b>DPM-Solver++</b> solve the linear part of that equation exactly and only approximate the network; Tero Karras and colleagues' EDM (2022) showed that Heun's method with a better spacing of noise levels needs about 35 network calls for top quality on small images. UniPC (2023) added a corrector step. These are the "sampler" menus in image generation software. Below about 8 steps solvers run out of road, and distilled models such as consistency models take over.</p>
+  $$\frac{d\mathbf x}{d\sigma}=\frac{\mathbf x-D(\mathbf x,\sigma)}{\sigma}$$
+  <span class="fx"><b>In words:</b> The curve to follow, written with the noise level $\sigma$ as the clock. The direction always points from the network's current guess of the clean image to the current point; lowering $\sigma$ therefore moves the point towards the guess. The path bends only because the guess changes on the way.<span class="sym">$\mathbf x$ — noisy image (signal scale 1); $\sigma$ — noise level; $D$ — denoiser, the expected clean image</span></span>
+  $$\mathbf x_{i+1}=D_i+\frac{\sigma_{i+1}}{\sigma_i}\,(\mathbf x_i-D_i)$$
+  <span class="fx"><b>In words:</b> One DDIM step: keep the guess and shrink the rest, the estimated noise, to the next level. This is exact whenever the guess does not change during the step. It is Euler's method for the ODE above, so the error of the whole path falls in proportion to the step size (order 1).<span class="sym">$D_i=D(\mathbf x_i,\sigma_i)$ — the guess at step $i$</span></span>
+  $$\mathbf x_{i+1}=\frac{\sigma_{i+1}}{\sigma_i}\mathbf x_i+\big(1-e^{-h}\big)\Big[\Big(1+\frac{1}{2r}\Big)D_i-\frac1{2r}D_{i-1}\Big]$$
+  <span class="fx"><b>In words:</b> DPM-Solver++ (2M). Same form as DDIM, but instead of the current guess it uses an extrapolated one: if the guess has been moving, assume it keeps moving. One memory variable, no extra network call, and the error now falls with the square of the step size (order 2).<span class="sym">$h=\log(\sigma_i/\sigma_{i+1})$ — step length in log noise; $r$ — previous step length divided by $h$</span></span>
+  $$\sigma_i=\Big(\sigma_{\max}^{1/\rho}+\tfrac{i}{N-1}\big(\sigma_{\min}^{1/\rho}-\sigma_{\max}^{1/\rho}\big)\Big)^{\rho},\qquad\rho=7$$
+  <span class="fx"><b>In words:</b> Where to spend the steps. The Karras schedule takes long strides at high noise, where the guess is just the average image and the path is straight, and short ones at low noise.<span class="sym">$\sigma_{\max},\sigma_{\min}$ — largest and smallest noise level; $\rho$ — how strongly steps are pushed towards low noise; $N$ — number of noise levels</span></span>
+  <h2>Why deterministic paths matter beyond speed</h2>
+  <p>The same starting noise always gives the same image, so you can compare prompts with everything else fixed, blend two noises for smooth transitions, or run the ODE backwards to find the noise of a real photo and edit it (DDIM inversion). The random sampler keeps one advantage: with many steps, fresh noise corrects errors of an imperfect network, so it can win on quality when time does not matter.</p>
+  <p><b>About the data.</b> The targets are 2-D points from mixtures of small Gaussian blobs that I defined, so the ideal denoiser $D$ is known exactly and the only error left is the solver's. The exact end point of every path is computed with 400 Heun steps.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with DDIM and 12 network calls. The samples bend towards the spiral but stop short of the crosses, the exact end points of the same paths. Distance to the data: about 0.13, while 600 real points would score 0.04 by chance. DDIM needs close to 100 calls to get there.</li>
+      <li>Switch to DPM-Solver++ 2M, still 12 calls: the distance drops to about 0.07, and 20 calls already reach the chance level. The network and the cost per call are the same. In the error plot DDIM falls with slope 1 (measured about 1.1), the second-order solvers with slope 2 or more.</li>
+      <li>Higher order is not always better. Heun with 12 calls is useless (about half of the samples miss the spiral): it spends two calls per step, and looking ahead along a very long stride overshoots. From about 40 calls on it beats DDIM. DDPM, the original random sampler, is the slowest of all: distance about 0.21 with 12 calls.</li>
+      <li>Keep DPM-Solver++ with 12 calls and change the spacing. "Even in training time" wastes most steps at high noise and ruins it (about 0.22). "Even in log σ" is even better than Karras here (0.04), because the blobs are so small that the last noise levels matter most. No spacing is best for all data and all solvers.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Song, C. Meng & S. Ermon, "Denoising diffusion implicit models", ICLR (2021; arXiv 2020); Y. Song et al., "Score-based generative modeling through stochastic differential equations", ICLR (2021); T. Karras, M. Aittala, T. Aila & S. Laine, "Elucidating the design space of diffusion-based generative models", NeurIPS (2022); C. Lu et al., "DPM-Solver", NeurIPS (2022); C. Lu et al., "DPM-Solver++: fast solver for guided sampling of diffusion probabilistic models" (2022); W. Zhao et al., "UniPC: a unified predictor-corrector framework for fast sampling of diffusion models", NeurIPS (2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="e"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="s"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- data: mixtures of round Gaussian blobs [x, y] with common width, scaled to unit spread ----
+const SETS = {
+  ring: { m: L.range(8).map((i) => [1.3 * Math.cos(i * Math.PI / 4), 1.3 * Math.sin(i * Math.PI / 4)]), s: 0.12 },
+  spiral: { m: L.range(40).map((i) => { const a = 0.9 + i * 0.24, r = 0.18 * a; return [r * Math.cos(a), r * Math.sin(a)]; }), s: 0.07 },
+  cross: { m: L.range(22).map((i) => { const u = (i % 11) / 10 * 3 - 1.5; return i < 11 ? [u, u] : [u, -u]; }), s: 0.07 },
+};
+const SMAX = 157, SMIN = 0.01, G = { x: 0, y: 0 };
+function D(x, y, sig, S) { // exact denoiser E[clean | noisy], result in G
+  const v = S.s * S.s + sig * sig, m = S.m, n = m.length; let b = 1e300; for (let k = 0; k < n; k++) { const d = (x - m[k][0]) ** 2 + (y - m[k][1]) ** 2; if (d < b) b = d; }
+  let z = 0, gx = 0, gy = 0; for (let k = 0; k < n; k++) { const q = Math.exp((b - (x - m[k][0]) ** 2 - (y - m[k][1]) ** 2) / (2 * v)); z += q; gx += q * m[k][0]; gy += q * m[k][1]; }
+  const c = S.s * S.s / v; G.x = c * x + (1 - c) * gx / z; G.y = c * y + (1 - c) * gy / z;
+}
+const ABAR = (() => { let a = 1; return L.range(1001).map((t) => (t ? (a *= 1 - (1e-4 + (0.02 - 1e-4) * (t - 1) / 999)) : 1)); })(), sigT = (t) => { const i = Math.min(999, Math.floor(t)), f = t - i, g = (j) => Math.sqrt((1 - ABAR[j]) / ABAR[j]); return g(i) ** (1 - f) * g(i + 1) ** f; };
+const GRID = { // n noise levels from SMAX to SMIN, then 0
+  karras: (n) => L.range(n).map((i) => (SMAX ** (1 / 7) + (n > 1 ? i / (n - 1) : 0) * (SMIN ** (1 / 7) - SMAX ** (1 / 7))) ** 7),
+  time: (n) => L.range(n).map((i) => sigT(1000 - (n > 1 ? i / (n - 1) : 0) * 999)),
+  log: (n) => L.range(n).map((i) => SMAX * (SMIN / SMAX) ** (n > 1 ? i / (n - 1) : 0)),
+};
+function solve(method, nfe, grid, S, starts, R, keep) { // returns end points (or whole paths); nfe = number of denoiser calls
+  const heun = method === "heun", sig = [...GRID[grid](heun ? Math.floor((nfe + 1) / 2) : nfe), 0];
+  return starts.map((s0) => {
+    let x = s0[0] * SMAX, y = s0[1] * SMAX, px = 0, py = 0, hp = 0; const path = keep ? [[s0[0], s0[1]]] : null;
+    for (let i = 0; i < sig.length - 1; i++) { const s = sig[i], q = sig[i + 1]; D(x, y, s, S); const gx = G.x, gy = G.y;
+      if (method === "ddpm") { const up = q * Math.sqrt(Math.max(0, 1 - q * q / (s * s))), down = q * q / s; x = gx + (down / s) * (x - gx) + up * R.n(); y = gy + (down / s) * (y - gy) + up * R.n(); }
+      else if (heun && q > 0) { const dx = (x - gx) / s, dy = (y - gy) / s, ex = x + (q - s) * dx, ey = y + (q - s) * dy; D(ex, ey, q, S); x += (q - s) * 0.5 * (dx + (ex - G.x) / q); y += (q - s) * 0.5 * (dy + (ey - G.y) / q); }
+      else if (method === "dpm" && i > 0 && q > 0) { const h = Math.log(s / q), w = h / (2 * hp), ux = (1 + w) * gx - w * px, uy = (1 + w) * gy - w * py; x = (q / s) * x + (1 - q / s) * ux; y = (q / s) * y + (1 - q / s) * uy; hp = h; }
+      else { x = gx + (q / s) * (x - gx); y = gy + (q / s) * (y - gy); if (q > 0) hp = Math.log(s / q); }
+      px = gx; py = gy; if (keep) { const c = Math.sqrt(1 + q * q); path.push([x / c, y / c]); } }
+    return keep ? path : [x, y];
+  });
+}
+const NAMES = { ddpm: "DDPM (random steps)", ddim: "DDIM (order 1)", heun: "Heun (order 2, two calls per step)", dpm: "DPM-Solver++ 2M (order 2)" }, COL = { ddpm: "s5", ddim: "s2", heun: "s3", dpm: "s1" };
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "sampler", value: "ddim", options: NAMES },
+  nfe: { label: "network calls (NFE)", min: 2, max: 100, value: 12 },
+  grid: { type: "select", label: "spacing of the noise levels", value: "karras", options: { karras: "Karras (ρ = 7)", time: "even in training time t", log: "even in log σ" } },
+  data: { type: "select", label: "data", value: "spiral", options: { spiral: "spiral", ring: "eight blobs", cross: "cross" } },
+  btns: { type: "buttons", items: [{ label: "▶ Sample", primary: true, id: "play", onClick: () => {} }, { label: "New noise", onClick: () => { seed++; run(); draw(); } }] },
+}, () => { run(); draw(); });
+let seed = 1, paths = [], exact = [], ends = [], shown = 0, off = 0, far = 0;
+const CP = [3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96], STARTS = (() => { const R = L.Random(50); return L.range(120).map(() => [R.n(), R.n()]); })(), curves = {}, refs = {};
+const median = (a) => { const s = a.slice().sort((x, y) => x - y); return s[s.length >> 1]; };
+const gap = (a, b) => median(a.map((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1])));
+function curve(method) { const S = SETS[ui.v.data], key = [method, ui.v.grid, ui.v.data].join(); refs[ui.v.data] ??= solve("heun", 799, "karras", S, STARTS); return (curves[key] ??= CP.map((n) => gap(solve(method, n, ui.v.grid, S, STARTS), refs[ui.v.data]))); }
+// distance between two point clouds: average 1-D Wasserstein distance over 8 viewing directions
+const slice = (P, a) => P.map((p) => p[0] * Math.cos(a) + p[1] * Math.sin(a)).sort((x, y) => x - y), truth = {};
+function toData(P) { const S = SETS[ui.v.data]; if (!truth[ui.v.data]) { const R = L.Random(3), T = L.range(6000).map(() => { const m = R.choice(S.m); return [R.n(m[0], S.s), R.n(m[1], S.s)]; }); truth[ui.v.data] = L.range(8).map((i) => slice(T, (i * Math.PI) / 8)); } return L.mean(truth[ui.v.data].map((t, i) => L.mean(slice(P, (i * Math.PI) / 8).map((v, j) => Math.abs(v - t[Math.floor(((j + 0.5) * t.length) / P.length)]))))); }
+function run() {
+  const S = SETS[ui.v.data], R = L.Random(seed), st = L.range(600).map(() => [R.n(), R.n()]), m = ui.v.method;
+  ends = solve(m, ui.v.nfe, ui.v.grid, S, st, R); paths = solve(m, ui.v.nfe, ui.v.grid, S, st.slice(0, 24), L.Random(seed + 500), true); exact = solve("heun", 799, "karras", S, st.slice(0, 24));
+  shown = paths[0].length - 1; off = L.mean(ends.map((p) => (Math.sqrt(Math.min(...S.m.map((q) => L.dist2(p, q)))) > 3.5 * S.s ? 1 : 0))); far = toData(ends);
+}
+const loop = L.loop(() => { const n = paths[0].length - 1; if (shown >= n) { seed++; run(); shown = 0; } else shown = Math.min(n, shown + Math.max(0.25, n / 60)); draw(); if (shown >= paths[0].length - 1) return false; });
+L.playButton(ui.els.play, loop, ["▶ Sample", "⏸ Pause"]);
+const Pp = new L.Plot("#p", { height: 360, xlim: [-2.4, 2.4], ylim: [-2.2, 2.2], equal: true, pad: { l: 30, b: 24 } });
+const Pe = new L.Plot("#e", { height: 220, xlim: [0.4, 2.05], ylim: [-4, 0.6], pad: { l: 52, b: 34 } });
+const Ps = new L.Plot("#s", { height: 112, xlim: [-2.2, 2.4], ylim: [-0.6, 2.6], pad: { l: 116, b: 34 } });
+Pp.ondraw = Pe.ondraw = Ps.ondraw = draw;
+function draw() {
+  const S = SETS[ui.v.data], m = ui.v.method, c = L.col(COL[m]), done = shown >= paths[0].length - 1, f = Math.floor(shown);
+  Pp.clear().axes({ grid: false }); S.m.forEach((q) => Pp.ellipse(q, [[S.s ** 2, 0], [0, S.s ** 2]], 2, { color: L.col("ink2"), width: 1, alpha: 0.7 }));
+  if (done) Pp.points(ends, { color: c, r: 2, ring: false, alpha: 0.4 });
+  paths.forEach((p, i) => { const q = p.slice(0, f + 1), e = p[Math.min(f + 1, p.length - 1)], u = shown - f; q.push([L.lerp(p[f][0], e[0], u), L.lerp(p[f][1], e[1], u)]); Pp.polyline(q, { color: c, width: 1.3, alpha: 0.8 }); if (p.length < 30) Pp.points(p.slice(0, f + 1), { color: c, r: 2 }); Pp.dot(...q[q.length - 1], { color: c, r: 3.6 }); if (done && m !== "ddpm") Pp.cross(...exact[i], { size: 4, color: L.col("ink") }); });
+  L.legend("#leg1", [{ label: "data blobs (2σ)", color: L.col("ink2"), kind: "line" }, { label: `${NAMES[m]}: paths and 600 samples`, color: c, kind: "line" }, ...(m !== "ddpm" ? [{ label: "× exact end of the same path", color: L.col("ink"), kind: "dot" }] : [])]);
+  Pe.clear().axes({ xlabel: "network calls (NFE)", ylabel: "log₁₀ median error", xticks: [4, 8, 16, 32, 64, 100].map(Math.log10), xfmt: (v) => Math.round(10 ** v), yfmt: (v) => L.fmt(v, 0) });
+  Pe.clip(true); const order = {}; ["ddim", "heun", "dpm"].forEach((k) => { const e = curve(k), xs = CP.map(Math.log10), ys = e.map((v) => Math.log10(v + 1e-6)), b = k === m; Pe.line(xs, ys, { color: L.col(COL[k]), width: b ? 3 : 1.8 }); Pe.points(xs.map((x, i) => [x, ys[i]]), { color: L.col(COL[k]), r: b ? 4 : 2.6 }); order[k] = -(ys[9] - ys[5]) / (xs[9] - xs[5]); });
+  Pe.clip(false); Pe.vline(Math.log10(ui.v.nfe), { color: L.col("ink"), dash: [3, 3], width: 1.2 });
+  L.legend("#leg2", [...["ddim", "heun", "dpm"].map((k) => ({ label: NAMES[k].split(" (")[0], color: L.col(COL[k]), kind: "line" })), { label: "your NFE", color: L.col("ink"), kind: "dash" }]);
+  const gs = ["log", "time", "karras"], gl = ["even in log σ", "even in time t", "Karras"]; Ps.clear().axes({ xlabel: "noise level σ of each step", yticks: [0, 1, 2], yfmt: (v) => gl[v] ?? "", xticks: [-2, -1, 0, 1, 2], xfmt: (v) => L.fmt(10 ** v, 2), grid: false });
+  const n = m === "heun" ? Math.floor((ui.v.nfe + 1) / 2) : ui.v.nfe; gs.forEach((g, i) => Ps.points(GRID[g](n).map((v) => [Math.log10(v), i]), { color: g === ui.v.grid ? c : L.col("ink2"), alpha: g === ui.v.grid ? 1 : 0.45, r: g === ui.v.grid ? 4 : 2.5, ring: false }));
+  L.readout("#ro", { "steps taken": n, "distance of samples to the data": L.fmt(far, 3), "samples that miss the data": L.pct(off, 1), "median distance to the exact end point": m === "ddpm" ? "– (random path)" : L.fmt(gap(paths.map((p) => p[p.length - 1]), exact), 4), "measured order (NFE 16 → 64)": m === "ddpm" ? "–" : L.fmt(order[m], 2) });
+}
+run(); draw();
+</script>
+</body></html>

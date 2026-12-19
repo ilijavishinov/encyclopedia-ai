@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixture density networks</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+<style>.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}.two>div{min-width:0}</style>
+</head>
+<body data-topic="mixture-density-networks">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>You ask two experienced hikers how to get around a lake. One says "take the left shore", the other "take the right shore". Averaging their advice sends you straight into the water. A network trained with the usual squared error does exactly this: when one input has several correct outputs, it answers with their <b>mean</b>, which may be no answer at all. A mixture density network avoids the trap by not choosing one number. For every input it outputs a small <b>menu of bell curves</b>: where each option lies, how precise it is and how likely. "60% around left, 40% around right, nothing in between." You can then draw a sample, take the most likely option, or see how uncertain the answer is.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Run the input $x$ through an ordinary network with $3K$ outputs.</li>
+    <li>Turn them into $K$ weights (softmax), $K$ centres (unchanged) and $K$ widths (exponential, so they are positive).</li>
+    <li>Together they describe the density $p(y\mid x)$, a sum of $K$ bell curves.</li>
+    <li>The loss is the negative log of the density at the observed $y$: put probability where the data are.</li>
+    <li>To use it: sample from the density, or pick the highest peak, instead of averaging.</li>
+  </ol>
+</div>
+<h2>Bishop (1994) → handwriting (2013) → world models, trajectories, robot policies</h2>
+<p>Christopher Bishop introduced the idea in a 1994 technical report, motivated by <b>inverse problems</b>: it is easy to compute where a robot's hand ends up for given joint angles, but the same hand position can be reached with the elbow up or down. Predicting a variance along with the mean (Nix &amp; Weigend, 1994) is the special case of one component. Alex Graves (2013) put a mixture output on a recurrent network to generate handwriting, one pen movement at a time, and Ha &amp; Schmidhuber's World Models (2018) used the same construction to imagine several possible futures of a game. Forecasting the paths of cars and pedestrians is a natural use today, since a car at a junction may turn either way. For images and other high-dimensional outputs, <a href="../../30-generative-models/diffusion/index.html">diffusion models</a> and <a href="../../30-generative-models/normalizing-flows/index.html">normalizing flows</a> have taken over the same job.</p>
+$$p(y\mid x)=\sum_{k=1}^{K}\pi_k(x)\;\mathcal N\!\big(y;\,\mu_k(x),\,\sigma_k(x)^2\big)$$
+<span class="fx"><b>In words:</b> The prediction is a weighted sum of $K$ bell curves, and everything about them depends on the input. With enough components such a mixture can approximate any reasonable density, so the network is no longer tied to "one answer plus symmetric noise".<span class="sym">$\pi_k$ — weight of option $k$, all positive and adding up to 1; $\mu_k$ — its centre; $\sigma_k$ — its width; $K$ — number of components</span></span>
+$$\mathcal L=-\frac1n\sum_{i=1}^{n}\ln\sum_{k=1}^{K}\pi_k(x_i)\,\mathcal N\!\big(y_i;\mu_k(x_i),\sigma_k(x_i)^2\big)$$
+<span class="fx"><b>In words:</b> Training by maximum likelihood: for every training example look up the density the network gave to the value that really occurred, take the log, and make the average as large as possible. With $K=1$ and a fixed width this is the familiar squared error. The inner sum should be computed with the log-sum-exp trick to avoid underflow.<span class="sym">$n$ — number of training examples; $\mathcal L$ — negative log-likelihood (NLL)</span></span>
+$$r_k=\frac{\pi_k\,\mathcal N(y;\mu_k,\sigma_k^2)}{\sum_j\pi_j\,\mathcal N(y;\mu_j,\sigma_j^2)},\qquad \frac{\partial\mathcal L}{\partial\mu_k}=r_k\,\frac{\mu_k-y}{\sigma_k^2}$$
+<span class="fx"><b>In words:</b> Why the components specialise. Each component is held responsible for a data point in proportion to how well it already explains it, and only then is it pulled toward that point. A component that sits near the upper branch gets pulled further onto the upper branch and ignores the lower one. These are the responsibilities of the EM algorithm for mixtures, now computed inside backpropagation.<span class="sym">$r_k$ — responsibility of component $k$ for the point $(x,y)$, between 0 and 1</span></span>
+<h2>What goes wrong in practice</h2>
+<p>A width can shrink toward zero around a single training point, which sends its density and the likelihood to infinity; a lower limit for $\sigma$ (here 0.005) and more data prevent it. Components can also die or duplicate each other, so use a few more than you expect to need and compare validation NLL, not squared error. And do not report the mean of the mixture as "the prediction" if there are several peaks: that brings the original problem back.</p>
+<p><b>About the data.</b> All three datasets are simulated with a known rule plus a little noise. In the robot example the elbow is up or down with equal probability, which was built in on purpose to create two equally good answers; real demonstrations are usually lopsided.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Robot arm: the question is "which shoulder angle reaches a target at distance $x$?" There are two answers, elbow up and elbow down. The squared-error network (orange) predicts their average, an angle near 0, and misses the target by about 0.24 on average. Sampled answers from the mixture miss by about 0.02. Drag in the top plot to move the target.</li>
+  <li>Set the number of components to 1. The mixture can now only place one wide bell between the two answers: its samples miss by about 0.15 and its test NLL rises from about −1.0 to 0.9.</li>
+  <li>Choose "Bishop's S-curve". Around $x=0.5$ there are three valid answers, at the edges only one. With 3 components the weights change along $x$ so that unused options fade out. With 2 the test NLL is clearly worse (about −1.16 instead of −1.31).</li>
+  <li>Set the training set to 20 points: the training NLL falls far below the test NLL (−1.8 against 7.9 for the S-curve with 3 components), because narrow spikes sit on single points. Choose "noise that grows": one component is enough, since there is only one answer with varying certainty.</li>
+</ul></div>
+<div class="refs">References: C. M. Bishop, "Mixture density networks" (Technical Report NCRG/94/004, Aston University, 1994); D. Nix &amp; A. Weigend, "Estimating the mean and variance of the target probability distribution" (1994); C. M. Bishop, <i>Pattern Recognition and Machine Learning</i>, section 5.6 (2006); A. Graves, "Generating sequences with recurrent neural networks" (2013); D. Ha &amp; J. Schmidhuber, "World models" (2018).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><div class="two"><div><canvas id="b"></canvas></div><div><canvas id="u"></canvas></div></div><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H = 24, STEPS = 2000, FLOOR = 0.005, L1 = 0.6, L2 = 0.4; // L1, L2: lengths of the upper and lower arm
+const DATA = {
+  arm: { gen: (R) => { const r = 0.35 + 0.6 * R.u(), c = (r * r + L1 * L1 - L2 * L2) / (2 * r * L1); return [r, (R.u() < 0.5 ? 1 : -1) * Math.acos(L.clamp(c, -1, 1)) + R.n(0, 0.04)]; }, miss: (x, y) => Math.abs(Math.hypot(L1 * Math.cos(y) - x, L1 * Math.sin(y)) - L2), x: [0.35, 0.95], y: [-1.1, 1.1], xl: "distance of the target", yl: "shoulder angle (radians)", what: "use it: where does the arm go?" },
+  inv: { gen: (R) => { const t = R.u(); return [t + 0.3 * Math.sin(2 * Math.PI * t) + R.n(0, 0.04), t]; }, miss: (x, y) => Math.abs(y + 0.3 * Math.sin(2 * Math.PI * y) - x), x: [0, 1], y: [-0.1, 1.1], xl: "x", yl: "y", what: "check it: put the answer into the forward rule" },
+  het: { gen: (R) => { const x = R.u(); return [x, 0.5 + 0.3 * Math.sin(5 * x) + R.n(0, 0.02 + 0.2 * x * x)]; }, miss: () => NaN, x: [0, 1], y: [-0.5, 1.3], xl: "x", yl: "y", what: "predicted width along x" },
+};
+let W, R, train, test, net, mse, step, x0 = 0.7, seed = 1, stats;
+const ui = L.controls("#ctl", {
+  data: { type: "select", label: "dataset", options: { arm: "robot arm: elbow up or down", inv: "Bishop's S-curve (1 to 3 answers)", het: "noise that grows (1 answer)" }, value: "arm" },
+  K: { label: "components K", min: 1, max: 6, value: 3 },
+  n: { label: "training points", min: 20, max: 500, step: 10, value: 300 },
+  x0: { label: "look at input x (or drag in the plot)", min: 0, max: 1, step: 0.01, value: 0.58, fmt: (v) => { const D = W || DATA.arm; return (D.x[0] + v * (D.x[1] - D.x[0])).toFixed(2); } },
+  btns: { type: "buttons", items: [{ label: "▶ Train again", primary: true, id: "play", onClick: () => {} }, { label: "New data", onClick: () => { seed++; restart(); } }] },
+}, (k) => { if (k === "x0") { x0 = W.x[0] + ui.v.x0 * (W.x[1] - W.x[0]); draw(); } else restart(); });
+function init() {
+  W = DATA[ui.v.data]; R = L.Random(seed); x0 = W.x[0] + ui.v.x0 * (W.x[1] - W.x[0]); step = 0; stats = null;
+  const K = ui.v.K, Rt = L.Random(seed + 500); train = L.range(ui.v.n).map(() => W.gen(R)); test = L.range(500).map(() => W.gen(Rt));
+  net = new NN.Net([1, H, 3 * K], ["tanh", "linear"], R); mse = new NN.Net([1, H, 1], ["tanh", "linear"], R);
+  [net, mse].forEach((m) => m.W[0].forEach((r, i) => { r[0] = R.n(0, 5); m.b[0][i] = -r[0] * R.u(); }));
+  net.W[1].forEach((r) => r.forEach((v, i) => (r[i] = 0.3 * v))); for (let k = 0; k < K; k++) { net.b[1][K + k] = L.lerp(W.y[0], W.y[1], (k + 0.5) / K); net.b[1][2 * K + k] = Math.log(0.2); } // centres start spread out
+}
+function mixture(x) { const K = ui.v.K, o = net.forward([x]); return { p: L.softmax(o.slice(0, K)), m: o.slice(K, 2 * K), s: o.slice(2 * K).map((v) => Math.exp(v) + FLOOR) }; }
+const density = (g, y) => { let q = 0; for (let k = 0; k < g.p.length; k++) q += g.p[k] * L.normPdf(y, g.m[k], g.s[k]); return q; };
+function trainStep(B = 32) {
+  const K = ui.v.K, d = new Array(3 * K);
+  for (let b = 0; b < B; b++) {
+    const [x, y] = train[R.int(train.length)], g = mixture(x), r = L.softmax(g.p.map((p, k) => Math.log(p + 1e-300) - Math.log(g.s[k]) - 0.5 * ((y - g.m[k]) / g.s[k]) ** 2)); // responsibilities
+    for (let k = 0; k < K; k++) { const z = (y - g.m[k]) / g.s[k]; d[k] = g.p[k] - r[k]; d[K + k] = (-r[k] * z) / g.s[k]; d[2 * K + k] = (r[k] * (1 - z * z) * (g.s[k] - FLOOR)) / g.s[k]; }
+    net.backward(d); mse.backward([mse.forward([x])[0] - y]);
+  }
+  const lr = 0.01 * Math.min(1, 2 * (1 - step / STEPS)) + 0.0005; net.step(lr); mse.step(lr); step++; stats = null;
+}
+const trainN = (n) => { for (let i = 0; i < n && step < STEPS; i++) trainStep(); };
+const loop = L.loop(() => { trainN(40); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train again", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (loop.running && step >= STEPS) init(); });
+function restart() { init(); ui.set("x0", ui.v.x0, false); trainN(150); draw(); loop.start(); ui.els.play.textContent = "⏸ Pause"; }
+const nll = (S) => L.mean(S.map(([x, y]) => -Math.log(density(mixture(x), y) + 1e-300)));
+const Pa = new L.Plot("#a", { height: 300, pad: { l: 50, b: 28 } }), Pb = new L.Plot("#b", { height: 220, pad: { l: 14, r: 6, t: 24, b: 28 } }), Pu = new L.Plot("#u", { height: 220, pad: { l: 30, r: 6, t: 24, b: 28 } });
+Pa.ondraw = Pb.ondraw = Pu.ondraw = draw;
+const pick = (x) => { ui.set("x0", L.clamp((x - W.x[0]) / (W.x[1] - W.x[0]), 0, 1), false); x0 = W.x[0] + ui.v.x0 * (W.x[1] - W.x[0]); draw(); };
+Pa.interact({ down: (x) => { pick(x); return true; }, drag: pick });
+function draw() {
+  const K = ui.v.K, g = mixture(x0), yhat = mse.forward([x0])[0], xs = L.linspace(W.x[0], W.x[1], 90), G = xs.map(mixture), Q = L.Random(5), blue = L.hex2rgb(L.col("s1")), bg = L.hex2rgb(L.col("surface")), orange = L.col("s2");
+  const smp = L.range(12).map(() => { const k = Q.categorical(g.p); return Q.n(g.m[k], g.s[k]); });
+  Pa.setLimits(W.x, W.y); Pa.clear();
+  Pa.field((x, y) => { const i = L.clamp(Math.round(((x - W.x[0]) / (W.x[1] - W.x[0])) * 89), 0, 89); return L.mix(bg, blue, 0.75 * (1 - Math.exp(-0.35 * density(G[i], y)))); }, { res: 4 });
+  Pa.axes({ grid: false, xlabel: W.xl, ylabel: W.yl }); Pa.points(train.filter((s) => s[0] > W.x[0] && s[0] < W.x[1]), { r: 2.4, color: L.col("ink"), alpha: 0.55, ring: false });
+  Pa.line(xs, xs.map((x) => mse.forward([x])[0]), { color: orange, width: 2.8 }); Pa.vline(x0, { color: L.col("ink2"), width: 1.5, dash: [5, 4] });
+  L.legend("#leg1", [{ label: "training data", color: L.col("ink"), kind: "dot" }, { label: "mixture: predicted density p(y | x)", color: L.rgbStr(L.mix(bg, blue, 0.6)) }, { label: "ordinary net with squared error", color: orange, kind: "line" }, { label: "chosen x", color: L.col("ink2"), kind: "dash" }]);
+  // the density at the chosen x
+  const ys = L.linspace(W.y[0], W.y[1], 300), d = ys.map((y) => density(g, y)), top = Math.max(...d) * 1.08; Pb.setLimits(W.y, [0, top]); Pb.clear().axes({ xlabel: "y", yticks: [] });
+  Pb.area(ys, d, { color: L.col("s1"), alpha: 0.25 }); const CC = ["s3", "s7", "s5", "s4", "s6", "s8"]; g.p.forEach((p, k) => Pb.line(ys, ys.map((y) => p * L.normPdf(y, g.m[k], g.s[k])), { color: L.col(CC[k]), width: 1.5 })); Pb.line(ys, d, { color: L.col("s1"), width: 2.4 });
+  Pb.line([yhat, yhat], [0, top], { color: orange, width: 2.4 }); Pb.text(`prediction at x = ${x0.toFixed(2)}`, Pb.pl, 11, { px: true, size: 12, weight: 600 });
+  // use the answers
+  if (ui.v.data === "arm") {
+    Pu.setLimits([-0.1, 1.05], [-0.62, 0.62]); Pu.clear().axes({ xticks: [0, 0.5, 1], yticks: [-0.5, 0, 0.5] });
+    const arm = (a, o) => { const ex = L1 * Math.cos(a), ey = L1 * Math.sin(a), t = Math.atan2(-ey, x0 - ex); Pu.polyline([[0, 0], [ex, ey], [ex + L2 * Math.cos(t), ey + L2 * Math.sin(t)]], o); Pu.dot(ex + L2 * Math.cos(t), ey + L2 * Math.sin(t), { r: 3.5, color: o.color }); };
+    smp.forEach((a) => arm(a, { color: L.col("s1"), width: 2, alpha: 0.4 })); arm(yhat, { color: orange, width: 3.5 }); Pu.cross(x0, 0, { size: 7, color: L.col("s8") }); Pu.dot(0, 0, { r: 5, color: L.col("ink") });
+  } else if (ui.v.data === "inv") {
+    const f = (t) => t + 0.3 * Math.sin(2 * Math.PI * t); Pu.setLimits([-0.1, 1.1], [0, 1]); Pu.clear().axes({ xlabel: "answer y", xticks: [0, 0.5], yticks: [0, 0.5, 1] }); Pu.fn(f, { from: 0, to: 1, color: L.col("ink2"), width: 1.8 }); Pu.hline(x0, { color: L.col("s8"), width: 1.5, dash: [5, 4] });
+    Pu.points(smp.map((y) => [y, f(y)]), { r: 4, color: L.col("s1") }); Pu.line([yhat, yhat], [f(yhat), x0], { color: orange, width: 2 }); Pu.dot(yhat, f(yhat), { r: 5.5, color: orange });
+  } else {
+    const k1 = (m) => { const mu = L.dot(m.p, m.m); return Math.sqrt(L.sum(m.p.map((p, k) => p * (m.s[k] ** 2 + (m.m[k] - mu) ** 2)))); }; Pu.setLimits([0, 1], [0, 0.3]); Pu.clear().axes({ xlabel: "x", yticks: [0, 0.1, 0.2] }); Pu.fn((x) => 0.02 + 0.2 * x * x, { color: L.col("ink"), dash: [5, 4], width: 1.8 }); Pu.line(xs, G.map(k1), { color: L.col("s1"), width: 2.4 });
+  }
+  Pu.text(W.what, Pu.pl, 11, { px: true, size: 12, weight: 600 });
+  L.legend("#leg2", [{ label: "whole mixture / samples from it", color: L.col("s1"), kind: "line" }, { label: `its ${K} component${K > 1 ? "s" : ""}`, color: L.col("s3"), kind: "line" }, { label: "squared-error answer", color: orange, kind: "line" }, ui.v.data === "het" ? { label: "true noise level", color: L.col("ink"), kind: "dash" } : { label: ui.v.data === "arm" ? "target" : "asked-for x", color: L.col("s8"), kind: ui.v.data === "arm" ? "dot" : "dash" }]);
+  if (!stats) { const Qs = L.Random(3), pts = test.filter((s) => s[0] > W.x[0] && s[0] < W.x[1]); stats = { tr: nll(train), te: nll(test), miss: L.mean(pts.map(([x]) => { const m = mixture(x), k = Qs.categorical(m.p); return W.miss(x, Qs.n(m.m[k], m.s[k])); })), mm: L.mean(pts.map(([x]) => W.miss(x, mse.forward([x])[0]))) }; }
+  L.readout("#ro", { "training step": step, "training NLL": stats.tr.toFixed(2), "test NLL (lower is better)": stats.te.toFixed(2), "average miss: squared-error net": isFinite(stats.mm) ? stats.mm.toFixed(3) : "–", "average miss: sample from the mixture": isFinite(stats.miss) ? stats.miss.toFixed(3) : "–", "weights of the options at x": g.p.map((p) => L.pct(p, 0)).join(" · ") });
+}
+init(); trainN(STEPS); draw();
+</script>
+</body></html>

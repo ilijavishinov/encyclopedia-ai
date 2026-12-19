@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAN</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="gan">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A forger (generator) and a detective (discriminator) train together. The detective learns to tell real from fake; the forger learns from the detective's judgements how to make fakes more convincing. If training stays balanced, the forger ends up producing samples indistinguishable from real data.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Generator turns random noise $\mathbf z$ into a fake sample.</li>
+      <li>Discriminator outputs the probability that a sample is real.</li>
+      <li>Train D to classify real vs fake; train G to make D call its fakes real.</li>
+      <li>Alternate; watch for mode collapse and oscillation.</li>
+    </ol>
+  </div>
+  <h2>A forger and a detective</h2>
+  <p>Ian Goodfellow's GAN (2014) trains two networks against each other. The <b>generator</b> $G$ turns random noise $\mathbf z$ into fake samples. The <b>discriminator</b> $D$ outputs the probability that its input is real. $D$ tries to tell real from fake, and $G$ tries to fool $D$:</p>
+  $$\min_G\max_D\ \mathbb E_{\mathbf x\sim p_{\text{data}}}\big[\log D(\mathbf x)\big]+\mathbb E_{\mathbf z\sim p(\mathbf z)}\big[\log\big(1-D(G(\mathbf z))\big)\big]$$
+  <span class="fx"><b>In words:</b> The minimax game: D maximizes its log-probability of being right; G minimizes it (makes fakes look real).<span class="sym">$G$ — generator; $D$ — discriminator; $\mathbf z$ — random noise input</span></span>
+  <p>For a fixed $G$, the optimal discriminator is $D^*(\mathbf x)=\frac{p_{\text{data}}(\mathbf x)}{p_{\text{data}}(\mathbf x)+p_G(\mathbf x)}$. Substituting it back shows that $G$ minimizes the <b>Jensen–Shannon divergence</b> between real and generated distributions. At equilibrium $p_G=p_{\text{data}}$ and $D\equiv\tfrac12$ everywhere.</p>
+  <h3>In practice: the non-saturating loss</h3>
+  <p>Early in training $D$ easily rejects the fakes, and $\log(1-D(G(\mathbf z)))$ has almost no gradient. So $G$ instead <b>maximizes</b> $\log D(G(\mathbf z))$. The generator never sees real data. It learns only through the gradient of $D$ with respect to its input, shown as arrows in the lab.</p>
+  <h3>Why GANs are hard to train</h3>
+  <ul>
+    <li><b>Mode collapse</b>: $G$ finds one output that fools $D$ and maps all noise there. On the 8-Gaussian ring you can watch it hop from mode to mode.</li>
+    <li><b>Oscillation</b>: simultaneous gradient descent on a min-max game can circle instead of converging.</li>
+    <li>Fixes include WGAN (2017, Wasserstein distance with a Lipschitz critic), spectral normalization, two-timescale learning rates (TTUR), and the progressive and StyleGAN architectures (2018–2020) behind the photorealistic faces of that era.</li>
+  </ul>
+  <p>Since about 2021, diffusion models have replaced GANs for most image generation. GANs are still used where single-step generation speed matters, and as an adversarial loss when distilling diffusion models.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press Train. The background is $D(\mathbf x)$ (red = "real"). Orange points are fakes, and arrows show where $D$'s gradient pushes them.</li>
+      <li>On the <i>8 Gaussians</i> data, the fakes first move as one clump (mode collapse). With the default settings they usually spread over 7–8 of the 8 modes within about 2,000 steps. Now make the discriminator too strong, with a learning rate of 0.01 or 5 D steps per G step, and press Reset: after 2,000 steps usually only 3–7 modes get a fair share of the points, the others stay thin or empty.</li>
+      <li>Make the discriminator's learning rate tiny. G then wanders without useful feedback.</li>
+    </ul>
+  </div>
+  <div class="refs">References: I. Goodfellow et al., NeurIPS (2014); M. Arjovsky, S. Chintala & L. Bottou, WGAN (2017); M. Heusel et al., TTUR (2017); T. Karras et al., StyleGAN (2019); L. Metz et al., Unrolled GANs (2017) for the 8-Gaussian benchmark.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="l"></canvas><div class="cap">Mean D(real) (solid) and D(fake) (dashed): both drift toward 0.5 at equilibrium</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let G, Dn, hist = [], step = 0;
+const ui = L.controls("#ctl", {
+  data: { type: "select", label: "real data", value: "ring8", options: { ring8: "8 Gaussians on a ring", moons: "two moons", line: "one Gaussian blob", grid: "3×3 grid" } },
+  lrg: { label: "generator learning rate", min: 0.0002, max: 0.01, step: 0.0002, value: 0.002 },
+  lrd: { label: "discriminator learning rate", min: 0.0002, max: 0.01, step: 0.0002, value: 0.002 },
+  kd: { label: "D steps per G step", min: 1, max: 5, value: 1 },
+  arrows: { type: "check", label: "show gradient arrows on fakes", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { build(); draw(); } }] },
+}, (k) => { if (k === "data") build(); draw(); });
+function real(R = L.R) {
+  const d = ui.v.data;
+  if (d === "ring8") { const k = R.int(8), t = (k * Math.PI) / 4; return [0.8 * Math.cos(t) + R.n(0, 0.05), 0.8 * Math.sin(t) + R.n(0, 0.05)]; }
+  if (d === "grid") return [(R.int(3) - 1) * 0.7 + R.n(0, 0.05), (R.int(3) - 1) * 0.7 + R.n(0, 0.05)];
+  if (d === "line") return [0.4 + R.n(0, 0.15), 0.3 + R.n(0, 0.15)];
+  const p = L.data.moons(2, R, 0.05).X[R.int(2)]; return [p[0] * 0.75, p[1] * 0.9];
+}
+function build() { const R = L.Random(8); G = new NN.Net([2, 64, 64, 2], ["leaky", "leaky", "linear"], R); Dn = new NN.Net([2, 64, 64, 1], ["leaky", "leaky", "linear"], R); hist = []; step = 0; }
+function trainStep() {
+  const B = 64;
+  for (let k = 0; k < ui.v.kd; k++) {
+    for (let b = 0; b < B; b++) {
+      const xr = real(), dr = L.sigmoid(Dn.forward(xr)[0]); Dn.backward([dr - 1]);
+      const xf = G.forward([L.R.n(), L.R.n()]).slice(), df = L.sigmoid(Dn.forward(xf)[0]); Dn.backward([df]);
+    }
+    Dn.step(ui.v.lrd, { b1: 0.5 });
+  }
+  let sr = 0, sf = 0;
+  for (let b = 0; b < B; b++) {
+    const xf = G.forward([L.R.n(), L.R.n()]).slice(); const Gact = G.A;
+    const df = L.sigmoid(Dn.forward(xf)[0]); sf += df;
+    const gx = Dn.backward([df - 1], false); // non-saturating: minimize -log D(G(z))
+    G.A = Gact; G.backward(gx);
+    sr += L.sigmoid(Dn.forward(real())[0]);
+  }
+  G.step(ui.v.lrg, { b1: 0.5 });
+  step++; return [sr / B, sf / B];
+}
+const loop = L.loop(() => { let a = 0, b = 0; for (let i = 0; i < 4; i++) { const [r, f] = trainStep(); a += r; b += f; } hist.push([a / 4, b / 4]); draw(); if (step > 20000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 380, xlim: [-1.4, 1.4], ylim: [-1.4, 1.4], equal: true, pad: { l: 28, b: 22 } });
+const Pl = new L.Plot("#l", { height: 110, pad: { l: 36, b: 22 } });
+P.ondraw = Pl.ondraw = draw;
+function draw() {
+  P.clear();
+  P.field((x, y) => L.div((L.sigmoid(Dn.forward([x, y])[0]) - 0.5) * 1.6), { res: 6 });
+  P.axes({ grid: false });
+  const R = L.Random(1);
+  const rs = L.range(300).map(() => real(R)), fs = L.range(300).map(() => G.forward([R.n(), R.n()]).slice());
+  P.points(rs, { color: L.col("ink"), r: 2.2, ring: false, alpha: 0.55 });
+  P.points(fs, { color: L.col("s2"), r: 3, ringWidth: 0.8 });
+  if (ui.v.arrows) fs.slice(0, 50).forEach((x) => { Dn.forward(x); const g = Dn.backward([1], false), n = Math.hypot(...g) + 1e-9, s = Math.min(0.18, 0.04 * n) / n; P.arrow(x[0], x[1], x[0] + g[0] * s, x[1] + g[1] * s, { color: L.col("ink"), width: 1.2, head: 5 }); });
+  L.legend("#leg", [{ label: "real samples", color: L.col("ink"), kind: "dot" }, { label: "generated G(z)", color: L.col("s2"), kind: "dot" }, { label: "background: D(x) blue 0 … white 0.5 … red 1", color: L.col("neutral") }]);
+  const at = hist.map((_, i) => 4 * (i + 1)); Pl.setLimits([0, Math.max(80, step)], [0, 1]);
+  Pl.clear().axes({ xlabel: "generator step", yticks: [0, 0.5, 1] });
+  Pl.hline(0.5, { color: L.col("ink2"), dash: [2, 3], width: 1 });
+  if (hist.length) Pl.line(at, hist.map((h) => h[0]), { color: L.col("s1"), width: 1.8 }).line(at, hist.map((h) => h[1]), { color: L.col("s2"), width: 1.8, dash: [5, 3] });
+  // mode coverage for ring8
+  let cov = "–";
+  if (ui.v.data === "ring8") { const hit = new Set(); fs.forEach((x) => { for (let k = 0; k < 8; k++) { const t = (k * Math.PI) / 4; if (Math.hypot(x[0] - 0.8 * Math.cos(t), x[1] - 0.8 * Math.sin(t)) < 0.15) hit.add(k); } }); cov = `${hit.size} / 8`; }
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { "G steps": step, "D(real)": h ? h[0].toFixed(2) : "–", "D(fake)": h ? h[1].toFixed(2) : "–", "modes covered": cov });
+}
+build(); draw();
+L.preview(ui.els.play, () => { let a = 0, b = 0; for (let i = 0; i < 4; i++) { const [r, f] = trainStep(); a += r; b += f; } hist.push([a / 4, b / 4]); return step < 1200; }, build, { draw, text: "The charts show an example run of 1,200 generator steps. ▶ starts from the beginning and goes on to 20,000." });
+</script>
+</body></html>

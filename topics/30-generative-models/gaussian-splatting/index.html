@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaussian splatting (in 2-D)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="gaussian-splatting">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>How do you represent a 3-D scene so you can render it photo-realistically from any angle, in real time? <b>Gaussian splatting</b> paints the scene with hundreds of thousands of soft, coloured, semi-transparent ellipsoids ("splats"). Each has a position, a shape (covariance), a colour and an opacity. Rendering projects each blob onto the screen as a 2-D Gaussian and blends them. Because everything is smooth and differentiable, you can compare rendered images with real photos and use gradient descent to nudge every blob's parameters until the renders match. It is like an impressionist painter refining brush strokes. This lab does exactly that in 2-D: fit coloured Gaussians to a target image.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Initialise N Gaussians (in 3-D: from a structure-from-motion point cloud; here: random).</li>
+      <li>Render: each pixel's colour is a weighted blend of the Gaussians covering it.</li>
+      <li>Loss: pixel difference between the render and the target photo(s).</li>
+      <li>Backprop to every position, covariance (via scale + rotation, or Cholesky), colour and opacity. Periodically clone, split or prune Gaussians ("densification").</li>
+    </ol>
+  </div>
+  <h2>Kerbl et al. (2023), after NeRF (2020)</h2>
+  <p>NeRF (Mildenhall et al., 2020) represented a scene as a neural network queried along camera rays: beautiful but slow. 3D Gaussian Splatting (SIGGRAPH 2023) replaced the network with explicit Gaussians and a fast tile-based rasteriser. It trains in minutes and renders at 100+ fps, with state-of-the-art quality. It quickly spread to dynamic scenes (4D GS), avatars, SLAM, city-scale mapping, and feed-forward models that predict splats from a few images. 2-D image fitting with Gaussians ("GaussianImage", 2024) is the same idea as this lab.</p>
+  $$C(\mathbf p)=\sum_i\mathbf c_i\,\alpha_i\,\exp\!\Big(-\tfrac12(\mathbf p-\boldsymbol\mu_i)^\top\Sigma_i^{-1}(\mathbf p-\boldsymbol\mu_i)\Big)$$
+  <span class="fx"><b>In words:</b> A pixel's colour is the sum of each Gaussian's colour, weighted by its opacity and by how close the pixel is to its centre (measured with its own elliptical shape). This lab uses additive blending; 3D GS instead composites depth-sorted splats front to back, $C=\sum_i\mathbf c_i\alpha_i'\prod_{j&lt;i}(1-\alpha_j')$.<span class="sym">$\boldsymbol\mu_i$ — centre; $\Sigma_i$ — covariance (shape); $\mathbf c_i$ — colour; $\alpha_i$ — opacity</span></span>
+  $$\Sigma^{-1}=LL^\top,\quad L=\begin{pmatrix}e^{u_1}&amp;0\\ l_{21}&amp;e^{u_3}\end{pmatrix}$$
+  <span class="fx"><b>In words:</b> Parameterising the inverse covariance through a triangular factor with positive diagonal guarantees a valid ellipse after any gradient step. 3D GS uses a scale vector + rotation quaternion for the same reason.<span class="sym">$u_1,u_3,l_{21}$ — free parameters per Gaussian</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶. Blobs slide, stretch and rotate to cover the shapes, and the error drops quickly.</li>
+      <li>Tick "show ellipses" to see each Gaussian's 1σ outline: long thin splats align with edges.</li>
+      <li>Use only 12 Gaussians: a coarse painting. 120 captures the detail. Scene quality scales with splat count, which is why real scenes use millions.</li>
+    </ul>
+  </div>
+  <div class="refs">References: B. Kerbl, G. Kopanas, T. Leimkühler & G. Drettakis, "3D Gaussian splatting for real-time radiance field rendering", SIGGRAPH (2023); B. Mildenhall et al., "NeRF: representing scenes as neural radiance fields for view synthesis", ECCV (2020); X. Zhang et al., "GaussianImage: 1000 FPS image representation and compression by 2D Gaussian splatting" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div class="cap">Target image (left) and the Gaussian render (right)</div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Mean squared pixel error</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 40;
+let tgt = [], G = [], st = null, step = 0, hist = [];
+const ui = L.controls("#ctl", {
+  n: { label: "number of Gaussians", min: 6, max: 160, step: 2, value: 60 },
+  img: { type: "select", label: "target", value: "a", options: { a: "sun, hill and house", b: "rings" } },
+  ell: { type: "check", label: "show ellipses", value: false },
+  lr: { label: "learning rate", min: 0.002, max: 0.05, step: 0.001, value: 0.02 },
+  btns: { type: "buttons", items: [{ label: "▶ Fit", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "img") target(); if (k !== "ell" && k !== "lr") init(); draw(); });
+function target() { tgt = L.range(S).map((r) => L.range(S).map((c) => { const x = (c + 0.5) / S, y = 1 - (r + 0.5) / S;
+  if (ui.v.img === "b") { const d = Math.hypot(x - 0.5, y - 0.5); return d < 0.1 ? [0.95, 0.8, 0.2] : d < 0.22 ? [0.2, 0.35, 0.8] : d < 0.34 ? [0.9, 0.35, 0.3] : [0.95, 0.95, 0.9]; }
+  if (Math.hypot(x - 0.78, y - 0.8) < 0.11) return [0.98, 0.8, 0.2]; if (x > 0.2 && x < 0.48 && y > 0.25 && y < 0.5) return [0.75, 0.25, 0.2]; if (y > 0.5 && y < 0.66 && Math.abs(x - 0.34) < (0.66 - y) * 1.1) return [0.4, 0.2, 0.15];
+  if (y < 0.25 + 0.12 * Math.sin(x * 5)) return [0.3, 0.6, 0.3]; return [0.65, 0.8, 0.95]; })); }
+function init() { const R = L.Random(4); G = L.range(ui.v.n).map(() => ({ mx: R.u(), my: R.u(), u1: Math.log(10), l2: 0, u3: Math.log(10), c: [0.2, 0.2, 0.2].map((v) => v * Math.sqrt(60 / ui.v.n) + R.n(0, 0.03)) })); st = new Map(); step = 0; hist = []; }
+function render() { const img = L.range(S).map(() => L.range(S).map(() => [0, 0, 0])); for (const g of G) { const l1 = Math.exp(g.u1), l3 = Math.exp(g.u3); for (let r = 0; r < S; r++) { const y = 1 - (r + 0.5) / S, dy = y - g.my; for (let c = 0; c < S; c++) { const dx = (c + 0.5) / S - g.mx, a = l1 * dx + g.l2 * dy, q = a * a + (l3 * dy) ** 2; if (q > 25) continue; const w = Math.exp(-q / 2), px = img[r][c]; px[0] += w * g.c[0]; px[1] += w * g.c[1]; px[2] += w * g.c[2]; } } } return img; }
+function trainStep() {
+  const img = render(), lr = ui.v.lr; let mse = 0; const Rr = img.map((row, r) => row.map((p, c) => { const e = [p[0] - tgt[r][c][0], p[1] - tgt[r][c][1], p[2] - tgt[r][c][2]]; mse += (e[0] ** 2 + e[1] ** 2 + e[2] ** 2) / (S * S * 3); return e; }));
+  const sc = 2 / (S * S * 3);
+  G.forEach((g, i) => { const l1 = Math.exp(g.u1), l3 = Math.exp(g.u3), gr = { mx: 0, my: 0, u1: 0, l2: 0, u3: 0, c: [0, 0, 0] };
+    for (let r = 0; r < S; r++) { const y = 1 - (r + 0.5) / S, dy = y - g.my; for (let c = 0; c < S; c++) { const dx = (c + 0.5) / S - g.mx, a = l1 * dx + g.l2 * dy, q = a * a + (l3 * dy) ** 2; if (q > 25) continue; const w = Math.exp(-q / 2), e = Rr[r][c];
+      gr.c[0] += sc * e[0] * w; gr.c[1] += sc * e[1] * w; gr.c[2] += sc * e[2] * w; const gw = sc * (e[0] * g.c[0] + e[1] * g.c[1] + e[2] * g.c[2]), gq = -0.5 * w * gw;
+      gr.mx += gq * (-2 * a * l1); gr.my += gq * (-2 * (a * g.l2 + l3 * l3 * dy)); gr.u1 += gq * 2 * a * dx * l1; gr.l2 += gq * 2 * a * dy; gr.u3 += gq * 2 * l3 * l3 * dy * dy; } }
+    const keys = ["mx", "my", "u1", "l2", "u3"], scale = { mx: 1, my: 1, u1: 6, l2: 30, u3: 6 };
+    keys.forEach((k, j) => { const id = i * 8 + j, s = st.get(id) || [0, 0], gg = gr[k]; s[0] = 0.9 * s[0] + 0.1 * gg; s[1] = 0.999 * s[1] + 0.001 * gg * gg; st.set(id, s); g[k] -= (lr * scale[k] * s[0] / (1 - 0.9 ** (step + 1))) / (Math.sqrt(s[1] / (1 - 0.999 ** (step + 1))) + 1e-10); });
+    for (let ch = 0; ch < 3; ch++) { const id = i * 8 + 5 + ch, s = st.get(id) || [0, 0], gg = gr.c[ch]; s[0] = 0.9 * s[0] + 0.1 * gg; s[1] = 0.999 * s[1] + 0.001 * gg * gg; st.set(id, s); g.c[ch] -= (lr * 2 * s[0] / (1 - 0.9 ** (step + 1))) / (Math.sqrt(s[1] / (1 - 0.999 ** (step + 1))) + 1e-10); }
+    g.u1 = L.clamp(g.u1, 0.5, 6); g.u3 = L.clamp(g.u3, 0.5, 6); g.mx = L.clamp(g.mx, -0.1, 1.1); g.my = L.clamp(g.my, -0.1, 1.1); });
+  step++; return mse;
+}
+const loop = L.loop(() => { const m = trainStep(); hist.push([step, m]); draw(); if (step >= 600) return false; });
+L.playButton(ui.els.play, loop, ["▶ Fit", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 280, xlim: [0, 2.1], ylim: [0, 1], pad: { l: 6, r: 6, t: 6, b: 6 } });
+const Pc = new L.Plot("#c", { height: 130, xlim: [0, 100], ylim: [0, 0.1], pad: { l: 50, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  const img = render(), to255 = (p) => p.map((v) => Math.round(255 * L.clamp(v, 0, 1)));
+  P.clear(); P.matrix(tgt, to255, [0, 0, 1, 1]); P.matrix(img, to255, [1.1, 0, 2.1, 1], { smooth: true });
+  if (ui.v.ell) G.forEach((g) => { const l1 = Math.exp(g.u1), l3 = Math.exp(g.u3), Linv = [[1 / l1, 0], [-g.l2 / (l1 * l3), 1 / l3]], S2 = L.matmul(L.T(Linv), Linv); P.ellipse([1.1 + g.mx, g.my], S2, 1, { color: L.col("ink"), width: 1 }); });
+  Pc.setLimits([0, Math.max(100, step)], [0, Math.max(0.02, ...hist.slice(0, 5).map((h) => h[1])) * 1.05]); Pc.clear().axes({ xlabel: "step", yfmt: (v) => L.fmt(v, 3) });
+  if (hist.length > 1) Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.2 });
+  L.readout("#ro", { step, "Gaussians": G.length, "parameters": G.length * 8, "pixels × channels fitted": S * S * 3, "MSE": hist.length ? L.fmt(hist[hist.length - 1][1], 4) : "—" });
+}
+target(); init(); draw();
+L.preview(ui.els.play, () => { const m = trainStep(); hist.push([step, m]); return step < 600; }, init, { draw });
+</script>
+</body></html>

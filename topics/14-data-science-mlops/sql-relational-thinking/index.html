@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SQL &amp; relational thinking: joins, grouping, windows</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.res table{border-collapse:collapse;font-size:12.5px;width:100%}.res th,.res td{padding:2px 6px;text-align:right;border-bottom:1px solid var(--border);white-space:nowrap}.res th{color:var(--ink2);font-weight:600}.res th:first-child,.res td:first-child{text-align:left}.res tr.hot td{background:var(--soft)}.res .nul{color:var(--ink2);font-style:italic}.res{max-height:300px;overflow:auto}#sql{max-height:none;margin:0 0 10px;font-size:12.5px;line-height:1.5}</style>
+</head>
+<body data-topic="sql-relational-thinking" data-noterms="key, query, partition, rank">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A shop keeps one notebook for customers, one for orders, and one for complaints. Each fact is written down once. To answer "how much did Ada spend?" you put two notebooks side by side and draw a line between every pair of entries that belong together. Those lines are a <b>join</b>. Then you fold all lines of one customer into a single number: that is <b>GROUP BY</b>.</p>
+  <p>Almost all wrong numbers in reports come from the lines. Where an entry has no partner, it silently <b>vanishes</b>. Where it has several partners, it is silently <b>copied</b>, and its amount is counted several times. Relational thinking means asking one question at every step: <i>what does one row stand for now?</i></p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Know the grain.</b> Say it aloud: "one row is one order". The key is the column that is different in every row.</li>
+    <li><b>FROM and JOIN</b> pair the rows whose keys match. INNER keeps only the pairs; LEFT also keeps left rows without a partner and fills the gaps with NULL.</li>
+    <li><b>WHERE</b> throws away rows, and so also the rows where the test gives "unknown" because of a NULL.</li>
+    <li><b>GROUP BY</b> folds the rows of each group into one, with a sum, a count or an average. Now the grain has changed.</li>
+    <li><b>Window functions</b> compute over the neighbours of a row (running total, rank, previous value) without folding anything.</li>
+    <li><b>Check</b>: count the rows before and after each join, and compare one total with the source table.</li>
+  </ol>
+</div>
+<h2>Codd (1970) → SEQUEL (1974) → window functions (2003)</h2>
+<p>Before 1970 a program had to know how the data was stored and had to follow pointers from record to record. <b>Edgar F. Codd</b> at IBM proposed to describe data as plain tables and to state <i>what</i> you want; the machine decides how to get it. His colleagues <b>Donald Chamberlin</b> and <b>Raymond Boyce</b> turned this into a readable language, SEQUEL (1974), later SQL, an ANSI standard since 1986. Window functions became part of the standard with SQL:2003. Data frames in R, pandas, Polars and Spark use the same handful of operations, so the way of thinking carries over.</p>
+$$R\bowtie S=\{(r,s):\; r\in R,\; s\in S,\; r.k=s.k\}$$
+<span class="fx"><b>In words:</b> A join looks at every possible pair of rows and keeps the pairs whose keys agree. It knows nothing about your intention: "customer with her orders" and "every order copied once per complaint" are the same operation.<span class="sym">$R,S$ — tables; $r,s$ — their rows; $k$ — the key they share</span></span>
+$$|R\bowtie S|=\sum_{k} n_R(k)\;n_S(k)$$
+<span class="fx"><b>In words:</b> The number of result rows. For each key value, multiply how often it occurs left and right. If the key is unique on one side, nothing is copied. If Ada has 2 orders and 2 complaints, the two joins together give 4 rows, and each of her orders is counted twice.<span class="sym">$n_R(k)$ — rows with key $k$ in table $R$; $n_S(k)$ — the same in $S$. An inner join loses all keys where one of them is 0</span></span>
+$$\text{running}_i=\sum_{\substack{j:\;g_j=g_i\\ t_j\le t_i}} x_j$$
+<span class="fx"><b>In words:</b> A window function, here <code>SUM(x) OVER (PARTITION BY g ORDER BY t)</code>. Row $i$ looks at the rows of its own group up to its own time and adds them up. Every row stays in the result, with one more column.<span class="sym">$g$ — the group (customer); $t$ — the order (day); $x$ — the amount</span></span>
+<h2>Habits that prevent wrong numbers</h2>
+<ul>
+  <li><b>Fold before you join.</b> Two one-to-many tables must each be reduced to one row per key first; after that the join cannot copy anything.</li>
+  <li><b><code>SUM(DISTINCT …)</code> is not a repair</b>: it also removes two honest orders of the same amount.</li>
+  <li><b><code>COUNT(*)</code> counts rows, <code>COUNT(col)</code> counts values.</b> After a LEFT JOIN they differ for customers without orders.</li>
+  <li><b>When not to use SQL</b>: loops that depend on their own last result, matrix algebra, and free text. Fetch the prepared table and continue in code.</li>
+</ul>
+<p><b>About the data.</b> The three small tables are invented. On purpose there is a customer without orders, an order of a deleted customer (number 9), and a customer with several complaints. A tiny database engine written for this page runs the queries.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Start: one query joins orders <i>and</i> complaints. Ada's revenue is 130 instead of 65, because each of her 2 orders is paired with each of her 2 complaints. Chen is right by luck (exactly one complaint), and Bob is gone: he never complained. Move "complaints by Ada" to 4 and her revenue becomes 260; at 0 she disappears too.</li>
+    <li>Switch to LEFT. Nobody disappears any more, but Ada is still doubled (260 in total instead of 195). Now choose "the same, folded before joining": all five customers are right. The last grey bar is order 107, whose customer was deleted: switch to FULL to see it in the result.</li>
+    <li>Take "revenue per customer", LEFT, and "only orders of at least" 30. With the filter in WHERE, Dora and Eli vanish although you asked for all customers: their amount is NULL, and NULL ≥ 30 is not true. Put the filter in ON and they are back, with COUNT(*) = 1 but COUNT(o.no) = 0.</li>
+    <li>Choose "running total" and point at the result rows from top to bottom: each row looks back over the orders of the same customer. Click order 104 to delete it and watch Chen's running total change. With "latest order first", the rows with rn = 1 are the latest order of each customer.</li>
+  </ul>
+</div>
+<div class="refs">References: E. F. Codd, "A relational model of data for large shared data banks" (Communications of the ACM, 1970); D. D. Chamberlin & R. F. Boyce, "SEQUEL: a structured English query language" (1974); ISO/IEC 9075:2003, <i>Database languages: SQL</i>; R. Kimball & M. Ross, <i>The Data Warehouse Toolkit</i> (3rd ed., 2013); H. Wickham, "Tidy data" (Journal of Statistical Software, 2014).</div>
+</article>
+<aside class="lab">
+<pre class="mono-out" id="sql"></pre>
+<div class="viz"><canvas id="a"></canvas><div class="cap">Click an order to delete it or bring it back. Point at a result row to see where it comes from.</div></div>
+<div class="row2" style="margin-top:10px"><div class="viz res" id="res"></div><div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div></div>
+<div class="controls" id="ctl"></div>
+<div id="ro"></div>
+</aside>
+</div>
+<script>
+const CUST = [[1, "Ada"], [2, "Bob"], [3, "Chen"], [4, "Dora"], [5, "Eli"]].map(([id, name]) => ({ id, name }));
+const ORD = [[101, 1, 1, 40], [102, 1, 4, 25], [103, 2, 2, 60], [104, 3, 1, 15], [105, 3, 3, 35], [106, 3, 6, 20], [107, 9, 5, 50]].map(([no, cust, day, amount]) => ({ no, cust, day, amount, on: true }));
+let hot = null, rows = [];
+const CC = { 1: "s1", 2: "s2", 3: "s3", 4: "s7", 5: "s4", 9: "ink2" }, sum = (a) => L.sum(a.map((v) => v || 0));
+const ui = L.controls("#ctl", {
+  q: { type: "select", label: "question", options: { list: "orders with customer names", group: "revenue per customer (GROUP BY)", trap: "revenue and complaints in one join (trap)", fixed: "the same, folded before joining", run: "running total (window)", rn: "latest order first (window)" }, value: "trap" },
+  join: { type: "select", label: "join type", options: { INNER: "INNER: only matching pairs", LEFT: "LEFT: keep all customers", RIGHT: "RIGHT: keep all orders / complaints", FULL: "FULL: keep everything" }, value: "INNER" },
+  nt: { label: "complaints by Ada", min: 0, max: 4, step: 1, value: 2 },
+  min: { label: "only orders of at least", min: 0, max: 60, step: 5, value: 0 },
+  where: { type: "select", label: "the filter stands in", options: { WHERE: "WHERE (after the join)", ON: "ON (part of the join)" }, value: "WHERE" },
+}, () => { hot = null; draw(); });
+const tickets = () => [...L.range(ui.v.nt).map(() => 1), 3, 5].map((cust, i) => ({ id: "T" + (i + 1), cust }));
+// --- a tiny relational engine: a row is an object {c, o, t, …} of source rows; a missing partner is null ---
+function join(left, right, name, on, type) {
+  const out = [], used = new Set(); left.forEach((l) => { const m = right.filter((r) => on(l, r)); m.forEach((r) => { used.add(r); out.push({ ...l, [name]: r }); }); if (!m.length && (type === "LEFT" || type === "FULL")) out.push({ ...l, [name]: null }); });
+  if (type === "RIGHT" || type === "FULL") right.forEach((r) => { if (!used.has(r)) out.push({ [name]: r }); }); return out;
+}
+function groupBy(rs, key) { const g = new Map(); rs.forEach((r) => { const k = key(r); if (!g.has(k)) g.set(k, []); g.get(k).push(r); }); return [...g.values()]; }
+const nm = (r) => (r.c ? r.c.name : null), amt = (r) => (r.o ? r.o.amount : null);
+function run() { // returns {cols, rows: [{vals, src, cust, total}], sql, n: rows after the joins}
+  const { q, join: J, min, where } = ui.v, O = ORD.filter((o) => o.on), T = tickets(), inON = where === "ON" && min > 0, inW = where === "WHERE" && min > 0, jn = J + " JOIN";
+  const onO = (l, o) => l.c && o.cust === l.c.id && (!inON || o.amount >= min), fO = inON ? ` AND o.amount >= ${min}` : "", fW = inW ? `\nWHERE o.amount >= ${min}` : "";
+  const base = join(CUST.map((c) => ({ c })), O, "o", onO, J).filter((r) => !inW || (r.o && r.o.amount >= min)), from = `FROM customers c\n${jn} orders o ON o.cust = c.id${fO}`;
+  const cid = (r) => (r.c ? r.c.id : null), who = (r) => (r.c ? r.c.id : r.o ? 9 : 0), whoG = (g) => Math.max(...g.map(who)); // GROUP BY puts all NULL names into one group
+  if (q === "list") return { cols: ["name", "no", "amount"], sql: `SELECT c.name, o.no, o.amount\n${from}${fW}`, n: base.length, rows: base.map((r) => ({ vals: [nm(r), r.o && r.o.no, amt(r)], src: [r], cust: who(r), total: amt(r) || 0 })) };
+  if (q === "group") return { cols: ["name", "COUNT(*)", "COUNT(o.no)", "revenue"], sql: `SELECT c.name, COUNT(*), COUNT(o.no), SUM(o.amount) AS revenue\n${from}${fW}\nGROUP BY c.id, c.name`, n: base.length, rows: groupBy(base, cid).map((g) => { const k = g.filter((r) => r.o).length, s = k ? sum(g.map(amt)) : null; return { vals: [nm(g[0]), g.length, k, s], src: g, cust: whoG(g), total: s || 0 }; }) };
+  if (q === "trap") { const b = join(base, T, "t", (l, t) => l.c && t.cust === l.c.id, J).filter((r) => !inW || (r.o && r.o.amount >= min)); return { cols: ["name", "n", "revenue"], sql: `SELECT c.name, COUNT(*) AS n, SUM(o.amount) AS revenue\n${from}\n${jn} complaints t ON t.cust = c.id${fW}\nGROUP BY c.id, c.name`, n: b.length, rows: groupBy(b, cid).map((g) => { const k = g.some((r) => r.o), s = k ? sum(g.map(amt)) : null; return { vals: [nm(g[0]), g.length, s], src: g, cust: whoG(g), total: s || 0 }; }) }; }
+  if (q === "fixed") { // every side is folded to one row per customer first; now the filter can only stand inside the fold
+    const fold = (tab, k) => groupBy(tab, (r) => r.cust).map((g) => ({ cust: g[0].cust, [k]: g })), R = fold(O.filter((o) => o.amount >= min), "os"), C = fold(T, "ts"), m = (l, r) => l.c && r.cust === l.c.id, b = join(join(CUST.map((c) => ({ c })), R, "rev", m, J), C, "tic", m, J);
+    return { cols: ["name", "complaints", "revenue"], sql: `WITH rev AS (SELECT cust, SUM(amount) AS revenue FROM orders${min ? ` WHERE amount >= ${min}` : ""} GROUP BY cust),\n     tic AS (SELECT cust, COUNT(*) AS n FROM complaints GROUP BY cust)\nSELECT c.name, tic.n, rev.revenue\nFROM customers c\n${jn} rev ON rev.cust = c.id\n${jn} tic ON tic.cust = c.id`, n: b.length, rows: b.map((r) => { const s = r.rev ? sum(r.rev.os.map((o) => o.amount)) : null; return { vals: [nm(r), r.tic ? r.tic.ts.length : null, s], src: [...(r.rev ? r.rev.os.map((o) => ({ c: r.c, o })) : []), ...(r.tic ? r.tic.ts.map((t) => ({ c: r.c, t })) : []), { c: r.c }], cust: r.c ? r.c.id : r.rev ? 9 : 0, total: s || 0 }; }) };
+  }
+  const parts = groupBy(base, cid), desc = q === "rn"; parts.forEach((g) => g.sort((a, b) => (desc ? -1 : 1) * ((a.o ? a.o.day : 0) - (b.o ? b.o.day : 0))));
+  const out = parts.flatMap((g) => { let s = 0; return g.map((r, i) => { s += amt(r) || 0; return { vals: [nm(r), r.o && r.o.day, amt(r), desc ? i + 1 : r.o ? s : null], src: desc ? [r] : g.slice(0, i + 1), cust: who(r), total: desc ? (i ? 0 : amt(r) || 0) : amt(r) || 0, dim: desc && i > 0 }; }); });
+  return { cols: ["name", "day", "amount", desc ? "rn" : "running"], sql: `SELECT c.name, o.day, o.amount,\n       ${desc ? "ROW_NUMBER() OVER (PARTITION BY c.id ORDER BY o.day DESC) AS rn" : "SUM(o.amount) OVER (PARTITION BY c.id ORDER BY o.day) AS running"}\n${from}${fW}${desc ? "\n-- keep only rn = 1 to get the latest order of each customer" : ""}`, n: base.length, rows: out };
+}
+const Pa = new L.Plot("#a", { height: 232, xlim: [0, 100], ylim: [9, 0], pad: { l: 4, r: 4, t: 4, b: 4 } }), Pb = new L.Plot("#b", { height: 230, xlim: [0, 6], ylim: [0, 100], pad: { l: 44, r: 6, b: 24 } });
+Pa.ondraw = Pb.ondraw = draw;
+function table(P, x0, x1, title, head, body, frac, o) { // body: [{cells, key, color, off}]
+  P.text(title, x0, 0.45, { weight: 700, size: 12.5, color: L.col(o.dim ? "ink2" : "ink") }); head.forEach((h, i) => P.text(h, x0 + (x1 - x0) * frac[i], 1.35, { size: 11, color: L.col("ink2"), align: i ? "right" : "left" }));
+  body.forEach((r, i) => { const y = 1.8 + i; P.rect(x0 - 0.8, y + 0.05, x1 + 0.8, y + 0.95, { color: L.col(r.color), alpha: r.hot ? 0.45 : o.dim || r.off ? 0.06 : 0.17 }); r.cells.forEach((c, j) => P.text(c, x0 + (x1 - x0) * frac[j], y + 0.5, { size: 12, halo: false, align: j ? "right" : "left", color: L.col(o.dim || r.off ? "ink2" : "ink") })); if (r.off) P.line([x0, x1], [y + 0.5, y + 0.5], { color: L.col("ink2"), width: 1.2 }); });
+}
+function draw() {
+  const Q = run(), T = tickets(), q = ui.v.q, useT = q === "trap" || q === "fixed"; rows = Q.rows; const src = hot !== null && rows[hot] ? rows[hot].src : null, has = (k, v) => !!src && src.some((r) => r[k] === v || (k === "t" && r.t && r.t.id === v.id));
+  Pa.setLimits([0, 100], [9, 0]); Pa.clear(); const yo = (o) => 2.3 + ORD.indexOf(o), yc = (id) => 2.3 + CUST.findIndex((c) => c.id === id), yt = (i) => 2.3 + i, fW = ui.v.min;
+  ORD.forEach((o) => { if (o.on && o.cust !== 9 && o.amount >= fW) Pa.line([31.5, 41.5], [yo(o), yc(o.cust)], { color: L.col(CC[o.cust]), width: has("o", o) ? 4 : 2, alpha: src && !has("o", o) ? 0.25 : 0.9 }); });
+  if (useT) T.forEach((t, i) => Pa.line([60.5, 70.5], [yc(t.cust), yt(i)], { color: L.col(CC[t.cust]), width: has("t", t) ? 4 : 2, alpha: src && !has("t", t) ? 0.25 : 0.9 }));
+  table(Pa, 2, 30, "orders", ["no", "cust", "day", "amount"], ORD.map((o) => ({ cells: [o.no, o.cust, o.day, o.amount], color: CC[o.cust], off: !o.on || o.amount < fW, hot: has("o", o) })), [0, 0.42, 0.62, 1], {});
+  table(Pa, 43, 59, "customers", ["id", "name"], CUST.map((c) => ({ cells: [c.id, c.name], color: CC[c.id], hot: has("c", c) })), [0, 1], {});
+  table(Pa, 72, 92, "complaints", ["id", "cust"], T.map((t) => ({ cells: [t.id, t.cust], color: CC[t.cust], hot: has("t", t) })), [0, 1], { dim: !useT });
+  document.getElementById("sql").textContent = Q.sql;
+  const num = (v) => (v === null || v === undefined ? '<span class="nul">NULL</span>' : v);
+  document.getElementById("res").innerHTML = `<table><tr>${Q.cols.map((c) => `<th>${c}</th>`).join("")}</tr>${rows.map((r, i) => `<tr data-i="${i}" class="${hot === i ? "hot" : ""}" style="${r.dim ? "opacity:.45" : ""}">${r.vals.map((v, j) => `<td${j ? "" : ` style="border-left:4px solid ${L.col(CC[r.cust] || "ink2")}"`}>${num(v)}</td>`).join("")}</tr>`).join("")}</table>`;
+  const ids = [1, 2, 3, 4, 5, 9], truth = ids.map((id) => sum(ORD.filter((o) => o.on && o.cust === id && o.amount >= fW).map((o) => o.amount))), mine = ids.map((id) => sum(rows.filter((r) => r.cust === id).map((r) => r.total))), seen = ids.map((id) => rows.some((r) => r.cust === id));
+  Pb.setLimits([0, 6], [0, Math.max(80, ...truth, ...mine) * 1.12]); Pb.clear().axes({ ylabel: "revenue", x: false, yfmt: (v) => L.fmt(v, 0) }); const x = L.range(6).map((i) => i + 0.5);
+  Pb.bars(x.map((v) => v - 0.2), truth, 0.38, { color: L.col("ink2") }); Pb.bars(x.map((v) => v + 0.2), mine, 0.38, { colors: mine.map((v, i) => L.col(v === truth[i] ? "s3" : "s8")) });
+  ids.forEach((id, i) => { Pb.text(id === 9 ? "(no. 9)" : CUST[i].name, x[i], Pb.ylim[0], { align: "center", size: 11.5, dy: 12, color: L.col("ink2") }); if (!seen[i]) Pb.text("gone", x[i] + 0.22, 0, { align: "center", size: 10.5, dy: -8, color: L.col("s8"), weight: 700 }); });
+  L.legend("#leg2", [{ label: "in the orders table", color: L.col("ink2") }, { label: "in the result: right", color: L.col("s3") }, { label: "wrong", color: L.col("s8") }]);
+  L.readout("#ro", { "rows after the joins": Q.n, "rows in the result": rows.length, "revenue in the orders table": sum(truth), [q === "rn" ? "amount of the rows with rn = 1" : "revenue in the result"]: sum(rows.map((r) => r.total)), "customers missing": ids.slice(0, 5).filter((id, i) => !seen[i]).length });
+}
+document.getElementById("res").addEventListener("pointerover", (e) => { const tr = e.target.closest("tr[data-i]"), i = tr ? +tr.dataset.i : null; if (i !== hot) { hot = i; draw(); } });
+document.getElementById("res").addEventListener("pointerleave", () => { hot = null; draw(); });
+Pa.interact({ click: (x, y) => { const i = Math.floor(y - 1.8); if (x < 32 && i >= 0 && i < ORD.length) { ORD[i].on = !ORD[i].on; draw(); } } });
+draw();
+</script>
+</body></html>

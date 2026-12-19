@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anomaly detection: Isolation Forest, LOF, Mahalanobis</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="anomaly-detection">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>An anomaly is a point that doesn't fit in. There are three classic ways to measure "doesn't fit":</p>
+    <ul>
+      <li><b>Statistical</b>: fit one Gaussian and flag points many standard deviations out (Mahalanobis distance).</li>
+      <li><b>Isolation</b>: anomalies are few and different, so random cuts isolate them quickly. Keep slicing the space with random lines; a weird point ends up alone after 2–3 cuts, while a normal point buried in a crowd needs many.</li>
+      <li><b>Local density</b> (LOF): compare each point's neighbourhood density with its neighbours' densities. A point in a sparse spot next to a dense cluster is suspicious, even if a whole other cluster is just as sparse.</li>
+    </ul>
+    <div class="how-title">How Isolation Forest works, step by step</div>
+    <ol class="how">
+      <li>Draw a small random subsample (e.g. 128 points).</li>
+      <li>Build a tree by recursively choosing a random feature and a random split value between its min and max, until every point is alone (or a depth limit is hit).</li>
+      <li>Repeat for 100 trees. For any point, average its path length (number of splits needed to isolate it).</li>
+      <li>Short average path ⇒ high anomaly score $s=2^{-E[h(x)]/c(n)}$.</li>
+    </ol>
+  </div>
+  <h2>Three detectors</h2>
+  $$D_M(x)=\sqrt{(x-\mu)^\top\Sigma^{-1}(x-\mu)}$$
+  <span class="fx"><b>In words:</b> Mahalanobis distance is "how many standard deviations away" in a way that accounts for correlation and scale. Under a Gaussian, $D_M^2$ follows a χ² distribution, which gives principled thresholds. It assumes one elliptical cluster.<span class="sym">$\mu,\Sigma$ — mean and covariance of the data (robust versions use the MCD estimator)</span></span>
+  $$s(x)=2^{-\frac{E[h(x)]}{c(n)}},\qquad c(n)=2H(n-1)-\frac{2(n-1)}{n}$$
+  <span class="fx"><b>In words:</b> The isolation-forest score compares a point's average path length with the expected path length of an unsuccessful search in a random binary tree. Scores near 1 are anomalies, around 0.5 are ordinary, and well below 0.5 are clearly normal.<span class="sym">$h(x)$ — path length in one tree; $c(n)$ — normaliser; $H$ — harmonic number ≈ $\ln i+0.577$</span></span>
+  $$\text{LOF}_k(x)=\frac{1}{|N_k(x)|}\sum_{o\in N_k(x)}\frac{\text{lrd}_k(o)}{\text{lrd}_k(x)}$$
+  <span class="fx"><b>In words:</b> The local outlier factor is the ratio of the neighbours' local density to your own. ≈1 means you are as dense as your neighbours; ≫1 means you are in a sparse pocket next to denser points.<span class="sym">$N_k(x)$ — $k$ nearest neighbours; lrd — local reachability density (inverse mean reachability distance)</span></span>
+  <p>One simplification: the lab counts a data point as one of its own $k$ neighbours, so that dots and background follow the same rule. The original LOF leaves the point itself out.</p>
+  <p>Isolation Forest is by Liu, Ting and Zhou (2008), and LOF by Breunig, Kriegel, Ng and Sander (2000). Other options: one-class SVM, autoencoder reconstruction error, and, for time series, forecasting residuals. In practice anomalies are rare and unlabeled, so evaluation uses precision@k or PR curves on a few known cases.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With the "two clusters" data, Mahalanobis fits one big ellipse and misses the four outliers sitting between the clusters. LOF usually catches all of them. Isolation Forest is less reliable here: with each New data it catches anything from none to all four.</li>
+      <li>In "dense + sparse", LOF flags points just outside the dense cluster that a global method calls normal.</li>
+      <li>Raise the contamination. The threshold contour (dashed) tightens around the clusters, and more ordinary points are flagged.</li>
+    </ul>
+  </div>
+  <div class="refs">References: F. T. Liu, K. M. Ting & Z.-H. Zhou, "Isolation forest", ICDM (2008); M. Breunig, H.-P. Kriegel, R. Ng & J. Sander, "LOF: identifying density-based local outliers", SIGMOD (2000); P. Rousseeuw, "Least median of squares regression / MCD" (1984); V. Chandola, A. Banerjee & V. Kumar, "Anomaly detection: a survey" (2009).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let X = [], isOut = [], forest = [], scoreFn = null, scores = [];
+const ui = L.controls("#ctl", {
+  data: { type: "select", label: "dataset", value: "two", options: { two: "two clusters + outliers", ds: "dense + sparse cluster", banana: "curved cluster" } },
+  method: { type: "select", label: "detector", value: "iforest", options: { iforest: "Isolation Forest", lof: "Local Outlier Factor", maha: "Mahalanobis distance" } },
+  cont: { label: "contamination (fraction flagged)", min: 0.01, max: 0.2, step: 0.005, value: 0.06 },
+  k: { label: "LOF neighbours k", min: 3, max: 40, value: 12 },
+  btns: { type: "buttons", items: [{ label: "New data / trees", primary: true, onClick: () => { gen(); fit(); draw(); } }] },
+}, (key) => { if (key === "data") gen(); if (key !== "cont") fit(); draw(); });
+function gen() {
+  const R = L.R, d = ui.v.data; let P = [];
+  if (d === "two") P = L.range(140).map(() => [R.n(-0.6, 0.15), R.n(0.3, 0.15)]).concat(L.range(140).map(() => [R.n(0.6, 0.15), R.n(-0.3, 0.15)]));
+  else if (d === "ds") P = L.range(200).map(() => [R.n(-0.5, 0.06), R.n(0, 0.06)]).concat(L.range(80).map(() => [R.n(0.5, 0.3), R.n(0, 0.3)]));
+  else P = L.range(280).map(() => { const t = R.u() * Math.PI; return [Math.cos(t) * 0.8 + R.n(0, 0.07), Math.sin(t) * 0.8 - 0.4 + R.n(0, 0.07)]; });
+  const O = d === "two" ? [[0, 0], [0.1, 0.12], [-0.1, -0.1], [1.1, 0.9], [-1.1, -0.8], [0.05, -0.05]] : d === "ds" ? [[-0.5, 0.25], [-0.25, -0.15], [-0.75, -0.2], [1.2, 1.0], [-1.1, 0.9], [-0.5, -0.27]] : [[0, -0.3], [0.1, -0.1], [-0.15, -0.2], [1.2, 0.9], [-1.2, 0.9], [0, 0.95]];
+  X = P.concat(O); isOut = P.map(() => false).concat(O.map(() => true));
+}
+const cn = (n) => (n > 2 ? 2 * (Math.log(n - 1) + 0.5772) - (2 * (n - 1)) / n : n === 2 ? 1 : 0);
+function buildTree(pts, depth, maxD) {
+  if (depth >= maxD || pts.length <= 1) return { leaf: true, n: pts.length };
+  const f = L.R.int(2), vs = pts.map((p) => p[f]), lo = Math.min(...vs), hi = Math.max(...vs);
+  if (hi - lo < 1e-12) return { leaf: true, n: pts.length };
+  const t = lo + L.R.u() * (hi - lo);
+  return { f, t, l: buildTree(pts.filter((p) => p[f] < t), depth + 1, maxD), r: buildTree(pts.filter((p) => p[f] >= t), depth + 1, maxD) };
+}
+const pathLen = (node, x, d) => (node.leaf ? d + cn(node.n) : pathLen(x[node.f] < node.t ? node.l : node.r, x, d + 1));
+function fit() {
+  const m = ui.v.method, n = X.length;
+  if (m === "iforest") {
+    const psi = 128, maxD = Math.ceil(Math.log2(psi));
+    forest = L.range(100).map(() => buildTree(L.R.shuffle(X.slice()).slice(0, psi), 0, maxD));
+    scoreFn = (x, y) => 2 ** (-L.mean(forest.map((t) => pathLen(t, [x, y], 0))) / cn(psi));
+  } else if (m === "maha") {
+    const mu = [L.mean(X.map((p) => p[0])), L.mean(X.map((p) => p[1]))]; let a = 0, b = 0, c = 0; X.forEach((p) => { const dx = p[0] - mu[0], dy = p[1] - mu[1]; a += dx * dx; b += dx * dy; c += dy * dy; }); a /= n; b /= n; c /= n;
+    const det = a * c - b * b; scoreFn = (x, y) => { const dx = x - mu[0], dy = y - mu[1]; return Math.sqrt((c * dx * dx - 2 * b * dx * dy + a * dy * dy) / det); };
+  } else {
+    const k = ui.v.k, knn = (q, self) => X.map((p, j) => [j, Math.hypot(q[0] - p[0], q[1] - p[1])]).filter((e) => e[0] !== self).sort((u, v) => u[1] - v[1]).slice(0, k);
+    const NN = X.map((p, i) => knn(p, i)), kd = NN.map((nn) => nn[k - 1][1]);
+    const lrd = NN.map((nn) => 1 / (L.mean(nn.map(([j, d]) => Math.max(kd[j], d))) + 1e-12));
+    scoreFn = (x, y) => { const nn = knn([x, y], -1), l = 1 / (L.mean(nn.map(([j, d]) => Math.max(kd[j], d))) + 1e-12); return L.mean(nn.map(([j]) => lrd[j])) / l; };
+  }
+  scores = X.map((p) => scoreFn(p[0], p[1]));
+}
+const P = new L.Plot("#p", { height: 460, xlim: [-1.4, 1.4], ylim: [-1.2, 1.2], equal: true, pad: { l: 30, b: 24 } });
+P.ondraw = draw;
+function draw() {
+  const srt = scores.slice().sort((a, b) => b - a), nflag = Math.max(1, Math.round(ui.v.cont * X.length)), thr = srt[nflag - 1];
+  const lo = srt[srt.length - 1], hi = srt[0], bg = L.hex2rgb(L.col("surface")), ac = L.hex2rgb(L.col("s2"));
+  P.clear();
+  P.field((x, y) => { const s = scoreFn(x, y); return L.mix(bg, ac, 0.55 * L.clamp((s - lo) / (hi - lo || 1), 0, 1)); }, { res: 7 });
+  P.contour((x, y) => scoreFn(x, y) - thr, 0, { color: L.col("ink"), dash: [6, 4], width: 1.6, res: 7 });
+  P.axes({ grid: false });
+  const flagged = scores.map((s) => s >= thr);
+  P.points(X.filter((_, i) => !isOut[i]), { colors: X.map((_, i) => i).filter((i) => !isOut[i]).map((i) => (flagged[i] ? L.col("s2") : L.col("s1"))), r: 3.5 });
+  P.points(X.filter((_, i) => isOut[i]), { colors: X.map((_, i) => i).filter((i) => isOut[i]).map((i) => (flagged[i] ? L.col("s2") : L.col("s1"))), r: 7, stroke: L.col("ink"), ringWidth: 2 });
+  L.legend("#leg", [{ label: "flagged as anomaly", color: L.col("s2"), kind: "dot" }, { label: "considered normal", color: L.col("s1"), kind: "dot" }, { label: "big ringed = planted outliers", color: L.col("ink"), kind: "dot" }, { label: "decision threshold", color: L.col("ink"), kind: "dash" }, { label: "shading = anomaly score", color: L.col("s2") }]);
+  const tp = X.filter((_, i) => isOut[i] && flagged[i]).length, nOut = isOut.filter(Boolean).length;
+  L.readout("#ro", { "flagged points": flagged.filter(Boolean).length, "planted outliers caught": `${tp} / ${nOut}`, "precision": L.pct(tp / Math.max(1, flagged.filter(Boolean).length), 0), "threshold score": L.fmt(thr, 3) });
+}
+gen(); fit(); draw();
+</script>
+</body></html>

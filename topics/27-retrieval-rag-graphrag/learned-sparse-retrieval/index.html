@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learned sparse retrieval</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="learned-sparse-retrieval" data-noterms="rank, batch, margin, weight, pooling">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Keyword search has two blind spots. It misses synonyms ("doctor" never finds "physician"), and it does not know which words of a sentence matter. Dense vectors fix both, but you can no longer read why a document was found, and exact names get blurred. <b>Learned sparse retrieval</b> keeps the keyword index and fixes the words instead.</p>
+    <p>Think of a good librarian making index cards. For a note that says "the physician bought a car" she writes: <i>physician, doctor, medical, car, vehicle, buy, purchase</i>, with the important words underlined twice and "the" left out. A language model now writes these cards. The result is still a list of words with weights, so it fits in the same inverted index as BM25, and you can read it.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Feed the text to a BERT-like model. For every position, its word-prediction layer scores <i>every</i> word of the vocabulary: "which words would also fit here?"</li>
+      <li>Cut negative scores to zero, damp large ones with a logarithm, and keep the largest value per vocabulary word over all positions.</li>
+      <li>The text is now a vector as long as the vocabulary (about 30,000 for BERT), with most entries zero.</li>
+      <li>Train with the contrastive loss of dense retrieval <i>plus</i> a penalty on non-zero entries, so that only useful words stay.</li>
+      <li>Store documents in an inverted index: for each word, the list of documents that contain it and its weight. A query only touches the lists of its own words.</li>
+    </ol>
+  </div>
+  <h2>DeepCT, doc2query (2019) → SPLADE (2021) → SPLADE-v3 (2024)</h2>
+  <p>Two ideas came first. DeepCT (Dai & Callan, 2019) used BERT to re-weight the words a passage already has. doc2query (Nogueira et al., 2019) generated likely questions and appended them to the passage, so that new words entered the index. Thibault Formal, Benjamin Piwowarski and Stéphane Clinchant at Naver Labs joined both in <b>SPLADE</b>: weighting and expansion learned together, with an explicit price for every extra word. Version 2 (2021) switched to max pooling and distillation, and SPLADE-v3 (2024) refined the training recipe further. Elastic's ELSER and OpenSearch's neural sparse models follow a similar design.</p>
+  $$w_j=\max_{i\in\text{text}}\ \log\!\big(1+\operatorname{ReLU}(h_{ij})\big)$$
+  <span class="fx"><b>In words:</b> The weight of vocabulary word $j$ is the strongest vote it receives from any position of the text. The logarithm keeps one word from dominating, much like term-frequency saturation in BM25; ReLU makes real zeros possible.<span class="sym">$h_{ij}$ — how strongly the model at position $i$ suggests word $j$; $\operatorname{ReLU}(x)=\max(0,x)$</span></span>
+  $$s(q,d)=\sum_{j} w_j^{(q)}\,w_j^{(d)}$$
+  <span class="fx"><b>In words:</b> The score is a dot product, but only words with a weight in <i>both</i> texts contribute. Each term of the sum is a readable reason: "matched on <i>doctor</i>: 1.4".<span class="sym">$w^{(q)},w^{(d)}$ — sparse word weights of query and document</span></span>
+  $$\mathcal L=\mathcal L_{\text{contrastive}}+\lambda\sum_{j}\Big(\frac1N\sum_{i=1}^{N} w_j^{(d_i)}\Big)^{2}$$
+  <span class="fx"><b>In words:</b> The penalty (called the FLOPS regulariser, Paria et al., 2020) squares the average weight of each word. A word used by many documents makes a long posting list and is punished most, so the remaining words are spread evenly over short lists. It is a price on search time, not only on storage.<span class="sym">$\lambda$ — price of sparsity, usually set separately for queries and documents; $N$ — documents in the batch</span></span>
+  <h2>When to use it</h2>
+  <p>Learned sparse retrieval works in search engines you may already run, matches exact terms, and tends to travel better to new domains than a single dense vector, because unknown words can still match themselves. Costs: expanded queries touch more and longer lists than BM25; the vocabulary ties it to the languages of the model; and encoding needs a GPU for large collections. If query-time latency is critical, use a <b>document-only</b> variant: documents are expanded in advance and the query is just its words, with no neural network at query time.</p>
+  <p><b>About the data.</b> The lab trains a miniature SPLADE: instead of BERT, a 66 × 66 table says how strongly each word suggests each other word. It starts with a weak hint that synonyms belong together, as a pretrained BERT would know. The collection is generated: 20 ideas with three synonyms each plus six filler words; a text picks one synonym per idea at random, which is what makes keyword search fail. A document is relevant if it contains both ideas of the query.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Default example: query and document share no word, so BM25 gives 0. The orange bars are words the model added; every match in the green rows runs through one of them. Over 80 test queries, 99% of the top five are relevant, against 34% for BM25.</li>
+      <li>Set λ to 0. Each document now holds 20 words instead of 15 and each query 13 instead of 8, so the search reads 2,218 index entries instead of 543, for the same precision. At λ = 1.4 the price is too high: the model gives up, one word per document is left and precision falls to 16%. (The SPLADE authors raise λ gradually during training.)</li>
+      <li>Choose "document-only". With λ = 0.1 the search reads 145 entries, fewer than BM25 (166), and still reaches 98%. At λ = 1 the synonyms that only the documents could supply are dropped, and precision falls to 76%.</li>
+      <li>Press ▶ and watch the weight table. It starts with faint suggestions everywhere; after a few hundred steps only 3 × 3 blocks of synonyms remain, and filler words have almost no weight.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Z. Dai & J. Callan, "Context-aware sentence/passage term importance estimation for first stage retrieval" (DeepCT, 2019); R. Nogueira et al., "Document expansion by query prediction" (2019); B. Paria et al., "Minimizing FLOPs to learn efficient sparse representations" (ICLR, 2020); T. Formal, B. Piwowarski & S. Clinchant, "SPLADE: sparse lexical and expansion model for first stage ranking" (SIGIR, 2021); T. Formal et al., "SPLADE v2" (arXiv 2109.10086, 2021); C. Lassance et al., "SPLADE-v3: new baselines for SPLADE" (arXiv 2403.06789, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="b"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="m"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const SYN = ["car automobile vehicle", "doctor physician medic", "movie film picture", "house home residence", "child kid youngster", "illness disease sickness", "lawyer attorney counsel", "money cash funds", "job occupation employment", "buy purchase acquire", "fast quick rapid", "trip journey voyage", "ocean sea marine", "meal dinner supper", "angry furious mad", "dog hound puppy", "stone rock boulder", "repair fix mend", "happy glad cheerful", "teacher instructor tutor"].map((s) => s.split(" "));
+const FILL = ["the", "of", "and", "very", "also", "some"], WORDS = [...SYN.flat(), ...FILL], V = WORDS.length, IDEAS = SYN.length, ND = 300, NQ = 80, STEPS = 500, BATCH = 16;
+const LAM = [0, 0.003, 0.01, 0.03, 0.1, 1, 1.4]; // the price λ
+const text = (ideas, fill, R) => [...ideas.map((c) => 3 * c + R.int(3)), ...L.range(fill).map(() => 60 + R.int(6))];
+const some = (n, R) => R.shuffle(L.range(IDEAS)).slice(0, n);
+const W = (() => { const R = L.Random(12), docs = L.range(ND).map(() => { const c = some(4, R); return { c, w: R.shuffle(text(c, 3, R)) }; }), qs = L.range(NQ).map(() => { const c = R.shuffle(docs[R.int(ND)].c.slice()).slice(0, 2); return { c, w: text(c, 1, R) }; }); return { docs, qs, rel: qs.map((q) => docs.map((d) => q.c.every((c) => d.c.includes(c)))) }; })();
+// ---------- the model: H[i][j] = how strongly word i suggests word j ----------
+const relu = (x) => (x > 0 ? x : 0);
+function encode(H, words, plain) { // -> { w: weights, from: which word of the text gave the maximum }
+  const w = new Float64Array(V), from = new Int32Array(V).fill(-1); if (plain) { words.forEach((i) => (w[i] = 1)); return { w, from }; }
+  for (const i of words) for (let j = 0; j < V; j++) { const h = H[i * V + j]; if (h > 0 && h > (from[j] < 0 ? 0 : H[from[j] * V + j])) from[j] = i; }
+  for (let j = 0; j < V; j++) if (from[j] >= 0) w[j] = Math.log(1 + H[from[j] * V + j]); return { w, from };
+}
+const dot = (a, b) => { let s = 0; for (let j = 0; j < V; j++) s += a[j] * b[j]; return s; };
+function newModel() { const R = L.Random(4), H = new Float64Array(V * V).map(() => 0.1 + 0.08 * R.n()); for (let i = 0; i < V; i++) { H[i * V + i] = 1.2; if (i < 60) for (let j = 3 * Math.floor(i / 3), e = j + 3; j < e; j++) if (j !== i) H[i * V + j] = 0.4 + 0.15 * R.n(); } return { H, m: new Float64Array(V * V), v: new Float64Array(V * V), t: 0, R: L.Random(8) }; } // start like a pretrained model: a word suggests itself, its synonyms somewhat, everything else a little
+function trainStep(M, lam, plain) {
+  const { H, m, v, R } = M, pairs = L.range(BATCH).map(() => { const c = some(4, R); return { q: text(c.slice(0, 2), 1, R), d: text(c, 3, R), c }; });
+  const q = pairs.map((p) => encode(H, p.q, plain)), d = pairs.map((p) => encode(H, p.d)), G = new Float64Array(V * V), gq = q.map(() => new Float64Array(V)), gd = d.map(() => new Float64Array(V));
+  q.forEach((a, i) => { const ok = d.map((_, j) => j === i || !pairs[i].c.slice(0, 2).every((c) => pairs[j].c.includes(c))), p = L.softmax(d.map((b, j) => (ok[j] ? dot(a.w, b.w) : -1e9))); p.forEach((pj, j) => { const g = (pj - (i === j)) / BATCH; for (let k = 0; k < V; k++) { gq[i][k] += g * d[j].w[k]; gd[j][k] += g * a.w[k]; } }); });
+  [[q, gq, plain ? 0 : lam], [d, gd, lam]].forEach(([e, g, l]) => { for (let k = 0; k < V; k++) { let a = 0; e.forEach((x) => (a += x.w[k] / BATCH)); g.forEach((x) => (x[k] += 2 * l * a / BATCH)); } }); // price on every word's average weight
+  const back = (e, g) => e.forEach((x, i) => { for (let k = 0; k < V; k++) if (x.from[k] >= 0) G[x.from[k] * V + k] += g[i][k] / (1 + H[x.from[k] * V + k]); }); if (!plain) back(q, gq); back(d, gd);
+  M.t++; const c1 = 1 - 0.9 ** M.t, c2 = 1 - 0.999 ** M.t; for (let i = 0; i < V * V; i++) { m[i] = 0.9 * m[i] + 0.1 * G[i]; v[i] = 0.999 * v[i] + 0.001 * G[i] * G[i]; H[i] -= 0.02 * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); }
+}
+function score5(S) { let p = 0; S.forEach((s, q) => L.range(ND).sort((a, b) => s[b] - s[a]).slice(0, 5).forEach((d) => (p += W.rel[q][d]))); return p / 5 / NQ; }
+function test(H, plain) { // precision@5, active words per document, postings read per query
+  const D = W.docs.map((d) => encode(H, d.w).w), Q = W.qs.map((q) => encode(H, q.w, plain).w), len = L.range(V).map((j) => L.sum(D.map((d) => +(d[j] > 0)))), on = (w) => w.reduce((s, x) => s + (x > 0), 0);
+  return { p5: score5(Q.map((q) => D.map((d) => dot(q, d)))), dw: L.mean(D.map(on)), qw: L.mean(Q.map(on)), post: L.mean(Q.map((q) => L.sum(L.range(V).map((j) => (q[j] > 0 ? len[j] : 0))))) };
+}
+const bm = (() => { const len = L.range(V).map((j) => L.sum(W.docs.map((d) => +d.w.includes(j)))), idf = len.map((n) => Math.log(1 + (ND - n + 0.5) / (n + 0.5))); return { p5: score5(W.qs.map((q) => W.docs.map((d) => L.sum(q.w.map((w) => { const f = d.w.filter((x) => x === w).length; return idf[w] * f * 2.2 / (f + 1.2); }))))), post: L.mean(W.qs.map((q) => L.sum([...new Set(q.w)].map((w) => len[w])))) }; })();
+const done = {}; // finished models by "λ index, variant"
+function fit(l, plain) { const key = l + "," + plain; if (done[key]) return done[key]; const M = newModel(); for (let i = 0; i < STEPS; i++) trainStep(M, LAM[l], plain); return (done[key] = { M, r: test(M.H, plain) }); }
+// example pairs: a relevant document that shares no word with the query, so keyword search cannot find it
+const EX = []; W.qs.forEach((q, i) => { const d = W.docs.findIndex((x, k) => W.rel[i][k] && !x.w.some((w) => q.w.includes(w))); if (d >= 0 && EX.length < 8 && !EX.some((e) => W.qs[e[0]].c.some((c) => q.c.includes(c)))) EX.push([i, d]); });
+const say = (w) => w.map((i) => WORDS[i]).join(" ");
+const ui = L.controls("#ctl", {
+  l: { label: "price of sparsity λ", min: 0, max: LAM.length - 1, value: 2, fmt: (v) => LAM[v] },
+  mode: { type: "select", label: "at query time", options: { both: "expand the query too (SPLADE)", doc: "plain query words (document-only)" }, value: "both" },
+  ex: { type: "select", label: "example query", options: Object.fromEntries(EX.map((e, i) => [i, say(W.qs[e[0]].w)])), value: "0" },
+  btns: { type: "buttons", items: [{ label: "▶ Watch it learn", primary: true, id: "play", onClick: () => {} }] },
+}, () => { loop.stop(); cur = fit(ui.v.l, ui.v.mode === "doc"); draw(); later(); });
+let cur, live = null, job = 0;
+const loop = L.loop(() => { const plain = ui.v.mode === "doc"; for (let i = 0; i < 2; i++) trainStep(live, LAM[ui.v.l], plain); cur = { M: live, r: live.t % 10 ? cur.r : test(live.H, plain) }; draw(); if (live.t >= STEPS) return false; });
+const go = loop.start; loop.start = () => { if (!live || live.t >= STEPS || cur.M !== live) { live = newModel(); cur = { M: live, r: test(live.H, ui.v.mode === "doc") }; } return go(); };
+L.playButton(ui.els.play, loop, ["▶ Watch it learn", "⏸ Pause"]);
+function later() { clearTimeout(job); job = setTimeout(() => { const plain = ui.v.mode === "doc", l = L.range(LAM.length).find((i) => !done[i + "," + plain]); if (l === undefined) return; fit(l, plain); drawTrade(); later(); }, 40); } // trains the other λ values in the background
+const Pb = new L.Plot("#b", { height: 330, xlim: [-2.3, 2.3], ylim: [0, 16], pad: { l: 8, r: 8, t: 22, b: 6 } });
+const Pm = new L.Plot("#m", { height: 215, xlim: [0, V], ylim: [0, V], pad: { l: 8, r: 8, t: 8, b: 22 } });
+const Pt = new L.Plot("#t", { height: 205, xlim: [0, 1], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Pb.ondraw = Pm.ondraw = Pt.ondraw = draw;
+function drawTrade() {
+  const plain = ui.v.mode === "doc", pts = L.range(LAM.length).filter((l) => done[l + "," + plain]).map((l) => { const r = done[l + "," + plain].r; return [Math.log10(Math.max(1, r.post)), r.p5, l]; });
+  Pt.setLimits([1.3, 3.6], [0, 1.09]); Pt.clear().axes({ xlabel: "index entries read per query (log scale)", ylabel: "precision@5", yfmt: (v) => L.pct(v, 0), xticks: [30, 100, 300, 1000, 3000].map(Math.log10), xfmt: (v) => Math.round(10 ** v) });
+  Pt.polyline(pts, { color: L.col("s1"), width: 2 }); Pt.points(pts, { r: 4, color: L.col("s1") }); let last = 9; pts.forEach((p) => { if (last - p[0] < 0.11 && p[2] !== 5) return; last = p[0]; Pt.text("λ " + LAM[p[2]], p[0], p[1], { size: 10.5, dy: 15, align: "center", color: L.col("ink2") }); });
+  Pt.dot(Math.log10(bm.post), bm.p5, { r: 6, color: L.col("s4") }); Pt.marker(Math.log10(Math.max(1, cur.r.post)), cur.r.p5, { r: 8, color: L.col("ink"), width: 2 });
+  L.legend("#leg3", [{ label: "learned sparse, one dot per λ", color: L.col("s1"), kind: "line" }, { label: "BM25", color: L.col("s4"), kind: "dot" }, { label: "shown above", color: L.col("ink"), kind: "dot" }]);
+}
+function draw() {
+  const H = cur.M.H, plain = ui.v.mode === "doc", [qi, di] = EX[+ui.v.ex], Qw = W.qs[qi].w, Dw = W.docs[di].w, q = encode(H, Qw, plain).w, d = encode(H, Dw).w;
+  const terms = L.range(V).filter((j) => q[j] > 0 || d[j] > 0).sort((a, b) => q[b] * d[b] - q[a] * d[a] || q[b] + d[b] - q[a] - d[a]), show = terms.slice(0, 16), mx = Math.max(1, ...q, ...d);
+  Pb.clear(); Pb.text("query", -0.5, 16, { align: "right", dy: -11, size: 12, weight: 700, color: L.col("ink2") }); Pb.text("document", 0.5, 16, { align: "left", dy: -11, size: 12, weight: 700, color: L.col("ink2") });
+  show.forEach((j, r) => { const y = 15.5 - r, both = q[j] > 0 && d[j] > 0; if (both) Pb.rect(-2.3, y - 0.5, 2.3, y + 0.5, { color: L.col("s3"), alpha: 0.13 });
+    if (q[j] > 0) Pb.rect(-0.45 - 1.6 * q[j] / mx, y - 0.34, -0.45, y + 0.34, { color: L.col(Qw.includes(j) ? "s1" : "s2"), alpha: 1 }); if (d[j] > 0) Pb.rect(0.45, y - 0.34, 0.45 + 1.6 * d[j] / mx, y + 0.34, { color: L.col(Dw.includes(j) ? "s1" : "s2"), alpha: 1 });
+    Pb.text(WORDS[j], 0, y, { align: "center", size: 11.5, weight: both ? 700 : 400 }); if (both) Pb.text("+" + L.fmt(q[j] * d[j], 2), 2.28, y, { align: "right", size: 11, color: L.col("s3"), weight: 700 }); });
+  L.legend("#leg1", [{ label: "word of the text", color: L.col("s1") }, { label: "word added by the model", color: L.col("s2") }, { label: "in both: adds to the score", color: L.col("s3") }]);
+  document.getElementById("cap").textContent = `Query: "${say(Qw)}". Relevant document: "${say(Dw)}". They share no word, so BM25 gives 0. Learned score: ${L.fmt(dot(q, d), 2)}.${terms.length > 16 ? ` (${terms.length - 16} weaker words not drawn.)` : ""}`;
+  Pm.clear(); Pm.matrix(L.range(V).map((i) => L.range(V).map((j) => Math.log(1 + relu(H[i * V + j])))), (v) => L.seq(v / 1.1), [0, 0, V, V]);
+  Pm.text("rows: word in the text · columns: word suggested (three synonyms side by side, filler words last)", V / 2, 0, { align: "center", dy: 13, size: 11, color: L.col("ink2") });
+  L.legend("#leg2", [{ label: `weight table of the model: ${L.isDark() ? "bright" : "dark"} = strong suggestion, background = exactly zero`, color: L.rgbStr(L.seq(0.8)) }]);
+  drawTrade(); const r = cur.r;
+  L.readout("#ro", { "training step": cur.M.t, "precision@5 (BM25)": `${L.pct(r.p5, 0)} (${L.pct(bm.p5, 0)})`, "words per document": `${L.fmt(r.dw, 1)} of ${V}`, "words per query": L.fmt(r.qw, 1), "index entries read (BM25)": `${L.fmt(r.post, 0)} (${L.fmt(bm.post, 0)})` });
+}
+cur = fit(ui.v.l, false); draw(); later();
+</script>
+</body></html>

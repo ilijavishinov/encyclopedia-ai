@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linear attention and Performers</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="linear-attention">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Softmax attention compares every query with every key: $N^2$ work. Suppose the similarity could be written as a dot product of transformed vectors, $\text{sim}(\mathbf q,\mathbf k)=\phi(\mathbf q)^\top\phi(\mathbf k)$. Then you could reorder the arithmetic: first sum up all keys and values into one fixed-size summary $\sum_j\phi(\mathbf k_j)\mathbf v_j^\top$, and then each query just reads from the summary. That costs $O(N)$, and for causal models the summary is a <b>running state</b> updated token by token, exactly like an RNN. So linear attention is a transformer you can run as a recurrent network with constant memory. The trade-off: a fixed-size summary can't store unlimited detail, so recall of specific tokens suffers.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Pick a feature map $\phi$: simple (elu + 1) or random features that approximate the softmax kernel (Performer).</li>
+      <li>State update per token: $S_t=S_{t-1}+\phi(\mathbf k_t)\mathbf v_t^\top$ and $\mathbf z_t=\mathbf z_{t-1}+\phi(\mathbf k_t)$.</li>
+      <li>Output: $\mathbf o_t=S_t^\top\phi(\mathbf q_t)/(\mathbf z_t^\top\phi(\mathbf q_t))$.</li>
+      <li>Memory per step is constant ($m\times d$), whatever the context length.</li>
+    </ol>
+  </div>
+  <h2>Katharopoulos et al. (2020), Performer (2020) → modern linear RNNs</h2>
+  <p>"Transformers are RNNs" introduced the reordering with $\phi=\text{elu}+1$. Performer (Choromanski et al.) used positive orthogonal random features whose dot products estimate $\exp(\mathbf q^\top\mathbf k)$ without bias. Plain linear attention underperformed softmax on language, which led to a line of improvements: decay/gating (RetNet, GLA, Mamba-2), the delta rule (DeltaNet, Gated DeltaNet, next page) and better feature maps. In 2025–26 several production LLMs (Qwen3-Next, Kimi Linear, MiniMax-01) became hybrids that mix mostly linear-attention layers with a few full-attention layers.</p>
+  $$\text{softmax attn: }\mathbf o_i=\frac{\sum_j\exp(\mathbf q_i^\top\mathbf k_j)\mathbf v_j}{\sum_j\exp(\mathbf q_i^\top\mathbf k_j)}\quad\longrightarrow\quad \mathbf o_i=\frac{\phi(\mathbf q_i)^\top\sum_j\phi(\mathbf k_j)\mathbf v_j^\top}{\phi(\mathbf q_i)^\top\sum_j\phi(\mathbf k_j)}$$
+  <span class="fx"><b>In words:</b> Replace the exponential similarity with a feature-map dot product. Because $\phi(\mathbf q_i)$ no longer depends on $j$, it can be pulled out of the sum, and the sums over $j$ are computed once and shared by all queries.<span class="sym">$\phi$ — feature map to $m$ dimensions; $\mathbf o_i$ — output for query $i$</span></span>
+  $$\phi_{\text{FAVOR+}}(\mathbf x)=\frac{e^{-\|\mathbf x\|^2/2}}{\sqrt m}\big[e^{\boldsymbol\omega_1^\top\mathbf x},\dots,e^{\boldsymbol\omega_m^\top\mathbf x}\big],\qquad \mathbb E\big[\phi(\mathbf q)^\top\phi(\mathbf k)\big]=e^{\mathbf q^\top\mathbf k}$$
+  <span class="fx"><b>In words:</b> Performer's positive random features: with random Gaussian directions $\boldsymbol\omega_r$, the feature dot product is an unbiased estimate of the softmax kernel. More features $m$ means less variance.<span class="sym">$\boldsymbol\omega_r\sim\mathcal N(0,I)$ — random projections; $m$ — number of features</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Performer with m = 4: the approximate attention map (right) is noisy. Raise m to 256 and it converges to the exact softmax map (left).</li>
+      <li>Sharpen attention (temperature scale 2.5). Softmax becomes peaky and random features need many more samples to approximate it, a known weakness: with m = 256 the error is now about 0.5, at scale 1 it was about 0.08.</li>
+      <li>Keep the scale at 2.5 and switch to elu + 1: no randomness, but the map stays almost uniform (entropy about 2.4 nats, against 1.0 for softmax and 2.5 for equal weights). Linear attention struggles to focus sharply. At scale 1 softmax itself is blurry, so there the difference is small.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. Katharopoulos, A. Vyas, N. Pappas & F. Fleuret, "Transformers are RNNs: fast autoregressive transformers with linear attention", ICML (2020); K. Choromanski et al., "Rethinking attention with Performers", ICLR (2021); S. Yang et al., "Gated linear attention transformers with hardware-efficient training" (2023); Y. Sun et al., "Retentive network" (2023); Qwen Team, "Qwen3-Next" (2025); Kimi Team, "Kimi Linear" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div class="cap">Attention weights (rows = queries, cols = keys, causal). Left: exact softmax. Right: linear approximation.</div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 32, d = 4;
+let Q, K, om = null;
+const ui = L.controls("#ctl", {
+  map: { type: "select", label: "feature map φ", value: "favor", options: { favor: "Performer positive random features", elu: "elu(x) + 1 (deterministic)" } },
+  m: { label: "random features m (log₂)", min: 1, max: 10, value: 4 },
+  sc: { label: "temperature scale (sharpness)", min: 0.3, max: 2.5, step: 0.05, value: 1 },
+  btns: { type: "buttons", items: [{ label: "Resample features", primary: true, onClick: () => { omSeed++; draw(); } }, { label: "New Q, K", onClick: () => { gen(); draw(); } }] },
+}, draw);
+let omSeed = 1, curve = null, curveKey = "";
+function gen() { const R = L.Random(Math.floor(L.R.u() * 1e6)); Q = L.range(N).map(() => L.range(d).map(() => R.n() * 0.8)); K = L.range(N).map(() => L.range(d).map(() => R.n() * 0.8)); }
+function phi(x, W) { if (ui.v.map === "elu") return x.map((v) => (v > 0 ? v + 1 : Math.exp(v))); const n2 = L.dot(x, x) / 2; return W.map((w) => Math.exp(L.dot(w, x) - n2) / Math.sqrt(W.length)); }
+function maps() {
+  const s = ui.v.sc / Math.pow(d, 0.25), Qs = Q.map((q) => q.map((v) => v * s)), Ks = K.map((k) => k.map((v) => v * s)), m = 2 ** ui.v.m, R = L.Random(omSeed);
+  // orthogonal-ish random features
+  const W = L.range(m).map(() => L.range(d).map(() => R.n()));
+  const ex = Qs.map((q, i) => { const sc = Ks.map((k, j) => (j <= i ? L.dot(q, k) : -Infinity)), mx = Math.max(...sc), e = sc.map((v) => Math.exp(v - mx)), z = L.sum(e); return e.map((v) => v / z); });
+  const pk = Ks.map((k) => phi(k, W)), ap = Qs.map((q, i) => { const pq = phi(q, W), w = pk.map((p, j) => (j <= i ? Math.max(0, L.dot(pq, p)) : 0)), z = L.sum(w) || 1; return w.map((v) => v / z); });
+  return { ex, ap, m };
+}
+function errAt(lm, reps = 6) { const sv = ui.v.m; ui.v.m = lm; let e = 0; const s0 = omSeed; for (let r = 0; r < reps; r++) { omSeed = 1000 + r; const { ex, ap } = maps(); e += L.mean(ex.map((row, i) => L.sum(row.map((v, j) => Math.abs(v - ap[i][j]))) / 2)); } ui.v.m = sv; omSeed = s0; return e / reps; }
+const Pm = new L.Plot("#m", { height: 220, xlim: [0, 2 * N + 3], ylim: [0, N], pad: { l: 8, r: 8, t: 8, b: 8 } });
+const Pc = new L.Plot("#c", { height: 170, xlim: [1, 10], ylim: [0, 1], pad: { l: 44, b: 26 } });
+Pm.ondraw = Pc.ondraw = draw;
+function draw() {
+  const { ex, ap, m } = maps(), bg = L.hex2rgb(L.col("surface")), hi = L.hex2rgb(L.col("s1")), off = L.hex2rgb(L.col("soft"));
+  const cf = (M) => { const mx = Math.max(...M.flat()); return (v, r, c) => (c > r ? off : L.mix(bg, hi, Math.sqrt(v / mx))); };
+  Pm.clear(); Pm.matrix(ex, cf(ex), [0, 0, N, N]); Pm.matrix(ap, cf(ex), [N + 3, 0, 2 * N + 3, N]);
+  const tv = L.mean(ex.map((row, i) => L.sum(row.map((v, j) => Math.abs(v - ap[i][j]))) / 2));
+  const xs = L.range(10).map((i) => i + 1);
+  Pc.setLimits([1, 10], [0, 0.8]); Pc.clear().axes({ xlabel: "log₂ m (random features)", ylabel: "TV error", xticks: xs, yfmt: (v) => L.fmt(v, 2) });
+  if (ui.v.map === "favor") { const key = ui.v.sc + ":" + Q[0][0]; if (curveKey !== key) { curve = xs.map((x) => errAt(x)); curveKey = key; } const es = curve; Pc.line(xs, es, { color: L.col("s1"), width: 2.2 }); Pc.points(xs.map((x, i) => [x, es[i]]), { color: L.col("s1"), r: 3.5 }); }
+  const eluSv = ui.v.map; ui.v.map = "elu"; const me = maps(), ee = L.mean(me.ex.map((row, i) => L.sum(row.map((v, j) => Math.abs(v - me.ap[i][j]))) / 2)); ui.v.map = eluSv;
+  Pc.hline(ee, { color: L.col("s4"), width: 2, dash: [6, 4] });
+  if (ui.v.map === "favor") Pc.dot(ui.v.m, tv, { color: L.col("ink"), r: 6 });
+  L.legend("#leg", [{ label: "Performer error vs m (avg over 6 draws)", color: L.col("s1"), kind: "line" }, { label: "elu+1 error (no m dependence)", color: L.col("s4"), kind: "dash" }]);
+  const ent = (M) => L.mean(M.map((r) => -L.sum(r.map((v) => (v > 1e-12 ? v * Math.log(v) : 0)))));
+  L.readout("#ro", { "features m": ui.v.map === "favor" ? m : d + " (= d)", "mean total-variation error": L.fmt(tv, 3), "attention entropy: exact / approx": `${L.fmt(ent(ex), 2)} / ${L.fmt(ent(ap), 2)} nats`, "state size per head (linear)": `${ui.v.map === "favor" ? m : d} × d`, "memory, softmax at N tokens": "N × d (grows)" });
+}
+gen(); draw();
+</script>
+</body></html>

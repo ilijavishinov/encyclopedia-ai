@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masked autoencoders (MAE)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="mae">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Cover three out of every four tiles of a photo and ask someone to paint the hidden tiles back. If the photo shows a dog's face, a person can do it surprisingly well: images are hugely redundant, and knowing "this is a dog's face seen from the front" pins down most of what is missing. A network can only do the same if it learns about shapes, objects and their parts, because with whole tiles missing, copying the neighbouring pixels no longer works. That is the <b>masked autoencoder</b>: a pretext task that is BERT's fill-in-the-blank, adapted to pixels. Its two design decisions are a <b>very high masking ratio</b> (75%, against BERT's 15%, because pixels are far more redundant than words) and an <b>asymmetric</b> architecture: the big encoder only ever sees the 25% visible patches, which makes pretraining several times cheaper, and a small decoder does the painting.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split the image into patches (16×16 pixels for a 224×224 image: 196 patches) and shuffle them.</li>
+      <li>Keep a random 25% as visible; drop the rest (no mask tokens enter the encoder).</li>
+      <li>A Vision Transformer encoder embeds only the visible patches, with their position embeddings.</li>
+      <li>A light decoder gets the encoded visible tokens plus a shared, learned mask token at every hidden position, and predicts each hidden patch's pixels (normalised per patch).</li>
+      <li>The loss is the mean squared error on the hidden patches only.</li>
+      <li>After pretraining, the decoder is discarded and the encoder is fine-tuned (or probed) on the downstream task.</li>
+    </ol>
+  </div>
+  <h2>Denoising autoencoders (2008) → BERT (2018) → BEiT (2021) → MAE (2021)</h2>
+  <p>Pascal Vincent, Hugo Larochelle, Yoshua Bengio and Pierre-Antoine Manzagol's denoising autoencoders (2008) learned features by undoing corruption, and Deepak Pathak's context encoders (2016) inpainted a missing image region. In language, BERT's masked-token prediction (2018) became the dominant pretraining recipe, but in vision masked prediction lagged behind contrastive learning until Vision Transformers made "patches as tokens" natural. BEiT (Bao et al., 2021) predicted discrete visual tokens of masked patches; Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li, Piotr Dollár and Ross Girshick then showed with <b>MAE</b> (November 2021) that plain pixels suffice when the masking ratio is high and the encoder skips the masked patches. Pretraining ran 3× or more faster, and a ViT-Huge reached 87.8% ImageNet accuracy after fine-tuning, the best result using ImageNet-1K data alone. SimMIM (2022) was a concurrent variant; VideoMAE (2022) masks 90–95% of video patches because consecutive frames are even more redundant. MAE-style objectives are now standard for ViTs in vision, video, audio and remote sensing. A known weakness: MAE features are less linearly separable than contrastive ones and shine mainly after fine-tuning.</p>
+  $$\mathcal L=\frac{1}{|\mathcal M|}\sum_{i\in\mathcal M}\big\|\hat x_i-\tilde x_i\big\|^2,\qquad \tilde x_i=\frac{x_i-\operatorname{mean}(x_i)}{\operatorname{std}(x_i)}$$
+  <span class="fx"><b>In words:</b> Only the hidden patches are scored: reconstructing the visible ones would be trivial copying and would dilute the signal. Each target patch is normalised by its own mean and standard deviation, which emphasises local structure (edges, texture) over overall brightness and improved accuracy in the paper.<span class="sym">$\mathcal M$ — set of masked patches; $x_i$ — pixels of patch $i$; $\hat x_i$ — decoder output; $\tilde x_i$ — normalised target</span></span>
+  $$\text{encoder cost}\;\propto\;(1-r)\,N\cdot d^2+\big((1-r)\,N\big)^2 d$$
+  <span class="fx"><b>In words:</b> A transformer's cost grows linearly with the number of tokens in its MLPs and quadratically in attention. With masking ratio $r=0.75$ the encoder processes a quarter of the tokens: about 4× less MLP work and up to 16× less attention work per image. The decoder is small (8% of the encoder's compute per token in the paper), so pretraining gets much cheaper.<span class="sym">$r$ — masking ratio; $N$ — number of patches; $d$ — model width</span></span>
+  $$\hat x_{\mathcal M}=\mu_{\mathcal M}+\Sigma_{\mathcal M V}\,\Sigma_{VV}^{-1}\,\big(x_V-\mu_V\big)$$
+  <span class="fx"><b>In words:</b> The best <i>linear</i> reconstruction of the hidden pixels from the visible ones: start from the average image, then correct it using how the hidden pixels co-vary with the visible ones in the training data. This is what the lab computes, after estimating the mean and covariance from training images: a linear MAE that is perfectly trained. A real MAE learns a nonlinear version of this map, plus an encoder whose features are useful for other tasks.<span class="sym">$V$ — visible pixels; $\mathcal M$ — masked pixels; $\mu$ — mean image; $\Sigma$ — pixel covariance learned from the training set</span></span>
+  <h2>The toy</h2>
+  <p>Images are 16×16 pixels from one of four families: soft shapes on a gradient, a smooth random field (neighbouring pixels correlated over about 3 pixels), a fine random texture (correlated over about 1 pixel), or white noise. The model's mean and pixel covariance are estimated from a chosen number of training images of that family, and each hidden pixel is filled in with the formula above. The error is the mean squared error on the hidden pixels as a percentage of their variance: 100% means "no better than painting the average image". The curve repeats the experiment on 8 test images for every masking ratio; single images vary a lot around it. Brighter colour = larger pixel value; grey squares are hidden.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Soft shapes, 75% masking, 4×4 patches: the reconstruction is blurry but keeps the shapes and the background gradient (8% error on the first image). The averaged curve climbs from about 2% at 10% masking to about 25% at 80%, then shoots up past 50% at 90%. (It averages only 8 images, so it is bumpy. Over hundreds of images the error is about 15% at 70% masking, 30% at 80% and 45% at 90%.)</li>
+      <li>Compare the families at 4×4 patches: the smooth field ends near 40% at 70–80% masking, the fine texture near 85–90%, and white noise at about 100% for every ratio (a little above, because a covariance estimated from finite data contains spurious correlations). Redundancy over distances longer than a patch is what makes masked modelling possible.</li>
+      <li>Set the patch size to 1×1 (hide single pixels): the soft-shapes curve drops to 1–2% at 70–80% masking, because every hidden pixel has visible neighbours to interpolate from, and even the fine texture improves to roughly 55–70%. That task is too easy to teach anything about objects, which is why MAE hides whole patches.</li>
+      <li>Reduce the training set to 25 images: the soft-shapes curve roughly doubles (about 50% at 70–80% masking). The knowledge that fills the gaps is learned from data.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P. Vincent, H. Larochelle, Y. Bengio & P.-A. Manzagol, "Extracting and composing robust features with denoising autoencoders" (ICML 2008); D. Pathak et al., "Context encoders: feature learning by inpainting" (CVPR 2016); J. Devlin et al., "BERT" (NAACL 2019); H. Bao, L. Dong, S. Piao & F. Wei, "BEiT: BERT pre-training of image transformers" (ICLR 2022); K. He, X. Chen, S. Xie, Y. Li, P. Dollár & R. Girshick, "Masked autoencoders are scalable vision learners" (CVPR 2022); Z. Xie et al., "SimMIM" (CVPR 2022); Z. Tong et al., "VideoMAE" (NeurIPS 2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let SHR = 0.97; const S = 16, NPX = S * S, CHECK = [25, 50, 100, 200, 400, 800, 1600], RATIOS = L.linspace(0.1, 0.9, 9);
+const models = {}, curves = {}, chols = {};
+function gpChol(ell) { return chols[ell] || (chols[ell] = L.cholesky(L.range(NPX).map((i) => L.range(NPX).map((j) => Math.exp(-(((i % S) - (j % S)) ** 2 + (Math.floor(i / S) - Math.floor(j / S)) ** 2) / (2 * ell * ell)))), 1e-4)); }
+let imgSeed = 1, maskSeed = 1;
+const ui = L.controls("#ctl", {
+  ds: { type: "select", label: "image family", options: { shapes: "soft shapes on a gradient", smooth: "smooth random field (long-range correlation)", fine: "fine random texture (short-range correlation)", noise: "white noise (no redundancy)" }, value: "shapes" },
+  ratio: { label: "masking ratio", min: 0.1, max: 0.95, step: 0.05, value: 0.75, fmt: (v) => L.pct(v, 0) },
+  ps: { type: "select", label: "patch size", options: { 1: "1×1 (hide single pixels)", 2: "2×2 (64 patches)", 4: "4×4 (16 patches)" }, value: "4" },
+  n: { label: "training images (sets the learned covariance)", min: 0, max: CHECK.length - 1, step: 1, value: CHECK.length - 1, fmt: (v) => CHECK[v] },
+  btns: { type: "buttons", items: [{ label: "New image", onClick: () => { imgSeed++; draw(); } }, { label: "New mask", onClick: () => { maskSeed++; draw(); } }] },
+}, () => draw());
+function gen(ds, R) {
+  const x = new Float64Array(NPX);
+  if (ds === "noise") { for (let i = 0; i < NPX; i++) x[i] = R.n(); return x; }
+  if (ds === "smooth" || ds === "fine") { // Gaussian random field: correlated pixels, correlation length 3 or 1 pixel
+    const Lc = gpChol(ds === "smooth" ? 3 : 1), z = L.range(NPX).map(() => R.n());
+    for (let i = 0; i < NPX; i++) { let v = 0; for (let k = 0; k <= i; k++) v += Lc[i][k] * z[k]; x[i] = v + R.n(0, 0.05); }
+    return x;
+  }
+  const g0 = R.n(0, 0.3), gx = R.n(0, 0.4), gy = R.n(0, 0.4), sh = L.range(1 + R.int(3)).map(() => ({ cx: R.u() * S, cy: R.u() * S, rx: 2 + 3 * R.u(), ry: 2 + 3 * R.u(), t: R.u() * Math.PI, a: (R.u() < 0.5 ? -1 : 1) * (0.8 + R.u()) }));
+  for (let y = 0; y < S; y++) for (let X = 0; X < S; X++) {
+    let v = g0 + (gx * (X - 7.5)) / 8 + (gy * (y - 7.5)) / 8;
+    sh.forEach((s) => { const u = (X - s.cx) * Math.cos(s.t) + (y - s.cy) * Math.sin(s.t), w = -(X - s.cx) * Math.sin(s.t) + (y - s.cy) * Math.cos(s.t); v += s.a * L.sigmoid(4 * (1 - Math.hypot(u / s.rx, w / s.ry))); });
+    x[y * S + X] = v + R.n(0, 0.05);
+  }
+  return x;
+}
+function model(ds, ci) { // mean and (slightly shrunk) covariance from the first CHECK[ci] training images, cached cumulatively
+  if (!models[ds]) {
+    const R = L.Random({ shapes: 11, smooth: 12, fine: 13, noise: 14 }[ds]), sum = new Float64Array(NPX), sxx = new Float64Array(NPX * NPX), snaps = [];
+    for (let n = 1; n <= CHECK[CHECK.length - 1]; n++) {
+      const x = gen(ds, R);
+      for (let i = 0; i < NPX; i++) { sum[i] += x[i]; const xi = x[i], o = i * NPX; for (let j = i; j < NPX; j++) sxx[o + j] += xi * x[j]; }
+      if (CHECK.includes(n)) {
+        const mu = Array.from(sum, (v) => v / n), C = new Float64Array(NPX * NPX);
+        for (let i = 0; i < NPX; i++) for (let j = i; j < NPX; j++) { const c = sxx[i * NPX + j] / n - mu[i] * mu[j]; C[i * NPX + j] = C[j * NPX + i] = c; }
+        for (let i = 0; i < NPX; i++) for (let j = 0; j < NPX; j++) if (i !== j) C[i * NPX + j] *= SHR; // shrink off-diagonals a little
+        snaps.push({ mu, C });
+      }
+    }
+    models[ds] = snaps;
+  }
+  return models[ds][ci];
+}
+function maskFor(ratio, ps, R) { // returns a boolean array over pixels: true = hidden
+  const np = S / ps, ids = R.shuffle(L.range(np * np)), nm = Math.round(ratio * np * np), hide = new Array(NPX).fill(false);
+  ids.slice(0, nm).forEach((p) => { const py = Math.floor(p / np) * ps, px = (p % np) * ps; for (let a = 0; a < ps; a++) for (let b = 0; b < ps; b++) hide[(py + a) * S + px + b] = true; });
+  return hide;
+}
+function reconstruct(x, hide, m) {
+  const V = [], M = []; hide.forEach((h, i) => (h ? M : V).push(i));
+  const out = Array.from(x); if (!M.length) return { out, err: 0 };
+  if (V.length) {
+    const Svv = V.map((i) => V.map((j) => m.C[i * NPX + j])), Lc = L.cholesky(Svv, 1e-3), a = L.cholSolve(Lc, V.map((i) => x[i] - m.mu[i]));
+    M.forEach((i) => { let s = m.mu[i]; for (let k = 0; k < V.length; k++) s += m.C[i * NPX + V[k]] * a[k]; out[i] = s; });
+  } else M.forEach((i) => (out[i] = m.mu[i]));
+  const err = L.sum(M.map((i) => (out[i] - x[i]) ** 2)) / L.sum(M.map((i) => m.C[i * NPX + i]));
+  return { out, err };
+}
+function curve(ds, ps, ci) {
+  const key = ds + ps + ci; if (curves[key]) return curves[key];
+  const m = model(ds, ci), RT = L.Random(555), imgs = L.range(8).map(() => gen(ds, RT));
+  return (curves[key] = RATIOS.map((r, k) => L.mean(imgs.map((x, t) => reconstruct(x, maskFor(r, ps, L.Random(900 + 10 * k + t)), m).err))));
+}
+const Pa = new L.Plot("#a", { height: 190, xlim: [0, 3 * S + 4], ylim: [-2.2, S + 0.2], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pb = new L.Plot("#b", { height: 190, xlim: [0.05, 0.95], ylim: [0, 1.15], pad: { l: 54, b: 30 } });
+Pa.ondraw = Pb.ondraw = draw;
+function draw() {
+  const ds = ui.v.ds, ps = +ui.v.ps, ci = ui.v.n, m = model(ds, ci), x = gen(ds, L.Random(7000 + imgSeed)), hide = maskFor(ui.v.ratio, ps, L.Random(3000 + maskSeed));
+  const rec = reconstruct(x, hide, m), sd = Math.sqrt(L.mean(L.range(NPX).map((i) => m.C[i * NPX + i]))), col = (v) => L.seq(L.clamp(0.5 + v / (4.4 * sd), 0, 1)), grey = L.hex2rgb(L.col("neutral"));
+  const toM = (arr) => L.range(S).map((r) => L.range(S).map((c) => arr[(S - 1 - r) * S + c]));
+  Pa.clear();
+  Pa.matrix(toM(x), col, [0, 0, S, S]);
+  Pa.matrix(toM(Array.from(x).map((v, i) => (hide[i] ? NaN : v))), (v) => (isNaN(v) ? grey : col(v)), [S + 2, 0, 2 * S + 2, S]);
+  Pa.matrix(toM(rec.out), col, [2 * S + 4, 0, 3 * S + 4, S]);
+  [["original", S / 2], [`visible to the encoder (${L.pct(ui.v.ratio, 0)} hidden)`, S + 2 + S / 2], ["linear-MAE reconstruction", 2 * S + 4 + S / 2]].forEach(([t, cx]) => Pa.text(t, cx, -1.1, { align: "center", size: 11.5, color: L.col("ink2") }));
+  L.legend("#leg1", [{ label: "low pixel value", color: L.rgbStr(L.seq(0.05)) }, { label: "high", color: L.rgbStr(L.seq(0.95)) }, { label: "hidden patch", color: L.col("neutral") }]);
+  const cv = curve(ds, ps, ci);
+  Pb.clear().axes({ xlabel: "masking ratio", ylabel: "error, % of variance", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0), yticks: [0, 0.25, 0.5, 0.75, 1] });
+  Pb.hline(1, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Pb.line(RATIOS, cv, { color: L.col("s1"), width: 2.3 }); Pb.points(RATIOS.map((r, k) => [r, cv[k]]), { r: 3, color: L.col("s1") });
+  Pb.dot(ui.v.ratio, Math.min(1.12, rec.err), { r: 6, color: L.col("s2") });
+  L.legend("#leg2", [{ label: "average over 8 test images", color: L.col("s1"), kind: "line" }, { label: "this image and mask", color: L.col("s2"), kind: "dot" }, { label: "100% = painting the mean image", color: L.col("neutral"), kind: "dash" }]);
+  const np = (S / ps) ** 2, nm = Math.round(ui.v.ratio * np);
+  L.readout("#ro", { "patches hidden": `${nm} of ${np}`, "error on hidden pixels": L.pct(rec.err), "encoder tokens (relative cost)": `${np - nm} (${L.pct((np - nm) / np, 0)} MLP, ${L.pct(((np - nm) / np) ** 2, 0)} attention)`, "training images": CHECK[ci] });
+}
+draw();
+</script>
+</body></html>

@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prefill vs decode</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="prefill-decode" data-noterms="budget, running, chunking, moment">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>An LLM works in two very different modes. While <b>reading</b> your prompt it knows all tokens already, so it can process thousands of them in one pass. While <b>writing</b> it must finish one token before it can start the next. Picture a factory that has to fetch a very heavy set of tools from the warehouse for every production run. If you build 2,000 parts per run, the fetching hardly matters and the workers are busy: that is <b>prefill</b>. If you build one part per run, the workers mostly stand around waiting for the tools: that is <b>decode</b>. The tools are the model weights, and fetching them means reading billions of numbers from GPU memory. So the same GPU is limited by its calculators in one phase and by its memory in the other.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Prefill:</b> run all $P$ prompt tokens through the model in one pass (or a few), store their keys and values in the KV cache, and produce the first output token.</li>
+      <li><b>Decode:</b> feed in that one token, read all weights and the cache again, get the next token, repeat.</li>
+      <li>Every pass has a fixed price (reading the weights) and a price per token (the arithmetic).</li>
+      <li>Batching 16 users makes a decode pass produce 16 tokens for the same fixed price.</li>
+      <li>When a new prompt arrives, its prefill has to share the GPU with the users who are already receiving tokens. The scheduler decides who waits.</li>
+    </ol>
+  </div>
+  <h2>Pope et al. (2022) → chunked prefill (2023–24) → separate machines (2024)</h2>
+  <p>Reiner Pope and colleagues at Google analysed the two phases separately for the 540-billion-parameter model PaLM and showed that they need different batch sizes and different ways of splitting the model over chips. Serving systems first ran a new prompt as one big pass, which made every running stream stop for a moment. <b>Sarathi-Serve</b> (Agrawal et al., OSDI 2024) cuts prompts into chunks and adds one chunk to each decode pass, so nobody stops for long. <b>DistServe</b> and <b>Splitwise</b> (both 2024) went further and gave each phase its own GPUs.</p>
+  $$t_{\text{pass}}(n)\approx\max\Big(\underbrace{\frac{W+\text{KV}}{\text{BW}}}_{\text{fetch from memory}},\ \underbrace{\frac{2N\,n}{F}}_{\text{calculate}}\Big)$$
+  <span class="fx"><b>In words:</b> Memory reads and arithmetic overlap in time, so the slower of the two sets the pace. The memory part does not depend on how many tokens $n$ you process. The arithmetic part grows with every token. That gives the hockey-stick curve in the lab: flat, then rising.<span class="sym">$n$ — tokens in this pass; $W$ — bytes of weights; KV — bytes of KV cache read; BW — memory bandwidth; $N$ — number of weights; $F$ — calculations per second the chip really reaches</span></span>
+  $$n^*=\frac{W}{\text{BW}}\cdot\frac{F}{2N}$$
+  <span class="fx"><b>In words:</b> The bend of the curve. Below $n^*$ tokens per pass, extra tokens are free because the calculators were idle. Above it, every token costs time. With 2 bytes per weight this is simply $F/\text{BW}$, a property of the chip: about 150 tokens for the H100-class GPU in the lab. A decode batch is usually below it, a prompt almost always above.<span class="sym">$n^*$ — tokens per pass at which memory and arithmetic take equally long</span></span>
+  $$\text{TTFT}\approx t_{\text{wait}}+\frac{2N\,P}{F},\qquad \text{TPOT}\approx\frac{W+\text{KV}}{\text{BW}}$$
+  <span class="fx"><b>In words:</b> The wait for the first token depends on compute and grows with the prompt. The time between later tokens depends on memory bandwidth and hardly cares about the prompt. So a faster calculator shortens the first wait, faster memory speeds up the stream. For very long prompts, add the attention part, which grows with $P^2$.<span class="sym">$P$ — prompt tokens; $t_{\text{wait}}$ — queueing time; TTFT — time to first token; TPOT — time per output token</span></span>
+  <h2>Chunked prefill: a budget per pass</h2>
+  $$\text{longest pause}\approx\frac{2N\,C}{F},\qquad \text{number of passes}=\Big\lceil\frac{P}{C-B}\Big\rceil$$
+  <span class="fx"><b>In words:</b> Give each pass a budget of $C$ tokens. The $B$ running users take one each, the new prompt gets the rest. The pause that users feel is then set by $C$, not by the length of somebody else's prompt. But do not choose $C$ below $n^*$: you would pay the fixed price of fetching the weights many more times and the new user waits much longer.<span class="sym">$C$ — token budget per pass; $B$ — users currently receiving tokens; $\lceil\cdot\rceil$ — round up</span></span>
+  <p>This split also explains common price lists: output tokens cost several times more than input tokens, because an input token shares its pass with thousands of others.</p>
+  <p><b>About the model in the lab.</b> All times come from the formula above with data-sheet numbers for an H100 (3.35 TB/s; 989 TFLOP/s peak, of which we assume half is reached). Real systems add scheduling, communication and attention costs, so read the numbers as estimates.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Defaults: 16 users are streaming when an 8,000-token prompt arrives. The whole prompt runs in one pass, so all streams freeze for about 264 ms. Normally they get a token every 5.4 ms.</li>
+      <li>Switch to "in chunks" with 512 tokens. The longest pause falls to about 17 ms, while the new user's wait for the first token hardly changes (261 → 273 ms).</li>
+      <li>Make the chunks smaller than the bend (128 tokens). The pause is now as short as it can be, about 6 ms, but the first token takes about 400 ms: the weights are fetched 72 times for one prompt.</li>
+      <li>Move the number of users from 1 to 64. The decode point slides along the flat part: 64 times the tokens, yet the pass takes only about 50% longer, and all of that increase is the users' KV caches.</li>
+    </ul>
+  </div>
+  <div class="refs">References: R. Pope et al., "Efficiently scaling transformer inference" (2022; MLSys 2023); A. Agrawal et al., "Taming throughput-latency tradeoff in LLM inference with Sarathi-Serve" (OSDI, 2024); Y. Zhong et al., "DistServe: disaggregating prefill and decoding for goodput-optimized large language model serving" (OSDI, 2024); P. Patel et al., "Splitwise: efficient generative LLM inference using phase splitting" (ISCA, 2024). See also <a href="../../24-transformer-architectures/kv-cache/index.html">KV cache</a> and <a href="../../29-llm-evaluation-safety/llm-latency-cost/index.html">LLM latency and cost</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="g"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H100 = { bw: 3.35e12, f: 0.5 * 989e12 }, CTX = 1000, ARRIVE = 30; // every running user already has 1,000 tokens in the cache
+const MODELS = { m8: { name: "8B model on 1 GPU", N: 8e9, g: 1, kv: 131072 }, m70: { name: "70B model on 4 GPUs", N: 70e9, g: 4, kv: 327680 } };
+const ui = L.controls("#ctl", {
+  m: { type: "select", label: "model", options: { m8: MODELS.m8.name, m70: MODELS.m70.name }, value: "m8" },
+  B: { label: "users already receiving tokens", min: 1, max: 64, value: 16 },
+  P: { label: "new prompt (tokens)", min: 2, max: 4.5, step: 0.02, value: Math.log10(8000), fmt: (v) => toks(v).toLocaleString("en") },
+  mode: { type: "select", label: "how the new prompt is processed", options: { whole: "whole prompt in one pass", chunk: "in chunks, mixed with decoding" }, value: "whole" },
+  C: { label: "token budget per pass", min: 7, max: 12, value: 9, fmt: (v) => String(2 ** v) },
+}, () => draw());
+function toks(v) { const x = 10 ** v; return Math.round(x / 50) * 50; }
+function pass(n, B, cached) { // n prompt tokens + B decoding users; returns milliseconds and how busy both parts are
+  const M = MODELS[ui.v.m], mem = (2 * M.N + (B * CTX + cached) * M.kv) / (H100.bw * M.g) * 1e3, cpu = 2 * M.N * (n + B) / (H100.f * M.g) * 1e3, t = Math.max(mem, cpu);
+  return { t, mem: mem / t, cpu: cpu / t };
+}
+function simulate(mode) {
+  const B = ui.v.B, P = toks(ui.v.P), C = 2 ** ui.v.C, out = []; let t = 0, left = P, after = 0, ttft = null;
+  while (after < 8 && out.length < 3000) {
+    const here = t >= ARRIVE && left > 0, n = here ? (mode === "whole" ? left : Math.min(left, Math.max(1, C - B))) : 0, dec = here && mode === "whole" ? 0 : B + (left === 0 ? 1 : 0);
+    const r = pass(n, dec, n && mode === "chunk" ? P - left : 0); out.push({ t0: t, t1: t + r.t, n, dec, ...r }); t += r.t; if (n) { left -= n; if (!left) ttft = t - ARRIVE; } else if (!left) after++;
+  }
+  let last = 0, worst = 0; out.forEach((o) => { if (o.dec) { o.gap = o.t1 - last; last = o.t1; worst = Math.max(worst, o.gap); } });
+  return { out, ttft, worst, end: t };
+}
+const Pa = new L.Plot("#a", { height: 220, xlim: [0, 4.6], ylim: [0, 3], pad: { l: 56, b: 30 } });
+const Pb = new L.Plot("#b", { height: 150, xlim: [0, 300], ylim: [3, 0], pad: { l: 84, b: 30 } });
+const Pg = new L.Plot("#g", { height: 140, xlim: [0, 300], ylim: [0, 300], pad: { l: 84, b: 30 } });
+Pa.ondraw = Pb.ondraw = Pg.ondraw = draw;
+const lg = Math.log10, ms = (v) => (v >= 1000 ? L.fmt(v / 1000, 2) + " s" : L.fmt(v, v < 20 ? 1 : 0) + " ms");
+function draw() {
+  const M = MODELS[ui.v.m], B = ui.v.B, P = toks(ui.v.P), C = 2 ** ui.v.C, chunk = ui.v.mode === "chunk";
+  const base = 2 * M.N / (H100.bw * M.g) * 1e3, per = 2 * M.N / (H100.f * M.g) * 1e3, knee = base / per, dec = pass(0, B, 0), pre = pass(P, 0, 0);
+  Pa.setLimits([0, 4.6], [lg(base) - 0.35, lg(per * 4e4)]); const [y0, y1] = Pa.ylim;
+  Pa.clear().axes({ xlabel: "tokens processed in one pass", ylabel: "time of the pass (ms)", xticks: [0, 1, 2, 3, 4], yticks: [0, 1, 2, 3].filter((v) => v >= y0 && v <= y1), xfmt: (v) => (10 ** v).toLocaleString("en"), yfmt: (v) => String(10 ** v) });
+  Pa.rect(0, y0, lg(knee), y1, { color: L.col("s1"), alpha: 0.09 }); Pa.rect(lg(knee), y0, 4.6, y1, { color: L.col("s2"), alpha: 0.09 });
+  Pa.text("waiting for memory", 0.06, y1 - 0.16, { size: 11.5, color: L.col("ink2"), baseline: "middle" }); Pa.text("busy calculating", lg(knee) + 0.06, y1 - 0.16, { size: 11.5, color: L.col("ink2"), baseline: "middle" });
+  Pa.fn((x) => lg(Math.max(base, per * 10 ** x)), { color: L.col("ink"), width: 2.4, n: 300 });
+  Pa.text(`bend: ${Math.round(knee)} tokens`, lg(knee), lg(base) - 0.18, { align: "center", size: 11, color: L.col("ink2") });
+  Pa.dot(lg(B), lg(dec.t), { color: L.col("s1"), r: 7 }); Pa.dot(lg(P), lg(pre.t), { color: L.col("s2"), r: 7 });
+  if (chunk) Pa.dot(lg(C), lg(pass(Math.max(1, C - B), B, 0).t), { color: L.col("s3"), r: 7 });
+  L.legend("#leg1", [{ label: `decode pass (${B} tokens)`, color: L.col("s1"), kind: "dot" }, { label: `whole prompt (${P.toLocaleString("en")} tokens)`, color: L.col("s2"), kind: "dot" }].concat(chunk ? [{ label: `mixed pass (${C} tokens)`, color: L.col("s3"), kind: "dot" }] : []));
+  const S = simulate(ui.v.mode), O = simulate(chunk ? "whole" : "chunk"), end = Math.min(S.end, Math.max(S.ttft, Math.min(O.ttft, 4 * S.ttft)) + ARRIVE + 12 * dec.t + 10), xmax = Math.max(end, S.ttft + ARRIVE + 8 * dec.t);
+  Pb.setLimits([0, xmax], [3, 0]); Pb.clear().axes({ xlabel: "time (ms)", yticks: [0.5, 1.5, 2.5], yfmt: (v) => ["GPU", "running users", "new user"][Math.floor(v)] || "", grid: false });
+  S.out.forEach((o) => { if (o.t0 > xmax) return; Pb.rect(o.t0, 0.15, o.t1, 0.85, { color: L.col(o.n ? (o.dec ? "s3" : "s2") : "s1"), alpha: 0.85, stroke: L.col("surface"), width: Pb.sx(o.t) > 4 ? 1 : 0.4 }); });
+  const thin = (a) => { let lastX = -9; return a.filter((x) => { const X = Pb.X(x); if (X - lastX < 4.5) return false; lastX = X; return true; }); };
+  Pb.points(thin(S.out.filter((o) => o.dec && o.t1 <= xmax).map((o) => o.t1)).map((t) => [t, 1.5]), { color: L.col("s1"), r: 2.6, ring: false });
+  Pb.line([ARRIVE, ARRIVE + S.ttft], [2.5, 2.5], { color: L.col("ink2"), width: 2, dash: [3, 3] }); Pb.vline(ARRIVE, { color: L.col("ink2"), width: 1, dash: [3, 3] });
+  Pb.points(thin(S.out.filter((o) => o.t1 >= ARRIVE + S.ttft - 1e-6 && o.t1 <= xmax).map((o) => o.t1)).map((t) => [t, 2.5]), { color: L.col("s2"), r: 2.6, ring: false }); Pb.dot(ARRIVE + S.ttft, 2.5, { color: L.col("s2"), r: 6 });
+  L.legend("#leg2", [{ label: "decode pass", color: L.col("s1") }].concat(chunk ? [{ label: "chunk of the prompt + decoding", color: L.col("s3") }] : [{ label: "prefill pass", color: L.col("s2") }], [{ label: "token appears", color: L.col("s1"), kind: "dot" }, { label: "new user: waiting, then first token", color: L.col("s2"), kind: "dot" }]));
+  const gs = S.out.filter((o) => o.dec && o.t1 <= xmax), gm = Math.max(S.worst, 4 * dec.t); Pg.setLimits([0, xmax], [0, gm * 1.15]); Pg.clear().axes({ xlabel: "time (ms)", ylabel: "wait (ms)" });
+  Pg.line(gs.flatMap((o) => [o.t1 - o.gap, o.t1]), gs.flatMap((o) => [o.gap, o.gap]), { color: L.col("s1"), width: 2 });
+  L.legend("#leg3", [{ label: "running users: time since their previous token", color: L.col("s1"), kind: "line" }]);
+  L.readout("#ro", { "new user's wait for the first token": ms(S.ttft), "longest pause for running users": ms(S.worst), "normal time per token": ms(dec.t), "calculators busy: prefill / decode": `${L.pct(pre.cpu, 0)} / ${L.pct(dec.cpu, 0)}`, "tokens per second: prefill / decode": `${Math.round(P / pre.t * 1e3).toLocaleString("en")} / ${Math.round(B / dec.t * 1e3).toLocaleString("en")}` });
+}
+draw();
+</script>
+</body></html>

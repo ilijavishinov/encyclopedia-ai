@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>State-space models</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="ssm">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A state-space model keeps a running memory vector and updates it with a simple linear rule at each step — like an RNN without the nonlinearity. Linearity is the trick: the whole sequence can be processed in parallel (as one long convolution or a parallel scan) during training, yet generation is a cheap constant-memory recurrence. Mamba lets the update depend on the input so it can choose what to remember.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Start from a continuous-time linear system for memory $\mathbf h$.</li>
+      <li>Discretize it with a step size Δ to get $\bar A, \bar B$.</li>
+      <li>Run as a recurrence (inference) or as a convolution / scan (training).</li>
+      <li>Selective (Mamba): make Δ, $B$, $C$ functions of the input, so it can hold or overwrite memory per token.</li>
+    </ol>
+  </div>
+  <h2>Linear recurrences that scale</h2>
+  <p>Transformers cost $O(n^2)$ in sequence length. RNNs cost $O(n)$ but train sequentially and forget. <b>Structured state-space models</b> (S4, Gu et al., 2021; Mamba, Gu & Dao, 2023) get both linear-time inference and parallel training by going back to a classic control-theory system:</p>
+  $$\mathbf h'(t)=A\,\mathbf h(t)+B\,x(t),\qquad y(t)=C\,\mathbf h(t)$$
+  <span class="fx"><b>In words:</b> The continuous system: memory changes at a rate set by itself ($A$) and the input ($B$); the output reads it through $C$.<span class="sym">$\mathbf h$ — hidden state; $x$ — input signal; $y$ — output</span></span>
+  <h3>Discretize, then recur or convolve</h3>
+  <p>With step size $\Delta$ (zero-order hold), $\bar A=e^{\Delta A}$ and $\bar B\approx\Delta B$, giving a <b>linear</b> RNN:</p>
+  $$\mathbf h_t=\bar A\,\mathbf h_{t-1}+\bar B\,x_t,\qquad y_t=C\,\mathbf h_t$$
+  <span class="fx"><b>In words:</b> The discretized recurrence: decay the old state, add the new input.<span class="sym">$\bar A, \bar B$ — discretized matrices (depend on the step size Δ)</span></span>
+  <p>Because it is linear and time-invariant, unrolling it shows that the output is a <b>convolution</b> of the input with a kernel:</p>
+  $$y=x*\bar K,\qquad \bar K=\big(C\bar B,\ C\bar A\bar B,\ C\bar A^2\bar B,\ \dots\big)$$
+  <span class="fx"><b>In words:</b> Unrolling the recurrence turns it into a convolution with a kernel built from powers of $\bar A$.<span class="sym">$*$ — convolution; $\bar K$ — the SSM's impulse response</span></span>
+  <p>Training uses the convolution form, which is parallel and FFT-friendly. Generation uses the recurrent form at $O(1)$ cost per token. With a <b>diagonal</b> complex $A$ (S4D), each state dimension is a damped oscillator $\lambda_n=-a_n+i\,\omega_n$. The kernel is a sum of decaying sinusoids, and $|\bar\lambda_n|=e^{-a_n\Delta}&lt;1$ keeps it stable. The HiPPO initialization picks these values so that the state optimally compresses the history.</p>
+  <h3>Mamba: making it selective</h3>
+  <p>A time-invariant kernel cannot decide <i>what</i> to remember based on content. Mamba makes $\Delta$, $B$ and $C$ <b>functions of the input</b>: $\Delta_t=\operatorname{softplus}(w\,x_t+b)$. A large $\Delta_t$ resets the state and focuses on the current token. A small $\Delta_t$ ignores the token and preserves memory. The convolution trick no longer applies, so Mamba uses a hardware-aware <b>parallel scan</b> instead. Jamba, Zamba and others interleave Mamba layers with attention layers.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Top: the kernel $\bar K$. Increase the decay to shorten memory. Spread the frequencies to get richer oscillations.</li>
+      <li>Middle: input and output. Recurrent and convolutional outputs coincide exactly (readout: max difference ≈ 1e-15).</li>
+      <li>Choose the input "noise + markers" and turn on <b>selective</b> mode. Δ becomes large only on the marker tokens (spikes), so the state is overwritten there. Between them Δ ≈ 0.01 and the noise is ignored. Set the frequency spread to 0 and the output holds its value (it loses only about 20% in 40 steps); with a spread of 1.2 it drifts away, because the oscillators keep turning.</li>
+      <li>Right: eigenvalues $\bar\lambda_n$ inside the unit circle. Increasing Δ moves them toward the origin, so memory fades faster.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. Gu et al., HiPPO (2020); A. Gu, K. Goel & C. Ré, S4, ICLR (2022; arXiv 2021); A. Gu et al., S4D (2022); A. Gu & T. Dao, "Mamba: Linear-Time Sequence Modeling with Selective State Spaces" (2023); T. Dao & A. Gu, Mamba-2 / SSD (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="k"></canvas><div class="cap" id="kcap">Convolution kernel K̄ₖ = C·Āᵏ·B̄ (time-invariant mode)</div></div>
+  <div class="row2">
+    <div class="viz"><canvas id="io"></canvas><div id="leg"></div></div>
+    <div class="viz"><canvas id="eig"></canvas><div class="cap">Eigenvalues λ̄ₙ of Ā in the complex plane (unit circle dashed)</div></div>
+  </div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const T = 160;
+let xin = [];
+const ui = L.controls("#ctl", {
+  N: { label: "state size N (oscillators)", min: 1, max: 16, value: 4 },
+  decay: { label: "decay a", min: 0.05, max: 3, step: 0.05, value: 0.5 },
+  freq: { label: "frequency spread ω", min: 0, max: 3, step: 0.05, value: 1.2 },
+  dt: { label: "step size Δ", min: 0.01, max: 1, step: 0.01, value: 0.1 },
+  inp: { type: "select", label: "input signal", value: "impulse", options: { impulse: "impulses", step: "step", noise: "noise", markers: "noise + markers (for selective)" } },
+  sel: { type: "check", label: "selective (Mamba-style input-dependent Δ)", value: false },
+}, (k) => { if (k === "inp") gen(); draw(); });
+function gen() {
+  const R = L.Random(4), t = ui.v.inp;
+  xin = L.range(T).map((i) => t === "impulse" ? (i === 5 || i === 80 ? 1 : 0) : t === "step" ? (i >= 10 && i < 90 ? 1 : 0) : t === "noise" ? R.n(0, 0.5) : (i % 40 === 8 ? 3 * (R.u() < 0.5 ? 1 : -1) : R.n(0, 0.25)));
+}
+// complex helpers
+const cm = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+const cexp = (z) => { const e = Math.exp(z[0]); return [e * Math.cos(z[1]), e * Math.sin(z[1])]; };
+function params() {
+  const N = ui.v.N, lam = L.range(N).map((n) => [-ui.v.decay * (1 + 0.15 * n), ui.v.freq * (n + (N === 1 ? 0 : 0.5)) * 2]);
+  const Bv = L.range(N).map(() => [1, 0]), Cv = L.range(N).map((n) => [1 / N, 0]);
+  return { N, lam, Bv, Cv };
+}
+function disc(lam, dt) { return lam.map((l) => cexp([l[0] * dt, l[1] * dt])); }
+function recur(sel) {
+  const { N, lam, Bv, Cv } = params(); let h = L.range(N).map(() => [0, 0]); const y = [], dts = [];
+  for (let t = 0; t < T; t++) {
+    const dt = sel ? Math.log1p(Math.exp(6 * Math.abs(xin[t]) - 9)) * 1.2 + 0.01 : ui.v.dt; dts.push(dt);
+    const Ab = disc(lam, dt);
+    // ZOH for B: (Ā - 1)/λ · B ; use exact form
+    h = h.map((hn, n) => { const bb = sel ? [dt, 0] : (() => { const num = [Ab[n][0] - 1, Ab[n][1]], den = lam[n], d2 = den[0] ** 2 + den[1] ** 2; return [(num[0] * den[0] + num[1] * den[1]) / d2, (num[1] * den[0] - num[0] * den[1]) / d2]; })(); const a = cm(Ab[n], hn), b = cm(bb, Bv[n]); return [a[0] + b[0] * xin[t], a[1] + b[1] * xin[t]]; });
+    y.push(2 * L.sum(h.map((hn, n) => cm(Cv[n], hn)[0])));
+  }
+  return { y, dts };
+}
+function kernel() {
+  const { N, lam, Bv, Cv } = params(), Ab = disc(lam, ui.v.dt);
+  const Bb = Ab.map((a, n) => { const num = [a[0] - 1, a[1]], den = lam[n], d2 = den[0] ** 2 + den[1] ** 2; return [(num[0] * den[0] + num[1] * den[1]) / d2, (num[1] * den[0] - num[0] * den[1]) / d2]; });
+  const K = []; let P = L.range(N).map(() => [1, 0]);
+  for (let k = 0; k < T; k++) { K.push(2 * L.sum(L.range(N).map((n) => cm(cm(Cv[n], P[n]), cm(Bb[n], Bv[n]))[0]))); P = P.map((p, n) => cm(p, Ab[n])); }
+  return K;
+}
+const Pk = new L.Plot("#k", { height: 140, xlim: [0, T], pad: { l: 40, b: 22 } });
+const Pio = new L.Plot("#io", { height: 250, xlim: [0, T], pad: { l: 34, b: 22 } });
+const Pe = new L.Plot("#eig", { height: 250, xlim: [-1.15, 1.15], ylim: [-1.15, 1.15], equal: true, pad: { l: 4, b: 4, t: 4, r: 4 } });
+Pk.ondraw = Pio.ondraw = Pe.ondraw = draw;
+function draw() {
+  const K = kernel(), sel = ui.v.sel, { y, dts } = recur(sel);
+  const km = Math.max(1e-6, ...K.map(Math.abs));
+  Pk.setLimits(null, [-km * 1.1, km * 1.1]);
+  Pk.clear().axes({ xlabel: "lag k" });
+  Pk.hline(0, { color: L.col("axis"), width: 1 });
+  Pk.line(L.range(T), K, { color: L.col("s1"), width: 2 });
+  // convolution output
+  const yc = L.range(T).map((t) => { let s = 0; for (let k = 0; k <= t; k++) s += K[k] * xin[t - k]; return s; });
+  const diff = sel ? NaN : Math.max(...y.map((v, i) => Math.abs(v - yc[i])));
+  const ym = Math.max(1e-6, ...xin.map(Math.abs), ...y.map(Math.abs));
+  Pio.setLimits(null, [-ym * 1.1, ym * 1.1]);
+  Pio.clear().axes({ xlabel: "t" });
+  Pio.line(L.range(T), xin, { color: L.col("ink2"), width: 1.2 });
+  if (sel) { const dm = Math.max(...dts); Pio.band(L.range(T), dts.map(() => -ym * 1.1), dts.map((d) => -ym * 1.1 + (d / dm) * ym * 0.5), { color: L.col("s4"), alpha: 0.5 }); }
+  Pio.line(L.range(T), y, { color: L.col("s2"), width: 2.2 });
+  if (!sel) Pio.line(L.range(T), yc, { color: L.col("s1"), width: 1.4, dash: [4, 3] });
+  L.legend("#leg", [{ label: "input x", color: L.col("ink2"), kind: "line" }, { label: "output y (recurrent)", color: L.col("s2"), kind: "line" }].concat(sel ? [{ label: "Δₜ (bottom band)", color: L.col("s4") }] : [{ label: "y via convolution", color: L.col("s1"), kind: "dash" }]));
+  Pe.clear();
+  Pe.polyline(L.linspace(0, 2 * Math.PI, 100).map((t) => [Math.cos(t), Math.sin(t)]), { color: L.col("ink2"), width: 1, dash: [4, 3] });
+  Pe.line([-1.1, 1.1], [0, 0], { color: L.col("grid"), width: 1 }).line([0, 0], [-1.1, 1.1], { color: L.col("grid"), width: 1 });
+  const { lam } = params(), Ab = disc(lam, ui.v.dt);
+  Ab.forEach((z) => { Pe.dot(z[0], z[1], { color: L.col("s1"), r: 5 }); Pe.dot(z[0], -z[1], { color: L.col("s1"), r: 3, alpha: 0.4 }); });
+  document.getElementById("kcap").textContent = sel ? "Kernel shown for the fixed Δ; in selective mode Δ changes every step, so no single kernel exists" : "Convolution kernel K̄ₖ = C·Āᵏ·B̄ (time-invariant mode)";
+  L.readout("#ro", { "|λ̄| max": Math.max(...Ab.map((z) => Math.hypot(...z))).toFixed(4), "memory ≈ 1/(aΔ) steps": L.fmt(1 / (ui.v.decay * ui.v.dt), 3), "max |y_rec − y_conv|": sel ? "n/a (selective)" : diff.toExponential(1) });
+}
+gen(); draw();
+</script>
+</body></html>

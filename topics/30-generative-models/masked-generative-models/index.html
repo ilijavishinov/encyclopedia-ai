@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Masked generative models (MaskGIT, Muse, MAR)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="masked-generative-models" data-noterms="cosine schedule, MAR">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Think of a crossword. You do not fill it in from the top left to the bottom right. You begin with the answers you are sure of; each one you write down provides letters that make other answers obvious; soon whole corners fall at once. A <b>masked generative model</b> makes images like that. The picture is a grid of tokens, all hidden at the start. A transformer looks at whatever is visible and guesses <i>all</i> hidden tokens at the same time. Only some of the guesses are kept, the rest are hidden again, and the next round profits from the new clues. An image of 256 tokens that takes 256 rounds one token at a time is finished in about 8. The danger is impatience: guesses made in the same round do not know about each other, so keeping too many at once gives a picture whose parts do not match.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Turn images into a grid of discrete tokens with a VQ tokenizer.</li>
+      <li>Training: hide a random share of the tokens (anything from a few to all) and learn to predict the hidden ones, like BERT.</li>
+      <li>Generation starts with everything hidden. Predict a distribution for every hidden token and draw a value for each.</li>
+      <li>Keep a growing number of the draws: the most confident ones, with some random noise in the ranking. Hide the rest again.</li>
+      <li>After $T$ rounds everything is visible; the decoder turns the tokens into pixels.</li>
+    </ol>
+  </div>
+  <h2>Mask-Predict (2019) → MaskGIT (2022) → Muse (2023) and MAR (2024)</h2>
+  <p>The idea came from machine translation, where Marjan Ghazvininejad and colleagues (2019) decoded a sentence in a few rounds of masking and predicting. Huiwen Chang, Han Zhang, Lu Jiang, Ce Liu and William Freeman at Google brought it to images with <b>MaskGIT</b> (CVPR 2022): 16×16 tokens in 8 rounds, with the cosine schedule used below. <b>Muse</b> (2023) scaled it to text-to-image, and MAGVIT to video. Because the model can condition on any visible subset, filling holes and extending pictures come for free. <b>MAR</b> (Tianhong Li and colleagues, 2024) showed that neither the discrete vocabulary nor the confidence ranking is necessary: it reveals continuous tokens in random order, with a small diffusion model drawing each one. Masked diffusion language models use the same process for text.</p>
+  $$\mathcal L=-\,\mathbb E_{\mathbf x,M}\sum_{i\in M}\log p_\theta\big(x_i\mid\mathbf x_{\overline M}\big)$$
+  <span class="fx"><b>In words:</b> Training: choose a random set of positions $M$, hide them, and predict each hidden token from all visible ones, wherever they are. An autoregressive model only ever learns to continue from the top left; this model learns to fill in from any clues.<span class="sym">$M$ — hidden positions; $\mathbf x_{\overline M}$ — visible tokens; $p_\theta$ — the transformer's prediction</span></span>
+  $$n_t=\Big\lceil\cos\!\Big(\frac{\pi}{2}\cdot\frac tT\Big)\,N\Big\rceil$$
+  <span class="fx"><b>In words:</b> How many tokens stay hidden after round $t$. The cosine starts flat: only a few tokens are accepted in the first rounds, when there are hardly any clues, and large numbers near the end, when the picture is determined. The lab also offers a linear schedule and one that accepts many tokens early.<span class="sym">$N$ — number of tokens; $T$ — number of rounds; $t$ — current round; $\lceil\cdot\rceil$ — round up</span></span>
+  $$\text{keep the tokens with the largest}\quad \log p_\theta(\hat x_i\mid\cdot)+\tau\,\Big(1-\frac tT\Big)\,g_i$$
+  <span class="fx"><b>In words:</b> Which draws to keep. The first part is the model's confidence in its own draw $\hat x_i$; the second adds random noise that fades over the rounds. Without it ($\tau=0$) the sampler always reveals the safest and dullest tokens first, such as empty background. With a very large $\tau$ the order is random.<span class="sym">$\hat x_i$ — value drawn for token $i$; $\tau$ — choice temperature; $g_i$ — random number from a Gumbel distribution</span></span>
+  <h2>One round, many rounds</h2>
+  <p>With $T=1$ all tokens are drawn independently from their marginal distributions, which ignores every relation between them. With $T=N$ and one token per round, the product of the conditional draws is an exact sample from the joint distribution, just like an autoregressive model in random order. Everything in between trades quality for speed. The number of rounds needed depends on how quickly the first clues settle the picture, not on its size, which is why 8 to 12 rounds are enough even for large grids.</p>
+  <p><b>About the data.</b> Pictures are 12×12 tokens: one of six simple shapes in one of three colours at a random position, with 2% of the tokens replaced at random. Because I defined this world, the lab can compute the perfect prediction for any visible set (by weighing all 648 possible pictures). A picture counts as "proper" if at least 139 of its 144 tokens agree with one perfect picture; 99% of the real ones pass. Every flaw you see comes from revealing tokens in parallel, not from a badly trained network.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with 8 rounds. The lower row shows the model's expectation. At first it is a grey haze, since every shape is possible everywhere. The first rounds accept mostly safe background; as soon as a few coloured tokens are visible, the haze snaps into one definite shape and the rest is filled in at once.</li>
+      <li>Set the rounds to 1: random speckles, not one proper picture, because every token is drawn without knowing the others. Two rounds give 10–20% proper pictures, 4 rounds about 60%, 8 rounds about 90%, and 16 rounds are as good as real pictures, still 9 times faster than one token at a time.</li>
+      <li>Set τ = 0 (most confident first) with 8 rounds. Only about 40% of the pictures are proper and all of them show the <i>same</i> shape (variety 1 of 6): always taking the safest token leads every run down the same path. With τ = ∞ (random order, as in MAR) nearly all shapes appear, but 8 rounds are no longer enough (about 70%). A moderate τ is the compromise.</li>
+      <li>Back to τ = 4, choose the schedule "many first, few last". Even 8 rounds now fail completely: most tokens are fixed before there are any clues. Cosine beats linear when rounds are scarce (4 rounds: about 60% against 40%); with 16 rounds both are fine.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Ghazvininejad et al., "Mask-Predict: parallel decoding of conditional masked language models", EMNLP (2019); H. Chang et al., "MaskGIT: masked generative image transformer", CVPR (2022); H. Chang et al., "Muse: text-to-image generation via masked generative transformers", ICML (2023); L. Yu et al., "MAGVIT: masked generative video transformer", CVPR (2023); T. Li et al., "Autoregressive image generation without vector quantization" (MAR), NeurIPS (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="q"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 12, N = S * S, EPS = 0.02, K = 4;
+// ---- the world: 6 shapes of 7×7 tokens, 3 colours, every position that fits ----
+const SHAPES = { ring: "0011100011111011000111100011110001101111100011100", plus: "0011100001110011111111111111111111100111000011100", cross: "1100011111011101111100011100011111011101111100011", frame: "1111111111111111000111100011110001111111111111111", diamond: "0001000001110001111101111111011111000111000001000", bars: "1111111111111100000000000000000000011111111111111" };
+const HYP = []; Object.values(SHAPES).forEach((m, k) => { for (let r = 0; r <= 5; r++) for (let c = 0; c <= 5; c++) { for (let col = 1; col < K; col++) { const x = new Int8Array(N); for (let i = 0; i < 49; i++) if (m[i] === "1") x[(r + Math.floor(i / 7)) * S + c + (i % 7)] = col; HYP.push({ x, k, col }); } } });
+const H = HYP.length, LHIT = Math.log(1 - EPS + EPS / K), LMISS = Math.log(EPS / K);
+const real = (R) => Int8Array.from(R.choice(HYP).x, (v) => (R.u() < EPS ? R.int(K) : v));
+// ---- perfect model: posterior over all possible pictures given the visible tokens, then one distribution per token ----
+let PRIOR = null; function fresh() { const im = { x: new Int8Array(N).fill(-1), log: new Float64Array(H), prob: PRIOR }; PRIOR = predict(im); return im; }
+function reveal(im, i, v) { im.x[i] = v; for (let h = 0; h < H; h++) im.log[h] += HYP[h].x[i] === v ? LHIT : LMISS; im.prob = null; }
+function predict(im) { if (im.prob) return im.prob; let b = -1e300, z = 0; for (let h = 0; h < H; h++) if (im.log[h] > b) b = im.log[h]; const p = new Float64Array(N * K); for (let h = 0; h < H; h++) { const w = Math.exp(im.log[h] - b); if (w < 1e-7) continue; z += w; const x = HYP[h].x; for (let i = 0; i < N; i++) p[i * K + x[i]] += w; } for (let j = 0; j < p.length; j++) p[j] = (1 - EPS) * p[j] / z + EPS / K; return (im.prob = p); }
+const HIDE = { cos: (r) => Math.cos(Math.PI / 2 * r), lin: (r) => 1 - r, early: (r) => 1 - Math.sqrt(1 - (1 - r) ** 2) };
+function round(im, t, T, sched, tau, R) { // one round: draw a value for every hidden token, keep the best-ranked draws
+  const p = predict(im), hid = []; for (let i = 0; i < N; i++) if (im.x[i] < 0) { let u = R.u(), v = 0; while (v < K - 1 && (u -= p[i * K + v]) > 0) v++; const g = -Math.log(-Math.log(R.u() + 1e-12)); hid.push([tau > 20 ? g : Math.log(p[i * K + v]) + tau * (1 - t / T) * g, i, v]); }
+  const stay = t >= T ? 0 : Math.min(hid.length - 1, Math.ceil(HIDE[sched](t / T) * N - 1e-9)); hid.sort((a, b) => b[0] - a[0]); hid.slice(0, hid.length - stay).forEach(([, i, v]) => reveal(im, i, v));
+}
+function finish(im, T, sched, tau, R) { for (let t = 1; t <= T; t++) round(im, t, T, sched, tau, R); return im.x; }
+const best = (x) => { let b = -1, k = 0; for (let h = 0; h < H; h++) { const y = HYP[h].x; let s = 0; for (let i = 0; i < N; i++) s += y[i] === x[i]; if (s > b) { b = s; k = HYP[h].k; } } return [b, k]; };   // tokens that agree with the best-fitting picture, and its shape
+const LIMIT = (() => { const R = L.Random(1), a = L.range(400).map(() => best(real(R))[0]).sort((p, q) => p - q); return a[4]; })();   // 99% of real pictures agree with a perfect shape in at least this many tokens
+const ui = L.controls("#ctl", {
+  T: { label: "rounds T", min: 1, max: 24, value: 8 },
+  tau: { label: "randomness τ of the ranking", min: 0, max: 21, step: 1, value: 4, fmt: (v) => (v > 20 ? "∞ (random order)" : v === 0 ? "0 (most confident first)" : v) },
+  sched: { type: "select", label: "schedule", value: "cos", options: { cos: "cosine (few first, many last)", lin: "linear", early: "many first, few last" } },
+  btns: { type: "buttons", items: [{ label: "▶ Reveal", primary: true, id: "play", onClick: () => {} }, { label: "New pictures", onClick: () => { seed++; start(); while (t < ui.v.T) step(); draw(); } }] },
+}, () => { start(); while (t < ui.v.T) step(); draw(); });
+let seed = 1, ims = [], t = 0, RS;
+function start() { RS = L.Random(20 + seed); ims = L.range(6).map(fresh); t = 0; before = ims.map((m) => predict(m)); }
+let before = [];
+function step() { before = ims.map((m) => predict(m)); t++; ims.forEach((m) => round(m, t, ui.v.T, ui.v.sched, ui.v.tau, RS)); }
+let wait = 0; const loop = L.loop((dt) => { if (t >= ui.v.T) { seed++; start(); wait = 0.3; draw(); return; } wait -= dt; if (wait > 0) return; wait = 0.35; step(); draw(); if (t >= ui.v.T) return false; });
+L.playButton(ui.els.play, loop, ["▶ Reveal", "⏸ Pause"]);
+// test runs: share of proper pictures, and how many of the 6 shapes are used (effective number), for every number of rounds
+const TS = [1, 2, 3, 4, 6, 8, 12, 16, 24], RUNS = 60, memo = {}, keyOf = (T) => [T, ui.v.sched, ui.v.tau].join();
+function test(T) { const R = L.Random(5), n = new Array(6).fill(0); let ok = 0; for (let k = 0; k < RUNS; k++) { const [b, sh] = best(finish(fresh(), T, ui.v.sched, ui.v.tau, R)); if (b >= LIMIT) ok++; n[sh]++; } memo[keyOf(T)] = { ok: ok / RUNS, shapes: Math.exp(-L.sum(n.map((c) => (c ? (c / RUNS) * Math.log(c / RUNS) : 0)))) }; }
+let timer = null; function fill(all) { const todo = [ui.v.T, ...TS].filter((q) => !memo[keyOf(q)]); if (all) return todo.forEach(test); if (!todo.length) return; clearTimeout(timer); timer = setTimeout(() => { test(todo[0]); draw(); }, 5); }   // in small portions, so that the sliders stay smooth
+const Pg = new L.Plot("#g", { height: 246, xlim: [0, 79.2], ylim: [0, 29], equal: true, pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Pq = new L.Plot("#q", { height: 190, xlim: [0, 24], ylim: [0, 1.05], pad: { l: 50, b: 34 } });
+const Ps = new L.Plot("#s", { height: 150, xlim: [0, 1], ylim: [0, 1.05], pad: { l: 50, b: 34 } });
+Pg.ondraw = Pq.ondraw = Ps.ondraw = draw;
+function draw() {
+  fill(false);
+  const bg = L.hex2rgb(L.col("surface")), cols = [bg, ...["s1", "s2", "s3"].map((c) => L.hex2rgb(L.col(c)))], hid = L.hex2rgb(L.col("neutral")), T = ui.v.T, asM = (f) => L.range(S).map((r) => L.range(S).map((c) => r * S + c)), box = (x, y) => Pg.rect(x, y, x + 12, y + 12, { alpha: 0, stroke: L.col("axis"), width: 1 });
+  Pg.clear(); ims.forEach((m, k) => { const x = 0.4 + k * 13.2; Pg.matrix(asM(), (i) => (m.x[i] < 0 ? hid : cols[m.x[i]]), [x, 14.6, x + 12, 26.6]); box(x, 14.6);
+    const p = before[k]; Pg.matrix(asM(), (i) => { const o = [0, 0, 0]; for (let v = 0; v < K; v++) for (let c = 0; c < 3; c++) o[c] += p[i * K + v] * cols[v][c]; return o; }, [x, 0.4, x + 12, 12.4]); box(x, 0.4); });
+  Pg.text(`tokens after round ${t} of ${T}`, 0.4, 27.6, { size: 11.5, color: L.col("ink2") }); Pg.text(t ? `what the model expected before round ${t} (average colour)` : "what the model expects before round 1", 0.4, 13.2, { size: 11.5, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "hidden", color: L.col("neutral") }, { label: "background", color: L.col("surface") }, { label: "three shape colours", color: L.col("s1") }, { label: "", color: L.col("s2") }, { label: "", color: L.col("s3") }]);
+  Pq.clear().axes({ xlabel: "rounds T", ylabel: "", yfmt: (v) => L.pct(v, 0), xticks: [1, 4, 8, 12, 16, 20] }); const cur = TS.filter((q) => memo[keyOf(q)]).map((q) => [q, memo[keyOf(q)].ok]), now = memo[keyOf(T)]; Pq.hline(0.99, { color: L.col("ink2"), dash: [4, 4], width: 1.2 });
+  Pq.polyline(cur, { color: L.col("s7"), width: 2.4 }); Pq.points(cur, { color: L.col("s7"), r: 3.5 }); Pq.vline(T, { color: L.col("ink"), dash: [3, 3], width: 1.2 });
+  L.legend("#leg2", [{ label: "generated pictures that show one proper shape (your τ and schedule)", color: L.col("s7"), kind: "line" }, { label: "real pictures", color: L.col("ink2"), kind: "dash" }]);
+  Ps.clear().axes({ xlabel: "progress t / T", ylabel: "", yfmt: (v) => L.pct(v, 0) }); const xs = L.linspace(0, 1, 80); [["cos", "s1"], ["lin", "s4"], ["early", "s5"]].forEach(([k, c]) => Ps.line(xs, xs.map((r) => 1 - HIDE[k](r)), { color: L.col(c), width: k === ui.v.sched ? 3.2 : 1.5, alpha: k === ui.v.sched ? 1 : 0.6 })); const pr = L.range(T + 1).map((i) => [i / T, 1 - HIDE[ui.v.sched](i / T)]); Ps.points(pr, { color: L.col({ cos: "s1", lin: "s4", early: "s5" }[ui.v.sched]), r: 3.4 }); Ps.vline(t / T, { color: L.col("ink"), dash: [3, 3], width: 1.2 });
+  L.legend("#leg3", [{ label: "visible tokens: cosine", color: L.col("s1"), kind: "line" }, { label: "linear", color: L.col("s4"), kind: "line" }, { label: "many first", color: L.col("s5"), kind: "line" }]);
+  L.readout("#ro", { "tokens visible (first picture)": `${ims[0].x.filter((v) => v >= 0).length} of 144`, "proper pictures (60 test runs)": now ? L.pct(now.ok, 0) : "…", "variety: shapes used, of 6": now ? L.fmt(now.shapes, 1) : "…", "speed-up over one token at a time": L.fmt(N / T, 0) + "×" });
+}
+fill(true); start(); while (t < ui.v.T) step(); draw();
+</script>
+</body></html>

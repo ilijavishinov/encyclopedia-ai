@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimCLR &amp; MoCo: contrastive vision pretraining</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="simclr-moco">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Take a photo, make two random edits of it (crop it, change its colours, blur it) and hide them among the edited versions of many other photos. A network that can always find the matching pair must have noticed what survives the edits, the object, and learned to ignore what the edits destroy, the exact colours and framing. That is the whole recipe of <b>SimCLR</b> and <b>MoCo</b>: no labels, only "these two came from the same image". The catch is that the network will use <i>any</i> clue that survives. If you forget to scramble the colours, it can match the pair by colour alone and never look at the object. The choice of augmentations is the choice of what the model learns to ignore. SimCLR and MoCo differ in where the "other photos" (the <b>negatives</b>) come from.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Sample $N$ images and apply two random augmentations to each (random crop + colour jitter in the papers): $2N$ views.</li>
+      <li>Encode every view with a backbone and a small projection head, then L2-normalise the output $z$.</li>
+      <li>For each view, the other view of the same image is the <b>positive</b>; the negatives are the other $2N-2$ views in the batch (SimCLR) or a queue of $K$ keys from earlier batches (MoCo).</li>
+      <li>Apply a softmax cross-entropy over cosine similarities divided by a temperature $\tau$: "pick your partner".</li>
+      <li>MoCo only: the keys come from a slowly moving copy of the encoder (an exponential moving average), so old keys in the queue stay comparable to new ones.</li>
+      <li>After pretraining, throw the head away and evaluate the backbone with a linear probe or fine-tuning.</li>
+    </ol>
+  </div>
+  <h2>Wu et al. (2018) → MoCo (He et al., 2019) → SimCLR (Chen et al., 2020)</h2>
+  <p>Zhirong Wu and colleagues (2018) treated every image as its own class ("instance discrimination") and stored old embeddings in a memory bank as negatives. Kaiming He's group replaced the stale memory bank by a <b>queue</b> filled by a <b>momentum encoder</b> (MoCo, posted November 2019): 65,536 negatives with an ordinary batch of 256. Three months later Ting Chen, Simon Kornblith, Mohammad Norouzi and Geoffrey Hinton showed with SimCLR that no queue is needed if the batch is huge (4,096–8,192 images on TPUs), and ran the ablations that made the field: the <i>composition</i> of random crop and colour distortion matters most, a nonlinear projection head improves the representation <i>before</i> the head by more than 10 points, and contrastive learning benefits from bigger batches and longer training than supervised learning. SimCLR's linear probe on a ResNet-50 (4× wider) reached 76.5% ImageNet top-1, matching a supervised ResNet-50. MoCo v2 (2020) borrowed SimCLR's head and augmentations and reached 71.1% with a standard ResNet-50 and batch 256; MoCo v3 (2021) brought the recipe to Vision Transformers. The same loss later trained CLIP on image–text pairs.</p>
+  $$\ell_{i}=-\log\frac{\exp(z_i^\top z_{j(i)}/\tau)}{\sum_{k\ne i}\exp(z_i^\top z_k/\tau)}\qquad\text{(SimCLR, NT-Xent)}$$
+  <span class="fx"><b>In words:</b> For view $i$, a softmax over all other $2N-1$ views in the batch must put its probability on $j(i)$, the other view of the same image. Every other image in the batch is a free negative, so the task gets harder, and the gradient more informative, as $N$ grows. The loss is averaged over all $2N$ views.<span class="sym">$z_i$ — unit-length embedding of view $i$; $j(i)$ — its positive partner; $\tau$ — temperature; $N$ — images per batch</span></span>
+  $$\ell_q=-\log\frac{\exp(q^\top k_+/\tau)}{\exp(q^\top k_+/\tau)+\sum_{m=1}^{K}\exp(q^\top k_m/\tau)}$$
+  <span class="fx"><b>In words:</b> MoCo: the query $q$ (one view, encoded by the trained encoder) must pick its key $k_+$ (the other view, encoded by the momentum encoder) out of $K$ keys stored in a queue from previous batches. The number of negatives $K$ no longer depends on the batch size. After each step the current keys are pushed into the queue and the oldest are dropped.<span class="sym">$q$ — query embedding; $k_+$ — positive key; $k_m$ — queued negative keys; $K$ — queue length</span></span>
+  $$\theta_k\leftarrow m\,\theta_k+(1-m)\,\theta_q,\qquad m\approx 0.99\text{–}0.999$$
+  <span class="fx"><b>In words:</b> The key encoder is not trained by gradients; it trails the query encoder as a slow moving average. Keys computed a few hundred steps ago were made by an almost identical network, so they remain valid negatives. With $m=0$ (copy the encoder every step) MoCo's training failed in the paper's ablation: the queue filled with keys from inconsistent encoders.<span class="sym">$\theta_q$ — query-encoder weights (trained); $\theta_k$ — key-encoder weights; $m$ — momentum</span></span>
+  <h2>What the toy shows, and the pitfalls</h2>
+  <p>The lab's "images" have three factors: a <b>shape</b> that depends on one of 4 classes (what we would like the network to learn), a random <b>hue</b> per image (a nuisance with large variance) and a random <b>position</b>. Random cropping always re-draws the position; the colour-jitter slider controls how much the hue changes between the two views. The 3-D embedding lives on a sphere (filled dots: front, rings: back). A nearest-class-mean probe on held-out images measures how well the embedding separates the classes, and how well it encodes the hue.</p>
+  <p>Pitfalls: <b>shortcuts</b> (any feature shared by the two views, like colour statistics or a watermark, can solve the task), <b>false negatives</b> (other images of the same class are pushed away too, which hurts when classes are few or the batch is dominated by one class), and the need for large batches or a queue. Methods without negatives (BYOL, DINO, Barlow Twins, VICReg) were the reaction to that last cost.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with the defaults (SimCLR, full colour jitter). The class probe climbs to about 98% while the hue probe stays near chance (25%): the left sphere sorts into four class regions, the right one stays mixed.</li>
+      <li>Set colour jitter to 0 and press ▶ again (changing it restarts training). The hue is now shared by both views, so it solves the task more easily than the shape: the hue probe rises to about 90–95% and the class probe ends far lower, at about 45–50%. The network learned the shortcut.</li>
+      <li>Switch to MoCo with batch size 4: four queries per step, but 512 queued negatives. It learns the classes (about 98%). SimCLR with batch 4 has only 6 negatives per view; in this easy toy world that is still enough (also about 98%), on real images it is not.</li>
+      <li>Back to SimCLR with batch size 32, set <i>both</i> augmentation sliders to 0. Hue and position now both survive in the two views and together fill the three dimensions: the class probe drops to chance (20–25%), although the loss is the same and still goes down.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Z. Wu, Y. Xiong, S. Yu & D. Lin, "Unsupervised feature learning via non-parametric instance discrimination" (CVPR 2018); K. He, H. Fan, Y. Wu, S. Xie & R. Girshick, "Momentum contrast for unsupervised visual representation learning" (CVPR 2020); T. Chen, S. Kornblith, M. Norouzi & G. Hinton, "A simple framework for contrastive learning of visual representations" (ICML 2020); X. Chen, H. Fan, R. Girshick & K. He, "Improved baselines with momentum contrastive learning" (MoCo v2, 2020); X. Chen, S. Xie & K. He, "An empirical study of training self-supervised Vision Transformers" (MoCo v3, ICCV 2021).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+    <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  </div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const K = 4, D = 3, NP = 400, LR = 0.01, TAU = 0.2, QLEN = 512, MAXSTEP = 1500;
+const ang = L.range(K).map((k) => (2 * Math.PI * k) / K + 0.4);
+let enc, encK, queue, step, hist, rng, probeSet;
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "method", options: { simclr: "SimCLR: negatives = rest of the batch", moco: "MoCo: negatives = queue of 512 momentum keys" }, value: "simclr" },
+  N: { label: "batch size N (images per step)", min: 4, max: 48, step: 4, value: 32 },
+  crop: { label: "random-crop strength (re-draws position)", min: 0, max: 1, step: 0.05, value: 1 },
+  cj: { label: "colour-jitter strength (re-draws hue)", min: 0, max: 1, step: 0.05, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Pretrain", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k !== "N") init(); draw(); });
+// a toy "image": shape (depends on the class), hue and position (nuisances with large variance)
+function image(R) { const c = R.int(K); return { c, s: [Math.cos(ang[c]) + R.n(0, 0.3), Math.sin(ang[c]) + R.n(0, 0.3)], h: [R.n(0, 1.2), R.n(0, 1.2)], p: [R.n(0, 1.2), R.n(0, 1.2)] }; }
+function view(im, R) { // augmentation of strength a keeps a fraction sqrt(1-a^2) of a nuisance and mixes in fresh noise
+  const mix = (v, a) => Math.sqrt(1 - a * a) * v + R.n(0, 1.2 * a);
+  return [im.s[0] + R.n(0, 0.15), im.s[1] + R.n(0, 0.15), mix(im.h[0], ui.v.cj), mix(im.h[1], ui.v.cj), mix(im.p[0], ui.v.crop), mix(im.p[1], ui.v.crop)];
+}
+const quad = (v) => (v[0] > 0 ? 2 : 0) + (v[1] > 0 ? 1 : 0);
+function init() {
+  enc = new NN.Net([6, 32, D], ["tanh", "linear"], L.Random(5)); encK = new NN.Net([6, 32, D], ["tanh", "linear"], L.Random(5));
+  const R = L.Random(17); queue = L.range(QLEN).map(() => { const v = [R.n(), R.n(), R.n()], n = Math.hypot(...v); return v.map((x) => x / n); });
+  rng = L.Random(23); step = 0; hist = [];
+  const RP = L.Random(99); probeSet = L.range(NP).map(() => { const im = image(RP); return { x: [...im.s, ...im.h, ...im.p], c: im.c, h: quad(im.h), p: quad(im.p) }; });
+}
+const emb = (net, x) => { const z = net.forward(x), n = Math.hypot(...z) + 1e-9; return [z.map((v) => v / n), n]; };
+function backEmb(net, x, g, u, n) { net.forward(x); const d = L.dot(g, u); net.backward(g.map((v, k) => (v - d * u[k]) / n)); } // gradient through the normalisation
+function simclrStep() {
+  const N = ui.v.N, X = [];
+  for (let i = 0; i < N; i++) { const im = image(rng); X.push(view(im, rng), view(im, rng)); }
+  const M = 2 * N, E = X.map((x) => emb(enc, x)), U = E.map((e) => e[0]), G = U.map(() => new Array(D).fill(0));
+  let loss = 0;
+  for (let i = 0; i < M; i++) {
+    const js = L.range(M).filter((j) => j !== i), p = L.softmax(js.map((j) => L.dot(U[i], U[j]) / TAU)), pos = i ^ 1;
+    js.forEach((j, t) => { const w = (p[t] - (j === pos ? 1 : 0)) / (TAU * M); for (let d = 0; d < D; d++) { G[i][d] += w * U[j][d]; G[j][d] += w * U[i][d]; } if (j === pos) loss -= Math.log(p[t] + 1e-12) / M; });
+  }
+  X.forEach((x, i) => backEmb(enc, x, G[i], U[i], E[i][1])); enc.step(LR);
+  return loss;
+}
+function mocoStep() {
+  const N = ui.v.N, keys = []; let loss = 0;
+  for (let i = 0; i < N; i++) {
+    const im = image(rng), xq = view(im, rng), k = emb(encK, view(im, rng))[0], [u, n] = emb(enc, xq), cands = [k, ...queue];
+    const p = L.softmax(cands.map((c) => L.dot(u, c) / TAU)), g = new Array(D).fill(0);
+    cands.forEach((c, t) => { const w = (p[t] - (t === 0 ? 1 : 0)) / TAU; for (let d = 0; d < D; d++) g[d] += w * c[d]; });
+    loss -= Math.log(p[0] + 1e-12) / N; backEmb(enc, xq, g, u, n); keys.push(k);
+  }
+  enc.step(LR);
+  const m = 0.99, ema = (A, B) => A.forEach((r, i) => (Array.isArray(r) ? ema(r, B[i]) : (A[i] = m * r + (1 - m) * B[i])));
+  ema(encK.W, enc.W); ema(encK.b, enc.b); // the key encoder trails the query encoder
+  queue.push(...keys); queue.splice(0, queue.length - QLEN); // enqueue the newest keys, drop the oldest
+  return loss;
+}
+function probeAcc(E, lab) { // nearest-class-mean probe: class means from the first half, accuracy on the second half
+  const h = E.length >> 1, mu = L.range(4).map(() => new Array(D).fill(0)), n = new Array(4).fill(0);
+  for (let i = 0; i < h; i++) { n[lab[i]]++; for (let d = 0; d < D; d++) mu[lab[i]][d] += E[i][d]; }
+  let ok = 0; for (let i = h; i < E.length; i++) ok += L.argmin(mu.map((m, c) => L.sum(m.map((v, d) => (v / Math.max(1, n[c]) - E[i][d]) ** 2)))) === lab[i];
+  return ok / (E.length - h);
+}
+function evaluate() { const E = probeSet.map((p) => emb(enc, p.x)[0]); return { E, cls: probeAcc(E, probeSet.map((p) => p.c)), hue: probeAcc(E, probeSet.map((p) => p.h)), pos: probeAcc(E, probeSet.map((p) => p.p)) }; }
+const loop = L.loop(() => { let l = 0; for (let i = 0; i < 10; i++) l += ui.v.method === "simclr" ? simclrStep() : mocoStep(); step += 10; const ev = evaluate(); hist.push([step, l / 10, ev.cls, ev.hue, ev.pos]); draw(ev); if (step >= MAXSTEP) return false; });
+L.playButton(ui.els.play, loop, ["▶ Pretrain", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 230, xlim: [-1.15, 1.15], ylim: [-1.15, 1.15], equal: true, pad: { l: 4, r: 4, t: 18, b: 4 } });
+const Pb = new L.Plot("#b", { height: 230, xlim: [-1.15, 1.15], ylim: [-1.15, 1.15], equal: true, pad: { l: 4, r: 4, t: 18, b: 4 } });
+const Pc = new L.Plot("#c", { height: 160, xlim: [0, MAXSTEP], ylim: [0, 1], pad: { l: 44, b: 28 } });
+Pa.ondraw = Pb.ondraw = Pc.ondraw = () => draw();
+const CC = ["s1", "s2", "s3", "s4"], HC = ["s5", "s6", "s7", "s8"];
+function sphere(P, E, cols, title) {
+  P.clear(); P.polyline(L.linspace(0, 2 * Math.PI, 90).map((t) => [Math.cos(t), Math.sin(t)]), { color: L.col("grid"), width: 1.2 });
+  E.forEach((e, i) => { if (e[2] < 0) P.marker(e[0], e[1], { r: 3, color: L.col(cols[i]), width: 1.2 }); });
+  E.forEach((e, i) => { if (e[2] >= 0) P.dot(e[0], e[1], { r: 3.3, color: L.col(cols[i]), ring: false }); });
+  P.text(title, P.pl + 4, 9, { px: true, size: 11.5, color: L.col("ink2") });
+}
+function draw(ev) {
+  ev = ev || evaluate();
+  sphere(Pa, ev.E, probeSet.map((p) => CC[p.c]), "coloured by class (wanted)");
+  sphere(Pb, ev.E, probeSet.map((p) => HC[p.h]), "coloured by hue quadrant (nuisance)");
+  L.legend("#leg1", L.range(4).map((c) => ({ label: "class " + "ABCD"[c], color: L.col(CC[c]), kind: "dot" })));
+  L.legend("#leg2", L.range(4).map((c) => ({ label: "hue " + (c + 1), color: L.col(HC[c]), kind: "dot" })));
+  Pc.clear().axes({ xlabel: "pretraining step", ylabel: "probe accuracy", yfmt: (v) => L.pct(v, 0), yticks: [0, 0.25, 0.5, 0.75, 1] });
+  Pc.hline(0.25, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  const xs = hist.map((h) => h[0]);
+  if (hist.length > 1) { Pc.line(xs, hist.map((h) => h[2]), { color: L.col("s1"), width: 2.4 }); Pc.line(xs, hist.map((h) => h[3]), { color: L.col("s8"), width: 2, dash: [6, 3] }); Pc.line(xs, hist.map((h) => h[4]), { color: L.col("s4"), width: 2, dash: [2, 3] }); }
+  L.legend("#leg3", [{ label: "class probe (content)", color: L.col("s1"), kind: "line" }, { label: "hue probe", color: L.col("s8"), kind: "dash" }, { label: "position probe", color: L.col("s4"), kind: "dash" }, { label: "chance 25%", color: L.col("neutral"), kind: "dash" }]);
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { step, "contrastive loss": h ? L.fmt(h[1], 3) : "–", "negatives per view": ui.v.method === "simclr" ? 2 * ui.v.N - 2 : QLEN, "class probe": L.pct(ev.cls), "hue probe": L.pct(ev.hue), "position probe": L.pct(ev.pos) });
+}
+init(); draw();
+L.preview(ui.els.play, () => { let l = 0; for (let i = 0; i < 10; i++) l += ui.v.method === "simclr" ? simclrStep() : mocoStep(); step += 10; const e = evaluate(); hist.push([step, l / 10, e.cls, e.hue, e.pos]); return step < MAXSTEP; }, init, { draw });
+</script>
+</body></html>

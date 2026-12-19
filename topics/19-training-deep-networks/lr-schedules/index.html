@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learning-rate schedules (warmup, cosine, WSD)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="lr-schedules">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>The learning rate is the step size of gradient descent, and the best step size changes during training. Early on, the weights are random, gradient statistics (and Adam's moment estimates) are unreliable, and big steps can blow training up, so you <b>warm up</b> from small to large. In the middle, big steps make fast progress and bounce over small bumps. At the end, the noise from stochastic gradients keeps you jittering around the minimum, so you <b>decay</b> the step size to settle into the bottom of the valley. A schedule is a recipe for this "start careful, go fast, land softly" arc.</p>
+    <div class="how-title">How to read the lab</div>
+    <ol class="how">
+      <li>Top: the learning rate over training for the chosen schedule.</li>
+      <li>Bottom: noisy SGD on an ill-conditioned quadratic valley. The loss curve and its final value depend strongly on the schedule.</li>
+      <li>"Constant" stalls at a noise floor ∝ η. Decaying schedules break through it at the end.</li>
+    </ol>
+  </div>
+  <h2>From step decay to WSD</h2>
+  <p>Classic CNN training used step decay (÷10 at fixed epochs). Transformers made warmup essential (Vaswani et al., 2017: linear warmup + inverse-sqrt decay). Cosine annealing (Loshchilov & Hutter, 2017) became the LLM default (GPT-3, Llama). Recent models (MiniCPM, DeepSeek, many 2025–26 open-weight LLMs) use <b>warmup-stable-decay (WSD)</b>: a long constant phase and a short final decay. Training can be extended without restarting, and checkpoints from the stable phase can be "cooled down" at any time.</p>
+  $$\eta_t^{\text{cos}}=\eta_{\min}+\tfrac12(\eta_{\max}-\eta_{\min})\Big(1+\cos\frac{\pi(t-t_w)}{T-t_w}\Big)$$
+  <span class="fx"><b>In words:</b> After warmup, the rate follows half a cosine wave from the peak down to the minimum: slow decay at first, fastest in the middle, gentle at the end.<span class="sym">$t_w$ — warmup steps; $T$ — total steps; $\eta_{\max},\eta_{\min}$ — peak and final rate</span></span>
+  $$\mathbb E[\mathcal L_\infty]-\mathcal L^*\approx\frac{\eta\,\sigma^2}{2}\cdot\text{const}$$
+  <span class="fx"><b>In words:</b> With a constant step and noisy gradients, SGD doesn't converge. It hovers at a loss floor proportional to the learning rate times the gradient-noise variance, so halving η halves the excess loss. That is why every schedule ends with a decay.<span class="sym">$\sigma^2$ — gradient noise variance; $\mathcal L^*$ — the minimum loss</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Constant vs cosine: same peak rate, but cosine ends far lower.</li>
+      <li>WSD: the loss plateaus during the stable phase, then drops sharply in the final decay. This "cool-down cliff" is what you see in modern LLM loss curves.</li>
+      <li>Set the peak rate to 0.22, above the stability limit 2/λ<sub>max</sub> = 0.2: the loss explodes and leaves the plot. Cosine recovers once its decay brings the rate below the limit; the constant rate never does. Warmup only delays the explosion here, because the curvature of this valley never changes. In real networks it helps: the curvature is often highest, and Adam's statistics least reliable, in the first steps.</li>
+    </ul>
+  </div>
+  <div class="refs">References: I. Loshchilov & F. Hutter, "SGDR: stochastic gradient descent with warm restarts", ICLR (2017); P. Goyal et al., "Accurate, large minibatch SGD" (2017, warmup); S. Hu et al., "MiniCPM" (2024, WSD); A. Hägele et al., "Scaling laws and compute-optimal training beyond fixed training durations" (2024); K. Wen et al., "Understanding warmup-stable-decay learning rates: a river valley loss landscape perspective" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="s"></canvas></div>
+  <div class="viz"><canvas id="l"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const T = 2000, D = 20, EIG = L.range(D).map((i) => 10 ** (-2 + (3 * i) / (D - 1)));
+const SCH = { constant: "constant", step: "step decay (÷10 at 50%, 75%)", cosine: "cosine", linear: "linear decay", invsqrt: "inverse square root", wsd: "warmup-stable-decay (last 20%)" };
+const ui = L.controls("#ctl", {
+  sch: { type: "select", label: "schedule", value: "cosine", options: SCH },
+  cmp: { type: "select", label: "compare with", value: "constant", options: Object.assign({ none: "—" }, SCH) },
+  peak: { label: "peak learning rate η_max", min: 0.05, max: 0.25, step: 0.005, value: 0.15 },
+  warm: { label: "warmup steps", min: 0, max: 400, step: 10, value: 100 },
+  noise: { label: "gradient noise σ", min: 0, max: 3, step: 0.1, value: 1.5 },
+  btns: { type: "buttons", items: [{ label: "Re-run (new noise)", primary: true, onClick: () => { seed++; draw(); } }] },
+}, draw);
+let seed = 1;
+function lr(s, t) {
+  const pk = ui.v.peak, w = ui.v.warm, mn = pk * 0.01;
+  if (t < w) return (pk * (t + 1)) / w;
+  const u = (t - w) / Math.max(1, T - w);
+  switch (s) {
+    case "constant": return pk;
+    case "step": return pk * (u < 0.5 ? 1 : u < 0.75 ? 0.1 : 0.01);
+    case "cosine": return mn + 0.5 * (pk - mn) * (1 + Math.cos(Math.PI * u));
+    case "linear": return mn + (pk - mn) * (1 - u);
+    case "invsqrt": return pk * Math.sqrt(Math.max(1, w) / Math.max(1, t));
+    case "wsd": return t < 0.8 * T ? pk : mn + (pk - mn) * (1 - (t - 0.8 * T) / (0.2 * T));
+  }
+}
+function run(s) {
+  const R = L.Random(seed), x = L.range(D).map(() => 3), loss = [];
+  for (let t = 0; t < T; t++) { const e = lr(s, t); for (let i = 0; i < D; i++) { const g = EIG[i] * x[i] + ui.v.noise * Math.sqrt(EIG[i]) * R.n(); x[i] -= e * g; if (!isFinite(x[i]) || Math.abs(x[i]) > 1e6) x[i] = 1e6; } loss.push(0.5 * L.sum(x.map((v, i) => EIG[i] * v * v))); }
+  return loss;
+}
+const Ps = new L.Plot("#s", { height: 150, xlim: [0, T], ylim: [0, 0.26], pad: { l: 48, b: 26 } });
+const Pl = new L.Plot("#l", { height: 230, xlim: [0, T], ylim: [-3, 3], pad: { l: 48, b: 26 } });
+Ps.ondraw = Pl.ondraw = draw;
+function draw() {
+  const ts = L.range(T), a = ui.v.sch, b = ui.v.cmp !== "none" && ui.v.cmp !== a ? ui.v.cmp : null;
+  Ps.setLimits([0, T], [0, ui.v.peak * 1.1]); Ps.clear().axes({ ylabel: "η", yfmt: (v) => L.fmt(v, 2) });
+  if (b) Ps.line(ts, ts.map((t) => lr(b, t)), { color: L.col("s2"), width: 2, dash: [6, 4] });
+  Ps.line(ts, ts.map((t) => lr(a, t)), { color: L.col("s1"), width: 2.4 });
+  const la = run(a), lb = b ? run(b) : null, sm = (arr) => arr.map((_, i) => L.mean(arr.slice(Math.max(0, i - 15), i + 1)));
+  const lg = (v) => Math.log10(Math.max(1e-6, Math.min(1e6, v)));
+  Pl.setLimits([0, T], [-2.5, 2.5]); Pl.clear().axes({ xlabel: "step", ylabel: "log₁₀ loss", yfmt: (v) => L.fmt(v, 1) });
+  if (lb) Pl.line(ts, sm(lb).map(lg), { color: L.col("s2"), width: 1.8, dash: [6, 4] });
+  Pl.line(ts, sm(la).map(lg), { color: L.col("s1"), width: 2.2 });
+  L.legend("#leg", [{ label: SCH[a], color: L.col("s1"), kind: "line" }].concat(b ? [{ label: SCH[b], color: L.col("s2"), kind: "dash" }] : []));
+  const fin = (l) => L.mean(l.slice(-100));
+  L.readout("#ro", Object.assign({ [`final loss (${a})`]: L.fmt(fin(la), 4) }, b ? { [`final loss (${b})`]: L.fmt(fin(lb), 4) } : {}, { "max loss in first 200 steps": L.fmt(Math.max(...la.slice(0, 200)), 1), "stability limit 2/λ_max": L.fmt(2 / EIG[D - 1], 3) }));
+}
+draw();
+</script>
+</body></html>

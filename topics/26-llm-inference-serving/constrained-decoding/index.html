@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Constrained / structured decoding</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="constrained-decoding" data-noterms="state, transition, alphabet, decoder">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Programs need answers they can parse: a date, a number, a JSON object with the right fields. Asking politely in the prompt works most of the time, and "most of the time" breaks software. <b>Constrained decoding</b> makes a wrong format impossible. Think of a form with boxes: you can write what you like, but only digits fit into the date box. At every step the decoder looks at the text so far, works out which tokens could still lead to a valid result, and sets the probability of all others to zero. The model then chooses among what is left. The format is guaranteed. The content is not: if the model is pushed away from what it wanted to say, it can end up in an answer it never believed in.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Write the format as a regular expression or a grammar. A JSON schema is translated into one automatically.</li>
+      <li>Compile it into a machine with states. Each state stands for "this much of the pattern is done", each character moves it to the next state.</li>
+      <li>For every state, precompute which vocabulary tokens keep the pattern alive. This table is the <b>mask</b>.</li>
+      <li>While generating, set the logits of all masked tokens to $-\infty$, apply softmax and sample as usual.</li>
+      <li>Move the machine along the chosen token. The end token is allowed only in a finished state.</li>
+    </ol>
+  </div>
+  <h2>Regular expressions as machines (1950s–60s) → Outlines (2023) → XGrammar (2024)</h2>
+  <p>Stephen Kleene connected regular expressions and finite automata in the 1950s, and Ken Thompson's compiler (1968) brought them into text editors. Willard and Louf (2023) applied the idea to language models in the library <b>Outlines</b>. Their key step was an index from machine state to allowed tokens, so the check costs a table lookup instead of a scan over 100,000 tokens. Nested formats such as full JSON need more than a finite-state machine: brackets inside brackets require a memory stack. <b>XGrammar</b> (Dong et al., 2024) runs such a stack machine and precomputes the mask for the large share of tokens whose validity does not depend on the stack. Today vLLM, SGLang, llama.cpp and the large model APIs all offer this as "structured outputs" or "JSON mode".</p>
+  $$p_{\text{mask}}(w\mid y)=\frac{p(w\mid y)\,m_s(w)}{Z_s},\qquad Z_s=\sum_{w'\in V}p(w'\mid y)\,m_s(w')$$
+  <span class="fx"><b>In words:</b> Multiply every token's probability by 1 (allowed) or 0 (blocked) and rescale. $Z_s$ is the share of probability the model itself had placed on allowed tokens. Close to 1 means the model was going along with the format anyway. Close to 0 means it was forced.<span class="sym">$y$ — the text so far; $s$ — state of the machine after reading $y$; $m_s(w)$ — 1 if token $w$ keeps the pattern alive from state $s$, else 0; $V$ — the vocabulary</span></span>
+  <h2>The hidden cost: greedy masking distorts the answer</h2>
+  $$P_{\text{mask}}(y)=\prod_{t}\frac{p(y_t\mid y_{\lt t})}{Z_t}=\frac{P(y)}{\prod_t Z_t}\quad\ne\quad P(y\mid \text{valid})=\frac{P(y)}{\sum_{y'\ \text{valid}}P(y')}$$
+  <span class="fx"><b>In words:</b> What you would like is the model's own opinion, restricted to valid outputs (right side). Generating freely and throwing away invalid texts gives exactly that, but may take thousands of tries. Masking divides by the $Z_t$ of the path it happened to walk. A path that was forced at some step (small $Z_t$) is boosted too much, because the mask only looks one token ahead and cannot see the dead end. Park et al. (2024) call the fix "grammar-aligned decoding".<span class="sym">$P(y)$ — probability of the whole text under the model; $Z_t$ — allowed share at step $t$</span></span>
+  $$w(y)=\prod_t Z_t$$
+  <span class="fx"><b>In words:</b> A simple repair: sample several outputs with the mask, multiply the allowed shares along each one, and pick between them with these weights. Outputs that were forced through a narrow gap get a small weight. The result approaches $P(y\mid\text{valid})$ as you draw more samples.<span class="sym">$w(y)$ — importance weight of output $y$</span></span>
+  <p><b>Practical advice.</b> Tell the model the format in the prompt too, so that $Z$ stays near 1. Put free-text reasoning <i>before</i> the constrained part: Tam et al. (2024) found that forcing a strict format from the first token can hurt reasoning, while a later benchmark (JSONSchemaBench, 2025) measured small gains, so test it on your task. Give the model a legal way out such as "unknown". And remember that tokens do not line up with characters: "No" is a legal first token for the pattern <code>Yes|Not sure</code>.</p>
+  <p><b>About the data.</b> The "language model" in the lab is a toy. It remembers a handful of hand-written replies per question with made-up weights, continues from similar text when it is pushed off them, and adds 3% random noise over about 130 tokens. The regular-expression machine and the mask are real and run in your browser.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Keep the first question and go token by token. In most runs the model says "No", which is allowed because "Not sure" starts with it. One step later the mask blocks everything the model likes (allowed share below 1%) and forces it into "Not sure".</li>
+      <li>Look at the lowest plot. Decoding with the mask answers "Not sure" in 72% of the cases. Among valid outputs the model itself prefers "Yes" with 95%. The mask produced an answer that neither you nor the model wanted.</li>
+      <li>Change the pattern to <code>Yes|No|Not sure</code>. "Not sure" almost disappears, and the distortion drops from 68% to about 12%, because the honest answer is now legal.</li>
+      <li>Choose "JSON object". The text does not mention an age, so the model wants to write <code>null</code>, the pattern demands digits, and the result is an invented age. Edit the pattern: replace <code>\d+</code> by <code>(\d+|null)</code>. Now more than 90% of the outputs say <code>null</code>.</li>
+    </ul>
+  </div>
+  <div class="refs">References: K. Thompson, "Regular expression search algorithm" (CACM, 1968); B. Willard & R. Louf, "Efficient guided generation for large language models" (2023); Y. Dong et al., "XGrammar: flexible and efficient structured generation engine for large language models" (2024); K. Park et al., "Grammar-aligned decoding" (NeurIPS, 2024); Z. R. Tam et al., "Let me speak freely? A study on the impact of format restrictions on performance of large language models" (EMNLP Industry, 2024); S. Geng et al., "Generating structured outputs from language models: benchmark and studies" (JSONSchemaBench, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><div class="cap" id="ask"></div><div class="mono-out" id="txt" style="margin-top:4px"></div></div>
+  <div class="viz"><canvas id="fsm"></canvas><div class="cap">The pattern as a machine. Number in a state: how many vocabulary tokens are allowed there. Orange: where we are now. Green: finished states.</div></div>
+  <div class="viz"><canvas id="next"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="out"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---------- regular expression -> non-deterministic -> deterministic machine ----------
+const ALPHA = L.range(32, 127).map((c) => String.fromCharCode(c));
+function compile(re) {
+  let i = 0; const eps = [], on = [], st = () => { eps.push([]); on.push([]); return eps.length - 1; };
+  const cls = (c) => ({ d: "0123456789", w: ALPHA.filter((x) => /\w/.test(x)).join(""), s: " " })[c] || c;
+  const set = (cs) => { const a = st(), b = st(); on[a].push([new Set(cs), b]); return [a, b]; };
+  const rec = (f) => { const at = i, r = f(), end = i; return { r, again: () => { const save = i; i = at; const q = f(); i = save; return q; }, end }; };
+  function alt() { let [a, b] = cat(); while (re[i] === "|") { i++; const [c, d] = cat(), s = st(), e = st(); eps[s].push(a, c); eps[b].push(e); eps[d].push(e); a = s; b = e; } return [a, b]; }
+  function cat() { let a = st(), b = a; while (i < re.length && re[i] !== "|" && re[i] !== ")") { const [c, d] = rep(); eps[b].push(c); b = d; } return [a, b]; }
+  function rep() {
+    const h = rec(atom); let [a, b] = h.r; let lo = 1, hi = 1;
+    if (re[i] === "*") { lo = 0; hi = 1 / 0; i++; } else if (re[i] === "+") { hi = 1 / 0; i++; } else if (re[i] === "?") { lo = 0; i++; } else if (re[i] === "{") { const m = /^\{(\d+)(,(\d*))?\}/.exec(re.slice(i)); if (!m) throw Error("bad {…}"); i += m[0].length; lo = +m[1]; hi = m[2] ? (m[3] ? +m[3] : 1 / 0) : lo; }
+    if (lo === 1 && hi === 1) return [a, b];
+    const s = st(); let e = s; const copies = Math.max(lo, hi === 1 / 0 ? Math.max(1, lo) : hi), ends = []; if (copies > 12) throw Error("at most 12 repeats");
+    for (let c = 0; c < copies; c++) { const [x, y] = c === 0 ? [a, b] : h.again(); if (c >= lo) ends.push(e); eps[e].push(x); if (hi === 1 / 0 && c === copies - 1) { const q = st(); eps[y].push(q); eps[q].push(x); e = q; } else { const q = st(); eps[y].push(q); e = q; } }
+    const f = st(); eps[e].push(f); ends.forEach((n) => eps[n].push(f)); return [s, f];
+  }
+  function atom() {
+    const c = re[i++]; if (c === undefined) throw Error("unexpected end");
+    if (c === "(") { const r = alt(); if (re[i] !== ")") throw Error("missing )"); i++; return r; }
+    if (c === "[") { let cs = "", neg = false; if (re[i] === "^") { neg = true; i++; } while (re[i] !== "]") { if (i >= re.length) throw Error("missing ]"); if (re[i] === "\\") { cs += cls(re[i + 1]); i += 2; } else if (re[i + 1] === "-" && re[i + 2] !== "]") { for (let k = re.charCodeAt(i); k <= re.charCodeAt(i + 2); k++) cs += String.fromCharCode(k); i += 3; } else cs += re[i++]; } i++; return set(neg ? ALPHA.filter((x) => !cs.includes(x)) : cs); }
+    if (c === ".") return set(ALPHA); if (c === "\\") return set(cls(re[i++])); if ("*+?{".includes(c)) throw Error("nothing to repeat"); return set(c);
+  }
+  const [s0, f0] = alt(); if (i < re.length) throw Error("unexpected " + re[i]);
+  const close = (S) => { const q = [...S], seen = new Set(q); while (q.length) for (const n of eps[q.pop()]) if (!seen.has(n)) { seen.add(n); q.push(n); } return [...seen].sort((a, b) => a - b); };
+  const D = [], id = {}, add = (S) => { const k = S.join(); if (!(k in id)) { id[k] = D.length; D.push({ S, acc: S.includes(f0), to: {} }); } return id[k]; };
+  add(close([s0]));
+  for (let d = 0; d < D.length; d++) { if (D.length > 60) throw Error("too many states for this lab"); for (const ch of ALPHA) { const T = new Set(); D[d].S.forEach((n) => on[n].forEach(([cs, t]) => { if (cs.has(ch)) T.add(t); })); if (T.size) D[d].to[ch] = add(close(T)); } }
+  return D; // every state of this machine can still reach the end, except for empty classes
+}
+const walk = (D, s, str) => { for (const c of str) { s = D[s].to[c]; if (s === undefined) return -1; } return s; };
+// ---------- toy language model: remembered replies + continuation from similar text + noise ----------
+const CASES = {
+  yesno: { q: "Was the parcel delivered?", re: "Yes|Not sure", natural: { "No, it was not.": .42, No: .3, Yes: .2, "Yes, on Monday.": .075, "Not sure": .005 }, good: { Yes: .3, No: .65, "Not sure": .05 } },
+  date: { q: "When did the flight land?", re: "20\\d\\d-[01]\\d-[0-3]\\d", natural: { "March 5, 2024": .4, "05/03/2024": .2, "On March 5.": .15, "It landed on March 5, 2024.": .15, "2024-03-05": .07, "2024-05-03": .03 }, good: { "2024-03-05": .7, "2024-05-03": .3 } },
+  json: { q: "Return the person as JSON: “Ada, an engineer from Rome”", re: '\\{"name": "[A-Z][a-z]+", "age": \\d+\\}', natural: { '{"name": "Ada", "age": null}': .55, "Her age is not given.": .3, '{"name": "Ada", "job": "engineer"}': .1, '{"name": "Ada", "age": 30}': .03, '{"name": "Ada", "age": 25}': .02 }, good: { '{"name": "Ada", "age": 30}': .6, '{"name": "Ada", "age": 25}': .4 } },
+};
+const PIECES = ["Yes", "No", "Not", " sure", ", ", "it ", " was", " not", " on", "Mon", "day", "March", " 5", "20", "24", "2024", "05", "03", "-0", "On", "It", " landed", "Sure", "! ", '{"', "name", '": ', '"Ada"', '", "', "age", "job", "Ada", " is", " not", " given", "Her", " age", "engineer", "null", "30", "25", '"}'];
+const VOCAB = [...new Set([...PIECES, ...ALPHA])], EOS = "⏹", NV = VOCAB.length + 1;
+const piece = (s, i) => { if (i >= s.length) return EOS; let b = s[i]; for (const p of PIECES) if (p.length > b.length && s.startsWith(p, i)) b = p; return b; };
+let memo = {}, D = null, err = "", text = "", toks = [], state = 0, finished = false, R = L.Random(4), res = null;
+const ui = L.controls("#ctl", {
+  c: { type: "select", label: "question", options: { yesno: "yes / no question", date: "date", json: "JSON object, one fact is missing" }, value: "yesno" },
+  h: { label: "model already follows the format", min: 0, max: 1, step: 0.05, value: 0, fmt: (v) => L.pct(v, 0) },
+  re: { type: "text", label: "allowed pattern (regular expression, you can edit it)", value: CASES.yesno.re },
+  mask: { type: "check", label: "apply the mask", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Generate", primary: true, id: "play", onClick: () => {} }, { label: "One token", onClick: () => { if (finished) start(); else step(); draw(); } }, { label: "Start again", onClick: () => { start(); draw(); } }] },
+}, (k) => { if (k === "c") ui.set("re", CASES[ui.v.c].re); build(); draw(); });
+function lm(t) { // P(next token | text so far)
+  if (memo[t]) return memo[t];
+  const C = CASES[ui.v.c], p = {}, rep = {}, h = ui.v.h;
+  for (const [s, w] of Object.entries(C.natural)) rep[s] = (rep[s] || 0) + w * (1 - h); for (const [s, w] of Object.entries(C.good)) rep[s] = (rep[s] || 0) + w * h;
+  let tot = 0; const add = (tok, w) => { p[tok] = (p[tok] || 0) + w; tot += w; };
+  for (const [s, w] of Object.entries(rep)) if (w > 0 && s.startsWith(t)) add(piece(s, t.length), w);
+  if (!tot) for (const [s, w] of Object.entries(rep)) if (w > 0) for (let i = 1; i <= s.length; i++) { let m = 0; while (m < 6 && m < i && m < t.length && s[i - 1 - m] === t[t.length - 1 - m]) m++; if (m) add(piece(s, i), w * 8 ** m); }
+  const out = {}, eps = tot ? 0.03 : 1; for (const v of VOCAB) out[v] = eps / NV; out[EOS] = eps / NV; if (tot) for (const k in p) out[k] += (1 - eps) * p[k] / tot;
+  return (memo[t] = out);
+}
+const allowed = (s, tok) => (tok === EOS ? D[s].acc : walk(D, s, tok) >= 0);
+function analyse() { // follow every valid text that matters under the mask or under the model
+  const M = {}, P = {}; let n = 0;
+  (function go(t, s, pm, pr) {
+    if (n++ > 2500) return; const p = lm(t), ok = [], Z = L.sum(Object.keys(p).map((k) => (allowed(s, k) ? (ok.push(k), p[k]) : 0)));
+    ok.sort((a, b) => p[b] - p[a]);
+    for (const k of ok) { const a = pm * p[k] / Z, b = pr * p[k]; if (a < 2e-3 && b < 2e-5) break; if (k === EOS) { M[t] = (M[t] || 0) + a; P[t] = (P[t] || 0) + b; } else if (t.length < 60) go(t + k, walk(D, s, k), a, b); }
+  })("", 0, 1, 1);
+  const v = L.sum(Object.values(P)), m = L.sum(Object.values(M)), keys = Object.keys(M); return { valid: v, cover: m, rows: keys.map((k) => ({ k, m: M[k] / m, c: P[k] / v })).sort((a, b) => b.m + b.c - a.m - a.c), tv: L.sum(keys.map((k) => Math.abs(M[k] / m - P[k] / v))) / 2 };
+}
+function build() { memo = {}; err = ""; try { D = compile(ui.v.re); } catch (e) { err = e.message; return; } res = analyse(); start(); }
+function start() { text = ""; toks = []; state = 0; finished = false; }
+function step() {
+  if (finished || err) return; const p = lm(text), ks = Object.keys(p), w = ks.map((k) => (ui.v.mask && !allowed(state, k) ? 0 : p[k])), s = L.sum(w), k = ks[R.categorical(w.map((v) => v / s))];
+  toks.push({ k, z: s }); if (k === EOS || text.length > 60) finished = true; else { text += k; state = state < 0 ? -1 : walk(D, state, k); }
+}
+let wait = 0; const loop = L.loop(() => { if (wait++ % 25) return; if (finished) start(); step(); draw(); if (finished || err) { wait = 0; return false; } });
+L.playButton(ui.els.play, loop, ["▶ Generate", "⏸ Pause"]);
+const Pf = new L.Plot("#fsm", { height: 150, xlim: [0, 1], ylim: [0, 1], pad: { l: 6, r: 6, t: 6, b: 6 } });
+const Pn = new L.Plot("#next", { height: 200, xlim: [-0.6, 11.6], ylim: [0, 1], pad: { l: 46, b: 26 } });
+const Po = new L.Plot("#out", { height: 200, xlim: [0, 1], ylim: [5, 0], pad: { l: 10, b: 28 } });
+Pf.ondraw = Pn.ondraw = Po.ondraw = draw;
+const vis = (s) => s.replace(/ /g, "␣");
+function label(chs) { if (chs.length > 60) return "any"; let o = "", i = 0; chs = chs.slice().sort(); while (i < chs.length) { let j = i; while (j + 1 < chs.length && chs[j + 1].charCodeAt(0) === chs[j].charCodeAt(0) + 1) j++; o += j - i > 1 ? chs[i] + "–" + chs[j] : chs.slice(i, j + 1).join(""); i = j + 1; } return vis(o.length > 8 ? o.slice(0, 7) + "…" : o); }
+function drawMachine() {
+  Pf.clear(); const depth = { 0: 0 }, q = [0]; while (q.length) { const s = q.shift(); Object.values(D[s].to).forEach((t) => { if (!(t in depth)) { depth[t] = depth[s] + 1; q.push(t); } }); }
+  const maxD = Math.max(...Object.values(depth)), per = Math.min(13, Math.max(5, maxD + 1)), lanes = {}, pos = [], rows = Math.floor(maxD / per) + 1, width = L.range(maxD + 1).map((d) => Object.values(depth).filter((v) => v === d).length), mw = Math.max(...width);
+  D.forEach((_, s) => { const d = depth[s]; lanes[d] = (lanes[d] || 0) + 1; const r = Math.floor(d / per), x = ((d % per) + 0.5) / per, h = 1 / rows; pos[s] = [x, 1 - h * (r + 0.5) + (width[d] > 1 ? (0.5 - (lanes[d] - 0.5) / width[d]) * h * 0.95 : 0)]; });
+  const rx = Math.min(13, Pf.sx(1 / per) * 0.28);
+  D.forEach((st, s) => { const g = {}; Object.entries(st.to).forEach(([c, t]) => (g[t] = g[t] || []).push(c));
+    Object.entries(g).forEach(([t, cs]) => { const a = pos[s], b = pos[t], lab = label(cs), dx = rx / Pf.sx(1); if (+t === s) { Pf.text("↻ " + lab, a[0], a[1], { align: "center", dy: -rx - 9, size: 10, color: L.col("ink2") }); return; } if (b[0] < a[0]) { Pf.text("→ " + lab, a[0] + dx, a[1], { dx: 3, dy: -7, size: 10, color: L.col("ink2") }); Pf.arrow(a[0] + dx, a[1], a[0] + 2 * dx, a[1], { color: L.col("ink2"), width: 1, head: 5 }); return; } Pf.arrow(a[0] + dx, a[1], b[0] - dx, b[1], { color: L.col("ink2"), width: 1, head: 6 }); Pf.text(lab, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, { align: "center", dy: -8, size: 10, color: L.col("ink2") }); }); });
+  D.forEach((st, s) => { const on = s === state && !err; Pf.dot(pos[s][0], pos[s][1], { r: rx, color: on ? L.col("s2") : st.acc ? L.col("s3") : L.col("neutral") }); const n = VOCAB.filter((v) => walk(D, s, v) >= 0).length + (st.acc ? 1 : 0); Pf.text(n, pos[s][0], pos[s][1], { align: "center", baseline: "middle", size: 10, halo: false, color: on || st.acc ? "#fff" : L.col("ink"), weight: 600 }); });
+}
+function draw() {
+  document.getElementById("ask").textContent = CASES[ui.v.c].q; const T = document.getElementById("txt");
+  T.innerHTML = err ? `<span style="color:${L.col("s8")}">pattern not understood: ${err}</span>` : toks.length ? toks.map((t, i) => `<span style="background:${L.rgba(L.col(i % 2 ? "s1" : "s7"), 0.2)};border-radius:3px;padding:1px 2px">${t.k === EOS ? "⏹" : vis(t.k).replace(/</g, "&lt;")}</span>`).join("") + (finished ? "" : " …") : "(nothing generated yet)";
+  if (err) return; drawMachine();
+  const p = lm(text), dead = state < 0, ok = (k) => !dead && allowed(state, k), Z = dead ? 0 : L.sum(Object.keys(p).map((k) => (ok(k) ? p[k] : 0)));
+  const ks = Object.keys(p).sort((a, b) => p[b] * (ok(b) ? 1 + 1 / Z : 1) - p[a] * (ok(a) ? 1 + 1 / Z : 1)).slice(0, 12);
+  Pn.setLimits([-0.6, 11.6], [0, 1.02]); Pn.clear().axes({ ylabel: "probability", xticks: L.range(12), xfmt: (i) => (ks[i] === EOS ? "end" : vis(ks[i] || "")) });
+  Pn.bars(L.range(12).map((i) => i - 0.2), ks.map((k) => p[k]), 0.38, { colors: ks.map((k) => (ok(k) ? L.col("s3") : L.col("s8"))) });
+  if (ui.v.mask && Z > 0) Pn.bars(L.range(12).map((i) => i + 0.2), ks.map((k) => (ok(k) ? p[k] / Z : 0)), 0.38, { color: L.col("s1") });
+  Pn.text(finished ? "finished" : dead ? "already outside the pattern" : `allowed share Z = ${L.pct(Z, 1)}`, 11.5, 0.93, { align: "right", size: 12, weight: 600 });
+  L.legend("#leg1", [{ label: "model: allowed next token", color: L.col("s3") }, { label: "model: would break the pattern", color: L.col("s8") }].concat(ui.v.mask ? [{ label: "after the mask", color: L.col("s1") }] : []));
+  const rows = res.rows.slice(0, 4); Po.setLimits([0, 1.12], [Math.max(3, rows.length), 0]); Po.clear().axes({ xlabel: "share of outputs", yticks: [], xticks: [0, 0.25, 0.5, 0.75, 1], xfmt: (v) => L.pct(v, 0) });
+  rows.forEach((r, i) => { Po.rect(0, i + 0.36, r.m, i + 0.62, { color: L.col("s1"), alpha: 1 }); Po.rect(0, i + 0.65, r.c, i + 0.91, { color: L.col("s2"), alpha: 1 }); Po.text(r.k || "(empty)", 0, i + 0.2, { dx: 4, size: 11.5, baseline: "middle", weight: 600 }); Po.text(L.pct(r.m, 1), r.m, i + 0.49, { dx: 5, size: 10.5, baseline: "middle", color: L.col("ink2") }); Po.text(L.pct(r.c, 1), r.c, i + 0.78, { dx: 5, size: 10.5, baseline: "middle", color: L.col("ink2") }); });
+  L.legend("#leg2", [{ label: "decoding with the mask", color: L.col("s1") }, { label: "what the model prefers among valid outputs", color: L.col("s2") }]);
+  L.readout("#ro", { "valid without any mask": L.pct(res.valid, 2), "tokens allowed now": dead ? "0" : `${Object.keys(p).filter(ok).length} of ${NV}`, "machine states": D.length, "distortion (share of outputs that differ)": L.pct(res.tv, 0) });
+}
+build(); draw();
+</script>
+</body></html>

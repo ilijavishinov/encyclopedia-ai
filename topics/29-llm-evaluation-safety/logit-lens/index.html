@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Logit lens &amp; tuned lens: watching a model make up its mind</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="logit-lens" data-noterms="residual, block, embedding">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A language model works in layers. After the last layer, one matrix turns the hidden state into a score for every word. But all hidden states of a transformer have the same length and live in the same running sum, the residual stream. So nothing stops you from using this last step <i>early</i>. Take the hidden state after layer 3, pretend it were the final one, and look which word comes out. This is the <b>logit lens</b>: you stop the model in the middle of its thought and ask, "what would you say right now?". Often you see the answer ripen: first noise, then the right kind of word (some weekday), then the right word. There is one problem. Early layers do not have to speak the language of the last layer. Their notes may be in shorthand. The <b>tuned lens</b> first learns a small translation for every layer, and then reads.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Run a text through the frozen model and keep the hidden state $h_\ell$ after every layer and for every word.</li>
+    <li>Logit lens: multiply each $h_\ell$ with the output matrix $U$ and take the softmax. You get a word prediction for every layer.</li>
+    <li>Tuned lens: first apply a learned translation $A_\ell h_\ell+b_\ell$, one per layer, then the same output matrix.</li>
+    <li>Train the translation so that its prediction matches the model's own <i>final</i> prediction, not the true next word. The model stays frozen.</li>
+    <li>Compare each layer with the final prediction. The distance should shrink from layer to layer.</li>
+  </ol>
+</div>
+<h2>A blog post (2020) → tuned lens (2023)</h2>
+<p>The idea was published in August 2020 on LessWrong by an author with the name nostalgebraist. The post showed that GPT-2's hidden states, decoded too early, already look like sensible guesses, and that they move step by step towards the final answer. The picture from this post, layers against words, became one of the best known in interpretability. But on other models it looked broken. Nora Belrose and colleagues (2023) showed why: the hidden states drift. The same thing is written differently in different layers, and the logit lens misreads it. They trained one affine translator per layer, and the lens became reliable also for models such as GPT-Neo and BLOOM, where the plain version fails. They also used the sequence of predictions to spot prompt injections, and to measure how hard an example is.</p>
+$$\text{LogitLens}(h_\ell)=U\,\text{norm}(h_\ell)\qquad\Longrightarrow\qquad p_\ell=\text{softmax}\big(\text{LogitLens}(h_\ell)\big)$$
+<span class="fx"><b>In words:</b> skip all layers that are still to come and use the output matrix at once. Each row of $U$ belongs to one word, and its dot product with the hidden state is the score of that word.<span class="sym">$h_\ell$ — hidden state after layer $\ell$; $U$ — output (unembedding) matrix; norm — the final normalisation of the model (our small model has none)</span></span>
+$$h_L=h_\ell+\sum_{k=\ell+1}^{L}F_k(h_{k-1})$$
+<span class="fx"><b>In words:</b> why this can work at all. Every layer only <i>adds</i> something to the hidden state. The final state is the state in the middle plus all later corrections. If these corrections are small, or if they average out, the middle already speaks for the end. If they have a strong common part, the plain lens is off by exactly that part.<span class="sym">$F_k$ — what layer $k$ adds; $L$ — number of layers</span></span>
+$$\text{TunedLens}_\ell(h)=U\,(A_\ell h+b_\ell),\qquad \min_{A_\ell,b_\ell}\ \mathbb E\Big[D_{\mathrm{KL}}\big(p_L\,\|\,\text{softmax}(\text{TunedLens}_\ell(h_\ell))\big)\Big]$$
+<span class="fx"><b>In words:</b> the translator starts as "change nothing", so at first the tuned lens is the logit lens. Then it learns, layer by layer, to predict what the model will say in the end. The offset $b_\ell$ stands for the average of the missing corrections, the matrix $A_\ell$ for a change of coordinates.<span class="sym">$A_\ell,b_\ell$ — translator of layer $\ell$; $p_L$ — final prediction of the model; $D_{\mathrm{KL}}$ — distance between two predictions, here in bits, 0 means equal</span></span>
+<h2>What the lens does not tell you</h2>
+<p>The lens is a reading aid, not a proof. That "Monday" can be read in layer 3 does not mean that later layers <i>use</i> it; for this you need an intervention such as activation patching. The tuned lens is a kind of linear probe, and a probe can find things that the model itself ignores. Training it on the model's final prediction, and not on the true answer, keeps this danger small. Also, the lens reads only what could become the <i>next word</i>. Plans for later words, or notes such as "we are inside a quotation", stay invisible. Sparse autoencoders look for those.</p>
+<p><b>About the data.</b> A small language model is trained in your browser when the page opens: 42 words, 16 numbers per hidden state, 6 residual layers. It reads the last five words; attention is left out. Its text is made of three kinds of sentences about capitals, languages and weekdays. The weekday sums were put in on purpose. They cannot be solved by one matrix, so the model needs several layers. Nothing was built in to make the logit lens fail. That happens by itself.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Look at the column "comes". The final answer is Monday, with 98%. Read directly, the lower layers say Sunday, Wednesday, Tuesday, Friday and so on, all unsure. Monday appears only at the very end. Switch to the tuned lens: now Monday leads from layer 3 on and grows from 27% to 39%, 65% and 98%.</li>
+    <li>Look at the distance chart. With the logit lens, the state after layer 3 is <i>worse</i> to read (3.4 bits) than the one before layer 1 (2.5 bits). The model has not become dumber there, only harder to read. The tuned lens falls steadily, from 0.28 bits to 0.01.</li>
+    <li>Pull the training steps of the tuned lens to 0: both curves are the same. Now go up step by step. After 20 small steps most of the distance is gone.</li>
+    <li>Measure only the weekday answers. Before layer 1, even the trained lens is 2.3 bits away. No translation can find what has not been computed yet. This is the part where the layers really work.</li>
+    <li>Choose the capital of France. Paris can be read from the first row on, with both lenses. An easy fact needs no depth. Then train a new model: the orange curve looks different every time, the blue one does not.</li>
+  </ul>
+</div>
+<div class="refs">References: nostalgebraist, "interpreting GPT: the logit lens", LessWrong (2020); N. Belrose, Z. Furman, L. Smith, D. Halawi, I. Ostrovsky, L. McKinney, S. Biderman & J. Steinhardt, "Eliciting latent predictions from transformers with the tuned lens" (2023); N. Elhage et al., "A mathematical framework for transformer circuits" (2021); M. Geva et al., "Transformer feed-forward layers build predictions by promoting concepts in the vocabulary space", EMNLP (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div class="cap">Each square: the word the model would say next if it stopped at this layer. The more it stands out from the background, the more certain the model is. Click a square.</div></div>
+  <div class="row2" style="margin-top:10px">
+    <div class="viz"><canvas id="t1"></canvas></div>
+    <div class="viz"><canvas id="t2"></canvas></div>
+  </div>
+  <div class="viz" style="margin-top:10px"><canvas id="k"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const FACTS = "France Paris French|Germany Berlin German|Japan Tokyo Japanese|Egypt Cairo Arabic|Brazil Brasilia Portuguese|England London English".split("|").map((s) => s.split(" "));
+const DAYS = "Monday Tuesday Wednesday Thursday Friday Saturday Sunday".split(" "), NUM = "one two three four five six".split(" ");
+const SENT = [];
+FACTS.forEach(([c, t, l]) => { for (let r = 0; r < 7; r++) SENT.push(`the capital of ${c} is ${t} .`, `people in ${c} speak ${l} .`); });
+DAYS.forEach((d, i) => NUM.forEach((n, j) => { for (let r = 0; r < 3; r++) SENT.push(`${n} days after ${d} comes ${DAYS[(i + j + 1) % 7]} .`); }));
+const TXT = SENT.map((s) => s.split(" ")), VOC = [...new Set(TXT.flat())].sort(), ID = Object.fromEntries(VOC.map((w, i) => [w, i])), NV = VOC.length, D = 16, M = 24, LAY = 6, W = 5, STEPS = 1100, SNAP = [0, 1, 2, 4, 7, 12, 20, 35, 60, 100, 150, 200];
+const ui = L.controls("#ctl", {
+  sen: { type: "select", label: "sentence", options: { "three days after Friday comes Monday .": "three days after Friday comes …", "six days after Sunday comes Saturday .": "six days after Sunday comes …", "the capital of France is Paris .": "the capital of France is …", "people in Japan speak Japanese .": "people in Japan speak …" }, value: "three days after Friday comes Monday ." },
+  lens: { type: "select", label: "lens", options: { logit: "logit lens (read directly)", tuned: "tuned lens (translate first)" }, value: "logit" },
+  snap: { label: "training steps of the tuned lens", min: 0, max: SNAP.length - 1, step: 1, value: SNAP.length - 1, fmt: (i) => SNAP[i] },
+  on: { type: "select", label: "measure the distance on", options: { all: "all words of new text", day: "only weekday answers" }, value: "all" },
+  btns: { type: "buttons", items: [{ label: "Train a new model", primary: true, onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k === "sen") sel = null; draw(); });
+let seed = 1, E, K, bb, V, U, LENS, held, sel = null;
+function windows(words) { const t = words.map((w) => ID[w]), out = []; for (let i = W - 1; i < t.length - 1; i++) out.push({ x: L.range(W).map((k) => t[i - k]), y: t[i + 1] }); return out; }
+const text = (R, n) => { const a = []; while (a.length < n) a.push(...TXT[R.int(TXT.length)]); return windows(a.slice(0, n)); };
+function fwd(x, H, A) { // H: (LAY+1)×D hidden states, A: LAY×M activations
+  for (let d = 0; d < D; d++) { let s = 0; for (let k = 0; k < W; k++) s += E[k][x[k] * D + d]; H[d] = s; }
+  for (let l = 0; l < LAY; l++) { const o = l * D, Kl = K[l], Vl = V[l]; for (let d = 0; d < D; d++) H[o + D + d] = H[o + d];
+    for (let j = 0; j < M; j++) { let s = bb[l][j]; for (let d = 0; d < D; d++) s += Kl[j * D + d] * H[o + d]; A[l * M + j] = s > 0 ? s : 0; if (s > 0) for (let d = 0; d < D; d++) H[o + D + d] += s * Vl[j * D + d]; } }
+  return H;
+}
+function probs(h, o, p) { let mx = -1e9, Z = 0; for (let v = 0; v < NV; v++) { let s = 0; for (let d = 0; d < D; d++) s += U[v * D + d] * h[o + d]; p[v] = s; if (s > mx) mx = s; } for (let v = 0; v < NV; v++) Z += p[v] = Math.exp(p[v] - mx); for (let v = 0; v < NV; v++) p[v] /= Z; return p; }
+function adam(P, lr0, gradFn, steps, lrFn, each) { const m = P.map((p) => new Float64Array(p.length)), v = P.map((p) => new Float64Array(p.length)), G = P.map((p) => new Float64Array(p.length));
+  for (let t = 1; t <= steps; t++) { G.forEach((g) => g.fill(0)); gradFn(G); const c1 = 1 - 0.9 ** t, c2 = 1 - 0.999 ** t, lr = lr0 * lrFn(t / steps); P.forEach((p, q) => { const g = G[q], mm = m[q], vv = v[q]; for (let i = 0; i < p.length; i++) { mm[i] += 0.1 * (g[i] - mm[i]); vv[i] += 0.001 * (g[i] * g[i] - vv[i]); p[i] -= lr * (mm[i] / c1) / (Math.sqrt(vv[i] / c2) + 1e-8); } }); if (each) each(t); } }
+function init() {
+  const R = L.Random(18 + seed), rnd = (n, sd) => Float64Array.from({ length: n }, () => R.n(0, sd)), data = text(R, 3000), BS = 32, s0 = 1 / Math.sqrt(D);
+  E = L.range(W).map((k) => rnd(NV * D, k ? 0.7 * s0 : s0)); K = L.range(LAY).map(() => rnd(M * D, 1.4 * s0)); bb = L.range(LAY).map(() => new Float64Array(M)); V = L.range(LAY).map(() => rnd(M * D, 0.3 / Math.sqrt(M))); U = rnd(NV * D, s0);
+  const H = new Float64Array((LAY + 1) * D), A = new Float64Array(LAY * M), p = new Float64Array(NV), g = new Float64Array(D), nd = new Float64Array(D);
+  adam([...E, ...K, ...bb, ...V, U], 0.01, (G) => { const gU = G[W + 3 * LAY]; // backpropagation through the residual layers
+    for (let b = 0; b < BS; b++) { const s = data[R.int(data.length)]; fwd(s.x, H, A); probs(H, LAY * D, p); g.fill(0);
+      for (let v = 0; v < NV; v++) { const e = (p[v] - (v === s.y)) / BS; for (let d = 0; d < D; d++) { g[d] += e * U[v * D + d]; gU[v * D + d] += e * H[LAY * D + d]; } }
+      for (let l = LAY - 1; l >= 0; l--) { const gK = G[W + l], gb = G[W + LAY + l], gV = G[W + 2 * LAY + l], Vl = V[l], Kl = K[l]; nd.set(g);
+        for (let j = 0; j < M; j++) { const a = A[l * M + j]; if (a <= 0) continue; const r = j * D; let da = 0; for (let d = 0; d < D; d++) { da += g[d] * Vl[r + d]; gV[r + d] += a * g[d]; } gb[j] += da; for (let d = 0; d < D; d++) { gK[r + d] += da * H[l * D + d]; nd[d] += da * Kl[r + d]; } }
+        g.set(nd); }
+      for (let k = 0; k < W; k++) for (let d = 0; d < D; d++) G[k][s.x[k] * D + d] += g[d]; }
+  }, STEPS, (u) => Math.min(1, 2 * (1 - u) + 0.05));
+  const states = (S) => S.map((s) => { const h = fwd(s.x, new Float64Array((LAY + 1) * D), A).slice(); return { x: s.x, y: s.y, h, p: probs(h, LAY * D, new Float64Array(NV)).slice() }; });
+  const tr = states(data.slice(0, 1500)); held = states(text(R, 1200)); LENS = [];
+  for (let l = 0; l < LAY; l++) { // one affine translator per layer, trained towards the final prediction
+    const Al = Float64Array.from({ length: D * D }, (_, i) => (i % (D + 1) ? 0 : 1)), bl = new Float64Array(D), z = new Float64Array(D), snaps = [[Al.slice(), bl.slice()]];
+    adam([Al, bl], 0.02, (G) => { for (let b = 0; b < 32; b++) { const s = tr[R.int(tr.length)], o = l * D; tune(Al, bl, s.h, o, z); probs(z, 0, p); g.fill(0); for (let v = 0; v < NV; v++) { const e = (p[v] - s.p[v]) / 32; for (let d = 0; d < D; d++) g[d] += e * U[v * D + d]; } for (let a = 0; a < D; a++) { G[1][a] += g[a]; for (let d = 0; d < D; d++) G[0][a * D + d] += g[a] * s.h[o + d]; } } },
+      SNAP[SNAP.length - 1], (u) => 1.1 - u, (t) => { if (SNAP.includes(t)) snaps.push([Al.slice(), bl.slice()]); });
+    LENS.push(snaps);
+  }
+  LENS.push(null); KLC = {};
+}
+let KLC = {};
+function tune(Al, bl, h, o, z) { for (let a = 0; a < D; a++) { let s = bl[a]; for (let d = 0; d < D; d++) s += Al[a * D + d] * h[o + d]; z[a] = s; } return z; }
+const ZZ = new Float64Array(D);
+function read(h, l, snap) { const q = new Float64Array(NV); if (l === LAY || snap === 0) return probs(h, l * D, q); const [Al, bl] = LENS[l][snap]; return probs(tune(Al, bl, h, l * D, ZZ), 0, q); } // prediction of layer l; snap 0 = logit lens
+function distance(snap, on) { // mean KL in bits to the final prediction, for every layer, on held-out text
+  const key = snap + on; if (KLC[key]) return KLC[key]; const S = on === "day" ? held.filter((s) => s.x[0] === ID.comes) : held.slice(0, 700);
+  return (KLC[key] = L.range(LAY + 1).map((l) => L.mean(S.map((s) => { const q = read(s.h, l, snap); let k = 0; for (let v = 0; v < NV; v++) if (s.p[v] > 1e-12) k += s.p[v] * Math.log2(s.p[v] / Math.max(q[v], 1e-12)); return k; }))));
+}
+const Pg = new L.Plot("#g", { height: 290, xlim: [0, 7], ylim: [0, LAY + 1], pad: { l: 84, r: 6, t: 24, b: 34 } }), Pl = new L.Plot("#t1", { height: 150, xlim: [0, 1], ylim: [0, 5], pad: { l: 82, r: 34, t: 26, b: 4 } }), Pt = new L.Plot("#t2", { height: 150, xlim: [0, 1], ylim: [0, 5], pad: { l: 82, r: 34, t: 26, b: 4 } }), Pk = new L.Plot("#k", { height: 190, xlim: [0, LAY], ylim: [0, 4], pad: { l: 48, r: 10, t: 26, b: 34 } });
+[Pg, Pl, Pt, Pk].forEach((p) => (p.ondraw = draw));
+Pg.interact({ click: (x, y) => { const c = Math.floor(x), l = Math.floor(y); if (l >= 0 && l <= LAY && x >= 0) { sel = [l, c]; draw(); } } });
+const lname = (l) => (l === 0 ? "before layer 1" : l === LAY ? `layer ${l} (final)` : `layer ${l}`);
+function top5(P, title, q, color) { const o = L.range(NV).sort((i, j) => q[j] - q[i]).slice(0, 5); P.clear(); P.text(title, 4, 12, { px: true, size: 12, weight: 600 }); o.forEach((v, i) => { const y = 5 - i; P.text(VOC[v], 0, y - 0.5, { dx: -6, align: "right", baseline: "middle", size: 11.5 }); P.rect(0, y - 0.86, Math.max(q[v], 0.004), y - 0.14, { fill: color, alpha: 1 }); P.text(L.pct(q[v], 0), q[v], y - 0.5, { dx: 4, baseline: "middle", size: 10.5, color: L.col("ink2") }); }); }
+function draw() {
+  const words = ui.v.sen.split(" "), n = words.length - 1, S = windows(["people", "in", "Egypt", "speak", "Arabic", ".", ...words]).slice(2).map((s) => ({ h: fwd(s.x, new Float64Array((LAY + 1) * D), new Float64Array(LAY * M)), w: VOC[s.x[0]], y: VOC[s.y] })).slice(-n), snap = ui.v.snap, use = ui.v.lens === "tuned" ? snap : 0;
+  if (!sel || sel[1] >= n) sel = [3, n - 2]; const [sl, sc] = sel, Q = S.map((s) => L.range(LAY + 1).map((l) => read(s.h, l, use)));
+  Pg.setLimits([0, n], [0, LAY + 1]); Pg.clear(); Pg.text(use ? "Tuned lens: next word, read at every layer" : "Logit lens: next word, read at every layer", 4, 12, { px: true, size: 12, weight: 600 });
+  for (let c = 0; c < n; c++) for (let l = 0; l <= LAY; l++) { const q = Q[c][l], b = L.argmax(q), bg = L.seq(0.06 + 0.9 * q[b]); Pg.rect(c + 0.02, l + 0.04, c + 0.98, l + 0.96, { fill: L.rgbStr(bg), alpha: 1 }); Pg.text(VOC[b], c + 0.5, l + 0.5, { align: "center", baseline: "middle", size: VOC[b].length > 8 ? 10 : 11.5, weight: b === L.argmax(Q[c][LAY]) ? 700 : 400, halo: false, color: 0.3 * bg[0] + 0.59 * bg[1] + 0.11 * bg[2] > 140 ? "#111" : "#fff" }); }
+  for (let l = 0; l <= LAY; l++) Pg.text(lname(l), 0, l + 0.5, { dx: -6, align: "right", baseline: "middle", size: 11, color: L.col("ink2") }); S.forEach((s, c) => Pg.text(s.w, c + 0.5, 0, { dy: 12, align: "center", baseline: "middle", size: 12, weight: 600 })); Pg.text("last word read:", 0, 0, { dx: -6, dy: 12, align: "right", baseline: "middle", size: 10.5, color: L.col("ink2") });
+  Pg.rect(sc + 0.02, sl + 0.04, sc + 0.98, sl + 0.96, { fill: false, stroke: L.col("s2"), width: 3 });
+  top5(Pl, `Logit lens, ${lname(sl)}, after “${S[sc].w}”`, read(S[sc].h, sl, 0), L.col("s2")); top5(Pt, `Tuned lens, same place`, read(S[sc].h, sl, snap), L.col("s1"));
+  const a = distance(0, ui.v.on), b = distance(snap, ui.v.on), xs = L.range(LAY + 1);
+  Pk.setLimits([-0.15, LAY + 0.15], [0, Math.max(...distance(0, ui.v.on), 0.5) * 1.1]); Pk.clear().axes({ xlabel: "layer", ylabel: "bits (KL)", xticks: xs }); Pk.text("Distance to the final prediction", 4, 12, { px: true, size: 12, weight: 600 }); Pk.vline(sl, { color: L.col("ink2"), width: 1, dash: [3, 4] });
+  [[a, "s2"], [b, "s1"]].forEach(([y, c]) => { Pk.line(xs, y, { color: L.col(c), width: 2.6 }); Pk.points(xs.map((x) => [x, y[x]]), { color: L.col(c), r: 4 }); });
+  L.legend("#leg", [{ label: "logit lens", color: L.col("s2"), kind: "line" }, { label: `tuned lens after ${SNAP[snap]} steps`, color: L.col("s1"), kind: "line" }]);
+  const depth = (sn) => { const f = L.argmax(read(S[sc].h, LAY, 0)); let l = LAY; while (l > 0 && L.argmax(read(S[sc].h, l - 1, sn)) === f) l--; return l; }, acc = L.mean(held.map((s) => (L.argmax(s.p) === s.y ? 1 : 0))), dd = held.filter((s) => s.x[0] === ID.comes);
+  L.readout("#ro", { "bits at this layer: logit lens": L.fmt(a[sl], 2), "bits at this layer: tuned lens": L.fmt(b[sl], 2), [`final word after “${S[sc].w}”`]: VOC[L.argmax(read(S[sc].h, LAY, 0))], "…readable from layer (logit / tuned)": `${depth(0)} / ${depth(snap)}`, "weekday sums solved by the model": L.pct(L.mean(dd.map((s) => (L.argmax(s.p) === s.y ? 1 : 0))), 0) });
+}
+init(); draw();
+</script>
+</body></html>

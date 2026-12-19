@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rerankers &amp; cross-encoders</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rerankers" data-noterms="rank, first-stage, first stage, batch, moment, weight">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Hiring works in two stages. A quick scan of a thousand applications picks fifty that look plausible, then someone reads those fifty properly. Reading all thousand with care would take weeks; deciding from the quick scan alone would miss the best person. Search uses the same plan. Keyword or vector search is the quick scan. The <b>reranker</b> is the careful reader.</p>
+    <p>Why can it judge better? A vector search squeezes each passage into one vector <i>before</i> it knows the question. A <b>cross-encoder</b> gets question and passage together as one text, so that every word of one can look at every word of the other. It can notice that "flights <i>to</i> Paris" is not "flights <i>from</i> Paris". The price: nothing can be prepared in advance. Every question–passage pair needs a full run of the network.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>First stage: get the top $n$ candidates (typically 20 to 200) from BM25, dense vectors or a <a href="../../27-retrieval-rag-graphrag/hybrid-search/index.html">mix of both</a>.</li>
+      <li>Build the input "question [SEP] passage" for each candidate and run it through the model.</li>
+      <li>Read off one number: how relevant is this passage to this question?</li>
+      <li>Sort the candidates by that number and pass the best few to the user or the language model.</li>
+      <li>Choose $n$ by measurement: larger $n$ can rescue more missed passages, but costs time and gives the model more chances to be fooled.</li>
+    </ol>
+  </div>
+  <h2>Cascades (2011) → monoBERT (2019) → LLM rerankers (2023–)</h2>
+  <p>Ranking in stages, each slower and better than the last, was standard in web search long before neural networks (Wang, Lin & Metzler, 2011, "cascade ranking"). In January 2019 Rodrigo Nogueira and Kyunghyun Cho fed question and passage jointly into BERT and improved the best MS MARCO result by 27% (relative, MRR@10). It was the moment search research turned to transformers. monoT5 (2020) let a sequence-to-sequence model answer "true" or "false" and used the probability of "true" as the score.</p>
+  <p>Large language models can do it without training. They can judge one passage at a time (<b>pointwise</b>), compare two (<b>pairwise</b>), or sort a whole list in one go (<b>listwise</b>). RankGPT (Sun et al., 2023) slides a window of 20 passages up the list in steps of 10. Newer rerankers such as Rank1 (Weller et al., 2025) reason step by step before they answer, which helps with hard questions and costs far more time.</p>
+  $$s_{\text{bi}}=E(q)\cdot E(d)\qquad\text{vs.}\qquad s_{\text{cross}}=\sigma\big(\mathbf w^\top \text{BERT}([\text{CLS}]\,q\,[\text{SEP}]\,d)\big)$$
+  <span class="fx"><b>In words:</b> The bi-encoder compresses both sides separately and compares two summaries. The cross-encoder processes the concatenated text and turns the final [CLS] state into one probability of relevance. It has no reusable passage vector, only a score for this pair.<span class="sym">$E$ — encoder; $\mathbf w$ — learned weights; $\sigma$ — sigmoid; [CLS], [SEP] — BERT's start and separator tokens</span></span>
+  $$T_{\text{query}}=T_{\text{search}}(N)+n\,t_{\text{pair}}$$
+  <span class="fx"><b>In words:</b> The first stage hardly notices the collection size $N$ thanks to its index; the reranker costs the same for every candidate. At 2 ms per pair, 100 candidates take 0.2 s, and a million would take 33 minutes, which is why a cross-encoder never searches alone.<span class="sym">$n$ — candidates passed on; $t_{\text{pair}}$ — time per question–passage pair (in practice several are scored in parallel on a GPU)</span></span>
+  $$\text{nDCG@}10=\frac{\sum_{r=1}^{10}\text{rel}_r/\log_2(r+1)}{\text{the same sum for the perfect order}}$$
+  <span class="fx"><b>In words:</b> The quality measure in the lab. Relevant passages count more the higher they stand: position 1 is worth 1, position 3 half, position 10 about 0.29. Dividing by the best possible value gives 100% for a perfect list.<span class="sym">$\text{rel}_r$ — 1 if the passage at position $r$ is relevant, else 0</span></span>
+  <h2>How deep should you rerank?</h2>
+  <p>A reranker can only reorder what it is given. If the right passage is not among the $n$ candidates, it is lost; that is the dotted ceiling in the lab. It is tempting to conclude "the more the better", but Jacob et al. (2024, "Drowning in Documents") found that quality first rises with $n$ and then <i>falls</i>: among thousands of candidates, cross-encoders gave some clearly irrelevant passages very high scores. Three remedies: keep $n$ moderate, keep some weight on the first-stage score, or use listwise LLM reranking, which they found more robust.</p>
+  <p><b>About the data.</b> Simulated: 120 questions, each with 5 relevant among 2,000 passages. Both stages see "relevant or not" plus Gaussian noise; the sliders set how far apart the two groups lie. The rare confident mistakes of the reranker are built in on purpose to reproduce the published effect. Their rate in a real model has to be measured.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Default: reranking 100 candidates lifts nDCG@10 from 65% to 91%, close to the ceiling of 94%. Press "Next question" a few times: relevant passages jump from place 20, 40 or 70 into the green zone.</li>
+      <li>Move n to the right. Quality peaks near 150 candidates (92%), then falls to 51% at 2,000, below the first stage alone. The red lines show why: 0.5% of 2,000 are ten irrelevant passages per question that the reranker finds as convincing as the real ones.</li>
+      <li>At n = 2,000 set the mistakes to 0: 96%. Or leave them at 0.5% and tick "add the first-stage score": 94%. A passage must now convince both stages.</li>
+      <li>Untick it and lower the reranker quality to 2, below the first stage (3), as can happen on an unfamiliar domain. The best n is now 20 (74%), and from 75 candidates on the reranker makes the results worse than no reranking at all. Test before you add one.</li>
+    </ul>
+  </div>
+  <div class="refs">References: L. Wang, J. Lin & D. Metzler, "A cascade ranking model for efficient ranked retrieval" (SIGIR, 2011); R. Nogueira & K. Cho, "Passage re-ranking with BERT" (arXiv 1901.04085, 2019); R. Nogueira et al., "Document ranking with a pretrained sequence-to-sequence model" (monoT5, 2020); W. Sun et al., "Is ChatGPT good at search? Investigating large language models as re-ranking agents" (EMNLP, 2023); M. Jacob et al., "Drowning in documents: consequences of scaling reranker inference" (arXiv 2411.11767, 2024); O. Weller et al., "Rank1: test-time compute for reranking in information retrieval" (arXiv 2502.18418, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="s"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 2000, REL = 5, Q = 120, NS = [10, 20, 30, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000];
+// fixed noise, so that moving a slider changes only what the slider says. Passages 0-4 are the relevant ones.
+const R = L.Random(14), Z1 = L.range(Q).map(() => Float32Array.from(L.range(N), () => R.n())), Z2 = L.range(Q).map(() => Float32Array.from(L.range(N), () => R.n())), U = L.range(Q).map(() => Float32Array.from(L.range(N), () => R.u()));
+const gain = (r) => 1 / Math.log2(r + 2), IDEAL = L.sum(L.range(REL).map(gain));
+const first = (q, i) => (i < REL ? ui.v.a1 : 0) + Z1[q][i]; // first-stage score
+const cross = (q, i) => (i < REL || U[q][i] < ui.v.err / 100 ? ui.v.a2 : 0) + Z2[q][i]; // reranker score; a rare irrelevant passage looks relevant
+const second = (q, i) => cross(q, i) + (ui.v.mix ? first(q, i) : 0);
+const ui = L.controls("#ctl", {
+  n: { label: "candidates reranked n", min: 0, max: NS.length - 1, value: 5, fmt: (v) => NS[v] },
+  a1: { label: "first-stage quality", min: 1.5, max: 5, step: 0.1, value: 3 },
+  a2: { label: "reranker quality", min: 1.5, max: 6, step: 0.1, value: 4.5 },
+  err: { label: "confident mistakes of the reranker (%)", min: 0, max: 2, step: 0.1, value: 0.5 },
+  mix: { type: "check", label: "add the first-stage score", value: false },
+  btns: { type: "buttons", items: [{ label: "Next question", primary: true, id: "next", onClick: () => { qi = (qi + 1) % Q; drawSlope(); } }] },
+}, (k) => { if (k === "a1") sortFirst(); draw(); });
+let qi = 21, order;
+function sortFirst() { order = L.range(Q).map((q) => { const s = new Float32Array(N); for (let i = 0; i < N; i++) s[i] = -first(q, i); return Uint16Array.from(L.range(N)).sort((a, b) => s[a] - s[b]); }); }
+function curves() { // average nDCG@10 for every depth, in one pass down the first-stage list
+  const ours = NS.map(() => 0), ceil = NS.map(() => 0); let base = 0;
+  for (let q = 0; q < Q; q++) {
+    const id = [], sc = []; let seen = 0, k = 0; order[q].slice(0, 10).forEach((i, r) => { if (i < REL) base += gain(r) / IDEAL / Q; });
+    for (let r = 0; r < N; r++) { const i = order[q][r], s = second(q, i); if (i < REL) seen++; if (id.length < 10 || s > sc[9]) { let a = id.length; while (a > 0 && sc[a - 1] < s) a--; id.splice(a, 0, i); sc.splice(a, 0, s); if (id.length > 10) { id.pop(); sc.pop(); } } if (r + 1 === NS[k]) { id.forEach((j, p) => { if (j < REL) ours[k] += gain(p) / IDEAL / Q; }); for (let p = 0; p < seen; p++) ceil[k] += gain(p) / IDEAL / Q; k++; } }
+  }
+  return { ours, ceil, base };
+}
+const Ps = new L.Plot("#s", { height: 330, xlim: [0, 1], ylim: [0, 1], pad: { l: 8, r: 8, t: 22, b: 8 } });
+const Pc = new L.Plot("#c", { height: 260, xlim: [1, Math.log10(N)], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Ps.ondraw = Pc.ondraw = draw;
+function drawSlope() {
+  const n = NS[ui.v.n], a = order[qi].slice(0, n), b = Array.from(a).sort((x, y) => second(qi, y) - second(qi, x)), pos = new Map(b.map((i, r) => [i, r])), y = (r) => 0.985 - 0.97 * Math.log(r + 1) / Math.log(n); // log scale: the top places get the room
+  Ps.clear(); Ps.rect(0.2, (y(9) + y(10)) / 2, 0.84, 1, { color: L.col("s3"), alpha: 0.12 }); Ps.text("top 10", 0.835, (y(9) + y(10)) / 2, { align: "right", dy: n > 10 ? 9 : -8, size: 11, color: L.col("s3"), weight: 700 });
+  const kind = (i) => (i < REL ? "s2" : U[qi][i] < ui.v.err / 100 ? "s8" : "ink2"), rows = Array.from(a).map((i, r) => [r, pos.get(i), kind(i)]), step = Math.ceil(n / 250);
+  rows.filter((w, k) => w[2] === "ink2" && (k % step === 0 || w[0] < 30 || w[1] < 30)).forEach(([r, s]) => { Ps.line([0.26, 0.74], [y(r), y(s)], { color: L.col("ink2"), width: 1, alpha: 0.2 }); Ps.dot(0.26, y(r), { r: 2, color: L.col("ink2") }); Ps.dot(0.74, y(s), { r: 2, color: L.col("ink2") }); });
+  const free = { l: [], r: [] }, label = (side, r, x, o) => { if (free[side].every((v) => Math.abs(v - y(r)) > 0.036)) { free[side].push(y(r)); Ps.text("#" + (r + 1), x, y(r), o); } };
+  rows.filter((w) => w[2] !== "ink2").forEach(([r, s, c]) => { Ps.line([0.26, 0.74], [y(r), y(s)], { color: L.col(c), width: 2.6 }); Ps.dot(0.26, y(r), { r: 4.5, color: L.col(c) }); Ps.dot(0.74, y(s), { r: 4.5, color: L.col(c) }); label("l", r, 0.24, { align: "right", size: 11, weight: 700, color: L.col(c) }); label("r", s, 0.76, { size: 11, weight: 700, color: L.col(c) }); });
+  Ps.text("first-stage order", 0.26, 1, { align: "center", dy: -11, size: 12, weight: 700, color: L.col("ink2") }); Ps.text("after reranking", 0.74, 1, { align: "center", dy: -11, size: 12, weight: 700, color: L.col("ink2") });
+  const inside = rows.filter((w) => w[2] === "s2"); document.getElementById("cap").textContent = `Question ${qi + 1}, ${n} candidates (places on a log scale): ${inside.length} of the 5 relevant passages are among them; in the top 10 were ${inside.filter((w) => w[0] < 10).length}, now ${inside.filter((w) => w[1] < 10).length}.`;
+  L.legend("#leg1", [{ label: "relevant passage", color: L.col("s2"), kind: "dot" }, { label: "irrelevant, reranker wrongly sure", color: L.col("s8"), kind: "dot" }, { label: "other passages", color: L.col("ink2"), kind: "dot" }]);
+}
+let memo = {};
+function draw() {
+  const key = [ui.v.a1, ui.v.a2, ui.v.err, ui.v.mix].join(), C = memo.key === key ? memo.C : curves(); memo = { key, C }; const n = NS[ui.v.n], x = NS.map(Math.log10), best = L.argmax(C.ours), me = C.ours[ui.v.n];
+  Pc.clear().axes({ xlabel: "candidates reranked n (log scale)", ylabel: "nDCG@10", yfmt: (v) => L.pct(v, 0), xticks: [10, 30, 100, 300, 1000].map(Math.log10), xfmt: (v) => Math.round(10 ** v) });
+  Pc.hline(C.base, { color: L.col("s1"), width: 2 }); Pc.line(x, C.ceil, { color: L.col("ink2"), width: 1.8, dash: [3, 4] });
+  Pc.line(x, C.ours, { color: L.col("s2"), width: 2.6 }); Pc.points(NS.map((_, i) => [x[i], C.ours[i]]), { r: 3, color: L.col("s2") }); Pc.vline(Math.log10(n), { color: L.col("ink"), dash: [4, 3], width: 1 }); Pc.marker(Math.log10(n), me, { r: 7, color: L.col("ink"), width: 2 });
+  L.legend("#leg2", [{ label: "first stage alone", color: L.col("s1"), kind: "line" }, { label: "with reranker", color: L.col("s2"), kind: "line" }, { label: "perfect reranker (ceiling)", color: L.col("ink2"), kind: "dash" }]);
+  const windows = n <= 20 ? 1 : Math.ceil((n - 20) / 10) + 1;
+  L.readout("#ro", { "nDCG@10: first stage": L.pct(C.base), "with reranker": L.pct(me), "ceiling at this n": L.pct(C.ceil[ui.v.n]), "best n": `${NS[best]} (${L.pct(C.ours[best])})`, "time at 2 ms per pair": n * 2 >= 1000 ? L.fmt(n / 500, 1) + " s" : n * 2 + " ms", "LLM calls: one by one / windows of 20 / all pairs": `${n} / ${windows} / ${(n * (n - 1) / 2).toLocaleString("en-US")}` });
+  drawSlope();
+}
+sortFirst(); draw();
+</script>
+</body></html>

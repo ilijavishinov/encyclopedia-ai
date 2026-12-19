@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disaggregated serving &amp; MoE expert parallel inference</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="disaggregated-serving" data-noterms="share, balance, copies">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>In a small kitchen one cook takes orders, chops and cooks. With more guests this stops working: every new order interrupts the cooking. Restaurants solve it with stations. LLM serving went the same way. Reading a prompt (prefill) and writing an answer (decode) need different things from a GPU, and they disturb each other when they share one. <b>Disaggregated serving</b> gives each phase its own GPUs and hands the notes, the KV cache, from one station to the other.</p>
+    <p>The second half of this page is the same idea inside the model. A mixture-of-experts model is too big for one GPU, so its experts are spread over many. Every token must visit its experts, wherever they are, and the step is finished only when the <b>busiest</b> GPU is done. So popular experts get copies on several GPUs, like opening a second counter for the dish that everyone orders.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>A scheduler sends a new request to a prefill GPU, which processes the prompt and produces the first token.</li>
+      <li>The KV cache is copied to a decode GPU over a fast network.</li>
+      <li>The decode GPU adds the request to its running batch. No prompt ever interrupts it.</li>
+      <li>The number of GPUs per phase is chosen to fit the traffic: long prompts need more prefill GPUs, long answers more decode GPUs.</li>
+      <li>For a mixture of experts: measure how often each expert is used, copy the busiest ones, and place the copies so that every GPU gets about the same number of tokens.</li>
+    </ol>
+  </div>
+  <h2>Splitwise and DistServe (2024) → DeepSeek (2024–25)</h2>
+  <p>Pratyush Patel and colleagues (University of Washington and Microsoft) proposed splitting the phases in <b>Splitwise</b>, partly to use cheaper hardware for decoding. Yinmin Zhong and colleagues built <b>DistServe</b> (OSDI 2024) and set the goal that stuck: <i>goodput</i>, the number of requests per second that meet their latency promise. <b>Mooncake</b> (Moonshot AI, FAST 2025) runs the chatbot Kimi with a shared pool of KV caches between both groups. The technical report of <b>DeepSeek-V3</b> (2024) describes the combination with a mixture of experts: separate groups for prefill and decode, experts spread over many GPUs, and extra copies of busy experts, 32 of them in the prefill group.</p>
+  $$\text{goodput}=\max\big\{\lambda:\ P(\text{TTFT}\le\tau_1\ \text{and}\ \text{TPOT}\le\tau_2)\ \ge\ 90\%\big\}$$
+  <span class="fx"><b>In words:</b> The highest request rate at which at least 90% of the requests get their first token in time <i>and</i> then stream fast enough. A system that produces many tokens but misses its promises has a high throughput and a low goodput.<span class="sym">$\lambda$ — requests per second; $\tau_1$ — limit for the first token; $\tau_2$ — limit for the time per further token</span></span>
+  $$\frac{n_{\text{prefill}}}{n_{\text{decode}}}\approx\frac{P\cdot t_{\text{in}}}{O\cdot t_{\text{out}}},\qquad t_{\text{copy}}=\frac{P\cdot s_{\text{kv}}}{\text{network speed}}$$
+  <span class="fx"><b>In words:</b> Left: share the GPUs in proportion to the work of each phase. If the ratio is wrong, one group idles while the other has a queue, which is the main weakness of the split. Right: the price of the split. The whole cache has to travel once per request. For an 8B model and 4,000 tokens that is 0.5 GB, about 10 ms at 50 GB/s.<span class="sym">$P,O$ — prompt and output tokens; $t_{\text{in}},t_{\text{out}}$ — GPU time per input and per output token; $s_{\text{kv}}$ — KV bytes per token</span></span>
+  <h2>Expert parallelism: the slowest GPU sets the pace</h2>
+  $$\text{efficiency}=\frac{\text{average load}}{\text{largest load}}=\frac{\tfrac1G\sum_g \ell_g}{\max_g \ell_g},\qquad \ell_g=\sum_{e\,\in\,\text{GPU }g}\frac{a_e}{r_e}$$
+  <span class="fx"><b>In words:</b> All GPUs wait for the one with the most tokens, so the useful share of the work is average over maximum. A copy splits an expert's traffic: with two copies each carries half. Spare slots with the right copies can lift the efficiency a lot for little memory.<span class="sym">$G$ — number of GPUs; $\ell_g$ — tokens that GPU $g$ must process; $a_e$ — tokens that choose expert $e$; $r_e$ — number of copies of expert $e$</span></span>
+  <p>Why spread the experts so widely at all? Each expert then sees the tokens of many more users at once. A GPU that holds 2 experts instead of 60 reads far fewer weights per step and processes more tokens with each of them, which moves it to the right on the <a href="../../26-llm-inference-serving/roofline/index.html">roofline</a>. The price is an all-to-all exchange of tokens between all GPUs in every layer.</p>
+  <p><b>When not to split.</b> With few GPUs, short prompts or changing traffic, one shared pool with <a href="../../26-llm-inference-serving/prefill-decode/index.html">chunked prefill</a> is simpler and often just as good. Splitting pays at scale, with long prompts and strict limits for the streaming speed.</p>
+  <p><b>About the data.</b> The upper lab simulates 4 GPUs that serve an 8B model, pass by pass, with the cost formula from the page on prefill and decode. Arrivals are random, prompts have about 4,000 tokens and answers about 200. The shared GPUs run each new prompt in one piece. With chunked prefill they would disturb the writing less. The lower lab assumes 32 experts whose popularity falls in a fixed pattern.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Look at the shared GPUs: the blue stream of tokens is interrupted by orange blocks. Switch to "3 prefill + 1 decode". The decode GPU is never interrupted, and the time per token (90% of requests) falls from 12.5 to 9.6 ms. In exchange the wait for the first token grows from 258 to 352 ms, because only three GPUs read prompts.</li>
+      <li>Compare the goodput. With a limit of 15 ms per token the shared GPUs manage about 14 requests per second, the 3 + 1 split about 19. In eight random traffic patterns that we tried the split won every time, by roughly a quarter to a half. But the wrong split, 1 + 3, reaches only 4.</li>
+      <li>Relax the limit to 40 ms per token. Interruptions no longer matter, every shared GPU can do whatever is needed, and sharing wins (24 or more against 19).</li>
+      <li>In the lower lab GPU 7 holds two popular experts, and the efficiency is 47%. "Balanced by load" helps only a little (59%), because the most popular expert alone is more than one GPU's fair share. Add one spare slot per GPU: with copies the efficiency is above 99%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Zhong et al., "DistServe: disaggregating prefill and decoding for goodput-optimized large language model serving" (OSDI, 2024); P. Patel et al., "Splitwise: efficient generative LLM inference using phase splitting" (ISCA, 2024); R. Qin et al., "Mooncake: trading more storage for less computation, a KVCache-centric architecture for serving LLM chatbot" (FAST, 2025); DeepSeek-AI, "DeepSeek-V3 technical report" (2024). See also <a href="../../24-transformer-architectures/moe/index.html">mixture of experts</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="gantt"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="good"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div class="viz" style="margin-top:18px"><canvas id="moe"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl2"></div>
+  <div id="ro2"></div>
+</aside>
+</div>
+<script>
+// ---------- part 1: four GPUs, shared or split ----------
+let SEED = 3;
+const BW = 3.35e12, FL = 0.5 * 989e12, W = 16e9, KV = 131072, GPUS = 4, NREQ = 100, SPLITS = { mix: "all 4 GPUs do both", p1: "1 prefill + 3 decode", p2: "2 prefill + 2 decode", p3: "3 prefill + 1 decode" }, COLS = { mix: "s8", p1: "s4", p2: "s3", p3: "s1" };
+const pass = (n, tokensCached) => Math.max((W + tokensCached * KV) / BW, W * n / FL); // seconds; 2 x 8e9 weights = 16e9 calculations per token
+const ui = L.controls("#ctl", {
+  sys: { type: "select", label: "system shown above", options: SPLITS, value: "mix" },
+  rate: { label: "requests per second", min: 2, max: 24, value: 12 },
+  P: { label: "average prompt (tokens)", min: 500, max: 8000, step: 250, value: 4000, fmt: (v) => v.toLocaleString("en") },
+  tpot: { label: "limit: time per token (ms)", min: 8, max: 40, value: 15 },
+  ttft: { label: "limit: first token (ms)", min: 200, max: 2000, step: 50, value: 500 },
+  net: { label: "network between GPUs (GB/s)", min: 0, max: 3, step: 0.1, value: 1.7, fmt: (v) => String(Math.round(10 ** v)) },
+}, (k) => { if (k === "P" || k === "net") raw = {}; draw(); });
+function traffic(rate, n, seed) { const R = L.Random(seed); let t = 0; return L.range(n).map(() => { t += R.exp(1) / rate; return { t, P: Math.max(100, Math.round(ui.v.P * Math.exp(0.5 * R.n() - 0.125))), O: Math.max(20, Math.round(200 * Math.exp(0.5 * R.n() - 0.125))) }; }); }
+function simulate(sys, rate, n, seed, log) { // event by event: the GPU that is free first does its next pass
+  const req = traffic(rate, n, seed), nP = sys === "mix" ? 0 : +sys[1], net = 10 ** ui.v.net * 1e9;
+  const gpu = L.range(GPUS).map((g) => ({ g, role: sys === "mix" ? "both" : g < nP ? "prefill" : "decode", t: 0, wait: [], run: [], load: 0 })), first = gpu.filter((g) => g.role !== "decode"), second = gpu.filter((g) => g.role === "decode");
+  let next = 0, open = n; const pick = (set) => set.reduce((a, b) => (b.load < a.load ? b : a));
+  const plan = (g) => { let a = g.wait.length ? g.wait[0].ready : Infinity; for (const r of g.run) if (r.ready < a) a = r.ready; g.start = Math.max(g.t, a); }; gpu.forEach(plan); // when this GPU can do its next pass
+  while (open > 0) {
+    let best = gpu[0]; gpu.forEach((g) => { if (g.start < best.start) best = g; }); const when = best.start;
+    if (next < n && req[next].t <= when) { const r = req[next++], g = pick(first); r.ready = r.t; r.left = r.O - 1; g.wait.push(r); g.load += g.role === "both" ? r.P + 2 * r.O : r.P; plan(g); continue; }
+    const g = best; g.t = when;
+    if (g.wait.length && g.wait[0].ready <= g.t && g.run.length < 128) { const r = g.wait.shift(), t0 = g.t; g.t += pass(r.P, 0); r.first = g.t; if (log) log.push({ g: g.g, t0, t1: g.t, kind: "p" }); if (g.role === "both") { r.ready = g.t; g.run.push(r); } else { g.load -= r.P; const d = pick(second); d.load++; r.ready = g.t + r.P * KV / net; d.run.push(r); plan(d); } plan(g); continue; }
+    const on = g.run.filter((r) => r.ready <= g.t), t0 = g.t; let ctx = 0; on.forEach((r) => { ctx += r.P + r.O - r.left; }); g.t += pass(on.length, ctx); if (log) log.push({ g: g.g, t0, t1: g.t, kind: "d", n: on.length });
+    on.forEach((r) => { if (--r.left === 0) { r.end = g.t; open--; g.load -= g.role === "both" ? r.P + 2 * r.O : 1; } }); g.run = g.run.filter((r) => r.left > 0); plan(g);
+  }
+  const skip = Math.floor(n * 0.15), m = req.slice(skip).map((r) => ({ ttft: (r.first - r.t) * 1e3, tpot: (r.end - r.first) / (r.O - 1) * 1e3 }));
+  return m;
+}
+const met = (m) => m.filter((x) => x.ttft <= ui.v.ttft && x.tpot <= ui.v.tpot).length / m.length, q90 = (m, k) => L.quantile(m.map((x) => x[k]).sort((a, b) => a - b), 0.9);
+const RATES = [2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]; let raw = {}; // measured times per system and rate; changing a limit only re-counts them
+const runs = (s, r, log) => (log || !raw[s + r] ? (raw[s + r] = simulate(s, r, NREQ, SEED, log)) : raw[s + r]), getCurves = () => Object.fromEntries(Object.keys(SPLITS).map((s) => [s, RATES.map((r) => met(runs(s, r)))]));
+function goodput(y) { let g = 0; for (let i = 0; i < RATES.length; i++) { if (y[i] >= 0.9) g = RATES[i]; else { if (i && y[i - 1] >= 0.9) g = RATES[i - 1] + (RATES[i] - RATES[i - 1]) * (y[i - 1] - 0.9) / (y[i - 1] - y[i]); break; } } return g; }
+const gp = (y) => { const g = goodput(y); return g >= 24 ? "24 or more" : L.fmt(g, 0); };
+const Pa = new L.Plot("#gantt", { height: 190, xlim: [0, 1], ylim: [4, 0], pad: { l: 78, b: 30 } });
+const Pb = new L.Plot("#good", { height: 190, xlim: [2, 24], ylim: [0, 1.04], pad: { l: 62, b: 30 } });
+Pa.ondraw = Pb.ondraw = draw;
+function draw() {
+  const sys = ui.v.sys, log = [], r = runs(sys, ui.v.rate, log), T0 = 50 / ui.v.rate, T1 = T0 + 0.7, nP = sys === "mix" ? 0 : +sys[1];
+  Pa.setLimits([0, 700], [4, 0]); Pa.clear().axes({ xlabel: "time (ms)", grid: false, yticks: [0.5, 1.5, 2.5, 3.5], yfmt: (v) => (sys === "mix" ? "shared" : Math.floor(v) < nP ? "prefill" : "decode") });
+  Pa.rect(0, 0, 700, 4, { color: L.col("neutral"), alpha: 0.25 });
+  log.forEach((b) => { if (b.t1 < T0 || b.t0 > T1) return; const x0 = Math.max(0, (b.t0 - T0) * 1e3), x1 = Math.min(700, (b.t1 - T0) * 1e3); Pa.rect(x0, b.g + 0.12, x1, b.g + 0.88, { color: L.col(b.kind === "p" ? "s2" : "s1"), alpha: b.kind === "p" ? 0.9 : Math.min(1, 0.3 + b.n / 60), stroke: L.col("surface"), width: 0.6 }); });
+  L.legend("#leg1", [{ label: "reading a prompt", color: L.col("s2") }, { label: "writing: one token for all its users (darker = more users)", color: L.col("s1") }, { label: "idle", color: L.col("neutral") }]);
+  const C = getCurves(); Pb.clear().axes({ xlabel: "requests per second", ylabel: "both limits met", yfmt: (v) => L.pct(v, 0), xticks: RATES });
+  Pb.hline(0.9, { color: L.col("ink2"), dash: [4, 4], width: 1 }); Pb.vline(ui.v.rate, { color: L.col("neutral"), width: 10, alpha: 0.5 });
+  Object.keys(SPLITS).forEach((s) => { Pb.line(RATES, C[s], { color: L.col(COLS[s]), width: s === sys ? 3.4 : 1.8 }); });
+  L.legend("#leg2", Object.entries(SPLITS).map(([k, label]) => ({ label, color: L.col(COLS[k]), kind: "line" })).concat([{ label: "goal: 90%", color: L.col("ink2"), kind: "dash" }]));
+  L.readout("#ro", { "requests that meet both limits": L.pct(met(r), 0), "first token, 90% faster than": Math.round(q90(r, "ttft")).toLocaleString("en") + " ms", "time per token, 90% faster than": L.fmt(q90(r, "tpot"), 1) + " ms", "goodput of this system (requests/s)": gp(C[sys]), "goodput of shared GPUs": gp(C.mix), "copying one cache": L.fmt(ui.v.P * KV / (10 ** ui.v.net * 1e9) * 1e3, 1) + " ms" });
+}
+// ---------- part 2: experts on GPUs ----------
+const NE = 32, NG = 8;
+const u2 = L.controls("#ctl2", {
+  skew: { label: "how unequal the experts' popularity is", min: 0, max: 1.5, step: 0.1, value: 0.8 },
+  extra: { label: "spare slots for copies per GPU", min: 0, max: 4, value: 0 },
+  place: { type: "select", label: "placement", options: { fixed: "as numbered", smart: "balanced by load" }, value: "fixed" },
+}, () => drawMoe());
+const perm = L.Random(12).shuffle(L.range(NE));
+function placement() {
+  const w = L.range(NE).map((e) => 1 / (perm[e] + 1) ** u2.v.skew), s = L.sum(w), a = w.map((v) => v / s), copies = new Array(NE).fill(1), slots = NE / NG + u2.v.extra;
+  for (let k = 0; k < u2.v.extra * NG; k++) { const c = L.range(NE).filter((e) => copies[e] < NG), e = c.reduce((x, y) => (a[y] / copies[y] > a[x] / copies[x] ? y : x)); copies[e]++; } // always split the busiest
+  const gpu = L.range(NG).map(() => []), load = new Array(NG).fill(0), put = (g, e, orig) => { gpu[g].push({ e, w: a[e] / copies[e], orig }); load[g] += a[e] / copies[e]; };
+  let items = L.range(NE).flatMap((e) => L.range(copies[e]).map((k) => ({ e, k }))); if (u2.v.place === "fixed") { L.range(NE).forEach((e) => put(Math.floor(e / (NE / NG)), e, true)); items = items.filter((x) => x.k > 0); }
+  items.sort((x, y) => a[y.e] / copies[y.e] - a[x.e] / copies[x.e]).forEach(({ e, k }) => { const free = L.range(NG).filter((g) => gpu[g].length < slots), ok = free.filter((g) => !gpu[g].some((x) => x.e === e)), c = ok.length ? ok : free; put(c.reduce((p, q) => (load[q] < load[p] ? q : p)), e, k === 0); });
+  return { gpu, load, a, eff: L.mean(load) / Math.max(...load), copies };
+}
+const Pm = new L.Plot("#moe", { height: 220, xlim: [-0.5, NG - 0.5], ylim: [0, 0.4], pad: { l: 52, b: 30 } });
+Pm.ondraw = drawMoe;
+function drawMoe() {
+  const r = placement(), mx = Math.max(...r.load, 0.2); Pm.setLimits([-0.5, NG - 0.5], [0, mx * 1.12]); Pm.clear().axes({ ylabel: "share of all tokens", xticks: L.range(NG), xfmt: (i) => "GPU " + (i + 1), yfmt: (v) => L.pct(v, 0) });
+  r.gpu.forEach((list, g) => { let y = 0; list.slice().sort((p, q) => q.w - p.w).forEach((x) => { const many = r.copies[x.e] > 1; Pm.rect(g - 0.36, y, g + 0.36, y + x.w, { color: L.col(many ? "s3" : "s1"), alpha: many ? 0.75 : 0.45, stroke: L.col("surface"), width: 1 }); if (Math.abs(Pm.Y(x.w) - Pm.Y(0)) > 12) Pm.text("expert " + (x.e + 1), g, y + x.w / 2, { align: "center", baseline: "middle", size: 10, halo: false }); y += x.w; }); });
+  Pm.hline(1 / NG, { color: L.col("ink"), dash: [5, 4], width: 1.4 }); Pm.hline(Math.max(...r.load), { color: L.col("s8"), width: 1.6 });
+  L.legend("#leg3", [{ label: "expert with one copy", color: L.col("s1") }, { label: "expert with several copies", color: L.col("s3") }, { label: "average load", color: L.col("ink"), kind: "dash" }, { label: "busiest GPU: everyone waits for it", color: L.col("s8"), kind: "line" }]);
+  L.readout("#ro2", { "efficiency (average / largest load)": L.pct(r.eff, 0), "busiest GPU": L.fmt(1 / r.eff, 2) + "× the average", "most popular expert gets": L.pct(Math.max(...r.a), 0) + " of the tokens", "extra memory for copies": L.pct(u2.v.extra * NG / NE, 0) });
+}
+draw(); drawMoe();
+</script>
+</body></html>

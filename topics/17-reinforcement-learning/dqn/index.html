@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep Q-networks (DQN)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="dqn">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Q-learning keeps a table of "how good is action $a$ in state $s$". That's impossible when states are continuous or are raw screen pixels. DQN replaces the table with a neural network that takes the state and outputs one Q-value per action. Naively training a network on its own moving predictions is wildly unstable, though: consecutive experiences are highly correlated, and the target keeps shifting as the network changes. DQN's two tricks fix that:</p>
+    <ul>
+      <li><b>Experience replay</b>: store transitions and train on random mini-batches of old ones.</li>
+      <li><b>Target network</b>: compute targets with a frozen copy of the network that is updated only occasionally.</li>
+    </ul>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Act ε-greedily: usually the action with the highest $Q_\theta(s,a)$, sometimes a random one.</li>
+      <li>Store $(s,a,r,s',\text{done})$ in a replay buffer.</li>
+      <li>Sample a random mini-batch and regress $Q_\theta(s,a)$ toward the target $y=r+\gamma\max_{a'}Q_{\theta^-}(s',a')$.</li>
+      <li>Every $C$ steps copy the online weights into the target network: $\theta^-\leftarrow\theta$.</li>
+    </ol>
+  </div>
+  <h2>Mnih et al. (2013, 2015)</h2>
+  <p>DeepMind's DQN learned 49 Atari games from pixels with one architecture and one set of hyperparameters, reaching human level on many (<i>Nature</i>, 2015). It launched deep reinforcement learning. Follow-ups include Double DQN (overestimation fix), prioritized replay, dueling networks, distributional RL, and Rainbow (all of them combined, 2017).</p>
+  $$\mathcal L(\theta)=\mathbb E_{(s,a,r,s')\sim\mathcal D}\Big[\big(\underbrace{r+\gamma\max_{a'}Q_{\theta^-}(s',a')}_{y}-Q_\theta(s,a)\big)^2\Big]$$
+  <span class="fx"><b>In words:</b> Squared TD error, but with transitions drawn at random from the replay buffer $\mathcal D$ and the bootstrap target computed by the frozen target network $\theta^-$. For terminal transitions the target is just $r$.<span class="sym">$\theta$ — online network weights; $\theta^-$ — target network weights; $\gamma$ — discount</span></span>
+  $$y^{\text{Double}}=r+\gamma\,Q_{\theta^-}\big(s',\arg\max_{a'}Q_\theta(s',a')\big)$$
+  <span class="fx"><b>In words:</b> Double DQN lets the online network <i>choose</i> the next action and the target network <i>evaluate</i> it. This removes the upward bias that comes from taking a max over noisy estimates.<span class="sym">$\arg\max$ — the best action according to the online network</span></span>
+  <p>Environment here: a point agent in a square room with a wall must reach the green goal (+1); each step costs −0.01. Episodes start at random positions (exploring starts). Network: 2 inputs → 64 tanh units → 4 Q-values, trained with Adam.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ and watch the value map (darker = higher max Q) spread outward from the goal and bend around the wall. The arrows show the greedy policy.</li>
+      <li>Reset and turn off replay. Learning from consecutive, correlated steps stalls far below 100% success (roughly 30–70% after 30,000 steps): the network keeps overfitting to whichever corner it is currently exploring. The TD error is even lower than before, so a low TD error does not mean a good policy.</li>
+      <li>Turn off the target network (targets come from the network being trained). With replay on, this small task learns just as well and the TD-error curve gets no noisier. Turn off both tricks and training becomes erratic: after 30,000 steps the success rate was anywhere between 0% and 99% in six runs. In Atari-scale problems this "moving target" often made training diverge, which is why the trick was introduced.</li>
+    </ul>
+  </div>
+  <div class="refs">References: V. Mnih et al., "Playing Atari with deep reinforcement learning" (2013); V. Mnih et al., "Human-level control through deep reinforcement learning", <i>Nature</i> 518 (2015); H. van Hasselt, A. Guez & D. Silver, "Deep RL with double Q-learning" (2016); M. Hessel et al., "Rainbow" (2017); L.-J. Lin, "Self-improving reactive agents… experience replay" (1992).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Success rate (blue, last 50 episodes) and mean |TD error| (orange, rescaled)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const GOAL = [0.85, 0.85], GR = 0.08, WALL = [0, 0.45, 0.65, 0.55], STEP = 0.05, GAMMA = 0.97, H = 64, NA = 4, MOVES = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+let net, tgt, adam, buf, s, epSteps, steps, updates, episodes, succ, tdHist, lastTraj, curTraj;
+const ui = L.controls("#ctl", {
+  replay: { type: "check", label: "experience replay", value: true },
+  target: { type: "check", label: "target network (sync every 300 updates)", value: true },
+  double: { type: "check", label: "Double DQN target", value: false },
+  speed: { label: "env steps per frame", min: 10, max: 400, step: 10, value: 150 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { reset(); draw(); } }] },
+}, () => draw());
+function initNet() { const R = L.R, g = (n, sc) => L.range(n).map(() => R.n(0, sc)); return { W1: L.range(H).map(() => g(2, 1.0)), b1: g(H, 0.5), W2: L.range(NA).map(() => g(H, 0.1)), b2: new Array(NA).fill(0) }; }
+const clone = (n) => JSON.parse(JSON.stringify(n));
+function fwd(n, x) { const z = [2 * x[0] - 1, 2 * x[1] - 1], h = n.W1.map((w, j) => Math.tanh(w[0] * z[0] + w[1] * z[1] + n.b1[j])); return { z, h, q: n.W2.map((w, a) => L.dot(w, h) + n.b2[a]) }; }
+function zerosLike(n) { return { W1: n.W1.map((r) => r.map(() => 0)), b1: n.b1.map(() => 0), W2: n.W2.map((r) => r.map(() => 0)), b2: n.b2.map(() => 0) }; }
+function reset() { net = initNet(); tgt = clone(net); adam = { m: zerosLike(net), v: zerosLike(net), t: 0 }; buf = []; steps = updates = episodes = 0; succ = []; tdHist = []; lastTraj = []; newEp(); }
+const inWall = (p) => p[0] >= WALL[0] && p[0] <= WALL[2] && p[1] >= WALL[1] && p[1] <= WALL[3];
+function newEp() { do { s = [L.R.u(), L.R.u()]; } while (inWall(s) || Math.hypot(s[0] - GOAL[0], s[1] - GOAL[1]) < GR); epSteps = 0; curTraj = [s.slice()]; }
+function envStep(a) { const m = MOVES[a], n = [L.clamp(s[0] + STEP * m[0] + L.R.n(0, 0.005), 0, 1), L.clamp(s[1] + STEP * m[1] + L.R.n(0, 0.005), 0, 1)], ns = inWall(n) ? s.slice() : n; const done = Math.hypot(ns[0] - GOAL[0], ns[1] - GOAL[1]) < GR; return { ns, r: done ? 1 : -0.01, done }; }
+const eps = () => Math.max(0.05, 1 - steps / 15000);
+function update(batch) {
+  const g = zerosLike(net); let tdAbs = 0;
+  batch.forEach(([st, a, r, ns, done]) => {
+    let y = r;
+    if (!done) { const T = ui.v.target ? tgt : net, qn = fwd(T, ns).q; if (ui.v.double) { const aStar = L.argmax(fwd(net, ns).q); y += GAMMA * qn[aStar]; } else y += GAMMA * Math.max(...qn); }
+    const f = fwd(net, st), d = f.q[a] - y; tdAbs += Math.abs(d) / batch.length;
+    const dq = d / batch.length;
+    for (let j = 0; j < H; j++) { g.W2[a][j] += dq * f.h[j]; const dh = dq * net.W2[a][j] * (1 - f.h[j] ** 2); g.W1[j][0] += dh * f.z[0]; g.W1[j][1] += dh * f.z[1]; g.b1[j] += dh; }
+    g.b2[a] += dq;
+  });
+  adam.t++; const lr = 2e-3, t = adam.t;
+  const ap = (P, G, M, V) => { for (let i = 0; i < P.length; i++) { if (Array.isArray(P[i])) { ap(P[i], G[i], M[i], V[i]); continue; } M[i] = 0.9 * M[i] + 0.1 * G[i]; V[i] = 0.999 * V[i] + 0.001 * G[i] * G[i]; P[i] -= (lr * M[i] / (1 - 0.9 ** t)) / (Math.sqrt(V[i] / (1 - 0.999 ** t)) + 1e-8); } };
+  ["W1", "b1", "W2", "b2"].forEach((k) => ap(net[k], g[k], adam.m[k], adam.v[k]));
+  updates++; if (ui.v.target && updates % 300 === 0) tgt = clone(net);
+  return tdAbs;
+}
+function runSteps(k) {
+  let tdSum = 0, nUp = 0;
+  for (let i = 0; i < k; i++) {
+    const a = L.R.u() < eps() ? L.R.int(NA) : L.argmax(fwd(net, s).q), { ns, r, done } = envStep(a);
+    const tr = [s.slice(), a, r, ns.slice(), done]; buf.push(tr); if (buf.length > 20000) buf.shift();
+    steps++; epSteps++; s = ns; curTraj.push(s.slice());
+    if (buf.length >= 64) { const batch = ui.v.replay ? L.range(32).map(() => buf[L.R.int(buf.length)]) : buf.slice(-32); tdSum += update(batch); nUp++; }
+    if (done || epSteps >= 100) { episodes++; succ.push(done ? 1 : 0); lastTraj = curTraj; newEp(); }
+  }
+  if (nUp) tdHist.push([steps, tdSum / nUp, succ.length ? L.mean(succ.slice(-50)) : 0]);
+}
+const loop = L.loop(() => { runSteps(ui.v.speed); draw(); if (steps >= 120000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 380, xlim: [0, 1], ylim: [0, 1], equal: true, pad: { l: 30, b: 24 } });
+const Pc = new L.Plot("#c", { height: 150, xlim: [0, 1], ylim: [0, 1], pad: { l: 40, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  const vals = []; for (let i = 0; i < 12; i++) for (let j = 0; j < 12; j++) vals.push(Math.max(...fwd(net, [(i + 0.5) / 12, (j + 0.5) / 12]).q));
+  const lo = Math.min(...vals), hi = Math.max(...vals);
+  P.clear(); const sf = L.hex2rgb(L.col("surface")); P.field((x, y) => (x < 0 || x > 1 || y < 0 || y > 1 ? sf : inWall([x, y]) ? L.hex2rgb(L.col("ink2")) : L.seq(L.clamp((Math.max(...fwd(net, [x, y]).q) - lo) / (hi - lo || 1), 0, 1) * 0.85)), { res: 8 });
+  P.axes({ grid: false });
+  for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) { const p = [(i + 0.5) / 10, (j + 0.5) / 10]; if (inWall(p)) continue; const a = L.argmax(fwd(net, p).q), m = MOVES[a]; P.arrow(p[0] - 0.025 * m[0], p[1] - 0.025 * m[1], p[0] + 0.025 * m[0], p[1] + 0.025 * m[1], { color: L.col("ink"), width: 1.2, head: 5, alpha: 0.7 }); }
+  const c = P.ctx; c.save(); c.strokeStyle = L.col("good"); c.lineWidth = 3; c.beginPath(); c.arc(P.X(GOAL[0]), P.Y(GOAL[1]), P.X(GR) - P.X(0), 0, 7); c.stroke(); c.restore();
+  if (lastTraj.length > 1) P.polyline(lastTraj, { color: L.col("s2"), width: 2 });
+  L.legend("#leg", [{ label: "max Q(s,a) (darker = higher)", color: L.rgbStr(L.seq(0.8)) }, { label: "greedy action arrows", color: L.col("ink"), kind: "line" }, { label: "goal", color: L.col("good"), kind: "line" }, { label: "wall", color: L.col("ink2") }, { label: "last episode path", color: L.col("s2"), kind: "line" }]);
+  const T = Math.max(1000, steps), td = tdHist.map((h) => h[1]), tmax = Math.max(1e-6, ...td);
+  Pc.setLimits([0, T], [0, 1.05]); Pc.clear().axes({ xlabel: "environment steps", xfmt: (v) => (v >= 1000 ? (v / 1000).toFixed(0) + "k" : v) });
+  if (tdHist.length > 1) { Pc.line(tdHist.map((h) => h[0]), td.map((v) => v / tmax), { color: L.col("s2"), width: 1.4 }); Pc.line(tdHist.map((h) => h[0]), tdHist.map((h) => h[2]), { color: L.col("s1"), width: 2.2 }); }
+  L.readout("#ro", { "env steps": steps, episodes, "ε": L.fmt(eps(), 2), "success (last 50)": succ.length ? L.pct(L.mean(succ.slice(-50)), 0) : "—", "replay buffer": buf.length });
+}
+reset(); draw();
+L.preview(ui.els.play, () => { runSteps(50); return steps < 22000; }, reset, { draw, text: "The charts show an example run of 22,000 environment steps. ▶ starts from the beginning and goes on to 120,000." });
+</script>
+</body></html>

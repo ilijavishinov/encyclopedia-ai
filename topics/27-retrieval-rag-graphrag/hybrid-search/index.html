@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybrid search &amp; rank fusion</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hybrid-search" data-noterms="rank, density, weight">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Ask two friends for restaurant tips. One remembers names perfectly but takes every word literally. The other understands what mood you are in but mixes up names. Each is wrong on different evenings, so a place both recommend is a safe bet, and a place one of them raves about deserves a look.</p>
+    <p>Search has the same two friends. <b>BM25</b> matches words: unbeatable for "error E-4012", helpless when the document says "car" and you typed "vehicle". <b>Dense vectors</b> match meaning, but blur codes, names and numbers. <b>Hybrid search</b> runs both and merges the lists. The only real question is how to add up two opinions given on different scales: BM25 scores run from 0 to 20 or more, cosine similarities from about 0.2 to 0.8.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Send the query to both engines and take the best 100 or so documents from each.</li>
+      <li>Make the two opinions comparable: either rescale the scores to 0–1, or forget the scores and keep only the <i>positions</i>.</li>
+      <li>Combine: a weighted sum of rescaled scores, or a sum of $1/(k+\text{position})$.</li>
+      <li>Sort by the combined value. A document found by only one engine gets nothing from the other.</li>
+      <li>Optionally hand the top of the fused list to a <a href="../../27-retrieval-rag-graphrag/rerankers/index.html">reranker</a>.</li>
+    </ol>
+  </div>
+  <h2>CombSUM (1994) → reciprocal rank fusion (2009) → hybrid RAG (2020s)</h2>
+  <p>Edward Fox and Joseph Shaw combined several searches at the second TREC conference in 1993 by adding up normalised scores (CombSUM) and by also counting how many systems had found a document (CombMNZ). Gordon Cormack, Charles Clarke and Stefan Büttcher showed in 2009 that an even simpler rule, <b>reciprocal rank fusion</b> (RRF), beat more elaborate methods without any training. When dense retrieval arrived, RRF became the default "hybrid" button of many search engines and vector databases.</p>
+  <p>It is not always the best choice. Bruch, Gai & Ingber (2023) compared both families on modern retrievers and found that a weighted sum of normalised scores beat RRF, on familiar and on new domains, and needed only a few labelled queries to tune its single weight.</p>
+  $$s_{\text{sum}}(d)=\alpha\,\tilde s_{\text{dense}}(d)+(1-\alpha)\,\tilde s_{\text{BM25}}(d),\qquad \tilde s=\frac{s-\min}{\max-\min}$$
+  <span class="fx"><b>In words:</b> Stretch each engine's scores so that its best hit gets 1 and its worst 0, then take a weighted average. It keeps the information <i>how much</i> better one document is than the next. Its weak spot is the maximum: one freak score squeezes all others together.<span class="sym">$\alpha$ — weight of the dense score (0 = only BM25, 1 = only dense); $\tilde s$ — score rescaled within this query's results</span></span>
+  $$\text{RRF}(d)=\sum_{e\in\text{engines}}\frac{1}{k+\text{rank}_e(d)}$$
+  <span class="fx"><b>In words:</b> Every engine hands out points by position only: first place gets $1/(k+1)$, second $1/(k+2)$, and so on. No scaling, no outliers, no training. The constant flattens the top: with $k=60$, tenth place in <i>both</i> lists (2/70 = 0.029) beats first place in <i>one</i> (1/61 = 0.016). Agreement counts more than enthusiasm.<span class="sym">$\text{rank}_e(d)$ — position of $d$ in engine $e$'s list, starting at 1; $k$ — smoothing constant, 60 in the paper</span></span>
+  <h2>Choosing in practice</h2>
+  <p>Without labelled queries, start with RRF. With 50 or more, tune $\alpha$ for a weighted sum and check it on held-out queries. The best weight depends on what people ask: product codes and names pull it towards BM25, full questions towards dense. Fusion helps only when the engines make <i>different</i> mistakes; two dense models trained on the same data add little. And fusion cannot save a document that neither engine found, so look at each engine's recall first. <a href="../../27-retrieval-rag-graphrag/learned-sparse-retrieval/index.html">Learned sparse</a> models can take the place of BM25 in the mix.</p>
+  <p><b>About the data.</b> Simulated scores, not real engines: 300 queries with one right document each among 1,000. In "keyword" queries the right document gets a high BM25 score and a mediocre dense score; in "paraphrase" queries it is the other way round. Twenty documents per query are on the right topic and score fairly well in both. The complementary failures were built in, because they are what hybrid search is for.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Upper plot, query 8: the right document is first for dense but only no. 43 for BM25. With α = 0.5 it ends up no. 6, because documents in the shaded half-plane beat it. Move α to 0.7: the border tilts and it becomes no. 2. Then switch to RRF: the straight border bends into a staircase, since only positions count.</li>
+      <li>Middle and lower plots, half keyword and half paraphrase queries: BM25 alone has the right document in the top 5 for 59%, dense for 68%, RRF for 76%, an equal-weight sum for 82%, and the best weight (0.7) for 92%.</li>
+      <li>Compare the thin curves. Paraphrase queries want α above 0.7, keyword queries α below 0.6. At α = 0.9 only 64% of the keyword queries succeed, at α = 0.3 only 47% of the paraphrases. Move the query mix and the best compromise moves with it. Now lower k from 60 to 3: RRF climbs to 93%, because in this world one engine is usually sure <i>and</i> right, and a small k trusts first places. Treat 60 as a default, not a law.</li>
+      <li>Set α = 0.7 and tick the keyword-stuffed page. Its huge BM25 score shrinks all other rescaled BM25 scores, and keyword queries fall from 89% to 65%. RRF with k = 60 does not change at all: the page just takes one place.</li>
+    </ul>
+  </div>
+  <div class="refs">References: E. Fox & J. Shaw, "Combination of multiple searches" (TREC-2, 1994); G. Cormack, C. Clarke & S. Büttcher, "Reciprocal rank fusion outperforms Condorcet and individual rank learning methods" (SIGIR, 2009); S. Robertson & H. Zaragoza, "The probabilistic relevance framework: BM25 and beyond" (2009); S. Bruch, S. Gai & A. Ingber, "An analysis of fusion functions for hybrid retrieval" (arXiv 2210.11934; ACM TOIS, 2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 1000, Q = 300, TOP = 5, KS = [1, 3, 10, 30, 60, 100, 300, 1000];
+// ---------- simulated engines: document 0 is the right one, 1-20 are on topic, 999 can become a freak ----------
+const DATA = (() => { const R = L.Random(23), o = []; for (let q = 0; q < Q; q++) { const key = q % 2 === 0, b = new Float64Array(N), d = new Float64Array(N); for (let i = 0; i < N; i++) { const topic = i > 0 && i <= 20; d[i] = L.clamp(topic ? R.n(0.46, 0.07) : R.n(0.28, 0.07), 0, 1); b[i] = topic ? Math.max(0, R.n(4, 3)) : R.u() < 0.15 ? R.gamma(1.5, 1.6) : 0; } b[0] = key ? Math.max(0, R.n(13, 3)) : Math.max(0, R.n(6, 3.5)); d[0] = key ? R.n(0.5, 0.08) : R.n(0.64, 0.07); o.push({ key, b, d, u: R.u() }); } return o; })();
+const FREAK = { b: 45, d: 0.3 }; // a page stuffed with keywords
+const ui = L.controls("#ctl", {
+  how: { type: "select", label: "fusion (upper plot)", options: { sum: "weighted sum of scores", rrf: "reciprocal rank fusion (RRF)" }, value: "sum" },
+  a: { label: "weight of dense α (sum)", min: 0, max: 1, step: 0.05, value: 0.5 },
+  k: { label: "constant k (RRF)", min: 0, max: KS.length - 1, value: 4, fmt: (v) => KS[v] },
+  mix: { label: "share of keyword queries", min: 0, max: 1, step: 0.05, value: 0.5, fmt: (v) => L.pct(v, 0) },
+  freak: { type: "check", label: "add one keyword-stuffed page to every result", value: false },
+  btns: { type: "buttons", items: [{ label: "Next query", primary: true, id: "next", onClick: () => { qi = (qi + 1) % Q; drawPlane(); } }] },
+}, () => draw());
+let qi = 7; const cache = {};
+function prep(q) { // everything about one query: scores, rescaled scores, positions
+  const key = q + "," + ui.v.freak; if (cache[key]) return cache[key]; const X = DATA[q], b = X.b.slice(), d = X.d.slice(); if (ui.v.freak) { b[999] = FREAK.b; d[999] = FREAK.d; }
+  const bm = Math.max(...b), d1 = Math.max(...d), d0 = Math.min(...d), sb = Float64Array.from(b).sort(), sd = Float64Array.from(d).sort();
+  return (cache[key] = { b, d, bm, d0, d1, sb, sd, rb: b.map((v) => above(sb, v)), rd: d.map((v) => above(sd, v)) });
+}
+function above(sorted, v) { let lo = 0, hi = sorted.length; while (lo < hi) { const m = (lo + hi) >> 1; if (sorted[m] > v + 1e-12) hi = m; else lo = m + 1; } return sorted.length - lo + 1; } // 1 + how many are larger = position
+const fSum = (P, b, d, a) => a * (d - P.d0) / (P.d1 - P.d0) + (1 - a) * b / P.bm, fRrf = (b, rb, rd, k) => (b > 0 ? 1 / (k + rb) : 0) + 1 / (k + rd);
+function place(P, how, par) { // position of the right document in the fused list
+  const f = how === "sum" ? (i) => fSum(P, P.b[i], P.d[i], par) : (i) => fRrf(P.b[i], P.rb[i], P.rd[i], par), g = f(0); let r = 1; for (let i = 1; i < N; i++) if (f(i) > g) r++; return r;
+}
+const memo = {};
+function hits(how, par) { // share of queries with the right document in the top 5: [keyword, paraphrase]
+  const key = [how, par, ui.v.freak].join(); if (memo[key]) return memo[key]; const h = [0, 0]; DATA.forEach((X, q) => { if (place(prep(q), how, par) <= TOP) h[X.key ? 0 : 1] += 2 / Q; }); return (memo[key] = h);
+}
+const blend = (h) => ui.v.mix * h[0] + (1 - ui.v.mix) * h[1], AS = L.linspace(0, 1, 21).map((v) => +v.toFixed(2));
+const Pp = new L.Plot("#p", { height: 300, xlim: [0, 0.95], ylim: [-0.8, 22], pad: { l: 58, b: 30 } });
+const Pt = new L.Plot("#t", { height: 205, xlim: [0, 1], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+const Pb = new L.Plot("#b", { height: 165, xlim: [-0.5, 3.5], ylim: [0, 1.12], pad: { l: 58, b: 24 } });
+Pp.ondraw = Pt.ondraw = Pb.ondraw = draw;
+function drawPlane() {
+  const P = prep(qi), how = ui.v.how, par = how === "sum" ? ui.v.a : KS[ui.v.k], f = how === "sum" ? (x, y) => fSum(P, y, x, par) : (x, y) => fRrf(y, above(P.sb, y), above(P.sd, x), par);
+  const all = L.range(N), s = all.map((i) => f(P.d[i], P.b[i])), g = s[0], ord = all.slice().sort((i, j) => s[j] - s[i]), top = ord.slice(0, TOP), r = place(P, how, par), hi = Math.max(...s), green = L.hex2rgb(L.col("s3"));
+  Pp.setLimits([0, 0.95], [-0.8, ui.v.freak ? 48 : 22]); Pp.clear(); Pp.field((x, y) => (y < 0 ? [0, 0, 0, 0] : [...green, f(x, y) > g ? 0.2 : 0]), { res: 3, smooth: false }); Pp.axes({ xlabel: "dense similarity", ylabel: "BM25 score" });
+  Pp.points(all.filter((i) => i > 20 && i < 999).map((i) => [P.d[i], P.b[i]]), { r: 2.2, color: L.col("ink2"), ring: false, alpha: 0.4 }); Pp.points(all.slice(1, 21).map((i) => [P.d[i], P.b[i]]), { r: 3.4, color: L.col("s1"), ring: false });
+  if (ui.v.freak) Pp.dot(P.d[999], P.b[999], { r: 5, color: L.col("s8") });
+  top.forEach((i) => Pp.marker(P.d[i], P.b[i], { r: 7.5, color: L.col("s3"), width: 2.2 })); Pp.dot(P.d[0], P.b[0], { r: 6, color: L.col("s2") }); Pp.text("right document", P.d[0], P.b[0], { dx: 11, dy: -9, size: 12, weight: 700, color: L.col("s2") });
+  document.getElementById("cap").textContent = `Query ${qi + 1} (${DATA[qi].key ? "keyword" : "paraphrase"} type). The right document is no. ${P.rb[0]} for BM25, no. ${P.rd[0]} for dense, no. ${r} after fusion. Shaded: every place in the plane that would beat it.`;
+  L.legend("#leg1", [{ label: "right document", color: L.col("s2"), kind: "dot" }, { label: "on topic", color: L.col("s1"), kind: "dot" }, { label: "other documents", color: L.col("ink2"), kind: "dot" }, { label: "fused top 5", color: L.col("s3"), kind: "dot" }].concat(ui.v.freak ? [{ label: "keyword-stuffed page", color: L.col("s8"), kind: "dot" }] : []));
+}
+function draw() {
+  const k = KS[ui.v.k], a = ui.v.a, rrf = blend(hits("rrf", k)), W = AS.map((v) => hits("sum", v)), w = W.map(blend), best = L.argmax(w), me = hits("sum", a);
+  Pt.clear().axes({ xlabel: "weight of the dense score α", ylabel: "right doc in top 5", yfmt: (v) => L.pct(v, 0) });
+  Pt.line(AS, W.map((h) => h[0]), { color: L.col("s4"), width: 1.6 }); Pt.line(AS, W.map((h) => h[1]), { color: L.col("s7"), width: 1.6 }); Pt.hline(rrf, { color: L.col("s1"), width: 2, dash: [6, 4] }); Pt.line(AS, w, { color: L.col("s3"), width: 2.8 }); Pt.marker(a, blend(me), { r: 7, color: L.col("ink"), width: 2 });
+  L.legend("#leg2", [{ label: "weighted sum, your query mix", color: L.col("s3"), kind: "line" }, { label: "keyword queries", color: L.col("s4"), kind: "line" }, { label: "paraphrase queries", color: L.col("s7"), kind: "line" }, { label: `RRF with k = ${k}, your mix`, color: L.col("s1"), kind: "dash" }]);
+  const B = [["BM25 alone", W[0]], ["dense alone", W[20]], [`sum, α = ${a}`, me], [`RRF, k = ${k}`, hits("rrf", k)]]; Pb.clear().axes({ ylabel: "right doc in top 5", yfmt: (v) => L.pct(v, 0), xticks: [0, 1, 2, 3], xfmt: (v) => B[Math.round(v)][0], yticks: [0, 0.5, 1] });
+  B.forEach(([, h], i) => [[h[0], "s4"], [h[1], "s7"], [blend(h), "s3"]].forEach(([v, c], j) => { Pb.rect(i - 0.36 + 0.24 * j, 0, i - 0.14 + 0.24 * j, v, { color: L.col(c), alpha: 1 }); Pb.text(L.pct(v, 0), i - 0.25 + 0.24 * j, v, { align: "center", dy: -8, size: 10.5 }); }));
+  L.legend("#leg3", [{ label: "keyword queries", color: L.col("s4") }, { label: "paraphrase queries", color: L.col("s7") }, { label: "your mix", color: L.col("s3") }]);
+  L.readout("#ro", { "BM25 alone (your mix)": L.pct(w[0]), "dense alone": L.pct(w[20]), "weighted sum": L.pct(blend(me)), "RRF": L.pct(rrf), "best α": `${AS[best]} (${L.pct(w[best])})` });
+  drawPlane();
+}
+draw();
+</script>
+</body></html>

@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neural ODEs: continuous-depth networks</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="neural-odes">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A residual network updates its hidden state layer by layer: $h\leftarrow h+f(h)$, a small step in the direction $f$ suggests. Make the steps smaller and more numerous and you get a smooth flow: the hidden state is a point drifting through space along a <b>velocity field</b> that a neural network defines. A <b>neural ODE</b> learns that velocity field, $dh/dt=f_\theta(h,t)$, and computes the output by integrating it with an off-the-shelf ODE solver, the same kind used to simulate planets or chemical reactions. Depth becomes continuous time, and the solver chooses how many evaluations it needs. Picture leaves on a stream: the network shapes the currents so that, by the time they reach the end, red leaves and blue leaves have drifted to opposite banks where a straight net can separate them.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Start the state at the input: $h(0)=x$ (optionally padded with extra zero dimensions).</li>
+    <li>A small network $f_\theta(h,t)$ gives the velocity at every point and time.</li>
+    <li>An ODE solver (Euler, RK4, adaptive Dormand–Prince) integrates from $t=0$ to $t=1$.</li>
+    <li>A simple head (here a linear classifier) reads $h(1)$.</li>
+    <li>Gradients flow back either through the solver's steps, or via the adjoint ODE solved backwards in time with constant memory.</li>
+  </ol>
+</div>
+<h2>E, Haber &amp; Ruthotto, Lu et al. (2017) → Chen et al. (2018) → flows, latent ODEs, flow matching</h2>
+<p>In 2017 several groups (Weinan E; Eldad Haber &amp; Lars Ruthotto; Yiping Lu et al.) pointed out that a <a href="../../18-neural-networks/resnet/index.html">ResNet</a> is the Euler discretisation of an ODE, importing decades of numerical analysis into deep learning. Ricky Chen, Yulia Rubanova, Jesse Bettencourt and David Duvenaud's "Neural Ordinary Differential Equations" (NeurIPS 2018 best paper) took the limit seriously: a black-box adaptive solver, gradients by the adjoint method from optimal control (Pontryagin, 1962), continuous normalizing flows, and latent ODEs for irregularly sampled time series. Dupont, Doucet &amp; Teh (2019) showed what such flows <i>cannot</i> do and fixed it by augmentation; FFJORD (Grathwohl et al., 2019) made continuous flows scalable; neural controlled and stochastic differential equations followed (Kidger et al., 2020). Today's <a href="../../30-generative-models/flow-matching/index.html">flow matching</a> and the probability-flow ODEs of <a href="../../30-generative-models/diffusion/index.html">diffusion models</a> train exactly such velocity fields, without simulating them during training.</p>
+$$\frac{dh(t)}{dt}=f_\theta\big(h(t),t\big),\qquad h(1)=h(0)+\int_0^1 f_\theta\big(h(t),t\big)\,dt$$
+<span class="fx"><b>In words:</b> The network does not output the next layer; it outputs a velocity. The final state is the start plus all the small displacements accumulated along the way. One Euler step of size 1, $h(1)\approx h(0)+f_\theta(h(0),0)$, is exactly a residual block, so a ResNet with shared weights is a crude ODE solver.<span class="sym">$h(t)$ — hidden state at "depth" $t$; $f_\theta$ — neural network giving the velocity; $\theta$ — its weights</span></span>
+$$a(t)=\frac{\partial L}{\partial h(t)},\qquad \frac{da}{dt}=-a^\top\frac{\partial f_\theta}{\partial h},\qquad \frac{dL}{d\theta}=\int_1^0 -a^\top\frac{\partial f_\theta}{\partial\theta}\,dt$$
+<span class="fx"><b>In words:</b> The adjoint method. Instead of storing every intermediate state for backpropagation, solve a second ODE backwards from $t=1$ to $0$ for the sensitivity $a(t)$ and accumulate the parameter gradient along the way. Memory stays constant however many solver steps are used; the price is extra computation and some numerical error, so many practitioners simply backpropagate through the solver, as this lab does.<span class="sym">$a(t)$ — adjoint (gradient of the loss with respect to the state at time $t$); $L$ — loss</span></span>
+$$\frac{d\log p\big(h(t)\big)}{dt}=-\operatorname{tr}\!\Big(\frac{\partial f_\theta}{\partial h}\Big)$$
+<span class="fx"><b>In words:</b> If you push a probability distribution through the flow, its log-density changes at a rate given by the divergence of the velocity field (where the flow spreads out, density drops). This instantaneous change of variables turns a neural ODE into a continuous normalizing flow with a cheap trace instead of an expensive determinant.<span class="sym">$\operatorname{tr}(\partial f/\partial h)$ — divergence of the velocity field</span></span>
+<h2>What a flow cannot do</h2>
+<p>Trajectories of an ODE never cross: two points cannot occupy the same place at the same time and then part. So the flow is a continuous, invertible deformation of the plane, and it can only stretch and bend, never tear or pass one region through another. A disk surrounded by a ring therefore stays surrounded: no 2-D flow can make them linearly separable, and the region a 2-D neural ODE assigns to one class is always a deformed half-plane, never an island. With finitely many training points the flow can still cheat by squeezing through gaps between them, and the cost shows up on new data. <b>Augmenting</b> the state with an extra dimension (start at $[x;0]$) gives room to lift the disk out of the plane. Practical notes: adaptive solvers make training time unpredictable and can blow up as the learned dynamics get stiff (regularising the dynamics helps); neural ODEs shine for continuous-time data and generative flows rather than for beating ResNets on image classification.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>"Circles" in 2-D, RK4 with 10 steps, press ▶: training accuracy soon reaches 100%, because with finitely many points the flow can squeeze the disk out through a gap between the ring's points. The background shows the price: the region called "disk" is not an island but a deformed half-plane, with a thin channel through the ring to the outside. Test accuracy on new points is about 98%, and about 2% of a circle just outside the ring (readout) is wrongly called "disk" (with other random points and starting weights: usually 98–99% and 1–2%).</li>
+  <li>Tick "augment with one extra dimension" and train again: now the disk can be lifted out of the plane, the predicted region becomes a closed island, test accuracy is 100% and the outside circle is clean (0%).</li>
+  <li>Back in 2-D, choose Euler with 1 step, which is exactly one residual block: test accuracy 100% with a closed island too. One big step is not a true flow, so it can fold the plane. Euler with 20 steps behaves like the ODE again (leak about 2%, test accuracy about 98%).</li>
+  <li>Drag the time slider to see the state at intermediate depths in the bottom plot; the readout shows the cost, 4 network evaluations per RK4 step against 1 per Euler step.</li>
+</ul></div>
+<div class="refs">References: R. T. Q. Chen, Y. Rubanova, J. Bettencourt &amp; D. Duvenaud, "Neural ordinary differential equations" (NeurIPS 2018); W. E, "A proposal on machine learning via dynamical systems" (2017); E. Haber &amp; L. Ruthotto, "Stable architectures for deep neural networks" (Inverse Problems, 2017); Y. Lu et al., "Beyond finite layer neural networks: bridging deep architectures and numerical differential equations" (ICML 2018); E. Dupont, A. Doucet &amp; Y. W. Teh, "Augmented neural ODEs" (NeurIPS 2019); W. Grathwohl et al., "FFJORD" (ICLR 2019); L. S. Pontryagin et al., <i>The Mathematical Theory of Optimal Processes</i> (1962).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NH = 24, NTR = 160, MAXS = 1500, LR = 0.02;
+let D, TEST, net, cls, opt, step, hist, field = null;
+const ui = L.controls("#ctl", {
+  data: { type: "select", label: "dataset", options: { circles: "circles (disk inside a ring)", moons: "two moons" }, value: "circles" },
+  aug: { type: "check", label: "augment with one extra dimension", value: false },
+  solver: { type: "select", label: "ODE solver", options: { rk4: "RK4 (4 evaluations per step)", euler: "Euler (= residual blocks)" }, value: "rk4" },
+  n: { label: "solver steps from t = 0 to 1", min: 1, max: 20, value: 10 },
+  tv: { label: "show state at time t", min: 0, max: 1, step: 0.05, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k !== "tv") init(); draw(); });
+const dim = () => (ui.v.aug ? 3 : 2);
+function init() {
+  const R = L.Random(3), d = dim(), Rd = L.Random(11);
+  const gen = (n, Q) => ui.v.data === "circles" ? L.range(n).map((i) => { const inner = i % 2 === 0, r = inner ? 0.45 * Math.sqrt(Q.u()) : 0.75 + 0.25 * Q.u(), a = 2 * Math.PI * Q.u(); return { x: [r * Math.cos(a), r * Math.sin(a)], y: inner ? 1 : 0 }; }) : (() => { const m = L.data.moons(n, Q, 0.08); return m.X.map((x, i) => ({ x, y: m.y[i] })); })();
+  D = gen(NTR, Rd); TEST = gen(1000, L.Random(555));
+  net = { W1: L.range(NH).map(() => L.range(d + 1).map(() => R.n(0, 1 / Math.sqrt(d + 1)))), b1: new Array(NH).fill(0), W2: L.range(d).map(() => L.range(NH).map(() => R.n(0, 0.3 / Math.sqrt(NH)))), b2: new Array(d).fill(0) };
+  cls = { w: L.range(d).map(() => R.n(0, 0.5)), c: [0] };
+  opt = {}; step = 0; hist = []; field = null;
+}
+function f(h, t) { const d = h.length, a = new Array(NH), out = net.b2.slice(); for (let k = 0; k < NH; k++) { const w = net.W1[k]; let z = net.b1[k] + w[d] * t; for (let i = 0; i < d; i++) z += w[i] * h[i]; a[k] = Math.tanh(z); } for (let i = 0; i < d; i++) { const w = net.W2[i]; for (let k = 0; k < NH; k++) out[i] += w[k] * a[k]; } return { a, out }; }
+function fb(g, h, t, a, dout) { const d = h.length, dh = new Array(d).fill(0); for (let k = 0; k < NH; k++) { let da = 0; for (let i = 0; i < d; i++) { da += net.W2[i][k] * dout[i]; g.W2[i][k] += dout[i] * a[k]; } const dz = da * (1 - a[k] * a[k]); g.b1[k] += dz; const w = net.W1[k], gw = g.W1[k]; for (let i = 0; i < d; i++) { gw[i] += dz * h[i]; dh[i] += w[i] * dz; } gw[d] += dz * t; } for (let i = 0; i < d; i++) g.b2[i] += dout[i]; return dh; }
+const axpy = (h, s, k) => h.map((v, i) => v + s * k[i]);
+function integrate(x, keep) { // returns the states at each step (and stage caches for backprop)
+  let h = x.length < dim() ? x.concat([0]) : x.slice(); const n = ui.v.n, dt = 1 / n, rk = ui.v.solver === "rk4", hs = [h], cache = [];
+  for (let s = 0; s < n; s++) {
+    const t = s * dt;
+    if (!rk) { const F1 = f(h, t); if (keep) cache.push([[h, t, F1.a]]); h = axpy(h, dt, F1.out); }
+    else { const z1 = h, F1 = f(z1, t), z2 = axpy(h, dt / 2, F1.out), F2 = f(z2, t + dt / 2), z3 = axpy(h, dt / 2, F2.out), F3 = f(z3, t + dt / 2), z4 = axpy(h, dt, F3.out), F4 = f(z4, t + dt);
+      if (keep) cache.push([[z1, t, F1.a], [z2, t + dt / 2, F2.a], [z3, t + dt / 2, F3.a], [z4, t + dt, F4.a]]);
+      h = h.map((v, i) => v + (dt / 6) * (F1.out[i] + 2 * F2.out[i] + 2 * F3.out[i] + F4.out[i])); }
+    hs.push(h);
+  }
+  return { hs, cache };
+}
+const logit = (h) => cls.c[0] + L.dot(cls.w, h);
+function backprop(g, x, y) {
+  const { hs, cache } = integrate(x, true), hT = hs[hs.length - 1], p = L.sigmoid(logit(hT)), dl = p - y, n = ui.v.n, dt = 1 / n;
+  cls.w.forEach((_, i) => (g.w[i] += dl * hT[i])); g.c[0] += dl;
+  let ab = cls.w.map((w) => dl * w);
+  for (let s = n - 1; s >= 0; s--) {
+    const C = cache[s];
+    if (C.length === 1) { const [z, t, a] = C[0]; const gz = fb(g, z, t, a, ab.map((v) => dt * v)); ab = ab.map((v, i) => v + gz[i]); }
+    else { let dh = ab.slice(), dk1 = ab.map((v) => (dt / 6) * v), dk2 = ab.map((v) => (dt / 3) * v), dk3 = dk2.slice(); const dk4 = dk1.slice();
+      const g4 = fb(g, ...C[3], dk4); dh = axpy(dh, 1, g4); dk3 = axpy(dk3, dt, g4);
+      const g3 = fb(g, ...C[2], dk3); dh = axpy(dh, 1, g3); dk2 = axpy(dk2, dt / 2, g3);
+      const g2 = fb(g, ...C[1], dk2); dh = axpy(dh, 1, g2); dk1 = axpy(dk1, dt / 2, g2);
+      const g1 = fb(g, ...C[0], dk1); ab = axpy(dh, 1, g1); }
+  }
+  return -(y * Math.log(p + 1e-12) + (1 - y) * Math.log(1 - p + 1e-12));
+}
+function adam(P, G, key) { // P, G: nested arrays of numbers
+  if (!opt[key]) opt[key] = { m: JSON.parse(JSON.stringify(G)), v: JSON.parse(JSON.stringify(G)), t: 0 };
+  const o = opt[key]; o.t++; const b1 = 1 - 0.9 ** o.t, b2 = 1 - 0.999 ** o.t;
+  const upd = (p, g, m, v) => { for (let i = 0; i < p.length; i++) { if (Array.isArray(p[i])) { upd(p[i], g[i], m[i], v[i]); continue; } if (o.t === 1) { m[i] = 0; v[i] = 0; } m[i] = 0.9 * m[i] + 0.1 * g[i]; v[i] = 0.999 * v[i] + 0.001 * g[i] * g[i]; p[i] -= (LR * m[i] / b1) / (Math.sqrt(v[i] / b2) + 1e-8); } };
+  upd(P, G, o.m, o.v);
+}
+const pred = (x) => (logit(integrate(x).hs[ui.v.n]) > 0 ? 1 : 0), accOn = (S) => L.mean(S.map((s) => (pred(s.x) === s.y ? 1 : 0)));
+const leak = () => (ui.v.data === "circles" ? L.mean(L.range(360).map((k) => pred([1.25 * Math.cos(k * Math.PI / 180), 1.25 * Math.sin(k * Math.PI / 180)]))) : NaN); // circle just outside the ring
+function trainStep() {
+  const z = (A) => A.map((r) => (Array.isArray(r) ? z(r) : 0)), g = { W1: z(net.W1), b1: z(net.b1), W2: z(net.W2), b2: z(net.b2), w: z(cls.w), c: [0] };
+  let loss = 0; D.forEach((s) => (loss += backprop(g, s.x, s.y)));
+  const sc = (A) => A.forEach((r, i) => (Array.isArray(r) ? sc(r) : (A[i] = r / D.length))); Object.values(g).forEach(sc);
+  ["W1", "b1", "W2", "b2"].forEach((k) => adam(net[k], g[k], k)); adam(cls.w, g.w, "w"); adam(cls.c, g.c, "c");
+  step++; if (step % 5 === 0) { hist.push([step, loss / D.length, accOn(D), accOn(TEST), leak()]); field = null; }
+}
+const loop = L.loop(() => { for (let i = 0; i < 2; i++) trainStep(); draw(); if (step >= MAXS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pi = new L.Plot("#c", { height: 260, xlim: [-1.3, 1.3], ylim: [-1.3, 1.3], equal: true, pad: { l: 34, b: 26 } });
+const Pf = new L.Plot("#s", { height: 240, xlim: [-2, 2], ylim: [-2, 2], pad: { l: 40, b: 28 } });
+Pi.ondraw = Pf.ondraw = draw;
+function draw() {
+  const cols = [L.col("s1"), L.col("s2")], n = ui.v.n, kv = Math.round(ui.v.tv * n);
+  if (!field) { const G = 36; field = { G, v: L.range(G * G).map((k) => { const x = -1.3 + (2.6 * ((k % G) + 0.5)) / G, y = -1.3 + (2.6 * (Math.floor(k / G) + 0.5)) / G; return L.sigmoid(logit(integrate([x, y]).hs[n])); }) }; }
+  Pi.clear();
+  Pi.field((x, y) => { const G = field.G, i = L.clamp(Math.floor(((x + 1.3) / 2.6) * G), 0, G - 1), j = L.clamp(Math.floor(((y + 1.3) / 2.6) * G), 0, G - 1), p = field.v[j * G + i]; return L.classTint([1 - p, p], 0.38); }, { res: 6 });
+  Pi.axes({ xlabel: "x₁", ylabel: "x₂" });
+  const runs = D.map((s) => integrate(s.x).hs);
+  Pi.clip(true); runs.forEach((hs, i) => { if (i % 3 === 0) Pi.line(hs.map((h) => h[0]), hs.map((h) => h[1]), { color: cols[D[i].y], width: 1, alpha: 0.45 }); }); Pi.clip(false);
+  Pi.points(D.map((s) => s.x), { r: 3, colors: D.map((s) => cols[s.y]) });
+  L.legend("#leg", [{ label: "class 0", color: cols[0], kind: "dot" }, { label: "class 1", color: cols[1], kind: "dot" }, { label: "trajectory h(t), first two coordinates", color: L.col("ink2"), kind: "line" }, { label: "background: predicted class", color: L.rgbStr(L.classTint([0.5, 0.5], 0.38)) }]);
+  // decision-aligned view of the state at time t: horizontal = along the classifier weights w
+  const d = dim(), wn = Math.hypot(...cls.w) || 1, u = cls.w.map((v) => v / wn), H = runs.map((hs) => hs[kv]);
+  let e = d === 2 ? [-u[1], u[0]] : (() => { const P = H.map((h) => { const s = L.dot(h, u); return h.map((v, i) => v - s * u[i]); }), C = L.range(3).map((a) => L.range(3).map((b) => L.mean(P.map((p) => p[a] * p[b])))), E = L.eigSym(C), k = L.argmax(E.values); return [0, 1, 2].map((i) => E.vectors[i][k]); })();
+  const pts = H.map((h) => [L.dot(h, u), L.dot(h, e)]), ext = Math.max(1.2, ...pts.flat().map(Math.abs)) * 1.1;
+  Pf.setLimits([-ext, ext], [-ext, ext]); Pf.clear().axes({ xlabel: `state at t = ${(kv / n).toFixed(2)}: along classifier direction w`, ylabel: d === 2 ? "perpendicular" : "main other direction (3-D projected)" });
+  if (kv === n) Pf.vline(-cls.c[0] / wn, { color: L.col("ink"), width: 1.5, dash: [5, 4] });
+  Pf.points(pts, { r: 3, colors: D.map((s) => cols[s.y]) });
+  L.legend("#leg2", [{ label: "class 0", color: cols[0], kind: "dot" }, { label: "class 1", color: cols[1], kind: "dot" }, { label: "linear classifier on h(1)", color: L.col("ink"), kind: "dash" }]);
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { step, "train loss": h ? h[1].toFixed(3) : "–", "train accuracy": h ? L.pct(h[2]) : "–", "test accuracy (1000 new points)": h ? L.pct(h[3]) : "–", "circle outside the ring called 'disk'": h && isFinite(h[4]) ? L.pct(h[4]) : "–", "network evaluations per forward pass": (ui.v.solver === "rk4" ? 4 : 1) * n, "state dimension": d, parameters: NH * (d + 1) + NH + d * NH + d + d + 1 });
+}
+init(); draw();
+L.preview(ui.els.play, () => { trainStep(); return step < 250; }, init, { draw, text: "The charts show an example run of 250 training steps. ▶ starts from the beginning and goes on to 1,500." });
+</script>
+</body></html>

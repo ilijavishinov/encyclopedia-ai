@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Particle filters</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="particle-filter">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A robot doesn't know where it is. Scatter a thousand "guesses" (particles) across the map. When the robot moves, move every guess the same way, plus a little jitter. When a sensor reading arrives, give each guess a weight according to how well it explains the reading, then clone the good guesses and drop the bad ones. The cloud quickly collapses onto the true position, and it can track several possibilities at once, which a Kalman filter cannot.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Predict</b>: push every particle through the motion model and add process noise.</li>
+      <li><b>Weight</b>: multiply each particle's weight by the likelihood of the observation from its position.</li>
+      <li><b>Normalize</b> the weights. The weighted cloud approximates the posterior over the hidden state.</li>
+      <li><b>Resample</b> when the effective number of particles drops: copy high-weight particles and drop low-weight ones.</li>
+    </ol>
+  </div>
+  <h2>Sequential Monte Carlo (Gordon, Salmond & Smith, 1993)</h2>
+  <p>The Kalman filter is exact only for linear-Gaussian systems. The <b>bootstrap filter</b> of Gordon, Salmond and Smith (1993) represents arbitrary posteriors with weighted samples. It was popularized as "Condensation" for visual tracking (Isard & Blake, 1998) and as Monte Carlo localization in robotics (Dellaert, Fox, Burgard & Thrun, 1999).</p>
+  $$p(\mathbf x_t\mid\mathbf z_{1:t})\approx\sum_{i=1}^{N}w_t^{(i)}\,\delta\big(\mathbf x_t-\mathbf x_t^{(i)}\big)$$
+  <span class="fx"><b>In words:</b> The belief about the hidden state is represented by $N$ point masses (particles) with weights that sum to 1. Any expectation, such as the mean position, becomes a weighted average over the particles.<span class="sym">$\mathbf x_t^{(i)}$ — particle $i$; $w_t^{(i)}$ — its weight; $\delta$ — a point mass</span></span>
+  $$\mathbf x_t^{(i)}\sim p(\mathbf x_t\mid\mathbf x_{t-1}^{(i)}),\qquad w_t^{(i)}\propto w_{t-1}^{(i)}\,p\big(\mathbf z_t\mid\mathbf x_t^{(i)}\big)$$
+  <span class="fx"><b>In words:</b> Move each particle with the motion model, then reweight it by how likely the new measurement would be if the particle were the truth. This is importance sampling applied sequentially.<span class="sym">$\mathbf z_t$ — observation at time $t$; $p(\mathbf z\mid\mathbf x)$ — sensor model</span></span>
+  $$N_{\text{eff}}=\frac{1}{\sum_i\big(w^{(i)}\big)^2}$$
+  <span class="fx"><b>In words:</b> The effective sample size counts how many particles really matter. If one particle holds all the weight, $N_{\text{eff}}=1$. Resampling is triggered when it drops below, say, $N/2$, to fight weight degeneracy.<span class="sym">$N_{\text{eff}}$ — between 1 and $N$</span></span>
+  <p>Too few particles leads to <i>sample impoverishment</i>: everything collapses onto copies of a few points. In high dimensions the number of particles needed explodes. Particle MCMC and SMC samplers extend the idea to parameter learning.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The sensor here measures only the <i>distance</i> to the nearest of three beacons, so early on the cloud splits into several clusters (multi-modal). A Kalman filter would have to average them.</li>
+      <li>Lower the particle count to 30 and raise the sensor noise. The filter sometimes loses track.</li>
+      <li>Turn off resampling. Within a few steps almost all weight sits on a handful of particles.</li>
+    </ul>
+  </div>
+  <div class="refs">References: N. Gordon, D. Salmond & A. Smith, "Novel approach to nonlinear/non-Gaussian Bayesian state estimation", <i>IEE Proc. F</i> (1993); M. Isard & A. Blake, "Condensation" (1998); S. Thrun, W. Burgard & D. Fox, <i>Probabilistic Robotics</i> (2005); A. Doucet & A. Johansen, "A tutorial on particle filtering" (2009).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const B = [[2, 2], [8, 3], [5, 8]];
+let truth = [5, 5], ang = 0, parts = [], W = [], t = 0, errs = [], zNow = null;
+const ui = L.controls("#ctl", {
+  N: { label: "particles N", min: 20, max: 2000, step: 10, value: 500 },
+  sn: { label: "sensor noise σ", min: 0.05, max: 1.5, step: 0.05, value: 0.3 },
+  pn: { label: "motion noise", min: 0.01, max: 0.5, step: 0.01, value: 0.08 },
+  res: { type: "check", label: "resample when N_eff < N/2", value: true },
+  btns: { type: "buttons", items: [{ label: "Step", onClick: () => { stepF(); draw(); } }, { label: "▶ Run", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { reset(); draw(); } }] },
+}, (k) => { if (k === "N") reset(); draw(); });
+function reset() { truth = [5, 5]; ang = 0; t = 0; errs = []; zNow = null; parts = L.range(ui.v.N).map(() => [10 * L.R.u(), 10 * L.R.u()]); W = parts.map(() => 1 / ui.v.N); }
+const sense = (p) => Math.min(...B.map((b) => Math.hypot(p[0] - b[0], p[1] - b[1])));
+function stepF() {
+  t++; ang += 0.12; const v = [0.35 * Math.cos(ang), 0.35 * Math.sin(ang * 0.7)];
+  const wall = (c) => L.clamp(c, 0.3, 9.7); // the walls stop the robot, so the motion model must stop the particles too
+  truth = [wall(truth[0] + v[0]), wall(truth[1] + v[1])];
+  const z = zNow = sense(truth) + L.R.n(0, ui.v.sn);
+  parts = parts.map((p) => [wall(p[0] + v[0] + L.R.n(0, ui.v.pn)), wall(p[1] + v[1] + L.R.n(0, ui.v.pn))]);
+  W = W.map((w, i) => w * Math.exp(-0.5 * ((z - sense(parts[i])) / ui.v.sn) ** 2) + 1e-300);
+  const s = L.sum(W); W = W.map((w) => w / s);
+  if (ui.v.res && neff() < parts.length / 2) { // systematic resampling
+    const N = parts.length, u0 = L.R.u() / N, np = []; let c = W[0], j = 0;
+    for (let i = 0; i < N; i++) { const u = u0 + i / N; while (u > c && j < N - 1) { j++; c += W[j]; } np.push(parts[j].slice()); }
+    parts = np; W = parts.map(() => 1 / N);
+  }
+  const est = estimate(); errs.push(Math.hypot(est[0] - truth[0], est[1] - truth[1]));
+}
+const neff = () => 1 / L.sum(W.map((w) => w * w));
+const estimate = () => [L.sum(parts.map((p, i) => p[0] * W[i])), L.sum(parts.map((p, i) => p[1] * W[i]))];
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 0.2) { acc = 0; stepF(); draw(); } });
+L.playButton(ui.els.play, loop, ["▶ Run", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 440, xlim: [0, 10], ylim: [0, 10], equal: true, pad: { l: 30, b: 24 } });
+P.ondraw = draw;
+function draw() {
+  P.clear().axes({ grid: true });
+  const z = zNow; if (z !== null) B.forEach((b) => { P.ellipse(b, [[z * z, 0], [0, z * z]], 1, { color: L.col("ink2"), width: 1, dash: [4, 4] }); });
+  const mw = Math.max(...W);
+  P.points(parts, { color: L.col("s1"), rs: W.map((w) => 1.2 + 4 * Math.sqrt(w / mw)), ring: false, alpha: 0.55 });
+  B.forEach((b) => { P.rect(b[0] - 0.18, b[1] - 0.18, b[0] + 0.18, b[1] + 0.18, { color: L.col("s4"), alpha: 1 }); });
+  const est = estimate();
+  P.dot(truth[0], truth[1], { color: L.col("s2"), r: 8, ringWidth: 2 });
+  P.cross(est[0], est[1], { color: L.col("ink") });
+  L.legend("#leg", [{ label: "particles (size ∝ weight)", color: L.col("s1"), kind: "dot" }, { label: "true robot", color: L.col("s2"), kind: "dot" }, { label: "beacons", color: L.col("s4") }, { label: "× weighted-mean estimate", color: L.col("ink"), kind: "dot" }, { label: "dashed: circles at the measured nearest-beacon distance", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { "time step": t, "N_eff": L.fmt(neff(), 1) + " / " + parts.length, "estimate error": errs.length ? L.fmt(errs[errs.length - 1], 2) : "—", "mean error (last 20)": errs.length ? L.fmt(L.mean(errs.slice(-20)), 2) : "—" });
+}
+reset(); for (let i = 0; i < 4; i++) stepF(); draw();
+</script>
+</body></html>

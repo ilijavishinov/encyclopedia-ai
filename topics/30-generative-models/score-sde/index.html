@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Score matching and the SDE view of diffusion</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="score-sde">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Imagine a landscape at night in which data live in the valleys. You have no map, but at every spot a compass needle points towards "more data this way", and its length tells you how steeply the density rises. That needle is the <b>score</b>. If you know it everywhere you can create data: drop a marble anywhere, let it follow the needle, shake it a little so it does not get stuck, and it ends up where data are common. Two problems remain. Far from the data the needle is unreliable, and nobody gives us the needle. Both are solved by the same trick: <b>add noise</b>. Blur the landscape with a lot of noise and the needle becomes smooth and useful everywhere; and for a point that <i>we</i> made noisy, we know which way the clean point lies, so we can train a network to point there.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Choose a noising process in continuous time: a <b>stochastic differential equation</b> that slowly turns data ($t=0$) into pure noise ($t=1$).</li>
+      <li>Train a network $s_\theta(\mathbf x,t)$ by <b>denoising score matching</b>: take a clean point, add noise $\sigma_t\boldsymbol\epsilon$, and regress onto $-\boldsymbol\epsilon/\sigma_t$.</li>
+      <li>Single targets are very noisy, but their average at a place is exactly the score there.</li>
+      <li>Run time backwards from noise. The drift of the reversed process needs only the score.</li>
+      <li>Choose how random the way back is: full fresh noise gives the reverse SDE, no fresh noise gives a deterministic ODE. Both end in the same distribution.</li>
+    </ol>
+  </div>
+  <h2>Hyvärinen (2005) → Vincent (2011) → Song & Ermon (2019) → score SDEs (2021)</h2>
+  <p>Aapo Hyvärinen proposed score matching in 2005 to fit models whose density cannot be normalised: the score $\nabla_{\mathbf x}\log p$ does not contain the unknown constant. Pascal Vincent showed in 2011 that denoising does the same job. Yang Song and Stefano Ermon turned this into a generative model in 2019 (NCSN): learn the score at many noise levels and follow it with Langevin dynamics from coarse to fine. DDPM (Ho, Jain and Abbeel, 2020) reached nearly the same algorithm from a variational angle. In 2021 Song, Sohl-Dickstein, Kingma, Kumar, Ermon and Poole unified the two: both are discretised SDEs, NCSN a "variance exploding" and DDPM a "variance preserving" one. Brian Anderson had already derived in 1982 that a diffusion process can be reversed in time if its score is known.</p>
+  $$d\mathbf x=\mathbf f(\mathbf x,t)\,dt+g(t)\,d\mathbf w\qquad\Rightarrow\qquad \mathbf x_t=a_t\,\mathbf x_0+\sigma_t\,\boldsymbol\epsilon$$
+  <span class="fx"><b>In words:</b> The forward process: in every tiny time step the point drifts a little ($\mathbf f$, usually a pull towards zero) and receives a tiny random kick. Because drift and kicks are simple, we can jump directly to any time $t$: shrink the data by $a_t$ and add Gaussian noise of size $\sigma_t$. Variance preserving (VP): $a_t$ falls from 1 to 0 while the total variance stays 1. Variance exploding (VE): $a_t=1$ and the noise grows until it drowns the data.<span class="sym">$\mathbf f$ — drift; $g(t)$ — noise strength; $d\mathbf w$ — random kick; $a_t$ — signal scale; $\sigma_t$ — noise level</span></span>
+  $$\min_\theta\ \mathbb E_{t,\mathbf x_0,\boldsymbol\epsilon}\;\sigma_t^2\,\Big\|\,s_\theta(\mathbf x_t,t)+\frac{\boldsymbol\epsilon}{\sigma_t}\Big\|^2$$
+  <span class="fx"><b>In words:</b> Denoising score matching. The target $-\boldsymbol\epsilon/\sigma_t$ points from the noisy point back to its clean origin. Many clean points could have produced the same noisy point, so the best answer is the average of their arrows, and that average equals $\nabla_{\mathbf x}\log p_t(\mathbf x)$. Multiply by $-\sigma_t$ and you get DDPM's noise prediction: the two networks differ only by a scale.<span class="sym">$s_\theta$ — score network; $\boldsymbol\epsilon$ — the noise that was added; $\sigma_t^2$ — weight that balances the noise levels</span></span>
+  $$d\mathbf x=\Big[\mathbf f(\mathbf x,t)-\tfrac{1+\lambda^2}{2}\,g(t)^2\,\nabla_{\mathbf x}\log p_t(\mathbf x)\Big]dt+\lambda\,g(t)\,d\bar{\mathbf w}$$
+  <span class="fx"><b>In words:</b> The way back, with time running from 1 to 0. $\lambda=1$ is Anderson's reverse SDE. $\lambda=0$ removes all randomness: the <b>probability-flow ODE</b>. For any $\lambda$, the crowd of points has the same density $p_t$ at every time; more noise is balanced by a stronger pull along the score. DDIM and flow matching samplers are solvers of the $\lambda=0$ equation.<span class="sym">$\lambda$ — how much fresh noise is injected; $d\bar{\mathbf w}$ — random kicks in reverse time</span></span>
+  $$\log p_0(\mathbf x_0)=\log p_1(\mathbf x_1)+\int_0^1\nabla\cdot\tilde{\mathbf f}(\mathbf x_t,t)\,dt$$
+  <span class="fx"><b>In words:</b> Because the ODE is a smooth, invertible flow, the model can also score data: push a point forward to noise, read off its density there, and add up how much the flow stretched space on the way. This makes a diffusion model a continuous normalizing flow.<span class="sym">$\tilde{\mathbf f}$ — drift of the probability-flow ODE; $\nabla\cdot$ — divergence, the local rate of stretching</span></span>
+  <h2>Random or deterministic?</h2>
+  <p>The ODE is smooth, so it needs fewer steps, gives every image a unique noise code and allows exact inversion. The SDE usually needs more steps, but it <i>forgets</i>: every kick of fresh noise followed by a pull along the score erases part of earlier mistakes, such as a wrong starting distribution or a coarse step. That is why many-step stochastic samplers often score best and few-step samplers are nearly always deterministic.</p>
+  <p><b>About the data.</b> The data are 1-D draws from a mixture of three Gaussians that I chose, so the exact score is known at all times and the lab uses it in place of a trained network. A real network adds its own error, largest where training data are rare.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with λ = 1: points wander like smoke and still settle into the three peaks. Set λ = 0: the same noise now glides along smooth curves that never cross. The histogram is equally good both times (W₁ about 0.03, which is also what 1500 real data points would give by chance).</li>
+      <li>Choose the wrong starting noise with λ = 0: the ODE cannot recover, no point reaches the left peak, about 80% pile up in the right one, and W₁ jumps to about 1.1. Raise λ to 0.5 (about 0.24) and then to 1 (about 0.03): fresh noise makes the path forget its bad start.</li>
+      <li>Back to the correct start, use only 10 steps. The ODE still works (W₁ about 0.05), the reverse SDE does not (about 0.18) and smears the peaks. Switch to the variance exploding process and it is the other way round: this simple Euler solver makes the 10-step ODE collapse too early (about 0.73). Process and solver must fit together; better solvers are the topic of the DDIM page.</li>
+      <li>Bottom plot: the grey targets scatter widely, but their local averages (orange) sit on the exact score (blue). That is all denoising score matching does. Move t to 1: the score becomes a straight line, the score of a Gaussian, and the network's job is trivial. Near t = 0.05 it bends sharply between the peaks.</li>
+    </ul>
+  </div>
+  <div class="refs">References: B. Anderson, "Reverse-time diffusion equation models" (1982); A. Hyvärinen, "Estimation of non-normalized statistical models by score matching", JMLR (2005); P. Vincent, "A connection between score matching and denoising autoencoders" (2011); Y. Song & S. Ermon, "Generative modeling by estimating gradients of the data distribution", NeurIPS (2019); J. Ho, A. Jain & P. Abbeel, DDPM, NeurIPS (2020); Y. Song et al., "Score-based generative modeling through stochastic differential equations", ICLR (2021); T. Karras et al., "Elucidating the design space of diffusion-based generative models", NeurIPS (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="d"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- data: three Gaussians, shifted and scaled to mean 0 and variance 1 ----
+const MIX = (() => { const w = [0.3, 0.45, 0.25], m = [-1.6, 0.2, 1.7], s = [0.22, 0.3, 0.16], mu = L.sum(w.map((v, i) => v * m[i])), sd = Math.sqrt(L.sum(w.map((v, i) => v * (s[i] ** 2 + (m[i] - mu) ** 2)))); return { w, m: m.map((v) => (v - mu) / sd), s: s.map((v) => v / sd) }; })();
+// ---- the three noising processes: signal scale a, noise level s, drift f·x, noise strength g² ----
+const B0 = 0.1, B1 = 20, beta = (t) => B0 + t * (B1 - B0), aVP = (t) => Math.exp(-0.25 * t * t * (B1 - B0) - 0.5 * t * B0), VE0 = 0.01, VE1 = 10, KV = 2 * Math.log(VE1 / VE0);
+const SDE = {
+  vp: { a: aVP, s: (t) => Math.sqrt(1 - aVP(t) ** 2), f: (t) => -0.5 * beta(t), g2: beta },
+  sub: { a: aVP, s: (t) => 1 - aVP(t) ** 2, f: (t) => -0.5 * beta(t), g2: (t) => beta(t) * (1 - aVP(t) ** 4) },
+  ve: { a: () => 1, s: (t) => VE0 * (VE1 / VE0) ** t, f: () => 0, g2: (t) => KV * (VE0 * (VE1 / VE0) ** t) ** 2 },
+};
+function at(t, sde) { const a = sde.a(t), s2 = sde.s(t) ** 2; return { a, s2, m: MIX.m.map((v) => a * v), v: MIX.s.map((v) => a * a * v * v + s2) }; }
+function pdf(x, A) { let p = 0; for (let k = 0; k < 3; k++) p += MIX.w[k] * Math.exp(-((x - A.m[k]) ** 2) / (2 * A.v[k])) / Math.sqrt(6.2832 * A.v[k]); return p; }
+function score(x, A) { // exact score of the noisy mixture; log-sum-exp so it also works far from the data
+  let l0 = -1e300, l = [0, 0, 0]; for (let k = 0; k < 3; k++) { l[k] = Math.log(MIX.w[k]) - 0.5 * Math.log(A.v[k]) - ((x - A.m[k]) ** 2) / (2 * A.v[k]); if (l[k] > l0) l0 = l[k]; }
+  let z = 0, g = 0; for (let k = 0; k < 3; k++) { const q = Math.exp(l[k] - l0); z += q; g -= q * (x - A.m[k]) / A.v[k]; } return g / z;
+}
+const drawData = (R) => { const k = R.categorical(MIX.w); return R.n(MIX.m[k], MIX.s[k]); };
+const M = 1500, TEND = 1e-3, KEEP = 26;
+const REF = (() => { const R = L.Random(77); return L.range(20000).map(() => drawData(R)).sort((a, b) => a - b); })();
+const ui = L.controls("#ctl", {
+  sde: { type: "select", label: "noising process", value: "vp", options: { vp: "variance preserving (DDPM)", ve: "variance exploding (NCSN)", sub: "sub-VP" } },
+  lam: { label: "fresh noise λ on the way back", min: 0, max: 1.5, step: 0.25, value: 1, fmt: (v) => (v === 0 ? "0 (ODE)" : v === 1 ? "1 (reverse SDE)" : v.toFixed(2)) },
+  N: { label: "steps", min: 5, max: 200, step: 5, value: 100 },
+  start: { type: "select", label: "starting noise", value: "ok", options: { ok: "correct Gaussian", bad: "wrong: all on one side" } },
+  t: { label: "look at time t", min: 0.05, max: 1, step: 0.05, value: 0.1, fmt: (v) => v.toFixed(2) },
+  btns: { type: "buttons", items: [{ label: "▶ Run time backwards", primary: true, id: "play", onClick: () => {} }, { label: "New noise", onClick: () => { seed++; run(); draw(); } }] },
+}, (k) => { if (k !== "t") run(); draw(); });
+let seed = 1, X = null, shown = 0, nll = null;
+function run() { // Euler–Maruyama from t = 1 down to TEND; X[i] = all particles after i steps
+  const sde = SDE[ui.v.sde], R = L.Random(seed), N = ui.v.N, lam = ui.v.lam, dt = (1 - TEND) / N, A1 = at(1, sde), sd1 = Math.sqrt(A1.s2 + A1.a ** 2);
+  let x = Float64Array.from({ length: M }, () => (ui.v.start === "ok" ? R.n(0, sd1) : R.n(0.9 * sd1, 0.25 * sd1))); X = [x];
+  for (let i = 0; i < N; i++) {
+    const t = 1 - i * dt, A = at(t, sde), f = sde.f(t), g2 = sde.g2(t), c = 0.5 * (1 + lam * lam) * g2, q = lam * Math.sqrt(g2 * dt), y = new Float64Array(M);
+    for (let j = 0; j < M; j++) y[j] = x[j] - (f * x[j] - c * score(x[j], A)) * dt + (q ? q * R.n() : 0);
+    X.push((x = y));
+  }
+  shown = N;
+}
+const w1 = (x) => { const s = Float64Array.from(x).sort(); let d = 0; for (let i = 0; i < M; i++) d += Math.abs(s[i] - REF[Math.floor((i + 0.5) * REF.length / M)]); return d / M; };
+function likelihood(sde) { // push 60 data points to noise along the ODE (Heun), add up the stretching
+  const R = L.Random(3), n = 300, dt = (1 - TEND) / n; let ode = 0, exact = 0;
+  const vel = (x, t) => { const A = at(t, sde); return sde.f(t) * x - 0.5 * sde.g2(t) * score(x, A); }, div = (x, t) => (vel(x + 1e-4, t) - vel(x - 1e-4, t)) / 2e-4;
+  for (let j = 0; j < 60; j++) { let x = drawData(R), l = 0; exact += Math.log(pdf(x, at(TEND, sde))) / 60; for (let i = 0; i < n; i++) { const t = TEND + i * dt, k1 = vel(x, t), x2 = x + dt * k1; const d1 = div(x, t), k2 = vel(x2, t + dt), d2 = div(x2, t + dt); x += dt * (k1 + k2) / 2; l += dt * (d1 + d2) / 2; } const v1 = sde.s(1) ** 2 + sde.a(1) ** 2; ode += (l - 0.5 * Math.log(6.2832 * v1) - x * x / (2 * v1)) / 60; }
+  return [ode, exact];
+}
+const loop = L.loop(() => { if (shown >= ui.v.N) { seed++; run(); shown = 0; } shown = Math.min(ui.v.N, shown + Math.max(1, Math.round(ui.v.N / 90))); draw(); if (shown >= ui.v.N) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run time backwards", "⏸ Pause"]);
+const Pp = new L.Plot("#p", { height: 270, xlim: [0, 1], ylim: [-3.2, 3.2], pad: { l: 44, b: 34 } });
+const Ph = new L.Plot("#h", { height: 170, xlim: [-3.2, 3.2], ylim: [0, 1], pad: { l: 44, b: 34 } });
+const Pd = new L.Plot("#d", { height: 210, xlim: [-3.2, 3.2], ylim: [-5, 5], pad: { l: 44, b: 34 } });
+Pp.ondraw = Ph.ondraw = Pd.ondraw = draw;
+const maps = {}, GX = L.linspace(-3.2, 3.2, 110), GT = L.linspace(0, 1, 100);
+function heat(key) { // density of x_t in units of its own spread, every column scaled to its peak
+  if (!maps[key]) { const sde = SDE[key], cols = GT.map((t) => { const A = at(Math.max(TEND, t), sde), sd = Math.sqrt(A.s2 + A.a ** 2), p = GX.map((x) => pdf(x * sd, A)), mx = Math.max(...p); return p.map((v) => v / mx); }); maps[key] = GX.map((_, r) => GT.map((_, c) => cols[c][GX.length - 1 - r])); } return maps[key]; }
+function draw() {
+  const key = ui.v.sde, sde = SDE[key], N = ui.v.N, dt = (1 - TEND) / N, sdAt = (t) => Math.sqrt(sde.s(t) ** 2 + sde.a(t) ** 2), T = ui.v.t, surf = L.hex2rgb(L.col("surface")), blue = L.hex2rgb(L.col("s1"));
+  Pp.clear(); Pp.matrix(heat(key), (v) => L.mix(surf, blue, 0.6 * v), [0, -3.2, 1, 3.2], { smooth: true });
+  Pp.axes({ grid: false, xlabel: "time t   (0 = data, 1 = noise)", ylabel: key === "ve" ? "x / spread of x at time t" : "x" });
+  Pp.clip(true); for (let j = 0; j < KEEP; j++) { const xs = [], ys = []; for (let i = 0; i <= shown; i++) { const t = 1 - i * dt; xs.push(t); ys.push(X[i][j] / sdAt(t)); } Pp.line(xs, ys, { color: L.col("s2"), width: 1.1, alpha: 0.8 }); Pp.dot(xs[shown], ys[shown], { color: L.col("s2"), r: 2.6 }); }
+  Pp.clip(false); Pp.vline(T, { color: L.col("ink"), dash: [3, 3], width: 1.2 });
+  L.legend("#leg1", [{ label: "exact density of x at time t", color: L.rgbStr(L.mix(surf, blue, 0.5)) }, { label: "paths from noise (right) to data (left)", color: L.col("s2"), kind: "line" }, { label: "time shown in the bottom plot", color: L.col("ink"), kind: "dash" }]);
+  const now = 1 - shown * dt, A = at(now, sde), sdn = sdAt(now), H = L.histogram(Array.from(X[shown], (v) => v / sdn), -3.2, 3.2, 64), ds = Array.from(H.counts, (c) => c / M / H.width), exact = GX.map((x) => sdn * pdf(x * sdn, A));
+  Ph.setLimits([-3.2, 3.2], [0, 1.15 * Math.max(...exact, ...ds)]); Ph.clear().axes({ xlabel: shown === N ? "x at the end (t = 0)" : `x at t = ${now.toFixed(2)}`, ylabel: "density" });
+  Ph.bars(H.centers, ds, H.width * 0.92, { color: L.col("s2") }); Ph.line(GX, exact, { color: L.col("s1"), width: 2.2 });
+  L.legend("#leg2", [{ label: `${M} generated points`, color: L.col("s2") }, { label: "exact density at that time", color: L.col("s1"), kind: "line" }]);
+  // denoising score matching at time T: single targets, their local averages, the exact score (all times σ_t)
+  const R = L.Random(9), At = at(T, sde), st = Math.sqrt(At.s2), sp = sdAt(T), pts = [], bs = L.range(26).map(() => [0, 0]);
+  for (let j = 0; j < 6000; j++) { const e = R.n(), x = At.a * drawData(R) + st * e, u = x / sp; if (j < 450) pts.push([u, -e]); const b = Math.floor((u + 3.25) / 0.25); if (b >= 0 && b < 26) { bs[b][0] -= e; bs[b][1]++; } }
+  Pd.setLimits([-3.2, 3.2], [-3.4, 3.4]); Pd.clear().axes({ xlabel: key === "ve" ? "noisy point x / its spread" : "noisy point x", ylabel: "score × σ" });
+  Pd.points(pts, { color: L.col("ink2"), r: 1.9, ring: false, alpha: 0.35 }); Pd.hline(0, { color: L.col("ink2"), width: 1, alpha: 0.5 });
+  Pd.clip(true); Pd.line(GX, GX.map((u) => st * score(u * sp, At)), { color: L.col("s1"), width: 2.4 }); Pd.clip(false);
+  Pd.points(bs.map(([s, n], b) => [(b + 0.5) * 0.25 - 3.25, n > 12 ? s / n : NaN]).filter((p) => isFinite(p[1])), { color: L.col("s2"), r: 4 });
+  L.legend("#leg3", [{ label: "one training target (−ε)", color: L.col("ink2"), kind: "dot" }, { label: "average target nearby", color: L.col("s2"), kind: "dot" }, { label: `exact score at t = ${T.toFixed(2)}`, color: L.col("s1"), kind: "line" }]);
+  if (!nll || nll.key !== key) nll = { key, v: likelihood(sde) };
+  L.readout("#ro", { "distance to the data (W₁)": shown === N ? L.fmt(w1(X[N]), 3) : "…", "noise level σ at t": L.fmt(st, 3), "signal scale a at t": L.fmt(At.a, 3), "log-likelihood of data: via ODE / exact": `${L.fmt(nll.v[0], 3)} / ${L.fmt(nll.v[1], 3)}` });
+}
+run(); draw();
+</script>
+</body></html>

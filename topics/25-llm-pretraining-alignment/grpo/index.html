@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GRPO and RL with verifiable rewards</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="grpo">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To teach a model to reason (math, code), let it attempt each problem several times and reward the attempts that reach a checkably correct answer: a <b>verifiable reward</b>, no human judge needed. But how good is "correct"? On an easy problem every attempt succeeds; on a hard one, a single success is a big deal. <b>GRPO</b> (Group Relative Policy Optimization) answers by grading on a curve. Sample a group of G answers to the same prompt and score each answer <i>relative to its group</i>: above the group average gets pushed up, below gets pushed down. The group mean replaces the separate value network ("critic") that PPO needs, which halves memory and simplifies training. That made it the workhorse of reasoning models since DeepSeek-R1.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>For each prompt, sample G responses from the current policy.</li>
+      <li>Score each with the verifier: $r_i\in\{0,1\}$ (plus format rewards).</li>
+      <li>Advantage $A_i=(r_i-\text{mean}(r))/\text{std}(r)$, shared by every token of response $i$.</li>
+      <li>Update with a PPO-style clipped objective, optionally with a KL penalty to a reference model.</li>
+    </ol>
+  </div>
+  <h2>DeepSeekMath (2024) → DeepSeek-R1 (2025) → DAPO, Dr. GRPO, GSPO</h2>
+  <p>GRPO was introduced in DeepSeekMath and powered DeepSeek-R1-Zero, where pure RL with verifiable rewards made long chain-of-thought, self-verification and "aha moments" emerge. Follow-ups fixed its quirks. <b>Dr. GRPO</b> removes the std division and per-length normalisation, which bias toward easy prompts and long wrong answers. <b>DAPO</b> uses asymmetric "clip-higher", dynamic sampling (drop groups that are all-correct or all-wrong, which give zero signal) and token-level loss. <b>GSPO</b> (Qwen, 2025) clips at the sequence level for stable MoE training. RL with verifiable rewards (RLVR) is now a standard post-training stage.</p>
+  $$A_i=\frac{r_i-\text{mean}(r_1,\dots,r_G)}{\text{std}(r_1,\dots,r_G)+\epsilon}$$
+  <span class="fx"><b>In words:</b> Each answer's advantage is its reward relative to the other answers to the same prompt, in units of the group's spread. If every answer gets the same reward, all advantages are zero and the prompt teaches nothing.<span class="sym">$G$ — group size; $r_i$ — reward of response $i$</span></span>
+  $$\mathcal J=\mathbb E\Big[\frac1G\sum_i\frac1{|o_i|}\sum_t\min\big(\rho_{i,t}A_i,\ \text{clip}(\rho_{i,t},1\pm\epsilon)A_i\big)\Big]-\beta\,\text{KL}(\pi_\theta\|\pi_{\text{ref}})$$
+  <span class="fx"><b>In words:</b> PPO's clipped surrogate with group-relative advantages in place of a learned critic, averaged over tokens and responses, minus a penalty for drifting from the reference model.<span class="sym">$\rho_{i,t}=\pi_\theta(o_{i,t}\mid\cdot)/\pi_{\text{old}}(o_{i,t}\mid\cdot)$ — probability ratio</span><span class="sym">$\epsilon$ — clip range; $\beta$ — KL weight</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶. The policy chooses among 6 "solution strategies" whose success rates vary by problem difficulty. GRPO shifts probability toward strategies that win on each kind of problem.</li>
+      <li>Compare with "REINFORCE, no baseline". With 0/1 rewards every success is pushed up regardless of difficulty, so learning is noisier and slower.</li>
+      <li>Shrink the group size to 2: many groups are all-correct or all-wrong (zero-signal readout), which is the waste DAPO's dynamic sampling removes.</li>
+      <li>Raise β (KL). The policy stays closer to the reference and improves more slowly.</li>
+      <li>Dr. GRPO drops the std division, so its advantages are about half as large here. Give it a larger learning rate for comparable speed. Its benefit (no bias toward easy, low-variance prompts) shows up at LLM scale.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Z. Shao et al., "DeepSeekMath: pushing the limits of mathematical reasoning" (GRPO, 2024); DeepSeek-AI, "DeepSeek-R1: incentivizing reasoning capability in LLMs via RL" (2025); Q. Yu et al., "DAPO: an open-source LLM RL system at scale" (2025); Z. Liu et al., "Understanding R1-Zero-like training: a critical perspective" (Dr. GRPO, 2025); C. Zheng et al., "Group sequence policy optimization" (GSPO, 2025); Hugging Face blog, "From GRPO to DAPO and GSPO" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="g"></canvas><div class="cap" id="gcap">Last group: rewards (✓/✗) and advantages</div></div>
+  <div class="viz"><canvas id="p"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const K = 6, TYPES = ["easy", "medium", "hard"];
+// success probability of strategy s on problem type t
+const SUC = [[0.9, 0.35, 0.05], [0.85, 0.55, 0.15], [0.8, 0.7, 0.35], [0.6, 0.45, 0.4], [0.3, 0.2, 0.1], [0.95, 0.25, 0.02]];
+let theta = null, ref = null, step = 0, hist = [], last = null, zeroFrac = 0;
+const ui = L.controls("#ctl", {
+  algo: { type: "select", label: "algorithm", value: "grpo", options: { grpo: "GRPO (mean/std group advantage)", drgrpo: "Dr. GRPO (mean only, no std)", reinforce: "REINFORCE, no baseline" } },
+  G: { label: "group size G", min: 2, max: 32, value: 8 },
+  beta: { label: "KL penalty β", min: 0, max: 0.5, step: 0.01, value: 0.02 },
+  lr: { label: "learning rate", min: 0.02, max: 1, step: 0.02, value: 0.3 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "algo") init(); draw(); });
+// policy: logits per problem type (context) over strategies
+function init() { ref = TYPES.map(() => [0.6, 0, -0.2, 0, 0.6, 0.8]); theta = ref.map((r) => r.slice()); step = 0; hist = []; last = null; }
+const sm = (z) => { const m = Math.max(...z), e = z.map((v) => Math.exp(v - m)), s = L.sum(e); return e.map((v) => v / s); };
+const expAcc = () => L.mean(TYPES.map((_, t) => L.sum(sm(theta[t]).map((p, s) => p * SUC[s][t]))));
+function trainStep() {
+  const G = ui.v.G, R = L.R, nP = 12; let zero = 0; const grad = theta.map((r) => r.map(() => 0));
+  for (let pI = 0; pI < nP; pI++) { const t = pI % 3, pi = sm(theta[t]), outs = L.range(G).map(() => R.categorical(pi)), rw = outs.map((s) => (R.u() < SUC[s][t] ? 1 : 0)), m = L.mean(rw), sd = L.std(rw);
+    if (sd === 0) zero++;
+    const adv = rw.map((r) => (ui.v.algo === "reinforce" ? r : ui.v.algo === "drgrpo" ? r - m : (r - m) / (sd + 1e-4)));
+    outs.forEach((s, i) => { for (let a = 0; a < K; a++) grad[t][a] += (adv[i] * ((a === s ? 1 : 0) - pi[a])) / (G * nP / 3); });
+    if (pI === nP - 1 || pI === 2) last = { t, outs, rw, adv }; }
+  // KL(pi || ref) gradient wrt logits: pi * (log pi - log ref - KL)
+  theta.forEach((th, t) => { const pi = sm(th), pr = sm(ref[t]), kl = L.sum(pi.map((p, a) => p * Math.log(p / pr[a]))); for (let a = 0; a < K; a++) th[a] += ui.v.lr * (grad[t][a] - ui.v.beta * pi[a] * (Math.log(pi[a] / pr[a]) - kl)); });
+  zeroFrac = zero / nP; step++; hist.push([step, expAcc(), zeroFrac]);
+}
+const loop = L.loop(() => { for (let i = 0; i < 2; i++) trainStep(); draw(); if (step >= 300) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pc = new L.Plot("#c", { height: 170, xlim: [0, 300], ylim: [0, 1], pad: { l: 44, b: 26 } });
+const Pg = new L.Plot("#g", { height: 120, xlim: [0, 1], ylim: [-2.5, 2.5], pad: { l: 40, b: 22 } });
+const Pp = new L.Plot("#p", { height: 170, xlim: [0, 1], ylim: [0, 1], pad: { l: 52, b: 26 } });
+Pc.ondraw = Pg.ondraw = Pp.ondraw = draw;
+const best = TYPES.map((_, t) => Math.max(...SUC.map((s) => s[t]))), opt = L.mean(best);
+function draw() {
+  Pc.setLimits([0, Math.max(100, step)], [0, 1]); Pc.clear().axes({ xlabel: "RL step", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0) });
+  Pc.hline(opt, { color: L.col("neutral"), dash: [5, 4], width: 1.2 });
+  if (hist.length > 1) { Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.4 }); Pc.line(hist.map((h) => h[0]), hist.map((h) => h[2]), { color: L.col("s4"), width: 1.5, alpha: 0.7 }); }
+  L.legend("#leg", [{ label: "expected accuracy (policy)", color: L.col("s1"), kind: "line" }, { label: "fraction of zero-signal groups", color: L.col("s4"), kind: "line" }, { label: "best possible", color: L.col("neutral"), kind: "dash" }]);
+  Pg.clear();
+  if (last) { const G = last.outs.length, mxA = Math.max(1, ...last.adv.map(Math.abs)); Pg.setLimits([-0.6, G - 0.4], [-mxA * 1.3, mxA * 1.3]); Pg.axes({ ylabel: "advantage", xticks: [] }); Pg.hline(0, { color: L.col("axis"), width: 1 });
+    Pg.bars(L.range(G), last.adv, 0.7, { colors: last.adv.map((a) => L.col(a > 0 ? "good" : a < 0 ? "bad" : "neutral")) });
+    last.outs.forEach((s, i) => Pg.text(`${last.rw[i] ? "✓" : "✗"}S${s + 1}`, i, last.adv[i] >= 0 ? -0.1 * mxA : 0.1 * mxA, { align: "center", size: 9, dy: last.adv[i] >= 0 ? 8 : -8 }));
+    document.getElementById("gcap").textContent = `Last group (a ${TYPES[last.t]} problem): each bar is one sampled answer, labelled ✓/✗ and its strategy S1–S6`; }
+  Pp.setLimits([-0.5, K - 0.5], [0, 1]); Pp.clear().axes({ ylabel: "π(strategy)", xticks: L.range(K), xfmt: (i) => "S" + (i + 1) });
+  const cs = ["s1", "s3", "s4"]; TYPES.forEach((_, t) => Pp.bars(L.range(K).map((a) => a - 0.27 + t * 0.27), sm(theta[t]), 0.25, { color: L.col(cs[t]) }));
+  L.legend("#leg2", TYPES.map((n, t) => ({ label: `policy on ${n} problems (best: S${L.argmax(SUC.map((s) => s[t])) + 1})`, color: L.col(cs[t]) })));
+  const kl = L.mean(theta.map((th, t) => { const pi = sm(th), pr = sm(ref[t]); return L.sum(pi.map((p, a) => p * Math.log(p / pr[a]))); }));
+  L.readout("#ro", { step, "expected accuracy": L.pct(expAcc(), 1), "best achievable": L.pct(opt, 1), "zero-signal groups (last step)": L.pct(zeroFrac, 0), "KL to reference": L.fmt(kl, 3) });
+}
+init(); draw();
+L.preview(ui.els.play, () => { trainStep(); return step < 300; }, init, { draw });
+</script>
+</body></html>

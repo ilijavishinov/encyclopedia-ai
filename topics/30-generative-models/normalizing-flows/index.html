@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Normalizing flows (RealNVP coupling layers)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="normalizing-flows">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Start with a simple blob of probability (a Gaussian) and imagine it is made of stretchy rubber. A <b>normalizing flow</b> learns a sequence of smooth, invertible stretches and shifts that deform the blob into the shape of your data: two moons, a ring, anything. Because every step is invertible, you can go both ways. Push Gaussian samples forward to <i>generate</i> data, or pull a data point back to the Gaussian to compute its <i>exact</i> likelihood. The change-of-variables formula tracks how much each stretch expands or compresses space, so probability mass is conserved. Unlike VAEs and GANs, flows give exact log-likelihoods.</p>
+    <div class="how-title">How it works, step by step (affine coupling, RealNVP)</div>
+    <ol class="how">
+      <li>Split the input into two parts $(x_a,x_b)$. Here, in 2-D, one coordinate each, alternating between layers.</li>
+      <li>A small network looks at $x_a$ and outputs a log-scale $s$ and a shift $t$.</li>
+      <li>Transform only the other part: $y_b=x_b\,e^{s(x_a)}+t(x_a)$, $y_a=x_a$. That is trivially invertible, and the log-determinant is just $s$.</li>
+      <li>Stack layers and train by maximising the exact log-likelihood of the data.</li>
+    </ol>
+  </div>
+  <h2>NICE (2014), RealNVP (2016), Glow (2018), and flows today</h2>
+  <p>Dinh et al. introduced additive (NICE) then affine (RealNVP) coupling layers, Kingma & Dhariwal's Glow added invertible 1×1 convolutions, and autoregressive flows (MAF, IAF) and neural spline flows increased flexibility. Continuous normalizing flows (neural ODEs, FFJORD) let the transformation be a learned velocity field. Training those with simulation-free regression is exactly <b>flow matching</b>, the method behind many 2024–26 image, video and audio generators. Flows remain popular for density estimation, variational inference and physics (Boltzmann generators).</p>
+  $$\log p_X(\mathbf x)=\log p_Z\big(f(\mathbf x)\big)+\log\Big|\det\frac{\partial f(\mathbf x)}{\partial\mathbf x}\Big|$$
+  <span class="fx"><b>In words:</b> Change of variables. The density of a data point is the base density at its mapped location, corrected by how much the map stretches the volume around it. Squeezing a region increases density there; stretching lowers it.<span class="sym">$f$ — the flow (data → base); $p_Z$ — standard Gaussian; $\partial f/\partial\mathbf x$ — Jacobian</span></span>
+  $$\mathbf y_a=\mathbf x_a,\qquad \mathbf y_b=\mathbf x_b\odot e^{s(\mathbf x_a)}+t(\mathbf x_a),\qquad \log|\det J|=\textstyle\sum s(\mathbf x_a)$$
+  <span class="fx"><b>In words:</b> The Jacobian of a coupling layer is triangular, so its determinant is the product of the diagonal, $e^{s}$. Computing the likelihood is cheap, and inverting is exact: $\mathbf x_b=(\mathbf y_b-t)\,e^{-s}$.<span class="sym">$s,t$ — scale and shift networks (any architecture; they never need inverting)</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ on "two moons". The density heatmap (left) sharpens into two crescents, and the generated samples (right, orange) match the data.</li>
+      <li>Look at the warped grid: these are the straight lines of the Gaussian's space pushed through the inverse flow. They bend and stretch to make room for the data.</li>
+      <li>Use only 2 layers: too little flexibility, so a blurry fit. Rings are hard for flows because the topology differs from a Gaussian; they need many layers and leave thin "bridges".</li>
+    </ul>
+  </div>
+  <div class="refs">References: L. Dinh, D. Krueger & Y. Bengio, "NICE" (2014); L. Dinh, J. Sohl-Dickstein & S. Bengio, "Density estimation using Real NVP" (2016); D. Kingma & P. Dhariwal, "Glow" (2018); G. Papamakarios et al., "Normalizing flows for probabilistic modeling and inference", JMLR (2021); R. Chen et al., "Neural ordinary differential equations" (2018).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Average negative log-likelihood of the data (lower is better)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H = 24, SC = 2;
+let data = [], layers = [], step = 0, hist = [], cache = null, lastC = 0;
+const ui = L.controls("#ctl", {
+  ds: { type: "select", label: "data", value: "moons", options: { moons: "two moons", blobs: "four blobs", ring: "ring", spiral: "spiral" } },
+  K: { label: "coupling layers", min: 2, max: 12, step: 2, value: 8 },
+  lr: { label: "learning rate", min: 0.001, max: 0.02, step: 0.001, value: 0.006 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(true); } }] },
+}, () => { gen(); init(); draw(true); });
+function gen() { const R = L.Random(3), n = 600; let D;
+  if (ui.v.ds === "moons") D = L.data.moons(n, R, 0.06).X.map((p) => [p[0] * 2, p[1] * 2.4]);
+  else if (ui.v.ds === "blobs") D = L.range(n).map((i) => { const c = [[-1.4, -1.4], [1.4, -1.4], [-1.4, 1.4], [1.4, 1.4]][i % 4]; return [c[0] + R.n(0, 0.3), c[1] + R.n(0, 0.3)]; });
+  else if (ui.v.ds === "ring") D = L.range(n).map(() => { const a = R.u() * 2 * Math.PI, r = 1.8 + R.n(0, 0.12); return [r * Math.cos(a), r * Math.sin(a)]; });
+  else D = L.data.spiral(n, R, 0.03).X.map((p) => [p[0] * 2.2, p[1] * 2.2]);
+  data = D; }
+function init() { const R = L.Random(5); layers = L.range(ui.v.K).map((k) => ({ a: k % 2, W1: L.range(H).map(() => R.n(0, 1)), b1: L.range(H).map(() => R.n(0, 1)), ws: L.range(H).map(() => R.n(0, 0.01)), cs: 0, wt: L.range(H).map(() => R.n(0, 0.01)), ct: 0 })); opt = new Map(); t = 0; step = 0; hist = []; }
+let opt = new Map(), t = 0;
+function layerF(Ly, u) { const ua = u[Ly.a], ub = u[1 - Ly.a], h = Ly.W1.map((w, j) => Math.tanh(w * ua + Ly.b1[j])), sh = L.dot(Ly.ws, h) + Ly.cs, s = SC * Math.tanh(sh / SC), tt = L.dot(Ly.wt, h) + Ly.ct, v = [0, 0]; v[Ly.a] = ua; v[1 - Ly.a] = ub * Math.exp(s) + tt; return { v, h, s, sh, tt, ua, ub }; }
+function fwd(x) { let u = x, ld = 0; const cs = []; for (const Ly of layers) { const c = layerF(Ly, u); cs.push(c); ld += c.s; u = c.v; } return { z: u, ld, cs }; }
+function inv(z) { let v = z; for (let k = layers.length - 1; k >= 0; k--) { const Ly = layers[k], ua = v[Ly.a], h = Ly.W1.map((w, j) => Math.tanh(w * ua + Ly.b1[j])), s = SC * Math.tanh((L.dot(Ly.ws, h) + Ly.cs) / SC), tt = L.dot(Ly.wt, h) + Ly.ct, u = [0, 0]; u[Ly.a] = ua; u[1 - Ly.a] = (v[1 - Ly.a] - tt) * Math.exp(-s); v = u; } return v; }
+const nll = (x) => { const f = fwd(x); return 0.5 * (f.z[0] ** 2 + f.z[1] ** 2) + Math.log(2 * Math.PI) - f.ld; };
+function trainStep() {
+  const B = 64, G = layers.map((Ly) => ({ W1: new Array(H).fill(0), b1: new Array(H).fill(0), ws: new Array(H).fill(0), cs: [0], wt: new Array(H).fill(0), ct: [0] }));
+  for (let n = 0; n < B; n++) { const x = data[L.R.int(data.length)], f = fwd(x); let g = f.z.slice();
+    for (let k = layers.length - 1; k >= 0; k--) { const Ly = layers[k], c = f.cs[k], a = Ly.a, b = 1 - a, es = Math.exp(c.s), gvb = g[b], gva = g[a];
+      const gub = gvb * es, gs = gvb * c.ub * es - 1, gt = gvb, gsh = gs * (1 - Math.tanh(c.sh / SC) ** 2);
+      let gua = gva; const Gk = G[k];
+      for (let j = 0; j < H; j++) { Gk.ws[j] += gsh * c.h[j] / B; Gk.wt[j] += gt * c.h[j] / B; const gh = gsh * Ly.ws[j] + gt * Ly.wt[j], gp = gh * (1 - c.h[j] ** 2); Gk.W1[j] += gp * c.ua / B; Gk.b1[j] += gp / B; gua += gp * Ly.W1[j]; }
+      Gk.cs[0] += gsh / B; Gk.ct[0] += gt / B; g = [0, 0]; g[a] = gua; g[b] = gub; } }
+  t++; const lr = ui.v.lr; let key = 0;
+  const upd = (P, Gr) => { for (let i = 0; i < P.length; i++) { const k = key++, st = opt.get(k) || [0, 0], gg = Math.max(-5, Math.min(5, Gr[i])); st[0] = 0.9 * st[0] + 0.1 * gg; st[1] = 0.999 * st[1] + 0.001 * gg * gg; opt.set(k, st); P[i] -= (lr * st[0] / (1 - 0.9 ** t)) / (Math.sqrt(st[1] / (1 - 0.999 ** t)) + 1e-8); } };
+  layers.forEach((Ly, k) => { upd(Ly.W1, G[k].W1); upd(Ly.b1, G[k].b1); upd(Ly.ws, G[k].ws); upd(Ly.wt, G[k].wt); const cs = [Ly.cs], ct = [Ly.ct]; upd(cs, G[k].cs); upd(ct, G[k].ct); Ly.cs = cs[0]; Ly.ct = ct[0]; });
+  step++;
+}
+const avgNLL = () => L.mean(data.slice(0, 300).map(nll));
+const loop = L.loop(() => { for (let i = 0; i < 6; i++) trainStep(); if (step % 24 === 0) hist.push([step, avgNLL()]); draw(); if (step >= 3000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 320, xlim: [0, 1], ylim: [0, 1], pad: { l: 8, r: 8, t: 20, b: 8 } });
+const Pc = new L.Plot("#c", { height: 140, xlim: [0, 100], ylim: [0, 4], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = () => draw(true);
+const LIM = 3;
+function draw(force) {
+  const now = performance.now();
+  if (force || !cache || now - lastC > 500) { lastC = now; const G = 44; cache = { dens: L.range(G).map((r) => L.range(G).map((c) => Math.exp(-nll([-LIM + (2 * LIM * (c + 0.5)) / G, LIM - (2 * LIM * (r + 0.5)) / G])))), samp: L.range(400).map(() => inv([L.R.n(), L.R.n()])), grid: [] };
+    for (let i = -2; i <= 2; i += 0.5) { cache.grid.push(L.linspace(-2.5, 2.5, 50).map((u) => inv([i, u]))); cache.grid.push(L.linspace(-2.5, 2.5, 50).map((u) => inv([u, i]))); } }
+  const W = 2 * LIM, gap = 0.4; P.setLimits([0, 2 * W + gap], [0, W]); P.clear();
+  const mx = Math.max(...cache.dens.flat()), lo = L.hex2rgb(L.col("surface")), sx = (v) => v + LIM, sy = (v) => v + LIM, inb = (p) => Math.abs(p[0]) < LIM && Math.abs(p[1]) < LIM;
+  P.matrix(cache.dens, (v) => L.mix(lo, L.seq(0.85), Math.sqrt(v / mx)), [0, 0, W, W], { smooth: true });
+  P.points(data.slice(0, 250).map((p) => [sx(p[0]), sy(p[1])]), { color: L.col("ink"), r: 1.4, alpha: 0.5 });
+  const ox = W + gap; P.rect(ox, 0, ox + W, W, { color: L.col("soft"), alpha: 0.5 });
+  cache.grid.forEach((ln) => { const pts = ln.filter(inb).map((p) => [ox + sx(p[0]), sy(p[1])]); if (pts.length > 1) P.polyline(pts, { color: L.col("ink2"), width: 1, alpha: 0.35 }); });
+  P.points(cache.samp.filter(inb).map((p) => [ox + sx(p[0]), sy(p[1])]), { color: L.col("s2"), r: 1.8 });
+  P.text("model density p(x) + data", W / 2, W, { dy: -8, align: "center", size: 11, weight: 600 }); P.text("samples x = f⁻¹(z) + warped Gaussian grid", ox + W / 2, W, { dy: -8, align: "center", size: 11, weight: 600 });
+  L.legend("#leg", [{ label: "data", color: L.col("ink"), kind: "dot" }, { label: "generated samples", color: L.col("s2"), kind: "dot" }, { label: "Gaussian grid lines after the inverse flow", color: L.rgba(L.col("ink2"), 0.5), kind: "line" }]);
+  Pc.setLimits([0, Math.max(100, step)], [Math.min(1.5, ...hist.map((h) => h[1])) - 0.2, Math.max(4, ...hist.map((h) => h[1]))]); Pc.clear().axes({ xlabel: "step", ylabel: "NLL (nats)" });
+  if (hist.length > 1) Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.2 });
+  L.readout("#ro", { step, "avg NLL": L.fmt(hist.length ? hist[hist.length - 1][1] : avgNLL(), 3), "layers": ui.v.K, "parameters": ui.v.K * (4 * H + 2) });
+}
+gen(); init(); draw(true);
+L.preview(ui.els.play, () => { trainStep(); if (step % 24 === 0) hist.push([step, avgNLL()]); return step < 3000; }, init, { draw: () => draw(true) });
+</script>
+</body></html>

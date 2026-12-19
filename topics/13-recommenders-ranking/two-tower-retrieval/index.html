@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-tower retrieval models</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+<style>.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}</style>
+</head>
+<body data-topic="two-tower-retrieval" data-noterms="Adam, first stage, pointwise, rank">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A video site has 100 million videos and about 100 milliseconds to pick some for you. Running a big neural network on every (you, video) pair is out of the question. The <b>two-tower</b> model splits the work so that most of it can be done in advance. One network (the <i>item tower</i>) turns each video into a point in space, overnight. Another (the <i>user tower</i>) turns you into an arrow in the same space when you open the app. The videos furthest along your arrow are your candidates, and finding them is a geometric search that a good index answers in a few milliseconds. A slower, more precise model then ranks the few hundred survivors.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Feed user features (history, country, time) to the user tower and item features (title, topic, age, popularity) to the item tower. Both output a vector of the same length.</li>
+      <li>The score is the dot product of the two vectors. The towers never see each other's input.</li>
+      <li>Train on batches of real (user, clicked item) pairs. For each user, the <i>other users' items in the batch</i> serve as negatives.</li>
+      <li>Subtract $\log Q(i)$, how often item $i$ turns up as a negative, or popular items get punished for being popular.</li>
+      <li>Store all item vectors in an approximate nearest-neighbour index. At request time run only the user tower and query the index.</li>
+    </ol>
+  </div>
+  <h2>DSSM (2013) → YouTube (2016) → sampling-bias correction (2019)</h2>
+  <p>Po-Sen Huang and colleagues at Microsoft trained two networks, one for queries and one for web pages, to meet in a common space (<b>DSSM</b>, 2013). In 2016 Covington, Adams and Sargin described how YouTube splits recommendation into <b>candidate generation</b> (millions → hundreds) and <b>ranking</b> (hundreds → dozens), with a nearest-neighbour search at the heart of the first stage. Xinyang Yi and colleagues at Google added a full item tower in 2019 and fixed the bias of in-batch negatives. The same design powers dense retrieval for RAG: there the "user" is a question and the "items" are passages.</p>
+  $$s(u,i)=f_\theta(\mathbf x_u)^\top g_\phi(\mathbf y_i)$$
+  <span class="fx"><b>In words:</b> The score is one dot product between the output of the user tower and the output of the item tower. Because the item side does not depend on the user, $g_\phi(\mathbf y_i)$ can be computed once and stored. The price is that the model cannot use features of the <i>pair</i> ("has this user seen this artist before?"). Those go to the ranking model.<span class="sym">$f_\theta,g_\phi$ — user and item networks; $\mathbf x_u,\mathbf y_i$ — user and item features</span></span>
+  $$\mathcal L=-\frac1B\sum_{b=1}^{B}\log\frac{e^{\,s(u_b,i_b)-\log Q(i_b)}}{\sum_{b'=1}^{B}e^{\,s(u_b,i_{b'})-\log Q(i_{b'})}}$$
+  <span class="fx"><b>In words:</b> A classification problem inside the batch: for each user, pick the item they really clicked out of all $B$ items in the batch. It is InfoNCE with other people's clicks as negatives, so the negatives are free. Popular items appear in many batches and would be pushed down far too often. Subtracting $\log Q$ cancels that.<span class="sym">$B$ — batch size; $(u_b,i_b)$ — the $b$-th clicked pair; $Q(i)$ — probability that item $i$ appears in a batch, proportional to its popularity</span></span>
+  $$s^*(u,i)=\begin{cases}\log P(i\mid u)+c_u & \text{with the correction}\\[2pt]\log\dfrac{P(i\mid u)}{Q(i)}+c_u&\text{without}\end{cases}$$
+  <span class="fx"><b>In words:</b> What a perfectly trained model converges to. With the correction it ranks items by how likely this user is to click them. Without it, it ranks by how much <i>more</i> likely than the average user (pointwise mutual information), which favours obscure items.<span class="sym">$P(i\mid u)$ — true click probability; $c_u$ — a constant that does not change the order</span></span>
+  $$\text{cost per request}\approx\underbrace{K}_{\text{centroids}}+\;n_{\text{probe}}\cdot\frac{N}{K}\quad\ll\quad N$$
+  <span class="fx"><b>In words:</b> An inverted-file (IVF) index groups the $N$ item vectors into $K$ cells. A query is compared with the $K$ cell centres first, and then only with the items in the best $n_{\text{probe}}$ cells. A few good items in other cells are missed, in exchange for scoring a small fraction of the catalogue. Graph indexes such as HNSW make the same trade.<span class="sym">$N$ — number of items; $K$ — number of cells; $n_{\text{probe}}$ — cells searched</span></span>
+  <h2>In practice</h2>
+  <p>Recall is what counts at this stage: an item lost here can never be ranked. Production systems therefore run several candidate generators side by side and mix in-batch with uniformly drawn negatives, so that never-clicked items are pushed away too. They often normalise the vectors and divide by a temperature, and they refresh the index whenever the item tower changes, because vectors from two versions of a tower are not comparable.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Move the user's taste slider. The arrow turns, and the ten ringed items furthest along it are retrieved. Among videos of similar taste, the popular ones (large dots) lie further along the arrow: the item tower has learned to encode popularity as well as genre.</li>
+      <li>Untick the log Q correction. The hit rate drops from 36% to 15%, below simply showing everybody the 10 most popular videos (19%). The retrieved items are now obscure ones: on average only 1.3 times as popular as the mean video, instead of 3.8 times.</li>
+      <li>Reduce the number of cells searched. With 3 of 20 cells, the index scores 13% of the videos and still finds 96% of the true top 10 on average. With 1 cell it scores 4% and finds 59%. Missed items get a red ring. (Two dimensions are easy. With 100 or more you have to search more cells for the same recall.)</li>
+      <li>Set the batch size to 4. Four items per batch means only three negatives per user, so training is slow and jumpy, and ends at 32% instead of 36%. Larger batches are the cheapest way to get more negatives.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P.-S. Huang et al., "Learning deep structured semantic models for web search using clickthrough data" (CIKM, 2013); P. Covington, J. Adams & E. Sargin, "Deep neural networks for YouTube recommendations" (RecSys, 2016); X. Yi et al., "Sampling-bias-corrected neural modeling for large corpus item recommendations" (RecSys, 2019); J.-T. Huang et al., "Embedding-based retrieval in Facebook search" (KDD, 2020); Y. Malkov & D. Yashunin, "Efficient and robust approximate nearest neighbor search using HNSW graphs" (IEEE TPAMI, 2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="e"></canvas><div id="leg1"></div><div class="cap">400 videos as points: the output of the item tower. Dot size = popularity. Dashed line: everything beyond it is in the user's top 10.</div></div>
+  <div class="viz two"><div><canvas id="c"></canvas><div id="leg2"></div></div><div><canvas id="a"></canvas><div id="leg3"></div></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const M = 400, NU = 72, TOP = 10, CELLS = 20, STEPS = 300, KAPPA = 4, GN = ["sport", "news", "music", "comedy", "science"], GC = ["s1", "s2", "s3", "s4", "s7"];
+let phi, logpop, P, cum, Q, Unet, Vnet, step = 0, hist = [], it, cells, cen;
+const ui = L.controls("#ctl", {
+  th: { label: "the user's taste (angle in degrees)", min: 0, max: 355, step: 5, value: 75 },
+  probe: { label: `cells searched (of ${CELLS})`, min: 1, max: CELLS, value: 3 },
+  lb: { label: "batch size", min: 2, max: 8, value: 6, fmt: (v) => 2 ** v },
+  corr: { type: "check", label: "log Q correction for popular negatives", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }] },
+}, (key) => { if (key === "lb" || key === "corr") { loop.stop(); trainAll(); } draw(); });
+(function gen() { // 5 genres around a circle of taste; popularity is log-normal and independent of the genre
+  const R = L.Random(4); phi = L.range(M).map((i) => (i % 5) * 2 * Math.PI / 5 + R.n(0, 0.3)); logpop = L.range(M).map(() => R.n());
+  P = L.range(NU).map((u) => L.softmax(phi.map((f, i) => KAPPA * Math.cos(u * 2 * Math.PI / NU - f) + logpop[i]))); // click probabilities of 72 kinds of users
+  cum = P.map((p) => { let s = 0; return p.map((v) => (s += v)); }); Q = phi.map((_, i) => L.mean(P.map((p) => p[i])));
+})();
+const ux = (u) => [Math.cos(u * 2 * Math.PI / NU), Math.sin(u * 2 * Math.PI / NU)], ix = (i) => [Math.cos(phi[i]), Math.sin(phi[i]), logpop[i]];
+const topk = (s, k) => { const id = []; for (let i = 0; i < s.length; i++) { if (id.length < k || s[i] > s[id[k - 1]]) { let j = id.length; while (j > 0 && s[id[j - 1]] < s[i]) j--; id.splice(j, 0, i); if (id.length > k) id.pop(); } } return id; };
+const IDEAL = L.mean(P.map((p) => L.sum(topk(p, TOP).map((i) => p[i])))), POPTOP = topk(Q, TOP), POPULAR = L.mean(P.map((p) => L.sum(POPTOP.map((i) => p[i])))), RANDOM = TOP / M;
+let RT;
+function init() { const R = L.Random(11); Unet = new NN.Net([2, 16, 2], ["tanh", "linear"], R); Vnet = new NN.Net([3, 16, 2], ["tanh", "linear"], R); RT = L.Random(5); step = 0; embed(); hist = [[0, hitRate()]]; }
+function trainStep() {
+  const B = 2 ** ui.v.lb, us = [], is = [], U = [], V = [], AU = [], AV = [];
+  for (let b = 0; b < B; b++) { const u = RT.int(NU), r = RT.u(), c = cum[u]; let lo = 0, hi = M - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (c[m] < r) lo = m + 1; else hi = m; } us.push(u); is.push(lo); U.push(Unet.forward(ux(u))); AU.push(Unet.A); V.push(Vnet.forward(ix(lo))); AV.push(Vnet.A); }
+  const gu = U.map(() => [0, 0]), gv = V.map(() => [0, 0]);
+  for (let a = 0; a < B; a++) { // softmax over the items of the batch
+    const z = V.map((v, b) => U[a][0] * v[0] + U[a][1] * v[1] - (ui.v.corr ? Math.log(Q[is[b]]) : 0)), p = L.softmax(z);
+    for (let b = 0; b < B; b++) { const e = p[b] - (a === b ? 1 : 0); for (const j of [0, 1]) { gu[a][j] += e * V[b][j]; gv[b][j] += e * U[a][j]; } }
+  }
+  for (let b = 0; b < B; b++) { Unet.A = AU[b]; Unet.backward(gu[b]); Vnet.A = AV[b]; Vnet.backward(gv[b]); }
+  Unet.step(0.01); Vnet.step(0.01); step++;
+}
+let ue; function embed() { it = phi.map((_, i) => Vnet.forward(ix(i)).slice()); ue = L.range(NU).map((u) => Unet.forward(ux(u)).slice()); }
+const scores = (u) => it.map((v) => ue[u][0] * v[0] + ue[u][1] * v[1]);
+const hitRate = () => L.mean(P.map((p, u) => L.sum(topk(scores(u), TOP).map((i) => p[i]))));
+function index() { // k-means on the item vectors = an IVF index
+  const R = L.Random(2), id = R.shuffle(L.range(M)); cen = id.slice(0, CELLS).map((i) => it[i].slice());
+  for (let t = 0; t < 12; t++) { cells = it.map((v) => L.argmin(cen.map((c) => L.dist2(c, v)))); cen = cen.map((c, k) => { const m = it.filter((_, i) => cells[i] === k); return m.length ? [L.mean(m.map((v) => v[0])), L.mean(m.map((v) => v[1]))] : c; }); }
+}
+const cellOrder = (u) => { const s = cen.map((c) => c[0] * ue[u][0] + c[1] * ue[u][1]); return L.range(CELLS).sort((a, b) => s[b] - s[a]); };
+function tradeoff() { // share of items scored and share of the exact top 10 found, for 1..CELLS cells
+  const size = new Array(CELLS).fill(0); cells.forEach((c) => size[c]++); const sc = new Array(CELLS).fill(0), re = new Array(CELLS).fill(0);
+  for (let u = 0; u < NU; u++) { const o = cellOrder(u), rk = []; o.forEach((c, r) => (rk[c] = r)); let s = 0; o.forEach((c, r) => { s += size[c]; sc[r] += s / M / NU; }); topk(scores(u), TOP).forEach((i) => { for (let r = rk[cells[i]]; r < CELLS; r++) re[r] += 1 / TOP / NU; }); }
+  return { sc, re };
+}
+function trainAll() { init(); while (step < STEPS) { trainStep(); if (step % 10 === 0) { embed(); hist.push([step, hitRate()]); } } index(); }
+const loop = L.loop(() => { if (step >= STEPS) init(); for (let i = 0; i < 5; i++) trainStep(); embed(); hist.push([step, hitRate()]); index(); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+const Pe = new L.Plot("#e", { height: 380, xlim: [-3, 3], ylim: [-3, 3], equal: true, pad: { l: 40, b: 30, t: 10 } });
+const Pc = new L.Plot("#c", { height: 200, xlim: [0, STEPS], ylim: [0, 0.4], pad: { l: 44, b: 32 } });
+const Pa = new L.Plot("#a", { height: 200, xlim: [0, 1], ylim: [0, 1.04], pad: { l: 44, b: 32 } });
+Pe.ondraw = Pc.ondraw = Pa.ondraw = draw;
+function draw() {
+  const u = Math.round(ui.v.th / 5), q = ue[u], s = scores(u), o = cellOrder(u), open = new Set(o.slice(0, ui.v.probe)), exact = topk(s, TOP), cand = L.range(M).filter((i) => open.has(cells[i])), found = topk(cand.map((i) => s[i]), TOP).map((j) => cand[j]);
+  const r = Math.max(1, ...it.flat().map(Math.abs)) * 1.08; Pe.setLimits([-r, r], [-r, r]); Pe.clear().axes({ xlabel: "vector component 1", ylabel: "component 2" });
+  for (const on of [false, true]) { const id = L.range(M).filter((i) => open.has(cells[i]) === on); Pe.points(id.map((i) => it[i]), { rs: id.map((i) => L.clamp(2.4 * Math.exp(logpop[i] * 0.45), 1.4, 8)), colors: id.map((i) => L.col(GC[i % 5])), ring: false, alpha: on ? 0.95 : 0.22 }); }
+  exact.forEach((i) => { const hit = found.includes(i); Pe.marker(...it[i], { r: 9, color: hit ? L.col("ink") : L.col("s8"), width: hit ? 1.6 : 2.4 }); });
+  const n = Math.hypot(...q) || 1, thr = s[exact[TOP - 1]] / n, d = [q[0] / n, q[1] / n]; Pe.clip(true); Pe.line([d[0] * thr - d[1] * 9, d[0] * thr + d[1] * 9], [d[1] * thr + d[0] * 9, d[1] * thr - d[0] * 9], { color: L.col("ink"), width: 1.4, dash: [6, 4] }); Pe.clip(false);
+  const a = r * 0.62; Pe.arrow(0, 0, d[0] * a, d[1] * a, { color: L.col("ink"), width: 3 }); Pe.text("user", d[0] * a, d[1] * a, { dx: 10 * d[0] + 4, dy: -10 * d[1] - 4, weight: 700, size: 13 });
+  L.legend("#leg1", [...GN.map((g, i) => ({ label: g, color: L.col(GC[i]), kind: "dot" })), { label: "pale: cells not searched", color: L.rgba(L.col("ink2"), 0.3), kind: "dot" }, { label: "ring: exact top 10", color: L.col("ink"), kind: "line" }, { label: "missed by the index", color: L.col("s8"), kind: "line" }]);
+  const now = hist[hist.length - 1][1]; Pc.setLimits([0, STEPS], [0, 0.38]); Pc.clear().axes({ xlabel: "training step", ylabel: "hit rate@10", yfmt: (v) => L.fmt(v, 1) });
+  Pc.hline(IDEAL, { color: L.col("ink2"), dash: [5, 4], width: 1.5 }); Pc.hline(POPULAR, { color: L.col("s4"), width: 2 }); Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg2", [{ label: "two-tower model", color: L.col("s1"), kind: "line" }, { label: "best possible", color: L.col("ink2"), kind: "dash" }, { label: "10 most popular", color: L.col("s4"), kind: "line" }]);
+  const T = tradeoff(), k = ui.v.probe - 1; Pa.clear().axes({ xlabel: "share of items scored", ylabel: "share of true top 10 found", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.fmt(v, 1) });
+  Pa.line([0, ...T.sc], [0, ...T.re], { color: L.col("s3"), width: 2.4 }); Pa.dot(T.sc[k], T.re[k], { color: L.col("s3"), r: 6 });
+  L.legend("#leg3", [{ label: "IVF index, 1 to 20 cells", color: L.col("s3"), kind: "line" }]);
+  L.readout("#ro", { "training step": step, "hit rate@10": L.pct(now, 1), "best possible": L.pct(IDEAL, 1), "10 most popular": L.pct(POPULAR, 1), "items scored, this user": `${cand.length} of ${M}`, "top 10 found, this user": `${exact.filter((i) => found.includes(i)).length} of 10`, "average popularity of the top 10": L.fmt(L.mean(exact.map((i) => Q[i])) * M, 1) + "× mean" });
+}
+trainAll(); draw();
+</script>
+</body></html>

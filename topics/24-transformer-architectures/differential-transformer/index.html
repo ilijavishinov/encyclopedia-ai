@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Differential Transformer</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="differential-transformer">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Softmax attention can never give exactly zero weight to anything, so in a long context, thousands of irrelevant tokens each get a little attention, and together that "attention noise" can drown out the one token that matters. The <b>Differential Transformer</b> borrows the idea of noise-cancelling headphones and differential amplifiers: compute <i>two</i> attention maps with separate query/key projections and subtract one from the other. Both maps pick up roughly the same background noise (common mode), which cancels, while the signal that only the first map focuses on survives. The result is sharper, sparser attention, better retrieval in long contexts, and fewer hallucinations.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split each head's query and key into two halves: $(Q_1,K_1)$ and $(Q_2,K_2)$.</li>
+      <li>Compute two softmax maps $A_1=\text{softmax}(Q_1K_1^\top/\sqrt d)$ and $A_2=\text{softmax}(Q_2K_2^\top/\sqrt d)$.</li>
+      <li>Output $(A_1-\lambda A_2)V$, with a learnable scalar λ.</li>
+      <li>Normalise each head (GroupNorm/RMSNorm) and scale by $(1-\lambda_{\text{init}})$ so training stays stable.</li>
+    </ol>
+  </div>
+  <h2>Ye et al., Microsoft Research (2024; ICLR 2025)</h2>
+  <p>"Differential Transformer" reported better language-modelling scaling (matching a standard transformer with ~65% of the parameters or training tokens), large gains on needle-in-a-haystack retrieval, fewer activation outliers (which helps quantisation) and reduced hallucination in summarisation and QA. It is one of several 2024–25 ideas for cleaner attention, alongside attention sinks / gated attention (Qwen, 2025), which adds a sigmoid gate after attention so heads can output "nothing".</p>
+  $$\text{DiffAttn}(X)=\Big(\text{softmax}\big(\tfrac{Q_1K_1^\top}{\sqrt d}\big)-\lambda\,\text{softmax}\big(\tfrac{Q_2K_2^\top}{\sqrt d}\big)\Big)V$$
+  <span class="fx"><b>In words:</b> The difference of two attention distributions. Weights the two maps share (background noise) cancel; weights only the first map has (the real signal) remain. Rows no longer sum to 1, and some weights can be negative.<span class="sym">$Q_1,K_1,Q_2,K_2$ — two sets of query/key projections; $\lambda$ — learned scalar</span></span>
+  $$\lambda=\exp(\boldsymbol\lambda_{q1}\cdot\boldsymbol\lambda_{k1})-\exp(\boldsymbol\lambda_{q2}\cdot\boldsymbol\lambda_{k2})+\lambda_{\text{init}}$$
+  <span class="fx"><b>In words:</b> λ is re-parameterised through learnable vectors so it can be learned stably, starting from $\lambda_{\text{init}}$ (≈ 0.8 in deeper layers).<span class="sym">$\boldsymbol\lambda_{\cdot}$ — learnable vectors; $\lambda_{\text{init}}$ — layer-dependent initial value</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With λ = 0 (standard attention) and 200 distractors, the needle gets only a small share of attention (2–9% in the middle half of 100 random contexts). Raise λ toward 0.8: the needle's share relative to the noise (SNR readout) becomes about 2.5–3.5 times larger. Press "New context" to see how much single contexts differ.</li>
+      <li>Increase "shared noise": the needle gets harder to see in both maps, because a common distracting pattern takes the attention. The subtraction still gives about the same gain, since that pattern is in both maps and cancels.</li>
+      <li>Increase "independent noise": noise that differs between the maps doesn't cancel. This is the limit of the trick.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Ye, L. Dong, Y. Xia, Y. Sun, Y. Zhu, G. Huang & F. Wei, "Differential Transformer", ICLR (2025); Z. Qiu et al., "Gated attention for large language models: non-linearity, sparsity, and attention-sink-free" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let base = null;
+const ui = L.controls("#ctl", {
+  lam: { label: "λ (0 = standard attention)", min: 0, max: 1, step: 0.01, value: 0.8 },
+  n: { label: "distractor tokens", min: 20, max: 400, step: 10, value: 200 },
+  sig: { label: "needle signal strength", min: 0, max: 5, step: 0.1, value: 1.2 },
+  shared: { label: "shared noise (common mode)", min: 0, max: 2, step: 0.05, value: 1 },
+  indep: { label: "independent noise", min: 0, max: 1.5, step: 0.05, value: 0.25 },
+  btns: { type: "buttons", items: [{ label: "New context", primary: true, onClick: () => { seed++; draw(); } }] },
+}, draw);
+let seed = 6;
+const sm = (z) => { const m = Math.max(...z), e = z.map((v) => Math.exp(v - m)), s = L.sum(e); return e.map((v) => v / s); };
+function compute() {
+  const R = L.Random(seed), n = ui.v.n, needle = Math.floor(n * 0.62), sh = L.range(n).map(() => R.n()), clump = L.range(n).map((j) => 1.2 * Math.exp(-((j - n * 0.25) ** 2) / (2 * (n * 0.03) ** 2)));
+  const s1 = L.range(n).map((j) => ui.v.shared * (sh[j] + clump[j] * 2) + ui.v.indep * R.n() + (j === needle ? ui.v.sig + 2 : 0));
+  const s2 = L.range(n).map((j) => ui.v.shared * (sh[j] + clump[j] * 2) + ui.v.indep * R.n());
+  const A1 = sm(s1), A2 = sm(s2), D = A1.map((v, j) => v - ui.v.lam * A2[j]);
+  return { A1, A2, D, needle, n };
+}
+const P = new L.Plot("#p", { height: 400, xlim: [0, 1], ylim: [0, 3], pad: { l: 52, b: 26 } });
+P.ondraw = draw;
+function draw() {
+  const { A1, A2, D, needle, n } = compute(), lam = ui.v.lam;
+  P.setLimits([0, n], [0, 3.3]); P.clear();
+  const panel = (arr, y0, col, title) => { const mx = Math.max(...arr.map(Math.abs)) || 1; P.hline(y0, { color: L.col("axis"), width: 1 }); arr.forEach((v, j) => { const h = (v / mx) * 0.85; P.rect(j + 0.1, Math.min(y0, y0 + h), j + 0.9, Math.max(y0, y0 + h), { color: j === needle ? L.col("s2") : L.col(col), alpha: 1 }); }); P.text(title, 0, y0 + 0.95, { size: 11, weight: 600 }); };
+  panel(A1, 2.2, "s1", "A₁ = softmax(Q₁K₁ᵀ): signal + noise"); panel(A2, 1.1, "s3", "A₂ = softmax(Q₂K₂ᵀ): mostly the same noise");
+  const yD = 0.15; panel(D, yD, "s4", `A₁ − λA₂ (λ = ${lam.toFixed(2)})`);
+  P.text("token position (needle in orange)", n / 2, 0, { dy: 14, align: "center", size: 10, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "needle (the relevant token)", color: L.col("s2") }, { label: "A₁", color: L.col("s1") }, { label: "A₂", color: L.col("s3") }, { label: "differential attention (can be negative)", color: L.col("s4") }]);
+  const snr = (arr) => { const rest = arr.filter((_, j) => j !== needle); return Math.abs(arr[needle]) / (Math.sqrt(L.mean(rest.map((v) => v * v))) || 1e-12); };
+  const shareD = Math.abs(D[needle]) / L.sum(D.map(Math.abs));
+  L.readout("#ro", { "needle weight (standard)": L.pct(A1[needle], 1), "needle share of |weight| (differential)": L.pct(shareD, 1), "SNR standard": L.fmt(snr(A1), 1), "SNR differential": L.fmt(snr(D), 1), "SNR gain": L.fmt(snr(D) / snr(A1), 2) + "×" });
+}
+draw();
+</script>
+</body></html>

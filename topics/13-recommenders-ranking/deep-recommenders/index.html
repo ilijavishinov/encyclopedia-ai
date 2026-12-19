@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wide &amp; Deep, DLRM and DCN</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}</style>
+</head>
+<body data-topic="deep-recommenders">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Predicting whether someone clicks an ad needs two kinds of knowledge. One is <b>memory</b>: "this exact user group and this exact ad click surprisingly often, I have seen it a thousand times". The other is <b>generalisation</b>: "I have never shown this ad to this group, but similar groups liked similar ads". A linear model with a weight for every combination is all memory, and it is clueless about new combinations. A neural network on embeddings is all generalisation, and it smooths over the odd exception. <b>Wide & Deep</b> trains both together and adds their outputs. Its successors, DLRM and DCN, build the combining of features ("crossing") into the network itself.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Turn every categorical ID (user group, ad, hour) into an embedding vector, looked up in a table and learned from clicks.</li>
+      <li><b>Wide</b> part: a linear model on the raw IDs and on hand-picked crosses such as "group 7 AND ad 12".</li>
+      <li><b>Deep</b> part: concatenate the embeddings and pass them through an MLP.</li>
+      <li><b>DLRM</b> also feeds the dot products of all embedding pairs to the MLP. <b>DCN</b> passes the embeddings through <i>cross layers</i> that multiply features explicitly.</li>
+      <li>Add everything up, apply a sigmoid, and train all parts jointly on the log loss of clicks.</li>
+    </ol>
+  </div>
+  <h2>Google Play (2016) → DCN (2017, 2021) → DLRM (2019)</h2>
+  <p>Heng-Tze Cheng and colleagues at Google described Wide & Deep in 2016 for app recommendations in the Play store, where in a live test it raised app installs by 3.9% over the wide model alone. Choosing the crosses by hand was the sore point. <b>Deep & Cross</b> (Wang et al., 2017) learns them with a special layer, and DCN-V2 (2021) made that layer strong enough for web-scale ranking. Meta open-sourced <b>DLRM</b> in 2019, with factorization-machine style dot products in the middle. In such models almost all parameters sit in the <b>embedding tables</b>, often terabytes spread over many machines, while the MLP is tiny. This makes them limited by memory and network rather than by arithmetic.</p>
+  $$P(\text{click}\mid\mathbf x)=\sigma\Big(\mathbf w_{\text{wide}}^\top[\mathbf x,\phi(\mathbf x)]+\mathbf w_{\text{deep}}^\top\mathbf a^{(L)}+b\Big)$$
+  <span class="fx"><b>In words:</b> Wide & Deep adds two scores before the sigmoid: a linear score on raw and crossed features, and the output of a neural network. Since they are trained <i>jointly</i> (not averaged afterwards like an ensemble), the wide part only has to correct what the deep part gets wrong.<span class="sym">$\mathbf x$ — one-hot features; $\phi(\mathbf x)$ — crossed features; $\mathbf a^{(L)}$ — last hidden layer of the MLP; $\sigma$ — sigmoid; $b$ — bias</span></span>
+  $$\phi_k(\mathbf x)=\prod_{i} x_i^{\,c_{ki}},\qquad c_{ki}\in\{0,1\}$$
+  <span class="fx"><b>In words:</b> A cross feature is a logical AND: it is 1 only if all chosen features are 1, for example "group = 7 and ad = 12". It gets its own weight, so it can memorise that one combination, but it learns nothing until the combination occurs.<span class="sym">$c_{ki}$ — 1 if feature $i$ takes part in cross $k$</span></span>
+  $$\mathbf x_{l+1}=\mathbf x_0\odot(W_l\,\mathbf x_l+\mathbf b_l)+\mathbf x_l$$
+  <span class="fx"><b>In words:</b> A DCN-V2 cross layer. Multiply the original input, number by number, with a learned mix of the current features, then add the current features back. Each layer raises the order of the interactions by one: one layer gives products of pairs, two layers give triples.<span class="sym">$\mathbf x_0$ — concatenated embeddings; $\mathbf x_l$ — output of layer $l$; $\odot$ — elementwise product; $W_l,\mathbf b_l$ — learned weights</span></span>
+  $$P(\text{click}\mid\mathbf x)=\sigma\Big(\mathrm{MLP}\big[\,\mathbf e_1,\dots,\mathbf e_m,\;\langle\mathbf e_1,\mathbf e_2\rangle,\langle\mathbf e_1,\mathbf e_3\rangle,\dots\big]\Big)$$
+  <span class="fx"><b>In words:</b> DLRM hands the MLP the dot product of every pair of embeddings, as a factorization machine would. Why help the MLP? A plain MLP needs many neurons to imitate a multiplication, so giving it the products directly saves parameters and data.<span class="sym">$\mathbf e_j$ — embedding of feature $j$ (numeric features first pass a small MLP); $m$ — number of features</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Look at the bars. Wide memorises: it is almost perfect on the exceptions (excess loss 0.007) and the worst by far on pairs it never saw (0.34). Deep is the opposite: 0.14 on new pairs, but the worst of all five on the exceptions (0.064). Wide & deep gets the best of both and has the lowest total.</li>
+      <li>Select "wide" and compare the maps. The tiny dots are combinations that never occur in training. Wide can only guess their row and column averages, so its blocks look speckled. Switch to a model with embeddings and the holes are filled in, because similar groups and similar ads have similar vectors.</li>
+      <li>Click a circled exception. For the pair selected at the start the truth is 6%. Wide says 10%, deep says 28% because "groups like this one love ads like this one", and wide & deep says 14%. Now set the strength of the exceptions to 0: with nothing to memorise the wide part no longer helps, and DLRM and DCN-V2 take the lead.</li>
+      <li>Change the number of examples. From 2,000 to 16,000 examples, deep improves from 0.24 to 0.12 on never-seen pairs. Wide stays at 0.33 to 0.34: more data about other pairs teaches it nothing about a new one.</li>
+    </ul>
+  </div>
+  <p>The toy has only three features, and its world was built to have both regularities and exceptions, so do not read the order of the models as a general ranking. On public benchmarks, well-tuned versions of these models differ by a fraction of a percent, and in production even that is worth a lot.</p>
+  <div class="refs">References: H.-T. Cheng et al., "Wide & deep learning for recommender systems" (DLRS, 2016); R. Wang et al., "Deep & cross network for ad click predictions" (ADKDD, 2017); R. Wang et al., "DCN V2: improved deep & cross network and practical lessons for web-scale learning to rank systems" (WWW, 2021); M. Naumov et al., "Deep learning recommendation model for personalization and recommendation systems" (2019); S. Rendle et al., "Neural collaborative filtering vs. matrix factorization revisited" (RecSys, 2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas></div>
+  <div class="viz"><canvas id="m"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz two"><div><canvas id="b"></canvas><div id="leg2"></div></div><div><canvas id="c"></canvas><div id="leg3"></div></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const A = 24, C = 24, T = 3, G = 3, H = 16, B = 64, EP = 12, F = (n) => new Float64Array(n);
+const KIND = { wide: "wide", deep: "deep", wd: "wide & deep", dlrm: "DLRM", dcn: "DCN-V2" }, MC = { wide: "s2", deep: "s3", wd: "s1", dlrm: "s7", dcn: "s4" }, KEYS = Object.keys(KIND);
+let W, mods = {}, hist = [], ep = 0, sel = [0, 0], seed = 1, timer;
+const ui = L.controls("#ctl", {
+  kind: { type: "select", label: "model shown", options: KIND, value: "wd" },
+  n: { label: "training examples", min: 2000, max: 16000, step: 1000, value: 8000 },
+  amp: { label: "strength of the exceptions (logits)", min: 0, max: 6, step: 0.5, value: 4 },
+  d: { label: "embedding size d", min: 1, max: 6, value: 3 },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }, { label: "New world", onClick: () => { seed++; gen(); trainAll(); draw(); } }] },
+}, (key) => { if (key === "kind") return draw(); loop.stop(); clearTimeout(timer); timer = setTimeout(() => { if (key !== "d") gen(); trainAll(); draw(); }, 150); });
+const sig = (z) => 1 / (1 + Math.exp(-z)), lossAt = (z, p) => (z > 0 ? z : 0) + Math.log1p(Math.exp(-Math.abs(z))) - p * z;
+function gen() { // 3 hidden types of groups and ads (same type = more clicks) + a few frequent exceptions that break the rule
+  const R = L.Random(seed), ba = L.range(A).map(() => R.n(0, 0.3)), bc = L.range(C).map(() => R.n(0, 0.3)), bt = L.range(T).map(() => R.n(0, 0.4)), ty = (i) => Math.floor(i * G / A);
+  const ex = new Set(R.shuffle(L.range(A * C)).slice(0, 14)), seen = [], logit = [], base = []; for (let k = 0; k < A * C; k++) { const a = Math.floor(k / C), c = k % C, z = -0.8 + ba[a] + bc[c] + (ty(a) === ty(c) ? 2 : -2) + R.n(0, 0.15); base.push(z); logit.push(ex.has(k) ? z + ui.v.amp * (z > -0.8 ? -1 : 1) : z); seen.push(ex.has(k) || R.u() > 0.35); }
+  const pool = L.range(A * C).filter((k) => seen[k]), exl = [...ex], X = [], y = []; for (let i = 0; i < ui.v.n; i++) { const k = R.u() < 0.1 ? R.choice(exl) : R.choice(pool), t = R.int(T); X.push([Math.floor(k / C), k % C, t]); y.push(R.u() < sig(logit[k] + bt[t]) ? 1 : 0); }
+  W = { ex, seen, logit, bt, X, y, exl }; sel = [Math.floor(exl[2] / C), exl[2] % C];
+}
+function make(kind) {
+  const R = L.Random(21), d = ui.v.d, n = 3 * d, m = n + (kind === "dlrm" ? 3 : 0), rn = (k, s) => F(k).map(() => R.n(0, s)), p = { b: F(1) };
+  if (kind === "wide" || kind === "wd") Object.assign(p, { la: F(A), lc: F(C), lt: F(T), x: F(A * C) });
+  if (kind !== "wide") Object.assign(p, { ea: rn(A * d, 0.1), ec: rn(C * d, 0.1), et: rn(T * d, 0.1) });
+  if (kind === "dcn") Object.assign(p, { C0: rn(n * n, 0.1), c0: F(n), C1: rn(n * n, 0.1), c1: F(n), o: rn(n, 0.1) }); else if (kind !== "wide") Object.assign(p, { W1: rn(m * H, Math.sqrt(2 / (m + H))), b1: F(H), o: rn(H, Math.sqrt(2 / H)) });
+  const z = () => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, F(v.length)]));
+  return { kind, d, n, m, p, g: z(), m1: z(), m2: z(), t: 0, inp: F(m), h: F(H), x1: F(n), x2: F(n), q0: F(n), q1: F(n) };
+}
+function forward(M, a, c, t) { // returns the logit and keeps the activations for backward()
+  const { p, d, n, inp } = M; let z = p.b[0]; if (p.x) z += p.la[a] + p.lc[c] + p.lt[t] + p.x[a * C + c]; if (!p.ea) return z;
+  for (let j = 0; j < d; j++) { inp[j] = p.ea[a * d + j]; inp[d + j] = p.ec[c * d + j]; inp[2 * d + j] = p.et[t * d + j]; }
+  if (M.kind === "dcn") { for (const [x, W, b, q, out] of [[inp, p.C0, p.c0, M.q0, M.x1], [M.x1, p.C1, p.c1, M.q1, M.x2]]) for (let j = 0; j < n; j++) { let s = b[j]; for (let i = 0; i < n; i++) s += x[i] * W[i * n + j]; q[j] = s; out[j] = inp[j] * s + x[j]; } for (let j = 0; j < n; j++) z += M.x2[j] * p.o[j]; return z; }
+  if (M.kind === "dlrm") { let ac = 0, at = 0, ct = 0; for (let j = 0; j < d; j++) { ac += inp[j] * inp[d + j]; at += inp[j] * inp[2 * d + j]; ct += inp[d + j] * inp[2 * d + j]; } inp[n] = ac; inp[n + 1] = at; inp[n + 2] = ct; }
+  for (let k = 0; k < H; k++) { let s = p.b1[k]; for (let i = 0; i < M.m; i++) s += inp[i] * p.W1[i * H + k]; M.h[k] = s > 0 ? s : 0; z += M.h[k] * p.o[k]; } return z;
+}
+function backward(M, a, c, t, e) {
+  const { p, g, d, n, inp } = M, di = F(M.m || n); g.b[0] += e; if (p.x) { g.la[a] += e; g.lc[c] += e; g.lt[t] += e; g.x[a * C + c] += e; } if (!p.ea) return;
+  if (M.kind === "dcn") { let dx = F(n); for (let j = 0; j < n; j++) { g.o[j] += e * M.x2[j]; dx[j] = e * p.o[j]; }
+    for (const [x, W, q, gW, gb] of [[M.x1, p.C1, M.q1, g.C1, g.c1], [inp, p.C0, M.q0, g.C0, g.c0]]) { const nx = dx.slice(); for (let j = 0; j < n; j++) { const r = dx[j] * inp[j]; di[j] += dx[j] * q[j]; gb[j] += r; for (let i = 0; i < n; i++) { gW[i * n + j] += x[i] * r; nx[i] += r * W[i * n + j]; } } dx = nx; } for (let j = 0; j < n; j++) di[j] += dx[j];
+  } else { for (let k = 0; k < H; k++) if (M.h[k] > 0) { g.o[k] += e * M.h[k]; const r = e * p.o[k]; g.b1[k] += r; for (let i = 0; i < M.m; i++) { g.W1[i * H + k] += inp[i] * r; di[i] += p.W1[i * H + k] * r; } }
+    if (M.kind === "dlrm") for (let j = 0; j < d; j++) { const x = inp[j], y = inp[d + j], z = inp[2 * d + j]; di[j] += di[n] * y + di[n + 1] * z; di[d + j] += di[n] * x + di[n + 2] * z; di[2 * d + j] += di[n + 1] * x + di[n + 2] * y; } }
+  for (let j = 0; j < d; j++) { g.ea[a * d + j] += di[j]; g.ec[c * d + j] += di[d + j]; g.et[t * d + j] += di[2 * d + j]; }
+}
+const L2 = { x: 2e-4, ea: 5e-4, ec: 5e-4, et: 5e-4 };
+function adam(M, nb) { M.t++; const c1 = 1 - 0.9 ** M.t, c2 = 1 - 0.999 ** M.t; for (const k in M.p) { const p = M.p[k], g = M.g[k], u = M.m1[k], v = M.m2[k], l2 = L2[k] || 0; for (let i = 0; i < p.length; i++) { const x = g[i] / nb + l2 * p[i]; u[i] += 0.1 * (x - u[i]); v[i] += 0.001 * (x * x - v[i]); p[i] -= 0.01 * (u[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); g[i] = 0; } } }
+const GROUPS = ["seen pairs", "exceptions", "never-seen pairs"];
+function excess(M) { // expected log loss minus the best possible one, per group of (user group, ad) pairs
+  const s = [0, 0, 0, 0], n = [0, 0, 0, 0]; for (let k = 0; k < A * C; k++) for (let t = 0; t < T; t++) { const z0 = W.logit[k] + W.bt[t], p = sig(z0), e = lossAt(forward(M, Math.floor(k / C), k % C, t), p) - lossAt(z0, p), g = W.ex.has(k) ? 1 : W.seen[k] ? 0 : 2; s[g] += e; n[g]++; s[3] += e; n[3]++; } return s.map((v, i) => v / n[i]);
+}
+const measure = () => hist.push(Object.fromEntries(KEYS.map((k) => [k, excess(mods[k])])));
+function init() { for (const k of KEYS) mods[k] = make(k); ep = 0; hist = []; measure(); }
+function epoch() { const id = L.Random(500 + ep).shuffle(L.range(W.X.length)); for (const k of KEYS) { const M = mods[k]; for (let b = 0; b < id.length; b += B) { const end = Math.min(id.length, b + B); for (let i = b; i < end; i++) { const [a, c, t] = W.X[id[i]]; backward(M, a, c, t, sig(forward(M, a, c, t)) - W.y[id[i]]); } adam(M, end - b); } } ep++; measure(); }
+function trainAll() { init(); while (ep < EP) epoch(); }
+const loop = L.loop(() => { if (ep >= EP) init(); else epoch(); draw(); if (ep >= EP) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+const Pg = new L.Plot("#g", { height: 168, xlim: [0, 100], ylim: [0, 10], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pm = new L.Plot("#m", { height: 290, xlim: [0, 2 * C + 3], ylim: [0, A], pad: { l: 18, r: 6, t: 22, b: 18 } });
+const Pb = new L.Plot("#b", { height: 210, xlim: [-0.5, 2.5], ylim: [0, 0.5], pad: { l: 44, b: 24 } });
+const Pc = new L.Plot("#c", { height: 210, xlim: [0, EP], ylim: [0, 0.4], pad: { l: 40, b: 32 } });
+Pg.ondraw = Pm.ondraw = Pb.ondraw = Pc.ondraw = draw;
+Pm.interact({ click(x, y) { const a = Math.floor(A - y), c = Math.floor(x > C + 1.5 ? x - C - 3 : x); if (a >= 0 && a < A && c >= 0 && c < C) { sel = [a, c]; draw(); } } });
+function diagram(kind) { // which parts of the network the chosen model uses
+  const on = { ids: 1, cross: kind === "wide" || kind === "wd", emb: kind !== "wide", mlp: ["deep", "wd", "dlrm"].includes(kind), dot: kind === "dlrm", cl: kind === "dcn" }, col = L.col(MC[kind]), off = L.col("axis");
+  const box = (x0, y0, x1, y1, s, a, sub) => { Pg.rect(x0, y0, x1, y1, { color: a ? col : L.col("neutral"), alpha: a ? 0.18 : 0.5, stroke: a ? col : off, width: a ? 2 : 1 }); Pg.text(s, (x0 + x1) / 2, (y0 + y1) / 2 + (sub ? 0.5 : 0), { align: "center", size: 12, weight: 600, halo: false, color: a ? L.col("ink") : L.col("ink2") }); if (sub) Pg.text(sub, (x0 + x1) / 2, (y0 + y1) / 2 - 0.55, { align: "center", size: 10.5, halo: false, color: L.col("ink2") }); };
+  const ar = (x0, y0, x1, y1, a) => Pg.arrow(x0, y0, x1, y1, { color: a ? col : off, width: a ? 2.2 : 1, head: a ? 8 : 5 });
+  Pg.clear(); ar(16, 6.5, 22, 8.4, on.cross); ar(16, 4, 22, 3.6, on.emb); ar(60, 8.5, 81, 6.3, on.cross); ar(41, 4.6, 47, 5.1, on.mlp); ar(41, 3.2, 47, 2.9, on.dot); ar(41, 2.4, 47, 1.2, on.cl); ar(60, 3.3, 66, 4.6, on.dot); ar(60, 5.2, 66, 5.2, on.mlp); ar(78, 5.2, 81, 5.2, on.mlp); ar(60, 1, 81, 4, on.cl);
+  box(1, 3, 16, 7.4, "IDs", true, "group, ad, hour"); box(22, 7.4, 60, 9.7, "one weight per ID and per cross", on.cross); box(22, 2, 41, 5.6, "embeddings", on.emb, `${ui.v.d} numbers per ID`); box(47, 4.4, 60, 6.2, "concatenate", on.mlp); box(47, 2.1, 60, 3.9, "dot products", on.dot); box(47, 0.2, 60, 1.8, "cross layers", on.cl); box(66, 3.9, 78, 6.2, "MLP", on.mlp); box(81, 3.6, 99, 6.6, "Σ → sigmoid", true, "P(click)");
+}
+function draw() {
+  const kind = ui.v.kind, M = mods[kind], pr = (M, a, c) => L.mean(L.range(T).map((t) => sig(forward(M, a, c, t)))), tr = (k) => L.mean(W.bt.map((b) => sig(W.logit[k] + b))), x2 = C + 3; diagram(kind);
+  Pm.clear(); Pm.matrix(L.range(A).map((a) => L.range(C).map((c) => tr(a * C + c))), (v) => L.seq(v), [0, 0, C, A]); Pm.matrix(L.range(A).map((a) => L.range(C).map((c) => pr(M, a, c))), (v) => L.seq(v), [x2, 0, x2 + C, A]);
+  const un = []; for (let k = 0; k < A * C; k++) if (!W.seen[k]) for (const o of [0, x2]) un.push([o + (k % C) + 0.5, A - Math.floor(k / C) - 0.5]); Pm.points(un, { r: 1.3, color: L.col("s2"), ring: false });
+  for (const o of [0, x2]) { W.exl.forEach((k) => Pm.marker(o + (k % C) + 0.5, A - Math.floor(k / C) - 0.5, { r: 7.5, color: L.col("s8"), width: 2 })); Pm.rect(o + sel[1], A - sel[0] - 1, o + sel[1] + 1, A - sel[0], { fill: false, stroke: L.col("ink"), width: 2.4 }); }
+  Pm.text("true click probability", Pm.X(C / 2), 10, { px: true, align: "center", weight: 600 }); Pm.text(`predicted by ${KIND[kind]}`, Pm.X(x2 + C / 2), 10, { px: true, align: "center", weight: 600 }); Pm.text("ads →", 0, 0, { dy: 10, size: 11, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "0%", color: L.rgbStr(L.seq(0)) }, { label: "50%", color: L.rgbStr(L.seq(0.5)) }, { label: "100%", color: L.rgbStr(L.seq(1)) }, { label: "exception", color: L.col("s8"), kind: "line" }, { label: "never in the training data", color: L.col("s2"), kind: "dot" }]);
+  const k = sel[0] * C + sel[1]; document.getElementById("cap").innerHTML = `User group ${sel[0]} × ad ${sel[1]} (${W.ex.has(k) ? "an exception" : W.seen[k] ? "seen in training" : "<b>never seen</b>"}): true <b>${L.pct(tr(k), 0)}</b>; ` + KEYS.map((m) => `${KIND[m]} ${L.pct(pr(mods[m], ...sel), 0)}`).join(", ") + ".";
+  const h = hist[hist.length - 1], cap = 0.4, w = 0.17; Pb.setLimits([-0.5, 2.5], [0, cap]); Pb.clear().axes({ ylabel: "excess log loss", xticks: [], yfmt: (v) => L.fmt(v, 1) });
+  KEYS.forEach((m, j) => Pb.bars([0, 1, 2].map((g) => g + (j - 2) * w), [0, 1, 2].map((g) => Math.min(cap, h[m][g])), w, { color: m === kind ? L.col(MC[m]) : L.rgba(L.col(MC[m]), 0.55) })); GROUPS.forEach((s, g) => Pb.text(s, g, 0, { dy: 12, align: "center", size: 11 }));
+  L.legend("#leg2", KEYS.map((m) => ({ label: KIND[m], color: L.col(MC[m]) })));
+  Pc.setLimits([0, EP], [0, 0.4]); Pc.clear().axes({ xlabel: "epoch", ylabel: "excess loss, all pairs", yfmt: (v) => L.fmt(v, 1) }); Pc.clip(true); KEYS.forEach((m) => Pc.line(L.range(hist.length), hist.map((q) => q[m][3]), { color: L.col(MC[m]), width: m === kind ? 3 : 1.7 })); Pc.clip(false);
+  L.legend("#leg3", [{ label: "thick: model shown; 0 = knowing the true probabilities", color: L.col(MC[kind]), kind: "line" }]);
+  L.readout("#ro", { epoch: ep, "model": KIND[kind], "parameters": L.sum(Object.values(M.p).map((v) => v.length)), "seen pairs": L.fmt(h[kind][0], 3), "exceptions": L.fmt(h[kind][1], 3), "never-seen pairs": L.fmt(h[kind][2], 3), "all pairs": L.fmt(h[kind][3], 3) });
+}
+gen(); trainAll(); draw();
+</script>
+</body></html>

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV cache, MQA and GQA</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="kv-cache">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>When an LLM writes a reply, it produces one token at a time, and each new token attends to <i>all</i> previous tokens. Recomputing every previous token's keys and values at every step would be enormously wasteful: they never change. So we compute each token's K and V once and store them in the <b>KV cache</b>. Each new step then only computes K, Q and V for the newest token and reads the rest from memory. The catch: the cache grows with every token, layer and head, and for long contexts it can be bigger than the model itself. Generation becomes limited by memory bandwidth, not arithmetic. <b>Multi-query (MQA)</b> and <b>grouped-query attention (GQA)</b> shrink the cache by letting many query heads share the same K/V heads.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Prefill: run the whole prompt in parallel and store K and V for every layer and every token.</li>
+      <li>Decode step: for the new token compute $\mathbf q,\mathbf k,\mathbf v$, append $\mathbf k,\mathbf v$ to the cache, and attend $\mathbf q$ over the whole cache.</li>
+      <li>Each step reads the whole cache from memory, so cost per token grows linearly with context length.</li>
+      <li>GQA: group $h$ query heads into $g$ groups that share one K/V head each. That gives $h/g$ times less cache.</li>
+    </ol>
+  </div>
+  <h2>Why every inference engine is a KV-cache manager</h2>
+  <p>MQA (Shazeer, 2019) used a single K/V head; GQA (Ainslie et al., 2023) interpolates between MHA and MQA and is used by Llama 2 70B onward, Mistral, Qwen and Gemma. PagedAttention (vLLM, 2023) stores the cache in fixed-size pages like OS virtual memory, eliminating fragmentation and enabling sharing between requests (prefix caching). Other levers: KV quantisation (FP8/INT4), sliding-window layers that keep only recent tokens, multi-head latent attention (MLA, see next page), and hybrid models whose linear-attention layers keep a fixed-size state instead of a growing cache.</p>
+  $$\text{KV bytes}=2\times n_{\text{layers}}\times n_{\text{kv heads}}\times d_{\text{head}}\times T\times B\times\text{bytes per value}$$
+  <span class="fx"><b>In words:</b> Two tensors (K and V), for every layer, every K/V head, every dimension of a head, every token of context, and every sequence in the batch. It is linear in context length, so a 128k context needs 128× the memory of a 1k one.<span class="sym">$T$ — context length (tokens); $B$ — batch size</span><span class="sym">$n_{\text{kv heads}}$ — $=n_{\text{heads}}$ for MHA, 1 for MQA, $g$ for GQA</span></span>
+  $$\text{FLOPs per new token}\ \approx\ \underbrace{2N_{\text{params}}}_{\text{weights}}+\underbrace{4\,n_{\text{layers}}\,d_{\text{model}}\,T}_{\text{attention over cache}}$$
+  <span class="fx"><b>In words:</b> With a cache, each generated token costs one pass through the weights plus attention over $T$ cached tokens. Without a cache you would redo the whole prefix, so the total cost of generating $T$ tokens would grow like $T^2$ in the weight term too.<span class="sym">$N_{\text{params}}$ — model parameters; $d_{\text{model}}$ — hidden width</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Preset "Llama-3-70B-like" (80 layers, 64 query heads, 8 KV heads) at 128k context: about 40 GB of cache per sequence in FP16. Switch to MHA (64 KV heads) and it is 8× bigger.</li>
+      <li>Press ▶ to watch decoding. Each step adds one column to every layer's K and V (bottom). The last readout compares the work of recomputing everything with the cached approach.</li>
+      <li>Set KV precision to FP8 or INT4 to halve or quarter the memory. This is a common serving trick.</li>
+    </ul>
+  </div>
+  <div class="refs">References: N. Shazeer, "Fast transformer decoding: one write-head is all you need" (MQA, 2019); J. Ainslie et al., "GQA: training generalized multi-query transformer models from multi-head checkpoints" (2023); W. Kwon et al., "Efficient memory management for LLM serving with PagedAttention" (vLLM, 2023); R. Pope et al., "Efficiently scaling transformer inference" (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="a"></canvas><div class="cap" id="acap">Decoding animation: K/V cache per head group (columns = cached tokens)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const PRE = { custom: null, llama8: [32, 32, 8, 128, 8], llama70: [80, 64, 8, 128, 70], mha7: [32, 32, 32, 128, 7], gemma: [46, 32, 16, 128, 27] };
+const ui = L.controls("#ctl", {
+  preset: { type: "select", label: "preset", value: "llama70", options: { llama70: "Llama-3-70B-like", llama8: "Llama-3-8B-like", mha7: "Llama-2-7B-like (MHA)", gemma: "Gemma-2-27B-like", custom: "custom" } },
+  layers: { label: "layers", min: 2, max: 128, value: 80 },
+  heads: { label: "query heads", min: 4, max: 128, step: 4, value: 64 },
+  kv: { label: "K/V heads (= query heads → MHA, 1 → MQA)", min: 1, max: 128, value: 8 },
+  dh: { label: "head dimension", min: 32, max: 256, step: 32, value: 128 },
+  ctx: { label: "context length (log₂ tokens)", min: 10, max: 20, value: 17 },
+  B: { label: "batch (concurrent sequences)", min: 1, max: 64, value: 1 },
+  prec: { type: "select", label: "KV precision", value: "2", options: { 2: "FP16 / BF16 (2 bytes)", 1: "FP8 (1 byte)", 0.5: "INT4 (0.5 byte)" } },
+  btns: { type: "buttons", items: [{ label: "▶ Decode", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { T = 4; draw(); } }] },
+}, (k) => { if (k === "preset" && PRE[ui.v.preset]) { const p = PRE[ui.v.preset]; ui.set("layers", p[0], false); ui.set("heads", p[1], false); ui.set("kv", p[2], false); ui.set("dh", p[3], false); } else if (["layers", "heads", "kv", "dh"].includes(k)) ui.set("preset", "custom", false); if (k === "heads" || k === "kv") { if (ui.v.kv > ui.v.heads) ui.set("kv", ui.v.heads, false); } draw(); });
+let T = 4;
+const bytes = (kvh, ctx) => 2 * ui.v.layers * kvh * ui.v.dh * ctx * ui.v.B * +ui.v.prec;
+const GB = (b) => b / 1e9;
+const loop = L.loop(() => { T++; draw(); if (T >= 24) return false; });
+L.playButton(ui.els.play, loop, ["▶ Decode", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { height: 240, xlim: [10, 20], ylim: [0, 100], pad: { l: 52, b: 28 } });
+const Pa = new L.Plot("#a", { height: 210, xlim: [0, 1], ylim: [0, 1], pad: { l: 8, r: 8, t: 8, b: 8 } });
+Pm.ondraw = Pa.ondraw = draw;
+function draw() {
+  const h = ui.v.heads, g = Math.min(ui.v.kv, h), xs = L.linspace(10, 20, 60), mx = GB(bytes(h, 2 ** 20));
+  const lg = (v) => Math.log10(Math.max(v, 1e-4));
+  Pm.setLimits([10, 20], [lg(GB(bytes(1, 1024))) - 0.2, lg(mx) + 0.3]); Pm.clear().axes({ xlabel: "context length", ylabel: "KV cache (GB, log)", xfmt: (v) => (2 ** v >= 1e6 ? 2 ** (v - 20) + "M" : 2 ** (v - 10) + "k"), yfmt: (v) => L.fmt(10 ** v, v < 0 ? 2 : 0) });
+  [[h, "s4", "MHA"], [Math.max(1, Math.round(h / 8)), "s2", "GQA h/8"], [1, "s3", "MQA"]].forEach(([kv, c]) => Pm.line(xs, xs.map((x) => lg(GB(bytes(kv, 2 ** x)))), { color: L.col(c), width: 1.6, dash: [5, 4] }));
+  Pm.line(xs, xs.map((x) => lg(GB(bytes(g, 2 ** x)))), { color: L.col("s1"), width: 3 });
+  [24, 80].forEach((gb) => { Pm.hline(lg(gb), { color: L.col("neutral"), width: 1, dash: [2, 3] }); Pm.text(`${gb} GB GPU`, 10.1, lg(gb), { dy: -8, size: 10, color: L.col("ink2") }); });
+  Pm.vline(ui.v.ctx, { color: L.col("ink"), width: 1.2 }); Pm.dot(ui.v.ctx, lg(GB(bytes(g, 2 ** ui.v.ctx))), { color: L.col("s1"), r: 5 });
+  L.legend("#leg", [{ label: `your config (${g} K/V heads)`, color: L.col("s1"), kind: "line" }, { label: "MHA", color: L.col("s4"), kind: "dash" }, { label: "GQA (h/8)", color: L.col("s2"), kind: "dash" }, { label: "MQA", color: L.col("s3"), kind: "dash" }]);
+  // animation: show groups
+  Pa.clear(); const G = Math.min(g, 8), cols = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"], maxT = 24, cw = 0.62 / maxT, gh = 0.86 / G;
+  Pa.text("query heads", 0.02, 0.97, { size: 10, weight: 600 }); Pa.text(`K and V cache (${T} tokens)`, 0.3, 0.97, { size: 10, weight: 600 });
+  const hpg = h / g, shownQ = Math.min(h, 32);
+  for (let q = 0; q < shownQ; q++) { const grp = Math.min(G - 1, Math.floor(q / (shownQ / G))), y = 0.92 - (q + 1) * (0.86 / shownQ); Pa.rect(0.03, y, 0.2, y + 0.86 / shownQ - 0.004, { color: L.col(cols[grp % 8]), alpha: 0.75 }); }
+  for (let k = 0; k < G; k++) { const y0 = 0.92 - (k + 1) * gh; for (let t = 0; t < T; t++) { const x = 0.3 + t * cw, nw = t === T - 1; Pa.rect(x, y0 + gh * 0.52, x + cw * 0.85, y0 + gh * 0.95, { color: L.col(cols[k % 8]), alpha: nw ? 1 : 0.45 }); Pa.rect(x, y0 + gh * 0.05, x + cw * 0.85, y0 + gh * 0.48, { color: L.col(cols[k % 8]), alpha: nw ? 1 : 0.25 }); }
+    Pa.text("K", 0.28, y0 + gh * 0.73, { size: 9, align: "right" }); Pa.text("V", 0.28, y0 + gh * 0.27, { size: 9, align: "right" }); }
+  document.getElementById("acap").textContent = `Decoding: ${shownQ < h ? `${shownQ} of ${h}` : h} query heads (left), coloured by the K/V head they share (${G < g ? `${G} of ${g}` : g} shown). Each step appends one column (newest = solid).`;
+  const ctx = 2 ** ui.v.ctx, wP = PRE[ui.v.preset] ? PRE[ui.v.preset][4] : null;
+  L.readout("#ro", { "KV cache @ context": L.fmt(GB(bytes(g, ctx)), 2) + " GB", "per token": L.fmt(bytes(g, 1) / ui.v.B / 1024, 1) + " KB", "vs MHA": L.fmt(h / g, 1) + "× smaller", "query heads per K/V head": L.fmt(hpg, 2), "model weights (FP16)": wP ? wP * 2 + " GB" : "—", "token-passes so far: recompute vs cached": `${L.sum(L.range(T - 3).map((t) => 4 + t))} vs ${T}` });
+}
+draw();
+</script>
+</body></html>

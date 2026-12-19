@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contrastive learning</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="contrastive">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Show the model pairs that belong together (an image and its caption, two crops of the same photo) mixed with many that don't. Train it to pull each true pair together and push the others apart. Without any labels, it learns embeddings where "same thing" means "nearby".</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Encode both sides of a batch of $N$ pairs into unit vectors.</li>
+      <li>Compute the $N\times N$ similarity matrix.</li>
+      <li>Treat each row (and column) as a classification: the correct partner is the diagonal entry.</li>
+      <li>Cross-entropy loss pulls diagonals up and off-diagonals down; temperature controls sharpness.</li>
+    </ol>
+  </div>
+  <h2>Learning by matching pairs</h2>
+  <p>Labels are expensive, but <b>pairs</b> are everywhere: an image and its caption, two crops of the same photo, a question and its answer. <b>Contrastive learning</b> trains encoders so that matching pairs land close together in embedding space and non-matching pairs land far apart.</p>
+  <h3>InfoNCE / the CLIP loss</h3>
+  <p>Take a batch of $N$ pairs $(\mathbf x_i,\mathbf y_i)$. Encode and L2-normalize both sides, $\mathbf u_i=f(\mathbf x_i)/\|f(\mathbf x_i)\|$ and $\mathbf v_i=g(\mathbf y_i)/\|g(\mathbf y_i)\|$, and form the $N\times N$ <b>similarity matrix</b> $S_{ij}=\mathbf u_i^\top\mathbf v_j/\tau$. Each row is a classification problem: <i>which of the $N$ texts belongs to this image?</i> The answer is always the diagonal:</p>
+  $$\mathcal L=-\frac1{2N}\sum_{i=1}^N\Big[\log\frac{e^{S_{ii}}}{\sum_j e^{S_{ij}}}+\log\frac{e^{S_{ii}}}{\sum_j e^{S_{ji}}}\Big]$$
+  <span class="fx"><b>In words:</b> Symmetric InfoNCE (CLIP) loss: for each item, the softmax probability of picking its true partner from the batch, both directions.<span class="sym">$S_{ij}$ — scaled similarity between item $i$ on one side and item $j$ on the other; $N$ — batch size</span></span>
+  <p>This is cross-entropy over rows plus cross-entropy over columns. The other $N-1$ items in the batch act as free <b>negatives</b>, so larger batches give a harder task and better representations. CLIP used $N=32{,}768$. InfoNCE lower-bounds the mutual information between the two views (van den Oord et al., 2018): $I(\mathbf x;\mathbf y)\ge\log N-\mathcal L$.</p>
+  <h3>The temperature τ</h3>
+  <p>A small τ sharpens the softmax, so the model focuses on the hardest negatives and embeddings spread out uniformly. A large τ produces softer, more clustered embeddings. CLIP learns τ during training. Wang & Isola (2020) describe the loss as balancing <b>alignment</b> (positive pairs close together) and <b>uniformity</b> (all embeddings spread over the sphere).</p>
+  <h3>Impact</h3>
+  <p>SimCLR and MoCo (2020) use two augmentations of the same image. CLIP (2021) pairs 400M image–text pairs from the web, which allows <b>zero-shot</b> classification by comparing an image with "a photo of a {class}". The same idea trains text-embedding models for retrieval (RAG), and CLIP-style text encoders condition diffusion models.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train. The similarity matrix develops a bright diagonal, and on the circle each image (●) moves toward its text (◆).</li>
+      <li>Lower τ to 0.05 and press Reset, then Train. The embeddings spread out evenly over the circle (uniformity). At τ = 1 the push between neighbours is weak: they still surround the circle but bunch into clumps, and the widest empty arc grows from about 15–35° to 35–60°.</li>
+      <li>Use batch size 4 instead of 32. The task becomes easy and the learned embedding is less discriminative: after 2,000 steps the retrieval accuracy on all 64 pairs is about 20–30% with N = 4 and 55–80% with N = 32.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. van den Oord, Y. Li & O. Vinyals, CPC/InfoNCE (2018); T. Chen et al., SimCLR, ICML (2020); K. He et al., MoCo, CVPR (2020); A. Radford et al., CLIP, ICML (2021); T. Wang & P. Isola, ICML (2020).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="emb"></canvas><div class="cap">2-D embeddings on the unit circle: ● image, ◆ text, colour = underlying concept; lines join pairs in the batch</div></div>
+    <div class="viz"><canvas id="sim"></canvas><div class="cap">Batch similarity matrix uᵢᵀvⱼ (rows = images, cols = texts)</div></div>
+  </div>
+  <div class="row2">
+    <div class="viz"><canvas id="loss"></canvas><div class="cap">InfoNCE loss (dashed: log N, pure guessing)</div></div>
+    <div class="viz"><canvas id="ret"></canvas><div class="cap">Retrieval accuracy: right text ranked first among all 64 (guessing: 1.6%)</div></div>
+  </div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NP = 64;
+let X = [], Y = [], th = [], fx, gy, hist = [], step = 0, batch = [];
+const ui = L.controls("#ctl", {
+  N: { label: "batch size N", min: 2, max: 32, value: 12 },
+  tau: { label: "temperature τ", min: 0.03, max: 1, step: 0.01, value: 0.15 },
+  noise: { label: "pair noise", min: 0, max: 1, step: 0.05, value: 0.3 },
+  lr: { label: "learning rate", min: 0.001, max: 0.03, step: 0.001, value: 0.01 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { build(); draw(); } }, { label: "New batch", onClick: () => { newBatch(); draw(); } }] },
+}, (k) => { if (k === "noise") { gen(); build(); } if (k === "N") newBatch(); draw(); });
+function gen() {
+  const R = L.Random(3), Mx = L.range(6).map(() => L.range(4).map(() => R.n())), My = L.range(6).map(() => L.range(4).map(() => R.n()));
+  X = []; Y = []; th = [];
+  for (let i = 0; i < NP; i++) {
+    const t = R.u() * 2 * Math.PI, base = [Math.cos(t), Math.sin(t), Math.cos(2 * t), Math.sin(2 * t)];
+    X.push(L.matvec(Mx, base).map((v) => v + R.n(0, ui.v.noise))); Y.push(L.matvec(My, base).map((v) => v + R.n(0, ui.v.noise))); th.push(t);
+  }
+}
+function build() { const R = L.Random(6); fx = new NN.Net([6, 32, 2], ["tanh", "linear"], R); gy = new NN.Net([6, 32, 2], ["tanh", "linear"], R); hist = []; step = 0; newBatch(); }
+function newBatch() { batch = L.R.shuffle(L.range(NP)).slice(0, ui.v.N); }
+const nrm = (a) => { const n = Math.hypot(...a) + 1e-9; return [a.map((v) => v / n), n]; };
+function embed(net, x) { const [u] = nrm(net.forward(x)); return u; }
+function trainStep() {
+  const idx = L.R.shuffle(L.range(NP)).slice(0, ui.v.N), N = idx.length, tau = ui.v.tau;
+  const U = [], V = [], ru = [], rv = [];
+  idx.forEach((i) => { const a = fx.forward(X[i]).slice(), b = gy.forward(Y[i]).slice(); const [u, nu] = nrm(a), [v, nv] = nrm(b); U.push(u); V.push(v); ru.push(nu); rv.push(nv); });
+  const S = U.map((u) => V.map((v) => L.dot(u, v) / tau));
+  const Pr = S.map((r) => L.softmax(r)), Pc = L.T(S).map((c) => L.softmax(c));
+  let loss = 0; for (let i = 0; i < N; i++) loss -= (Math.log(Pr[i][i]) + Math.log(Pc[i][i])) / (2 * N);
+  // dL/dS
+  const G = L.zeros(N, N);
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) G[i][j] = (Pr[i][j] - (i === j) + Pc[j][i] - (i === j)) / (2 * N);
+  idx.forEach((ii, i) => {
+    const gu = [0, 0], gv = [0, 0];
+    for (let j = 0; j < N; j++) { gu[0] += (G[i][j] * V[j][0]) / tau; gu[1] += (G[i][j] * V[j][1]) / tau; gv[0] += (G[j][i] * U[j][0]) / tau; gv[1] += (G[j][i] * U[j][1]) / tau; }
+    const back = (net, x, g, u, n) => { net.forward(x); const d = L.dot(g, u); net.backward(g.map((v, k) => (v - d * u[k]) / n)); };
+    back(fx, X[ii], gu, U[i], ru[i]); back(gy, Y[ii], gv, V[i], rv[i]);
+  });
+  fx.step(ui.v.lr); gy.step(ui.v.lr); step++;
+  return loss;
+}
+function retrieval() { const U = X.map((x) => embed(fx, x)), V = Y.map((y) => embed(gy, y)); return L.mean(U.map((u, i) => (L.argmax(V.map((v) => L.dot(u, v))) === i ? 1 : 0))); }
+const loop = L.loop(() => { let l = 0; for (let k = 0; k < 10; k++) l += trainStep(); hist.push([l / 10, retrieval()]); draw(); if (step > 20000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pe = new L.Plot("#emb", { height: 270, xlim: [-1.25, 1.25], ylim: [-1.25, 1.25], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Ps = new L.Plot("#sim", { height: 270, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pl = new L.Plot("#loss", { height: 150, pad: { l: 44, b: 30 } }), Pr = new L.Plot("#ret", { height: 150, pad: { l: 44, b: 30 } });
+Pe.ondraw = Ps.ondraw = Pl.ondraw = Pr.ondraw = draw;
+function draw() {
+  const colOf = (t) => { const k = (t / (2 * Math.PI)) * 6; const pal = ["s1", "s2", "s3", "s4", "s5", "s7"]; return L.col(pal[Math.floor(k) % 6]); };
+  Pe.clear();
+  Pe.polyline(L.linspace(0, 2 * Math.PI, 100).map((t) => [Math.cos(t), Math.sin(t)]), { color: L.col("grid"), width: 1.2 });
+  const U = X.map((x) => embed(fx, x)), V = Y.map((y) => embed(gy, y));
+  batch.forEach((i) => Pe.line([U[i][0], V[i][0]], [U[i][1], V[i][1]], { color: L.col("ink2"), width: 1, alpha: 0.6 }));
+  U.forEach((u, i) => Pe.dot(u[0], u[1], { color: colOf(th[i]), r: batch.includes(i) ? 5 : 3, alpha: batch.includes(i) ? 1 : 0.5 }));
+  const c = Pe.ctx;
+  V.forEach((v, i) => { const Xp = Pe.X(v[0]), Yp = Pe.Y(v[1]), s = batch.includes(i) ? 6 : 4; c.save(); c.globalAlpha = batch.includes(i) ? 1 : 0.5; c.fillStyle = colOf(th[i]); c.strokeStyle = L.col("surface"); c.beginPath(); c.moveTo(Xp, Yp - s); c.lineTo(Xp + s, Yp); c.lineTo(Xp, Yp + s); c.lineTo(Xp - s, Yp); c.closePath(); c.fill(); c.stroke(); c.restore(); });
+  const N = batch.length, S = batch.map((i) => batch.map((j) => L.dot(U[i], V[j])));
+  Ps.setLimits([0, N], [0, N]); Ps.clear();
+  Ps.matrix(S, (v) => L.div(v), [0, 0, N, N]);
+  for (let i = 0; i < N; i++) Ps.rect(i, N - i - 1, i + 1, N - i, { fill: false, stroke: L.col("ink"), width: 1.2 });
+  const hi = 10 * Math.max(20, hist.length), at = hist.map((_, i) => 10 * (i + 1)); Pr.setLimits([0, hi], [0, 1]); Pr.clear().axes({ xlabel: "training step", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0) }); Pr.line(at, hist.map((h) => h[1]), { color: L.col("s3"), width: 2 });
+  Pl.setLimits([0, hi], [0, Math.max(1.2, Math.log(ui.v.N) * 1.3, ...hist.slice(0, 5).map((h) => h[0]))]);
+  Pl.clear().axes({ xlabel: "training step", ylabel: "loss" }); Pl.hline(Math.log(ui.v.N), { color: L.col("ink2"), dash: [5, 4] });
+  Pl.line(at, hist.map((h) => h[0]), { color: L.col("s1"), width: 2 });
+  const h = hist[hist.length - 1];
+  L.readout("#ro", { steps: step, "InfoNCE loss": h ? h[0].toFixed(3) : "–", "log N (chance loss)": Math.log(ui.v.N).toFixed(2), "retrieval acc (64-way)": L.pct(retrieval()) });
+}
+gen(); build(); draw();
+L.preview(ui.els.play, () => { let l = 0; for (let k = 0; k < 10; k++) l += trainStep(); hist.push([l / 10, retrieval()]); return step < 2000; }, build, { draw, text: "The charts show an example run of 2,000 training steps. ▶ starts from the beginning and goes on to 20,000." });
+</script>
+</body></html>

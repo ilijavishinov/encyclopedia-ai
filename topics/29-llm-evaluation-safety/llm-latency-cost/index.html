@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Latency, throughput &amp; cost metrics for LLMs: TTFT, TPOT, tokens/s, cost per task</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="llm-latency-cost">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>An LLM answers in two phases. First it reads the whole prompt at once (<b>prefill</b>), which determines the wait before anything appears: the <b>time to first token</b> (TTFT). Then it writes one token at a time (<b>decode</b>); the gap between tokens is the <b>time per output token</b> (TPOT), which decides whether text streams faster than you can read. Decoding one token means streaming all the model's weights from GPU memory, and that costs about the same whether the GPU is serving one user or fifty. So servers <b>batch</b> many users into each step: like a bus instead of a taxi, each passenger arrives a bit later, but the price per seat collapses. Evaluating an LLM system therefore means reporting several numbers together (TTFT, TPOT, end-to-end latency, throughput, cost per task), at a stated load, and checking them against service-level objectives (SLOs).</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Fix a workload: prompt and output length distributions, arrival rate or number of concurrent users, model and hardware.</li>
+    <li>Measure per request: TTFT, TPOT (inter-token latency), end-to-end latency; report medians and tails (p95, p99), not averages.</li>
+    <li>Measure per system: output tokens per second, requests per second, GPU memory use (KV cache).</li>
+    <li>Convert to money: cost per million tokens and, more meaningfully, cost per completed task (including retries, tool calls and reasoning tokens).</li>
+    <li>Find the operating point: the highest load at which the latency SLOs still hold (the "goodput"), and compare systems there.</li>
+  </ol>
+</div>
+<h2>Erlang (1909) and Little (1961) → Orca (2022) and vLLM (2023) → goodput (2024)</h2>
+<p>Queueing theory began with Agner Krarup Erlang's analysis of telephone exchanges (1909); John Little proved in 1961 that average items in a system = arrival rate × average time in the system, whatever the details. The roofline model (Williams, Waterman &amp; Patterson, 2009) explains when a computation is limited by memory bandwidth or by arithmetic. For LLM serving, Orca (Yu et al., OSDI 2022) introduced iteration-level ("continuous") batching, letting requests join and leave the batch at every step. vLLM's PagedAttention (Kwon et al., SOSP 2023) stored the KV cache in pages, fitting far more concurrent requests in memory. Sarathi-Serve (Agrawal et al., 2024) splits long prefills into chunks so they do not stall everyone's decoding, and DistServe (Zhong et al., OSDI 2024) and Splitwise (Patel et al., 2024) put prefill and decode on different GPUs, optimising <b>goodput</b>: the request rate served within both TTFT and TPOT targets. MLPerf Inference added LLM benchmarks with TTFT and TPOT limits. With reasoning models, which may think for thousands of tokens, cost and latency per <i>task</i> became first-class evaluation metrics next to accuracy.</p>
+$$T_{\text{e2e}}=\text{TTFT}+(N_{\text{out}}-1)\cdot\text{TPOT}$$
+<span class="fx"><b>In words:</b> End-to-end latency is the wait for the first token plus one inter-token gap per further token. For chat, TTFT dominates perceived snappiness; for long answers, agents and reasoning models, the second term dominates.<span class="sym">TTFT — time to first token; TPOT — time per output token; $N_{\text{out}}$ — output tokens</span></span>
+$$t_{\text{step}}(b)\approx\max\!\Big(\frac{W+b\,c\,s_{\text{kv}}}{\text{BW}},\ \frac{2N\,b}{F}\Big)$$
+<span class="fx"><b>In words:</b> A roofline estimate of one decode step for a batch of $b$ sequences. Each step must read all weights $W$ once plus every sequence's KV cache, limited by memory bandwidth, and do about $2N$ floating-point operations per token, limited by compute. At small batches the fixed weight read dominates, so extra users are almost free; as the batch grows the KV reads (and eventually arithmetic) take over.<span class="sym">$W$ — bytes of weights; $c$ — tokens of context per sequence; $s_{\text{kv}}$ — KV-cache bytes per token; BW — memory bandwidth; $N$ — parameters; $F$ — achievable FLOP/s</span></span>
+$$\text{throughput}=\frac{b}{\text{TPOT}(b)},\qquad b=\lambda\cdot T_{\text{e2e}}\quad\text{(Little's law)}$$
+<span class="fx"><b>In words:</b> With $b$ requests decoding together, the server emits $b$ tokens per step. Little's law links the load you can sustain to latency: the number of requests in flight equals the arrival rate times how long each takes. Slower requests mean more of them in flight, more KV memory, and eventually a full cache.<span class="sym">$b$ — concurrent requests; $\lambda$ — arrival rate (requests/s)</span></span>
+$$\text{cost per }10^6\text{ tokens}=\frac{\text{price per GPU-hour}\times\text{GPUs}}{3600\times\text{throughput}}\times10^6,\qquad \text{cost per task}=n_{\text{in}}\,p_{\text{in}}+n_{\text{out}}\,p_{\text{out}}$$
+<span class="fx"><b>In words:</b> Self-hosted cost is GPU time divided by tokens produced, so it falls as batching raises throughput. With an API, you pay per input and output token (output tokens typically cost several times more), so the relevant metric is cost per completed task, which includes retries and hidden reasoning tokens.<span class="sym">$p_{\text{in}},p_{\text{out}}$ — prices per input/output token; $n_{\text{in}},n_{\text{out}}$ — tokens used by the task</span></span>
+<p><b>Pitfalls:</b> report latency at a stated load (an idle server is always fast) and with tails (p99 TTFT spikes when a long prompt arrives); count tokens with the model's own tokenizer, since "tokens per second" is not comparable across tokenizers; compare costs per task at equal quality; and remember that speculative decoding, quantisation and prefix caching change these trade-offs. The lab uses a simple roofline model of an H100-class GPU (80 GB, 3.35 TB/s, about 500 TFLOP/s achieved) at USD 2.50 per GPU-hour, with prefill interleaved into decoding; real systems add scheduling and communication overheads.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Defaults (8B model, 2,000-token prompt, 500-token answer): alone (b = 1) a user gets about 140 tokens/s, but the GPU produces only 140 tokens/s in total and a million tokens cost about USD 5. At b = 128 each user still gets about 28 tokens/s, faster than anyone reads, while throughput rises to about 3,600 tokens/s and the cost falls to about USD 0.19.</li>
+    <li>Push b above 175: the KV cache no longer fits in memory (dashed part of the curve). Memory, not compute, caps the batch.</li>
+    <li>Raise the SLO to 50 tokens/s per user: the best feasible batch drops to about 60 and throughput to about 3,000 tokens/s. Stricter latency targets cost money.</li>
+    <li>Set the prompt to 16,000 tokens: TTFT rises to about 0.5 s, the maximum batch shrinks to 26 and the cost per token at the best feasible batch rises about 7-fold. Long contexts are expensive even when the answer is short. Then try the 70B model on 4 GPUs.</li>
+  </ul>
+</div>
+<div class="refs">References: A. K. Erlang, "The theory of probabilities and telephone conversations" (1909); J. D. C. Little, "A proof for the queuing formula L = λW" (Operations Research, 1961); S. Williams, A. Waterman &amp; D. Patterson, "Roofline: an insightful visual performance model for multicore architectures" (CACM, 2009); G.-I. Yu et al., "Orca: a distributed serving system for transformer-based generative models" (OSDI 2022); W. Kwon et al., "Efficient memory management for large language model serving with PagedAttention" (SOSP 2023); A. Agrawal et al., "Taming throughput-latency tradeoff in LLM inference with Sarathi-Serve" (OSDI 2024); Y. Zhong et al., "DistServe: disaggregating prefill and decoding for goodput-optimized large language model serving" (OSDI 2024); P. Patel et al., "Splitwise: efficient generative LLM inference using phase splitting" (ISCA 2024); MLCommons, "MLPerf Inference" (2023–24).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// Roofline model of decoding with continuous batching. Per GPU: 80 GB memory, 3.35 TB/s, ~495 TFLOP/s achieved, USD 2.50/hour.
+const GPU = { mem: 80e9, bw: 3.35e12, flops: 989e12 * 0.5, price: 2.5 }, OVH = 0.002;
+const MODELS = { m8: { name: "8B dense model, 1 GPU", N: 8e9, kv: 131072, g: 1 }, m70: { name: "70B dense model, 4 GPUs (tensor parallel)", N: 70e9, kv: 327680, g: 4 } };
+const ui = L.controls("#ctl", {
+  model: { type: "select", label: "model & hardware", options: Object.fromEntries(Object.entries(MODELS).map(([k, v]) => [k, v.name])), value: "m8" },
+  b: { label: "concurrent requests in the batch b", min: 1, max: 256, value: 32 },
+  lP: { label: "prompt tokens", min: 2, max: 4.5, step: 0.05, value: Math.log10(2000), fmt: (v) => Math.round(10 ** v).toLocaleString("en") },
+  lO: { label: "output tokens", min: 1.7, max: 3.9, step: 0.05, value: Math.log10(500), fmt: (v) => Math.round(10 ** v).toLocaleString("en") },
+  slo: { label: "SLO: minimum speed per user (tokens/s)", min: 5, max: 100, value: 20 },
+}, () => draw());
+function perf(b) {
+  const M = MODELS[ui.v.model], P = Math.round(10 ** ui.v.lP), O = Math.round(10 ** ui.v.lO), W = 2 * M.N, BW = GPU.bw * M.g, F = GPU.flops * M.g, c = P + O / 2;
+  const step = Math.max((W + b * c * M.kv) / BW, (2 * M.N * b) / F) + OVH, pre = Math.max((2 * M.N * P) / F, W / BW) + OVH;
+  const tpot = step + (b * pre) / O, ttft = pre + step, e2e = ttft + (O - 1) * tpot, thr = b / tpot, bmax = Math.floor((0.9 * (GPU.mem * M.g - W)) / ((P + O) * M.kv));
+  const cpm = ((GPU.price * M.g) / 3600 / thr) * 1e6;
+  return { P, O, step, pre, tpot, ttft, e2e, thr, bmax, cpm, creq: (cpm * O) / 1e6, fits: b <= bmax };
+}
+const Pa = new L.Plot("#a", { height: 240, xlim: [0, 150], ylim: [0, 4000], pad: { l: 56, b: 28 } });
+const Pt = new L.Plot("#t", { height: 130, xlim: [0, 10], ylim: [0, 2], pad: { l: 92, b: 28, t: 8 } });
+Pa.ondraw = Pt.ondraw = draw;
+function draw() {
+  const bs = L.range(256).map((i) => i + 1), pf = bs.map(perf), cur = perf(ui.v.b), slo = ui.v.slo, bmax = cur.bmax;
+  const ok = pf.filter((p, i) => i + 1 <= bmax && 1 / p.tpot >= slo), best = ok.length ? ok.reduce((a, p) => (p.thr > a.thr ? p : a)) : null, bBest = best ? pf.indexOf(best) + 1 : 0;
+  const xmax = (1 / pf[0].tpot) * 1.08, ymax = Math.max(...pf.map((p) => p.thr)) * 1.1;
+  Pa.setLimits([0, xmax], [0, ymax]); Pa.clear().axes({ xlabel: "speed per user (tokens/s)", ylabel: "total throughput (tokens/s)", yfmt: (v) => L.fmt(v, 4) });
+  Pa.rect(slo, 0, xmax, ymax, { color: L.col("s3"), alpha: 0.08 }); Pa.vline(slo, { color: L.col("s3"), dash: [5, 4], width: 1.5 }); Pa.text("meets SLO →", slo, ymax * 0.95, { dx: 6, size: 11, color: L.col("ink2") });
+  const fitIdx = Math.min(256, Math.max(1, bmax));
+  Pa.line(pf.slice(0, fitIdx).map((p) => 1 / p.tpot), pf.slice(0, fitIdx).map((p) => p.thr), { color: L.col("s1"), width: 2.6 });
+  if (bmax < 256) Pa.line(pf.slice(fitIdx - 1).map((p) => 1 / p.tpot), pf.slice(fitIdx - 1).map((p) => p.thr), { color: L.col("neutral"), width: 2, dash: [5, 4] });
+  [1, 8, 32, 128].filter((b) => b <= 256).forEach((b) => { const p = pf[b - 1]; Pa.dot(1 / p.tpot, p.thr, { color: L.col("s1"), r: 3 }); Pa.text("b=" + b, 1 / p.tpot, p.thr, { dx: 6, dy: 10, size: 10.5, color: L.col("ink2") }); });
+  if (best) Pa.marker(1 / best.tpot, best.thr, { color: L.col("s3"), r: 8, width: 2.5 });
+  Pa.dot(1 / cur.tpot, cur.thr, { color: L.col(cur.fits ? "s2" : "s8"), r: 6 });
+  L.legend("#leg1", [{ label: "batch size b = 1…256", color: L.col("s1"), kind: "line" }, { label: `KV cache full (b > ${bmax})`, color: L.col("neutral"), kind: "dash" }, { label: `your b = ${ui.v.b}`, color: L.col(cur.fits ? "s2" : "s8"), kind: "dot" }, { label: best ? `best under SLO: b = ${bBest}` : "no batch meets the SLO", color: L.col("s3"), kind: "dot" }]);
+  // timeline of one request: alone vs in the batch
+  const one = perf(1), tmax = Math.max(one.e2e, cur.e2e) * 1.22;
+  Pt.setLimits([0, tmax], [0, 2]); Pt.clear().axes({ xlabel: "seconds since the request arrived", yticks: [], grid: true });
+  [[one, 1.45, "alone (b = 1)"], [cur, 0.55, `in batch of ${ui.v.b}`]].forEach(([p, y, lab]) => {
+    Pt.rect(0, y - 0.3, p.ttft, y + 0.3, { color: L.col("s2"), alpha: 1 }); Pt.rect(p.ttft, y - 0.3, p.e2e, y + 0.3, { color: L.col("s1"), alpha: 0.85 });
+    for (let k = 1; k < 10; k++) Pt.line([p.ttft + (k / 10) * (p.e2e - p.ttft), p.ttft + (k / 10) * (p.e2e - p.ttft)], [y - 0.3, y + 0.3], { color: L.col("surface"), width: 1 });
+    Pt.text(lab, Pt.pl - 6, Pt.Y(y), { px: true, align: "right", size: 11.5, color: L.col("ink") });
+    Pt.text(`${L.fmt(p.e2e, 3)} s`, p.e2e, y, { dx: 5, size: 11, color: L.col("ink") });
+  });
+  L.legend("#leg2", [{ label: "prefill → first token (TTFT)", color: L.col("s2") }, { label: "decode (white ticks: every 10% of the tokens)", color: L.col("s1") }]);
+  L.readout("#ro", { TTFT: L.fmt(cur.ttft * 1000, 3) + " ms", TPOT: L.fmt(cur.tpot * 1000, 3) + " ms", "speed per user": L.fmt(1 / cur.tpot, 3) + " tok/s", "end-to-end latency": L.fmt(cur.e2e, 3) + " s", throughput: Math.round(cur.thr).toLocaleString("en") + " tok/s", "max batch (KV memory)": bmax, "cost per 1M output tokens": cur.fits ? "USD " + L.fmt(cur.cpm, 3) : "does not fit", "cost per 1,000 requests": cur.fits ? "USD " + L.fmt(cur.creq * 1000, 3) : "–" });
+}
+draw();
+</script>
+</body></html>

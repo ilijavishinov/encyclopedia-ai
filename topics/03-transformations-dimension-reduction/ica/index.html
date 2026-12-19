@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Independent component analysis</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="ica">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Two people talk at once and two microphones each record a different blend of both voices. Can you separate the voices again? ICA can, using one clue. Mixing independent signals makes them look <i>more Gaussian</i> (the central limit theorem at work), so the original sources are the directions in which the data look <i>least</i> Gaussian. PCA only decorrelates, and it can't tell the right rotation from any other. ICA finds it.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Centre and <b>whiten</b> the mixtures with PCA so they are uncorrelated with unit variance. What is left to find is a rotation.</li>
+      <li>Search for a direction $\mathbf w$ that makes the projection $\mathbf w^\top\mathbf x$ as non-Gaussian as possible, for example the most "spiky" or "flat".</li>
+      <li>FastICA does this with a fixed-point update using a nonlinearity such as $\tanh$.</li>
+      <li>Find the remaining directions while keeping them orthogonal. Projections onto them are the recovered sources, up to order and scale.</li>
+    </ol>
+  </div>
+  <h2>The cocktail-party problem</h2>
+  <p>Assume the observed signals are an unknown linear mixture of independent sources:</p>
+  $$\mathbf x(t)=A\,\mathbf s(t),\qquad \hat{\mathbf s}(t)=W\mathbf x(t)\approx\mathbf s(t)\ \ (\text{up to permutation and scaling})$$
+  <span class="fx"><b>In words:</b> Each microphone records a weighted sum of the sources. ICA looks for an unmixing matrix $W$ that undoes the blend, with no knowledge of $A$ and no examples of the sources.<span class="sym">$\mathbf s$ — independent sources; $A$ — unknown mixing matrix</span><span class="sym">$\mathbf x$ — observed mixtures; $W\approx A^{-1}$ — unmixing matrix</span></span>
+  <p>Ambiguities are unavoidable: you can't know which source is "first" or how loud it was. At most one source may be Gaussian, because a rotated Gaussian cloud looks the same from every angle.</p>
+  <h3>Measuring non-Gaussianity</h3>
+  <p>Hyvärinen's FastICA (1999) maximizes an approximation of <b>negentropy</b>, the entropy gap to a Gaussian with the same variance:</p>
+  $$J(y)\propto\big[\mathbb E\,G(y)-\mathbb E\,G(\nu)\big]^2,\qquad G(u)=\log\cosh u,\ \ \nu\sim\mathcal N(0,1)$$
+  <span class="fx"><b>In words:</b> Compare the average of a smooth contrast function on your projection with its average on pure Gaussian noise. The bigger the gap, the more structured (non-Gaussian) the projection.<span class="sym">$y=\mathbf w^\top\mathbf z$ — projection of the whitened data</span><span class="sym">$G$ — contrast function; $\log\cosh$ is a robust stand-in for kurtosis</span></span>
+  $$\mathbf w\leftarrow\mathbb E\big[\mathbf z\,g(\mathbf w^\top\mathbf z)\big]-\mathbb E\big[g'(\mathbf w^\top\mathbf z)\big]\mathbf w,\qquad \mathbf w\leftarrow\mathbf w/\|\mathbf w\|$$
+  <span class="fx"><b>In words:</b> The FastICA fixed-point step is a Newton step for the maximum of $J$. It usually converges in a handful of iterations.<span class="sym">$g=G'=\tanh$; $g'=1-\tanh^2$</span><span class="sym">$\mathbf z$ — whitened data</span></span>
+  <p>Applications include removing eye-blink artefacts from EEG, separating fMRI signals and financial factor analysis. On natural image patches, ICA learns Gabor-like edge filters, much like V1 cells in the visual cortex.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Look at the scatter plot of the mixtures. The parallelogram's edges point along the source directions (orange). PCA's axes (grey) do not.</li>
+      <li>Switch one source to "Gaussian noise". ICA can still find the other source, but if both are Gaussian, separation fails.</li>
+      <li>Change the mixing angles. ICA keeps recovering the sources, sometimes swapped or sign-flipped.</li>
+    </ul>
+  </div>
+  <div class="refs">References: C. Jutten & J. Hérault (1991); P. Comon, "Independent component analysis, a new concept?", <i>Signal Processing</i> (1994); A. Bell & T. Sejnowski (1995); A. Hyvärinen, "Fast and robust fixed-point algorithms for ICA", <i>IEEE TNN</i> (1999).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="ts"></canvas><div class="cap">Top to bottom: sources s₁ and s₂ · microphones x₁ and x₂ · ICA recovery ŝ₁ and ŝ₂</div></div>
+  <div class="viz"><canvas id="sc"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 600;
+const ui = L.controls("#ctl", {
+  s1: { type: "select", label: "source 1", value: "sin", options: { sin: "sine wave", saw: "sawtooth", sq: "square wave", lap: "spiky noise (Laplace)", gau: "Gaussian noise" } },
+  s2: { type: "select", label: "source 2", value: "saw", options: { sin: "sine wave", saw: "sawtooth", sq: "square wave", lap: "spiky noise (Laplace)", gau: "Gaussian noise" } },
+  a1: { label: "source 1 direction (°)", min: 0, max: 180, value: 25 },
+  a2: { label: "source 2 direction (°)", min: 0, max: 180, value: 70 },
+}, compute);
+let S, X, Shat, Wica, pcaDirs, Ainv;
+const R0 = L.Random(5), noise = L.range(N).map(() => [R0.n(), R0.n(), R0.exp(1) * (R0.u() < 0.5 ? -1 : 1), R0.exp(1) * (R0.u() < 0.5 ? -1 : 1)]);
+function src(kind, j) {
+  return L.range(N).map((i) => {
+    const t = i / N;
+    if (kind === "sin") return Math.sin(2 * Math.PI * 5 * t + j);
+    if (kind === "saw") return 2 * ((t * 7 + 0.3 * j) % 1) - 1;
+    if (kind === "sq") return Math.sign(Math.sin(2 * Math.PI * 3.3 * t + 1 + j)) || 1;
+    if (kind === "lap") return noise[i][2 + j] / Math.SQRT2;
+    return noise[i][j];
+  });
+}
+const std = (v) => { const m = L.mean(v), s = Math.sqrt(L.mean(v.map((x) => (x - m) ** 2))) || 1; return v.map((x) => (x - m) / s); };
+function compute() {
+  S = [std(src(ui.v.s1, 0)), std(src(ui.v.s2, 1))];
+  const r = (d) => (d * Math.PI) / 180, A = [[Math.cos(r(ui.v.a1)), Math.cos(r(ui.v.a2))], [Math.sin(r(ui.v.a1)), Math.sin(r(ui.v.a2))]];
+  X = [0, 1].map((k) => L.range(N).map((i) => A[k][0] * S[0][i] + A[k][1] * S[1][i]));
+  // whitening
+  const m = X.map(L.mean), Xc = X.map((row, k) => row.map((v) => v - m[k]));
+  const C = [[L.mean(Xc[0].map((v, i) => v * Xc[0][i])), L.mean(Xc[0].map((v, i) => v * Xc[1][i]))], [0, L.mean(Xc[1].map((v, i) => v * Xc[1][i]))]]; C[1][0] = C[0][1];
+  const E = L.eigSym(C), V = E.vectors, d = E.values.map((x) => 1 / Math.sqrt(Math.max(x, 1e-9)));
+  pcaDirs = [0, 1].map((k) => [V[0][k] * Math.sqrt(E.values[k]), V[1][k] * Math.sqrt(E.values[k])]);
+  const Wh = [0, 1].map((k) => [V[0][k] * d[k], V[1][k] * d[k]]); // rows
+  const Z = [0, 1].map((k) => L.range(N).map((i) => Wh[k][0] * Xc[0][i] + Wh[k][1] * Xc[1][i]));
+  // FastICA deflation, 2 comps
+  const Wz = [];
+  for (let c = 0; c < 2; c++) {
+    let w = c === 0 ? [Math.cos(0.3), Math.sin(0.3)] : [-Wz[0][1], Wz[0][0]];
+    for (let it = 0; it < 200 && c === 0; it++) {
+      const y = L.range(N).map((i) => w[0] * Z[0][i] + w[1] * Z[1][i]);
+      const g = y.map(Math.tanh), gp = g.map((v) => 1 - v * v);
+      const nw = [L.mean(Z[0].map((z, i) => z * g[i])) - L.mean(gp) * w[0], L.mean(Z[1].map((z, i) => z * g[i])) - L.mean(gp) * w[1]];
+      const nn = Math.hypot(nw[0], nw[1]); const nw2 = [nw[0] / nn, nw[1] / nn];
+      const conv = Math.abs(Math.abs(nw2[0] * w[0] + nw2[1] * w[1]) - 1) < 1e-10; w = nw2; if (conv) break;
+    }
+    Wz.push(w);
+  }
+  Wica = Wz.map((w) => [w[0] * Wh[0][0] + w[1] * Wh[1][0], w[0] * Wh[0][1] + w[1] * Wh[1][1]]);
+  Shat = Wica.map((w) => std(L.range(N).map((i) => w[0] * Xc[0][i] + w[1] * Xc[1][i])));
+  // match recovered to sources for display (order + sign)
+  const corr = (a, b) => L.mean(a.map((v, i) => v * b[i]));
+  if (Math.abs(corr(Shat[0], S[0])) + Math.abs(corr(Shat[1], S[1])) < Math.abs(corr(Shat[0], S[1])) + Math.abs(corr(Shat[1], S[0]))) { Shat.reverse(); Wica.reverse(); }
+  Shat = Shat.map((s, k) => (corr(s, S[k]) < 0 ? s.map((v) => -v) : s));
+  Ainv = A;
+  draw();
+}
+const Pt = new L.Plot("#ts", { height: 330, xlim: [0, N], ylim: [0, 18], pad: { l: 30, b: 10, t: 6 } });
+const Ps = new L.Plot("#sc", { height: 300, xlim: [-3.5, 3.5], ylim: [-3.5, 3.5], equal: true, pad: { l: 30, b: 24 } });
+Pt.ondraw = Ps.ondraw = draw;
+function draw() {
+  if (!S) return;
+  const rows = [[S[0], "s₁", L.col("s1")], [S[1], "s₂", L.col("s2")], [X[0], "x₁", L.col("s4")], [X[1], "x₂", L.col("s4")], [Shat[0], "ŝ₁", L.col("s1")], [Shat[1], "ŝ₂", L.col("s2")]];
+  Pt.clear();
+  rows.forEach(([v, lab, c], k) => { const y0 = 16.5 - k * 3, sc = 0.6 / Math.max(...v.map(Math.abs)) * 1.8; Pt.line(L.range(N), v.map((x) => y0 + x * sc * 0.9), { color: c, width: 1.4 }); Pt.text(lab, Pt.pl - 6, Pt.Y(y0), { px: true, align: "right", size: 12, weight: 600 }); if (k === 1 || k === 3) Pt.hline(y0 - 1.5, { color: L.col("grid"), width: 1 }); });
+  Ps.clear().axes({ grid: true });
+  const pts = L.range(N).filter((i) => i % 2 === 0).map((i) => [X[0][i], X[1][i]]);
+  Ps.points(pts, { color: L.col("s4"), r: 2.2, ring: false, alpha: 0.6 });
+  const r = (d) => (d * Math.PI) / 180;
+  [ui.v.a1, ui.v.a2].forEach((a, k) => Ps.arrow(0, 0, 2.6 * Math.cos(r(a)), 2.6 * Math.sin(r(a)), { color: L.col("s2"), width: 2.4 }));
+  pcaDirs.forEach((d) => Ps.line([-d[0] * 1.6, d[0] * 1.6], [-d[1] * 1.6, d[1] * 1.6], { color: L.col("neutral"), width: 1.6, dash: [6, 4] }));
+  L.legend("#leg", [{ label: "mixture samples (x₁, x₂)", color: L.col("s4"), kind: "dot" }, { label: "true source directions (columns of A)", color: L.col("s2"), kind: "line" }, { label: "PCA axes (scaled by sd)", color: L.col("neutral"), kind: "dash" }]);
+  const c = (a, b) => Math.abs(L.mean(a.map((v, i) => v * b[i])));
+  const kurt = (v) => L.mean(v.map((x) => x ** 4)) - 3;
+  L.readout("#ro", { "|corr(ŝ₁, s₁)|": L.fmt(c(Shat[0], S[0]), 3), "|corr(ŝ₂, s₂)|": L.fmt(c(Shat[1], S[1]), 3), "excess kurtosis s₁, s₂": `${L.fmt(kurt(S[0]), 2)}, ${L.fmt(kurt(S[1]), 2)}`, "kurtosis of mixture x₁": L.fmt(kurt(std(X[0])), 2) });
+}
+compute();
+</script>
+</body></html>

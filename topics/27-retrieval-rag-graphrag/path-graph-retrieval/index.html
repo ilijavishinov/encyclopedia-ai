@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Path-based graph retrieval: Think-on-Graph, RoG &amp; PathRAG</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="path-graph-retrieval">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Ask a librarian "In which country was the director of this film born?" and she will not bring you every page that mentions the film. She follows a trail: film → director → birthplace → country. Each step is easy, and the trail itself is the proof. <b>Path-based retrieval</b> does the same in a knowledge graph. The trouble is that every node has many links, so the number of trails explodes: 20 links per node give 8,000 trails of length three. The three classic methods differ in <i>who decides which trails to keep</i>: an LLM that looks at the links step by step, an LLM that writes the whole route in advance, or plain arithmetic on the graph.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Find the <b>topic entities</b> of the question in the graph: the starting points.</li>
+      <li><b>Think-on-Graph</b>: list the links of the current entities, let the LLM score them, keep the best $N$, step forward, and ask the LLM "is this enough to answer?". If not, repeat up to depth $D$.</li>
+      <li><b>RoG</b>: the LLM first writes $K$ relation paths such as "directed by → born in → located in" without looking at the data. The graph then returns every chain that fits. A path that does not exist returns nothing.</li>
+      <li><b>PathRAG</b>: no LLM in the search. Find relevant nodes, let "resource" flow out of one of them, and keep the paths to the others through which most resource passes.</li>
+      <li>Write the surviving paths as text into the prompt. The answer comes with its chain of evidence.</li>
+    </ol>
+  </div>
+  <h2>Sun et al. (2023) → Luo et al. (2023) → PathRAG (2025)</h2>
+  <p>Question answering over knowledge graphs used to need a trained model per graph. <b>Think-on-Graph</b> (Jiashuo Sun, Jian Guo and colleagues, 2023) needs no training: it treats the LLM as an agent doing <b>beam search</b> over the graph, with $N=D=3$ by default. <b>Reasoning on Graphs</b> (Linhao Luo, Shirui Pan and colleagues, 2023) fine-tunes an LLM to write relation paths as plans, three per question, which a constrained breadth-first search then looks up. <b>PathRAG</b> (Boyu Chen, Cheng Yang and colleagues, 2025) works on graphs extracted from ordinary text. It argues that such systems do not retrieve too little but too much, and prunes the redundant paths.</p>
+  $$B_{t+1}=\operatorname*{top\text{-}N}_{\,p\,\in B_t,\;(e_p,\,r,\,e')\in G}\Big[\,\text{score}(p)+s_{\text{LLM}}(r,e'\mid q)\,\Big]$$
+  <span class="fx"><b>In words:</b> Beam search. Extend every path in the current beam by every link leaving its last entity, score the results, keep only the best $N$, repeat. $N=1$ is greedy and never recovers from a mistake; a very large $N$ is exhaustive search.<span class="sym">$B_t$ — the paths kept after $t$ steps; $e_p$ — last entity of path $p$; $(e_p,r,e')$ — a link with relation $r$ to entity $e'$; $s_{\text{LLM}}$ — how relevant the LLM finds that link for question $q$</span></span>
+  $$\text{LLM calls}\;\le\;2ND+D+1$$
+  <span class="fx"><b>In words:</b> The price of looking before each step. At every depth the LLM prunes the relations and then the entities of up to $N$ paths, then judges whether it can stop; at the end it answers. With $N=D=3$ that is up to 22 calls for one question. A RoG plan needs one call to plan and one to answer.<span class="sym">$N$ — beam width; $D$ — maximum depth</span></span>
+  $$S(v)=\sum_{u\to v}\frac{\alpha\,S(u)}{\deg(u)},\qquad \text{score}(P)=\frac{1}{|E_P|}\sum_{v\in P}S(v)$$
+  <span class="fx"><b>In words:</b> PathRAG's flow. The start node holds resource 1 and shares it equally among its links, losing a fraction at each hop. Paths through busy hubs get little, because a hub splits its share among many links; short, specific paths get a lot. If a node's share per link falls below a threshold $\theta$, the flow stops there.<span class="sym">$S(v)$ — resource at node $v$, with $S=1$ at the start; $\alpha$ — decay rate (0.7 in the paper); $\deg(u)$ — number of links of $u$; $|E_P|$ — number of links in path $P$</span></span>
+  <h2>Which one when?</h2>
+  <p>Step-by-step search is the most robust to a surprising graph, since the LLM only ever chooses among links that exist. It is also the slowest. Plans are cheap but must guess how the graph names things. Flow needs no LLM at query time, but it knows nothing about the question beyond its start and end nodes. PathRAG puts the best path <b>last</b> in the prompt, because models read the beginning and the end of a long prompt most carefully. All three fail when the graph lacks the needed link.</p>
+  <p><b>About the data.</b> The film graph is invented. No real LLM runs here: its judgement is simulated as "1 for the right relation, 0.4 for a look-alike, 0 otherwise" plus random noise that you control. The lower chart repeats the search in 800 random graphs with six relations per entity, out of twelve relation types.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with Think-on-Graph and beam width 1, and press "Ask again" a few times: one bad judgement and the trail is lost. In random graphs greedy search keeps the right three-hop path 45% of the time, a beam of 3 keeps it 70%, a beam of 8 keeps it 87%.</li>
+      <li>Compare the questions at width 3: one hop 97%, two hops 85%, three hops 70%. Small errors multiply along the path, which is why every method here tries to keep paths short.</li>
+      <li>Switch to RoG. With 3 plans it finds the three-hop path in 53% of the graphs instead of 70%, but with 2 LLM calls instead of up to 22. Look at "plans that exist": many routes sound sensible and are not in the graph. Lower the noise to 0.2 and both methods are at 99%.</li>
+      <li>Switch to PathRAG, which starts with the two films. Three paths tie at 0.608. Raise the threshold θ to 0.030: the path through "drama" disappears, because that hub splits its share among five links, while the two people who connect the films survive.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Sun et al., "Think-on-Graph: deep and responsible reasoning of large language model on knowledge graph", ICLR (2024); L. Luo, Y.-F. Li, G. Haffari & S. Pan, "Reasoning on graphs: faithful and interpretable large language model reasoning", ICLR (2024); B. Chen et al., "PathRAG: pruning graph-based retrieval augmented generation with relational paths" (2025); N. F. Liu et al., "Lost in the middle: how language models use long contexts", TACL (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const ENT = [["The Glass Tide", 0.9, 3.0], ["Nora Elm", 3.3, 4.5], ["Tom Reyes", 3.3, 3.1], ["Iris Falk", 3.3, 1.9], ["Vela Studio", 3.3, 0.7], ["drama", 3.3, 5.7],
+  ["Pellmar", 6.1, 4.6], ["Kestrel", 6.1, 2.6], ["Brightwater", 6.1, 1.6], ["Saro", 6.1, 0.6], ["Low Harbour", 6.1, 5.6], ["Film Academy", 6.1, 3.6], ["Orvania", 9.1, 4.5], ["Marrow Isles", 9.1, 2.2], ["Thule Coast", 9.1, 0.8], ["Salt Road", 1.7, 6.35], ["Ninefold", 3.3, 6.75], ["Ash Lane", 4.7, 6.5]];
+const EDG = [[0, "directed by", 1], [0, "starring", 2], [0, "starring", 3], [0, "produced by", 4], [0, "genre", 5], [1, "born in", 6], [1, "studied at", 11], [1, "also directed", 10], [2, "born in", 7], [2, "studied at", 11],
+  [3, "born in", 8], [3, "also starred in", 10], [4, "based in", 9], [5, "genre of", 10], [6, "located in", 12], [7, "located in", 13], [8, "located in", 14], [9, "located in", 13], [11, "located in", 13], [10, "filmed in", 12], [5, "genre of", 15], [5, "genre of", 16], [5, "genre of", 17]];
+const RELS = [...new Set(EDG.map((e) => e[1]))];
+const QS = {
+  a: { q: "Who directed The Glass Tide?", path: ["directed by"], ans: 1 },
+  b: { q: "Where was the director of The Glass Tide born?", path: ["directed by", "born in"], ans: 6 },
+  c: { q: "In which country was the director of The Glass Tide born?", path: ["directed by", "born in", "located in"], ans: 12 },
+  d: { q: "In which country is the studio of The Glass Tide based?", path: ["produced by", "based in", "located in"], ans: 13 },
+};
+const ALIKE = [["directed by", "starring", "produced by"], ["born in", "studied at", "based in"], ["located in", "based in", "filmed in"]];
+const base = (r, gold) => (r === gold ? 1 : ALIKE.some((g) => g.includes(r) && g.includes(gold)) ? 0.4 : 0);
+let seed = 2, from = 0, to = 10, picking = false;
+const ui = L.controls("#ctl", {
+  m: { type: "select", label: "method", value: "tog", options: { tog: "Think-on-Graph: beam search, LLM scores links", rog: "RoG: LLM writes relation paths first", flow: "PathRAG: flow between two nodes" }, wide: true },
+  q: { type: "select", label: "question", value: "c", options: Object.fromEntries(Object.entries(QS).map(([k, o]) => [k, o.q])), wide: true },
+  N: { label: "width (beam N, plans K)", min: 1, max: 8, value: 3 },
+  s: { label: "LLM judgement noise σ", min: 0, max: 1, step: 0.05, value: 0.4 },
+  al: { label: "decay rate α", min: 0.1, max: 1, step: 0.05, value: 0.7 },
+  th: { label: "pruning threshold θ", min: 0, max: 0.15, step: 0.005, value: 0, fmt: (v) => v.toFixed(3) },
+  btns: { type: "buttons", items: [{ label: "Ask again (new LLM noise)", primary: true, id: "again", onClick: () => { seed++; draw(); } }] },
+}, () => { show(); draw(); });
+function show() { const f = ui.v.m === "flow"; [["q", !f], ["N", !f], ["s", !f], ["again", !f], ["al", f], ["th", f]].forEach(([k, on]) => (ui.els[k].closest(".ctl").style.display = on ? "" : "none")); }
+const out = (u) => L.range(EDG.length).filter((i) => EDG[i][0] === u);
+// --- Think-on-Graph: at each depth score every outgoing link of every kept path, keep the best N ---
+function tog(Q, N, s, sd) {
+  const R = L.Random(sd), seen = new Set(); let beam = [{ e: [], at: 0, sc: 0 }], dead = [];
+  for (let t = 0; t < Q.path.length; t++) {
+    const cand = []; beam.forEach((p) => out(p.at).forEach((i) => { seen.add(i); cand.push({ e: [...p.e, i], at: EDG[i][2], sc: p.sc + base(EDG[i][1], Q.path[t]) + s * R.n() }); }));
+    if (!cand.length) break;
+    cand.sort((a, b) => b.sc - a.sc); beam = cand.slice(0, N);
+  }
+  const D = Q.path.length;
+  return { paths: beam, seen, calls: 2 * N * D + D + 1 };
+}
+// --- RoG: rank whole relation sequences without seeing the graph, then look up those that exist ---
+function seqs(h) { let o = [[]]; for (let t = 0; t < h; t++) o = o.flatMap((p) => RELS.map((r) => [...p, r])); return o; }
+const SEQ = { 1: seqs(1), 2: seqs(2), 3: seqs(3) };
+function rog(Q, K, s, sd) {
+  const R = L.Random(sd), h = Q.path.length, sc = L.range(h).map((t) => Object.fromEntries(RELS.map((r) => [r, base(r, Q.path[t]) + s * R.n()])));
+  const plans = SEQ[h].map((p) => ({ p, sc: L.sum(p.map((r, t) => sc[t][r])) })).sort((a, b) => b.sc - a.sc).slice(0, K), paths = [], seen = new Set();
+  plans.forEach((pl) => { let cur = [{ e: [], at: 0 }]; pl.p.forEach((r) => { cur = cur.flatMap((c) => out(c.at).filter((i) => EDG[i][1] === r).map((i) => ({ e: [...c.e, i], at: EDG[i][2] }))); cur.forEach((c) => c.e.forEach((i) => seen.add(i))); }); pl.n = cur.length; paths.push(...cur); });
+  return { plans, paths, seen, calls: 2 };
+}
+// --- PathRAG: let resource flow from a start node, then rank the simple paths to the end node ---
+const NB = ENT.map((_, u) => EDG.flatMap(([a, , b], i) => (a === u ? [[b, i]] : b === u ? [[a, i]] : [])));
+function flow(a, b, al, th) {
+  const S = new Array(ENT.length).fill(0), done = new Set([a]), open = new Set(); S[a] = 1; let front = [a];
+  while (front.length) {
+    const nxt = new Set();
+    front.forEach((u) => { if (S[u] / NB[u].length < th) return; open.add(u); NB[u].forEach(([v]) => { if (!done.has(v)) { S[v] += (al * S[u]) / NB[u].length; nxt.add(v); } }); });
+    nxt.forEach((v) => done.add(v)); front = [...nxt];
+  }
+  const paths = [], walk = (u, vs, es) => { if (u === b) { paths.push({ v: vs, e: es, sc: L.sum(vs.map((x) => S[x])) / es.length }); return; } if (es.length === 4 || !open.has(u)) return; NB[u].forEach(([v, i]) => { if (S[v] > 0 && !vs.includes(v)) walk(v, [...vs, v], [...es, i]); }); };
+  walk(a, [a], []);
+  return { S, paths: paths.sort((p, q) => q.sc - p.sc) };
+}
+// --- repeat in random graphs: B relations per entity out of NR types ---
+const cache = {};
+function success(h, s, trials = 800) {
+  const key = h + "|" + s; if (cache[key]) return cache[key];
+  const B = 6, NR = 12, Ns = L.range(8).map((i) => i + 1), T = new Array(8).fill(0), G = new Array(8).fill(0), R = L.Random(11);
+  const b0 = () => (R.u() < 0.27 ? 0.4 : 0);
+  for (let k = 0; k < trials; k++) {
+    // one random tree of links per trial, shared by all widths: gain of every link, and which links lie on the right path
+    const gain = [], right = []; for (let t = 0, n = B; t < h; t++, n *= B) { const g = new Array(n), q = new Array(n); for (let i = 0; i < n; i++) { const par = t ? right[t - 1][Math.floor(i / B)] : 1; if (i % B === 0) { const has = par || R.u() < B / NR; q[i] = par; g[i] = (has ? 1 : b0()) + s * R.n(); } else { q[i] = 0; g[i] = b0() + s * R.n(); } } gain.push(g); right.push(q); }
+    Ns.forEach((N, j) => { let beam = [[0, 0]]; // [score, index in the tree]
+      for (let t = 0; t < h; t++) { const c = []; beam.forEach(([sc, i]) => { for (let r = 0; r < B; r++) c.push([sc + gain[t][i * B + r], i * B + r]); }); c.sort((x, y) => y[0] - x[0]); beam = c.slice(0, N); }
+      if (beam.some((x) => right[h - 1][x[1]])) T[j]++; });
+    const tb = L.range(h).map(() => L.range(NR).map((r) => (r ? b0() : 1) + s * R.n())), g = L.sum(tb.map((r) => r[0])); let above = 0;
+    const rec = (t, a) => { if (t === h) { if (a > g + 1e-12) above++; return; } if (above >= 8) return; tb[t].forEach((v) => rec(t + 1, a + v)); }; rec(0, 0);
+    Ns.forEach((N, j) => { if (above < N) G[j]++; });
+  }
+  return (cache[key] = { T: T.map((v) => v / trials), G: G.map((v) => v / trials) });
+}
+const Pg = new L.Plot("#g", { height: 350, xlim: [0, 10], ylim: [0.1, 7.2], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pb = new L.Plot("#b", { height: 190, xlim: [0.5, 8.5], ylim: [0, 1.02], pad: { l: 60, b: 28 } });
+Pg.ondraw = Pb.ondraw = draw;
+Pg.interact({ click: (x, y) => { if (ui.v.m !== "flow") return; const i = Pg.nearest(ENT.map((e) => [e[1], e[2]]), x, y, 26); if (i < 0) return; if (picking && i !== from) { to = i; picking = false; } else { from = i; picking = true; } draw(); } });
+function drawGraph(gold, seen, kept, S) {
+  Pg.clear();
+  const ln = (i, o) => { const [a, , b] = EDG[i]; Pg.line([ENT[a][1], ENT[b][1]], [ENT[a][2], ENT[b][2]], o); };
+  gold.forEach((i) => ln(i, { color: L.col("s3"), width: 11, alpha: 0.28 }));
+  EDG.forEach((_, i) => { if (!seen.has(i) && !kept.has(i)) ln(i, { color: L.col("ink2"), width: 1, alpha: 0.45 }); });
+  seen.forEach((i) => { if (!kept.has(i)) ln(i, { color: L.col("s4"), width: 1.8 }); });
+  kept.forEach((w, i) => ln(i, { color: L.col("s1"), width: 2 + 2.5 * w }));
+  EDG.forEach(([a, r, b], i) => { if ((seen.has(i) || kept.has(i) || S) && b < 15) { const f = [0.5, 0.42, 0.58][i % 3]; Pg.text(r, L.lerp(ENT[a][1], ENT[b][1], f), L.lerp(ENT[a][2], ENT[b][2], f), { align: "center", size: 10, color: L.col(kept.has(i) ? "s1" : "ink2"), weight: kept.has(i) ? 600 : 400 }); } });
+  ENT.forEach(([n, x, y], i) => { const on = [...kept.keys()].some((e) => EDG[e][0] === i || EDG[e][2] === i); Pg.dot(x, y, { r: S ? 5 + 13 * Math.sqrt(S[i]) : 7, color: L.col(on ? "s1" : "ink2"), alpha: on ? 1 : 0.6 }); Pg.text(n, x, y, { align: "center", baseline: "bottom", dy: S ? -8 - 13 * Math.sqrt(S[i]) : -9, size: 11.5, weight: 600 }); });
+}
+function draw() {
+  const m = ui.v.m;
+  if (m === "flow") {
+    const f = flow(from, to, ui.v.al, ui.v.th), kept = new Map(), mx = f.paths.length ? f.paths[0].sc : 1;
+    f.paths.slice(0, 3).forEach((p) => p.e.forEach((i) => kept.set(i, Math.max(kept.get(i) || 0, p.sc / mx))));
+    drawGraph([], new Set(), kept, f.S);
+    [from, to].forEach((i) => Pg.marker(ENT[i][1], ENT[i][2], { r: 10 + 13 * Math.sqrt(f.S[i]), color: L.col("s2"), width: 2.5 }));
+    Pg.text(picking ? "now click the end node" : "click a start node, then an end node", 8, 340, { px: true, size: 11, color: L.col("ink2") });
+    L.legend("#leg", [{ label: "the three most reliable paths", color: L.col("s1"), kind: "line" }, { label: "node size: resource S", color: L.col("ink2"), kind: "dot" }, { label: "start and end", color: L.col("s2"), kind: "dot" }]);
+    const n = Math.min(8, f.paths.length); Pb.setLimits([0, 1], [-0.5, Math.max(n, 6) - 0.5]); Pb.clear();
+    f.paths.slice(0, 8).forEach((p, k) => { const y = Math.max(n, 6) - 1 - k; Pb.rect(0, y - 0.32, (0.16 * p.sc) / mx, y + 0.32, { color: L.col(k < 3 ? "s1" : "ink2"), alpha: k < 3 ? 1 : 0.5 }); Pb.text(p.sc.toFixed(3), 0.17, y, { size: 10.5 }); Pb.text(p.v.map((v) => ENT[v][0]).join(" → "), 0.24, y, { size: 11, weight: k < 3 ? 600 : 400 }); });
+    if (!n) Pb.text("no path survives the pruning", 0.3, 3, { size: 12 });
+    L.legend("#leg2", [{ label: "reliability score of each path (kept: top 3)", color: L.col("s1") }]);
+    L.readout("#ro", { "paths found (up to 4 links)": f.paths.length, "best path score": f.paths.length ? mx.toFixed(3) : "–", "nodes reached by the flow": f.S.filter((v) => v > 0).length + " of " + ENT.length, "LLM calls during search": 0 });
+    return;
+  }
+  const Q = QS[ui.v.q], r = m === "tog" ? tog(Q, ui.v.N, ui.v.s, seed) : rog(Q, ui.v.N, ui.v.s, seed), gold = []; let at = 0;
+  Q.path.forEach((rel) => { const i = out(at).find((j) => EDG[j][1] === rel); gold.push(i); at = EDG[i][2]; });
+  const kept = new Map(); r.paths.forEach((p) => p.e.forEach((i) => kept.set(i, 0.5)));
+  const hit = r.paths.some((p) => p.e.join() === gold.join());
+  drawGraph(gold, r.seen, kept, null); Pg.marker(ENT[0][1], ENT[0][2], { r: 12, color: L.col("s2"), width: 2.5 });
+  L.legend("#leg", [{ label: "correct path", color: L.rgba(L.col("s3"), 0.4), kind: "line" }, { label: "paths kept for the prompt", color: L.col("s1"), kind: "line" }].concat(m === "tog" ? [{ label: "looked at, then pruned", color: L.col("s4"), kind: "line" }] : [], [{ label: "topic entity", color: L.col("s2"), kind: "dot" }]));
+  const h = Q.path.length, C = success(h, ui.v.s), xs = L.range(8).map((i) => i + 1);
+  Pb.setLimits([0.7, 8.3], [0, 1.05]); Pb.clear().axes({ xlabel: "width N or K", ylabel: "right path kept", xticks: xs, yfmt: (v) => L.pct(v, 0) });
+  Pb.vline(ui.v.N, { color: L.col("ink"), dash: [3, 3], width: 1 });
+  [["T", "s1"], ["G", "s7"]].forEach(([k, c]) => { const on = (k === "T") === (m === "tog"); Pb.line(xs, C[k], { color: L.col(c), width: on ? 3 : 1.6 }); Pb.points(xs.map((x, i) => [x, C[k][i]]), { color: L.col(c), r: on ? 4 : 3 }); });
+  L.legend("#leg2", [{ label: `Think-on-Graph, ${h}-hop questions, 800 random graphs`, color: L.col("s1"), kind: "line" }, { label: "RoG plans", color: L.col("s7"), kind: "line" }]);
+  const ro = { "correct path kept?": hit ? "yes ✓ (" + ENT[Q.ans][0] + ")" : "no ✗", "links looked at": m === "tog" ? r.seen.size + " of " + EDG.length : "–", [m === "tog" ? "LLM calls (at most)" : "LLM calls"]: r.calls, "in random graphs": L.pct(C[m === "tog" ? "T" : "G"][ui.v.N - 1], 0) };
+  if (m === "rog") { ro["plans that exist in the graph"] = r.plans.filter((p) => p.n).length + " of " + r.plans.length; delete ro["links looked at"]; ro["best plan"] = r.plans[0].p.join(" → "); }
+  L.readout("#ro", ro);
+}
+show(); draw();
+</script>
+</body></html>

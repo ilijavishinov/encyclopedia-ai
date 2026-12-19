@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EM & GMM</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="em-gmm">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>K-means with soft edges and elliptical clusters. Each cluster is a Gaussian blob; each point belongs partly to every blob, in proportion to how well the blob explains it. Alternate between guessing these memberships and refitting the blobs to their (weighted) members.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Initialize $K$ Gaussians (means, covariances, weights).</li>
+      <li>E-step: for each point, compute responsibilities — the probability it came from each Gaussian.</li>
+      <li>M-step: refit each Gaussian's weight, mean and covariance using the responsibilities as weights.</li>
+      <li>Repeat; the log-likelihood never decreases.</li>
+    </ol>
+  </div>
+  <h2>Soft clustering with Gaussian mixtures</h2>
+  <p>A <b>Gaussian mixture model</b> assumes that each point was produced by first picking a hidden component $z\in\{1..K\}$ with probability $\pi_k$ and then drawing from that component's Gaussian:</p>
+  $$p(\mathbf x)=\sum_{k=1}^K\pi_k\,\mathcal N(\mathbf x\mid\boldsymbol\mu_k,\Sigma_k)$$
+  <span class="fx"><b>In words:</b> A Gaussian mixture: the density is a weighted sum of $K$ Gaussian bumps.<span class="sym">$\pi_k$ — mixing weight of component $k$ (sums to 1); $\boldsymbol\mu_k, \Sigma_k$ — its mean and covariance</span></span>
+  <p>Unlike k-means, each component has its own <b>covariance</b> (so clusters can be elliptical and of different sizes), and points are assigned <b>softly</b> with probabilities.</p>
+  <h3>The EM algorithm (Dempster, Laird & Rubin, 1977)</h3>
+  <p>Maximizing $\sum_i\log p(\mathbf x_i)$ directly is awkward because of the log of a sum. If we knew the hidden $z_i$, it would be easy. EM alternates between guessing the hidden variables and refitting:</p>
+  <p><b>E-step</b>: compute each point's <i>responsibilities</i>, the posterior over components given the current parameters,</p>
+  $$\gamma_{ik}=\frac{\pi_k\,\mathcal N(\mathbf x_i\mid\boldsymbol\mu_k,\Sigma_k)}{\sum_j\pi_j\,\mathcal N(\mathbf x_i\mid\boldsymbol\mu_j,\Sigma_j)}$$
+  <span class="fx"><b>In words:</b> E-step: a point's responsibility for component $k$ is that component's share of the total density at the point (Bayes' rule).<span class="sym">$\gamma_{ik}$ — responsibility of component $k$ for point $i$</span></span>
+  <p><b>M-step</b>: refit each Gaussian with weighted maximum likelihood, using $N_k=\sum_i\gamma_{ik}$,</p>
+  $$\pi_k=\frac{N_k}{n},\qquad\boldsymbol\mu_k=\frac{1}{N_k}\sum_i\gamma_{ik}\mathbf x_i,\qquad\Sigma_k=\frac{1}{N_k}\sum_i\gamma_{ik}(\mathbf x_i-\boldsymbol\mu_k)(\mathbf x_i-\boldsymbol\mu_k)^\top$$
+  <span class="fx"><b>In words:</b> M-step: weighted versions of the usual mean and covariance formulas, using responsibilities as weights.<span class="sym">$N_k=\sum_i\gamma_{ik}$ — the effective number of points in component $k$</span></span>
+  <p>Each iteration is guaranteed <b>not to decrease</b> the log-likelihood. EM maximizes a lower bound (the ELBO), which is tight after the E-step. The likelihood curve below never goes down. Like k-means, EM can converge to a local optimum.</p>
+  <div class="callout"><b>k-means is a special case</b>Fix every $\Sigma_k=\sigma^2 I$ and let $\sigma\to0$. The responsibilities become hard 0/1 assignments, and EM reduces to Lloyd's algorithm.</div>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Step through E, M, E, M. Point colours blend according to responsibility, so points between clusters look mixed.</li>
+      <li>The stretched clusters are where GMMs beat k-means: the ellipses rotate and stretch to fit.</li>
+      <li>Set K larger than the true number and watch components split clusters or shrink their weight πₖ.</li>
+    </ul>
+  </div>
+  <p>EM is general. It also trains HMMs (Baum–Welch), handles missing data, and underlies variational inference.</p>
+  <div class="refs">References: A. Dempster, N. Laird & D. Rubin, <i>J. R. Stat. Soc. B</i> 39 (1977); Bishop, <i>PRML</i> ch. 9; K. Pearson fitted a 2-component mixture to crab data by hand in 1894.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="ll"></canvas><div class="cap">Log-likelihood per point after each M-step (it never decreases)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let X = [], G = [], gam = [], hist = [];
+const ui = L.controls("#ctl", {
+  K: { label: "K (components)", min: 1, max: 5, value: 3 },
+  data: { type: "select", label: "dataset", value: "aniso", options: { aniso: "3 stretched clusters", blobs: "3 round clusters", overlap: "2 overlapping, different sizes" } },
+  btns: { type: "buttons", items: [
+    { label: "Random init", onClick: () => { init(); draw(); } },
+    { label: "E-step", id: "e", onClick: () => { E(); draw(); } },
+    { label: "M-step", id: "m", onClick: () => { M(); draw(); } },
+    { label: "▶ Run EM", primary: true, id: "play", onClick: () => {} },
+    { label: "New data", onClick: () => { gen(); init(); draw(); } },
+  ] },
+}, (k) => { if (k === "data") gen(); init(); draw(); });
+function gen() {
+  const R = L.R, d = ui.v.data; X = [];
+  const blob = (n, mu, S) => { for (let i = 0; i < n; i++) X.push(R.mvn2(mu, S)); };
+  if (d === "aniso") { blob(90, [-0.5, 0.4], [[0.12, 0.08], [0.08, 0.07]]); blob(90, [0.45, 0.35], [[0.02, -0.025], [-0.025, 0.06]]); blob(90, [0.1, -0.55], [[0.15, 0], [0, 0.008]]); }
+  else if (d === "blobs") { blob(80, [-0.5, 0.4], [[0.02, 0], [0, 0.02]]); blob(80, [0.5, 0.4], [[0.02, 0], [0, 0.02]]); blob(80, [0, -0.5], [[0.02, 0], [0, 0.02]]); }
+  else { blob(200, [-0.15, 0], [[0.2, 0.05], [0.05, 0.15]]); blob(60, [0.45, 0.3], [[0.01, 0], [0, 0.01]]); }
+}
+function init() {
+  const R = L.R;
+  G = L.range(ui.v.K).map(() => ({ pi: 1 / ui.v.K, mu: X[R.int(X.length)].slice(), S: [[0.05, 0], [0, 0.05]] }));
+  gam = X.map(() => G.map(() => 1 / ui.v.K)); hist = [];
+}
+const loglik = () => L.mean(X.map((x) => Math.log(L.sum(G.map((g) => g.pi * L.mvnPdf2(x[0], x[1], g.mu, g.S))) + 1e-300)));
+function E() { gam = X.map((x) => { const w = G.map((g) => g.pi * L.mvnPdf2(x[0], x[1], g.mu, g.S)); const s = L.sum(w) || 1e-300; return w.map((v) => v / s); }); }
+function M() {
+  G = G.map((g, k) => {
+    const Nk = L.sum(gam.map((r) => r[k])) + 1e-9;
+    const mu = [L.sum(X.map((x, i) => gam[i][k] * x[0])) / Nk, L.sum(X.map((x, i) => gam[i][k] * x[1])) / Nk];
+    const S = [[1e-4, 0], [0, 1e-4]];
+    X.forEach((x, i) => { const dx = x[0] - mu[0], dy = x[1] - mu[1], w = gam[i][k] / Nk; S[0][0] += w * dx * dx; S[0][1] += w * dx * dy; S[1][1] += w * dy * dy; });
+    S[1][0] = S[0][1];
+    return { pi: Nk / X.length, mu, S };
+  });
+  hist.push(loglik());
+}
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 0.25) { acc = 0; E(); M(); draw(); const n = hist.length; if (n > 2 && Math.abs(hist[n - 1] - hist[n - 2]) < 1e-6) return false; } });
+L.playButton(ui.els.play, loop, ["▶ Run EM", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 400, xlim: [-1.3, 1.3], ylim: [-1.3, 1.3], equal: true, pad: { l: 30, b: 24 } });
+const Pl = new L.Plot("#ll", { height: 140, pad: { l: 44, b: 26 } });
+P.ondraw = Pl.ondraw = draw;
+function draw() {
+  const cols = [L.col("s1"), L.col("s2"), L.col("s3"), L.col("s7"), L.col("s5")], cr = cols.map(L.hex2rgb);
+  P.clear();
+  const mx = Math.max(...X.map((x) => L.sum(G.map((g) => g.pi * L.mvnPdf2(x[0], x[1], g.mu, g.S)))));
+  P.field((x, y) => { const d = L.sum(G.map((g) => g.pi * L.mvnPdf2(x, y, g.mu, g.S))); return L.seq(Math.min(1, d / mx) * 0.55); }, { res: 6 });
+  P.axes({ grid: false });
+  X.forEach((x, i) => { const c = [0, 1, 2].map((ch) => L.sum(gam[i].map((g, k) => g * cr[k][ch]))); P.dot(x[0], x[1], { color: L.rgbStr(c), r: 3.8 }); });
+  G.forEach((g, k) => {
+    P.ellipse(g.mu, g.S, 1, { color: cols[k], width: 2.5 });
+    P.ellipse(g.mu, g.S, 2, { color: cols[k], width: 1.5, dash: [5, 4] });
+    P.cross(g.mu[0], g.mu[1], { color: cols[k], size: 6 });
+    P.text(`π=${g.pi.toFixed(2)}`, g.mu[0], g.mu[1], { dx: 10, dy: -10, size: 11.5, weight: 600 });
+  });
+  L.legend("#leg", G.map((_, k) => ({ label: `component ${k + 1} (1σ, 2σ)`, color: cols[k], kind: "line" })).concat([{ label: "point colour = responsibility mix", color: L.col("ink2"), kind: "dot" }]));
+  Pl.setLimits([0, Math.max(5, hist.length)], hist.length ? [Math.min(...hist) - 0.05, Math.max(...hist) + 0.05] : [0, 1]);
+  Pl.clear().axes({ xlabel: "iteration" });
+  if (hist.length) { Pl.line(L.range(hist.length).map((i) => i + 1), hist, { color: L.col("s1"), width: 2.2 }); Pl.points(hist.map((v, i) => [i + 1, v]), { color: L.col("s1"), r: 3 }); }
+  L.readout("#ro", { "log-lik / point": L.fmt(loglik(), 4), iterations: hist.length, "mixing weights π": G.map((g) => g.pi.toFixed(2)).join(" · ") });
+}
+gen(); init(); E(); draw();
+L.preview(ui.els.play, () => { E(); M(); const n = hist.length; return n < 300 && !(n > 2 && Math.abs(hist[n - 1] - hist[n - 2]) < 1e-6); }, () => { init(); E(); }, { draw, also: [ui.els.e, ui.els.m] });
+</script>
+</body></html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diffusion language models (masked diffusion)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="diffusion-lm">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>An ordinary LLM writes strictly left to right, one token per step. A <b>diffusion language model</b> starts from a fully blanked-out sentence ("[MASK] [MASK] [MASK] …") and fills it in over a few rounds, like solving a crossword. In each round, the model predicts every blank at once, commits the guesses it is most confident about, and leaves the rest for later rounds, when more context is visible. It can fill many tokens per step (faster) and use context on both sides (good for editing and infilling). The catch is that tokens committed in the <i>same</i> step are chosen independently. If two blanks depend on each other ("New ___ ___" → York City / Delhi Region?), filling both at once can produce mismatched combinations.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Training (forward process): pick a mask ratio $t\in[0,1]$, mask that fraction of tokens, and train the model to predict the originals (like BERT, at every ratio).</li>
+      <li>Generation: start with all positions masked.</li>
+      <li>Each step: predict a distribution for every masked position, sample tokens, and keep (unmask) the $n/T$ most confident ones.</li>
+      <li>After $T$ steps everything is filled. Fewer steps means faster generation but more independence errors.</li>
+    </ol>
+  </div>
+  <h2>D3PM (2021) → MDLM, SEDD (2024) → LLaDA, Mercury, Gemini Diffusion (2025)</h2>
+  <p>Austin et al. generalised diffusion to discrete data (D3PM). Simplified masked-diffusion objectives (MDLM, SEDD, 2024) closed much of the gap to autoregressive models. In 2025, LLaDA (8B) showed a diffusion LM trained from scratch can rival similar-size autoregressive LLMs, Inception's Mercury and Google's Gemini Diffusion demonstrated over 1,000 tokens/s for code, and Dream and other models were adapted from autoregressive checkpoints. Open problems are KV-caching, variable-length output, and the parallel-decoding quality trade-off you can see in the lab.</p>
+  $$\mathcal L(\theta)=-\mathbb E_{t\sim U(0,1)}\ \mathbb E_{\mathbf x_t}\Big[\frac1t\sum_{i:\ x_t^i=\texttt{[M]}}\log p_\theta\big(x_0^i\mid\mathbf x_t\big)\Big]$$
+  <span class="fx"><b>In words:</b> Mask a random fraction t of the sentence, predict the masked tokens from everything visible (both directions), and weight by 1/t. This bounds the negative log-likelihood, so the model is a proper generative model, not just a fill-in-the-blank classifier.<span class="sym">$\mathbf x_0$ — clean text; $\mathbf x_t$ — partially masked text; $\texttt{[M]}$ — mask token</span></span>
+  $$p_\theta(x^i,x^j\mid\mathbf x_t)\ \approx\ p_\theta(x^i\mid\mathbf x_t)\,p_\theta(x^j\mid\mathbf x_t)$$
+  <span class="fx"><b>In words:</b> Unmasking two positions in the same step samples them independently from their marginals. When the true joint is strongly correlated, this approximation produces combinations that never occur together. More steps (fewer tokens per step) reduce the error; confidence-ordered unmasking reduces it further.<span class="sym">$i,j$ — two masked positions decoded in the same step</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with 8 steps (1 token per step): every sample is a valid sentence from the corpus.</li>
+      <li>Drop to 1–2 steps: many tokens are filled in parallel and the validity rate falls. Mismatched slot combinations appear (shown in orange).</li>
+      <li>Compare the orders at 5–7 steps (bottom chart). Surprisingly, "most confident first" does <i>worst</i> here: with 5 steps about 32% of its sentences are valid, against 62% for left to right and 83% for a random order. (With 3 steps or fewer, every order fails most of the time.) It spends its early steps on near-certain filler ("the", commas, periods) and leaves all the correlated slots (city, country, language) to be filled together in the final step. Random and left-to-right orders spread the risky slots over several steps. This is why practical diffusion LMs (e.g. LLaDA) combine confidence-based unmasking with semi-autoregressive blocks.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Austin et al., "Structured denoising diffusion models in discrete state-spaces (D3PM)", NeurIPS (2021); S. Sahoo et al., "Simple and effective masked diffusion language models (MDLM)" (2024); A. Lou, C. Meng & S. Ermon, "Discrete diffusion modeling by estimating the ratios of the data distribution (SEDD)" (2024); S. Nie et al., "Large language diffusion models (LLaDA)" (2025); Inception Labs, "Mercury" (2025); Google DeepMind, "Gemini Diffusion" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div class="cap" id="pcap">Denoising trajectory: each row is one step (grey = still masked, blue = unmasked this step)</div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// Corpus: 8-token sentences with strongly correlated slots (city ↔ country ↔ language; animal ↔ sound)
+const CITIES = [["paris", "france", "french"], ["rome", "italy", "italian"], ["tokyo", "japan", "japanese"], ["madrid", "spain", "spanish"], ["berlin", "germany", "german"], ["lima", "peru", "spanish"]];
+const ANIMALS = [["dog", "barks"], ["cat", "meows"], ["cow", "moos"], ["owl", "hoots"]];
+const CORPUS = [];
+CITIES.forEach(([c, k, l]) => { CORPUS.push(["in", c, ",", k, ",", "people", "speak", l]); CORPUS.push([c, "is", "the", "capital", "of", k, "today", "."]); });
+ANIMALS.forEach(([a, s]) => ANIMALS.forEach(([b, t]) => { if (a !== b) CORPUS.push(["the", a, s, "and", "the", b, t, "."]); }));
+const N = 8, M = "▢";
+let traj = [], stats = { n: 0, valid: 0 }, sweep = null;
+const ui = L.controls("#ctl", {
+  T: { label: "denoising steps T", min: 1, max: 8, value: 3 },
+  order: { type: "select", label: "unmasking order", value: "conf", options: { conf: "most confident first", random: "random order", l2r: "left to right" } },
+  btns: { type: "buttons", items: [{ label: "▶ Generate", primary: true, id: "play", onClick: () => {} }, { label: "Generate 200 & score", onClick: () => { score(200); draw(); } }] },
+}, () => { stats = { n: 0, valid: 0 }; traj = []; draw(); });
+// exact denoiser: posterior over corpus sentences consistent with visible tokens (uniform prior)
+function marginals(x) { const cons = CORPUS.filter((s) => s.every((w, i) => x[i] === M || x[i] === w)); return L.range(N).map((i) => { const m = new Map(); cons.forEach((s) => m.set(s[i], (m.get(s[i]) || 0) + 1 / cons.length)); return m; }); }
+function sampleFrom(m, R) { let u = R.u(); for (const [w, p] of m) { u -= p; if (u <= 0) return w; } return [...m.keys()].pop(); }
+function generate(R) {
+  let x = new Array(N).fill(M); const rows = [x.slice()], T = ui.v.T, per = L.range(T).map((s) => Math.floor(((s + 1) * N) / T) - Math.floor((s * N) / T));
+  for (let s = 0; s < T; s++) { const mg = marginals(x), masked = L.range(N).filter((i) => x[i] === M); if (!masked.length) break;
+    let order; if (ui.v.order === "l2r") order = masked; else if (ui.v.order === "random") order = R.shuffle(masked.slice()); else order = masked.slice().sort((a, b) => Math.max(...mg[b].values()) - Math.max(...mg[a].values()) || a - b);
+    const pick = order.slice(0, per[s]), nx = x.slice(); pick.forEach((i) => (nx[i] = mg[i].size ? sampleFrom(mg[i], R) : "?")); x = nx; rows.push(x.slice()); }
+  return rows;
+}
+const valid = (x) => CORPUS.some((s) => s.every((w, i) => w === x[i]));
+function score(n) { const R = L.Random(Math.floor(L.R.u() * 1e6)); for (let k = 0; k < n; k++) { const r = generate(R); stats.n++; if (valid(r[r.length - 1])) stats.valid++; } }
+function computeSweep() { const sv = [ui.v.T, ui.v.order], out = {}; for (const o of ["conf", "random", "l2r"]) { ui.v.order = o; out[o] = L.range(8).map((t) => { ui.v.T = t + 1; const R = L.Random(42 + t); let v = 0; for (let k = 0; k < 150; k++) { const r = generate(R); if (valid(r[r.length - 1])) v++; } return v / 150; }); } ui.v.T = sv[0]; ui.v.order = sv[1]; return out; }
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 1.2) { acc = 0; traj = generate(L.R); stats.n++; if (valid(traj[traj.length - 1])) stats.valid++; draw(); } if (stats.n >= 30) return false; });
+L.playButton(ui.els.play, loop, ["▶ Generate", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 250, xlim: [0, N], ylim: [0, 9], pad: { l: 50, r: 8, t: 8, b: 8 } });
+const Pc = new L.Plot("#c", { height: 180, xlim: [1, 8], ylim: [0, 1], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  if (!traj.length) traj = generate(L.Random(5));
+  const rows = traj, nr = rows.length; P.setLimits([0, N], [0, Math.max(nr, 4)]); P.clear();
+  const fin = rows[nr - 1], ok = valid(fin);
+  rows.forEach((x, r) => { const y = Math.max(nr, 4) - r - 1; P.text(r === 0 ? "start" : `step ${r}`, 0, y + 0.5, { dx: -6, align: "right", size: 10, color: L.col("ink2") });
+    x.forEach((w, i) => { const isNew = r > 0 && rows[r - 1][i] === M && w !== M;
+      P.rect(i + 0.04, y + 0.1, i + 0.96, y + 0.9, { color: w === M ? L.col("soft") : L.col("s1"), alpha: w === M ? 1 : isNew ? 0.9 : 0.3 });
+      if (r === nr - 1 && !ok && conflict(fin, i)) P.rect(i + 0.04, y + 0.1, i + 0.96, y + 0.9, { fill: false, stroke: L.col("s2"), width: 3 });
+      P.text(w, i + 0.5, y + 0.5, { align: "center", size: 10.5, weight: isNew ? 700 : 400, color: isNew ? "#fff" : L.col("ink") }); }); });
+  document.getElementById("pcap").innerHTML = `Denoising trajectory (${ui.v.T} step${ui.v.T > 1 ? "s" : ""}): grey = masked, solid blue = unmasked in that step. Final sentence: <b>${ok ? "valid ✓" : "invalid ✗ (orange box = a token that clashes with the rest, when a single one does)"}</b>`;
+  if (!sweep || sweep.key !== "k") { sweep = computeSweep(); sweep.key = "k"; }
+  const ts = L.range(8).map((t) => t + 1); Pc.clear().axes({ xlabel: "denoising steps T (8 = one token per step)", ylabel: "valid sentences", xticks: ts, yfmt: (v) => L.pct(v, 0) });
+  [["conf", "s1"], ["random", "s4"], ["l2r", "s3"]].forEach(([o, c]) => { Pc.line(ts, sweep[o], { color: L.col(c), width: o === ui.v.order ? 3 : 1.6 }); Pc.points(ts.map((t, i) => [t, sweep[o][i]]), { color: L.col(c), r: 3 }); });
+  Pc.vline(ui.v.T, { color: L.col("ink"), width: 1, dash: [3, 3] });
+  L.legend("#leg", [{ label: "most confident first", color: L.col("s1"), kind: "line" }, { label: "random order", color: L.col("s4"), kind: "line" }, { label: "left to right", color: L.col("s3"), kind: "line" }]);
+  L.readout("#ro", { "tokens per step": L.fmt(N / ui.v.T, 2), "generated so far": stats.n, "valid rate (yours)": stats.n ? L.pct(stats.valid / stats.n, 0) : "—", "corpus sentences": CORPUS.length });
+}
+// a token "conflicts" if removing it would make the sentence consistent with some corpus sentence
+function conflict(x, i) { const others = (s) => s.every((w, j) => j === i || w === x[j]); return CORPUS.some(others) && !CORPUS.some((s) => s.every((w, j) => w === x[j])); }
+draw();
+</script>
+</body></html>

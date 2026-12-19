@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Feature stores: the same feature in training and in use</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="feature-stores" data-noterms="log, project, projects, attention, prior, weight, state, key, mask, window, moment">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A bank wants to recognise fraud. One feature is "calls to the bank in the last 7 days". To build the training table, somebody takes last month's payments and adds this feature from today's customer table. In the test the model is brilliant. Then it goes live and is hardly better than a coin. Why? After a fraud people <i>call the bank</i>. The training table contained calls that happened <b>because of</b> the fraud. The model had read tomorrow's newspaper.</p>
+  <p>The second trap is quieter. The training job computes the feature in SQL from a complete history; the live system computes it in another language from data that is some hours old. Same name, different numbers. A <b>feature store</b> is a shared kitchen against both problems: one recipe per feature, a history for training that can answer "what did we know at that moment?", and a fast shelf with the current value for live requests.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Define</b> the feature once: name, formula, customer or product it belongs to, owner.</li>
+    <li><b>Compute</b> it from the raw events, and store every value with the time at which it became known.</li>
+    <li><b>Offline store</b>: the full history, for training. <b>Online store</b>: only the latest value per customer, readable in milliseconds.</li>
+    <li><b>Point-in-time join</b>: for each training example, fetch the last value known <i>before</i> that example happened.</li>
+    <li><b>Serve</b> the same definition online, and log the values that were really used.</li>
+    <li><b>Compare</b> logged and recomputed values regularly. Any gap is training–serving skew.</li>
+  </ol>
+</div>
+<h2>Michelangelo (2017) → Feast (2019) → every cloud</h2>
+<p>In 2017 <b>Jeremy Hermann</b> and <b>Mike Del Balso</b> described Uber's platform Michelangelo. One part was a shared store of features that teams could reuse, with an offline and an online side. It was born from a simple observation: preparing features was the most expensive part of most projects, and every team did it again. In January 2019 the Indonesian company Gojek and Google Cloud released <b>Feast</b> as open source. The large clouds and several start-ups followed. The key operation is older: databases for stock prices have had an "as-of join" for decades, since traders, too, must never see a price from the future.</p>
+$$F_w(u,t)=\#\{\text{events } e \text{ of customer } u:\; t-w&lt;t_e\le t\}$$
+<span class="fx"><b>In words:</b> A typical feature: the number of events in the last $w$ hours. It has <i>two</i> arguments, the customer and the time. "Calls of customer 17" has no meaning until you say when.<span class="sym">$u$ — customer; $t$ — the moment you ask; $w$ — length of the window (24 hours for payments, 7 days for calls); $t_e$ — time of the event</span></span>
+$$x_i=F_w\big(u_i,\;t_i\big)\quad\text{and never}\quad F_w\big(u_i,\;t_{\text{today}}\big)$$
+<span class="fx"><b>In words:</b> The point-in-time join. Example $i$ happened at time $t_i$, so it gets the feature as it was at $t_i$. Joining the latest value instead fills the past with knowledge from the future: leakage that no cross-validation can reveal, because all folds share it.<span class="sym">$x_i$ — feature value of training example $i$; $t_i$ — when it happened</span></span>
+$$x_i^{\text{live}}=F_w\big(u_i,\;H\lfloor t_i/H\rfloor\big),\qquad \text{skew}=P\big(x_i^{\text{train}}\neq x_i^{\text{live}}\big)$$
+<span class="fx"><b>In words:</b> If the online shelf is refilled only every $H$ hours, the live system sees the value of the last refill. The skew is the share of examples for which training and production see different numbers. There are two honest cures: refill more often, or train with the same delay, so that at least the test tells the truth.<span class="sym">$H$ — hours between two refills; $\lfloor\cdot\rfloor$ — round down, so $H\lfloor t/H\rfloor$ is the last refill before $t$</span></span>
+<h2>Pitfalls</h2>
+<ul>
+  <li><b>Event time is not arrival time.</b> A payment from Friday that reaches the database on Monday was not known on Saturday. Store both times.</li>
+  <li><b>Changing a definition silently</b> breaks all models that use it. Give the new one a new version.</li>
+  <li><b>When you do not need one:</b> one team, one model, nightly batch. Then a well-tested table with timestamps is enough. The store pays off with live requests and many teams that share features.</li>
+</ul>
+<p><b>About the data.</b> Simulated: 3,000 customers, 30 days, a third of them with a fraud at some moment. On purpose, thieves make more small test payments in the 12 hours before the fraud, and victims call the bank more often from then on. A logistic regression is trained on half of the customers. The AUC is measured on the other half, once with the values of the training table and once with the values that the live system would have seen.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Start: today's value was joined to every old event. The test shows an AUC of 0.98, production 0.41, worse than guessing. Look at the second plot: the purple dot (training) counts the calls after the fraud, the green dot (live) cannot. In six simulated banks production ended between 0.39 and 0.59.</li>
+    <li>Choose "value at the moment of the event". The test drops to 0.78, and production rises to 0.76. The modest number was the honest one. The model now relies on the payments (weight 0.37) and ignores the calls (0.05).</li>
+    <li>Let the online store be refilled only every 12 hours. The test still promises 0.78, production delivers 0.64, because 64% of the examples get a different value live. Choose "value the live system would have seen": both say 0.64. With a refill every 24 hours it is 0.55, and the model is useless: this fraud happens within hours.</li>
+    <li>Back to "today's value", and set "calls after a fraud" to 1×. The leak is gone, and the test falls to 0.50. All the brilliance came from the future.</li>
+  </ul>
+</div>
+<div class="refs">References: J. Hermann & M. Del Balso, "Meet Michelangelo: Uber's machine learning platform" (Uber Engineering blog, 2017); Google Cloud & GO-JEK, "Introducing Feast: an open source feature store for machine learning" (2019); D. Sculley et al., "Hidden technical debt in machine learning systems" (NeurIPS, 2015); S. Kaufman, S. Rosset & C. Perlich, "Leakage in data mining: formulation, detection, and avoidance" (ACM TKDD, 2012); C. Huyen, <i>Designing Machine Learning Systems</i> (2022).</div>
+</article>
+<aside class="lab">
+<div class="viz"><canvas id="a"></canvas></div>
+<div class="viz"><canvas id="b"></canvas><div id="leg1"></div></div>
+<div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+<div class="controls" id="ctl"></div>
+<div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 3000, END = 720, WP = 24, WC = 168, JOIN = { latest: "today's value for everybody", asof: "value at the moment of the event", lag: "value the live system would have seen" };
+let seed = 1, who = 0, D = null;
+const ui = L.controls("#ctl", {
+  join: { type: "select", label: "training table is built with", options: JOIN, value: "latest" },
+  H: { label: "online store is refilled every", min: 0, max: 48, step: 1, value: 1, fmt: (v) => (v ? v + " h" : "moment (stream)") },
+  after: { label: "calls after a fraud", min: 1, max: 12, step: 1, value: 6, fmt: (v) => v + "× as usual" },
+  before: { label: "test payments before a fraud", min: 1, max: 8, step: 0.5, value: 3, fmt: (v) => v + "× as usual" },
+  b: { type: "buttons", items: [{ label: "Another victim", primary: true, onClick: () => { step(1); } }, { label: "Another customer without fraud", onClick: () => { step(0); } }, { label: "New bank", onClick: () => { seed++; gen(); who = D.C.findIndex((c) => c.y); draw(); } }] },
+}, (k) => { if (k === "after" || k === "before") gen(); draw(); });
+function step(y) { do who = (who + 1) % N; while (D.C[who].y !== y); draw(); }
+function gen() { // events of all customers; t = moment of the payment that has to be judged
+  const R = L.Random(seed), C = []; for (let i = 0; i < N; i++) {
+    const y = i % 3 === 0 ? 1 : 0, t = 180 + 400 * R.u(), pay = [], call = [], act = Math.exp(R.n(0, 0.5)); let s = 0;
+    while ((s += R.exp(0.12 * act)) < END) pay.push(s); s = 0; while ((s += R.exp(0.006)) < END) call.push(s);
+    if (y) { s = t - 12; while ((s += R.exp(0.12 * (ui.v.before - 1) + 1e-9)) < t) pay.push(s); s = t; while ((s += R.exp(0.006 * (ui.v.after - 1) + 1e-9)) < END) call.push(s); pay.sort((a, b) => a - b); call.sort((a, b) => a - b); }
+    C.push({ y, t, pay, call });
+  } D = { C };
+}
+const cnt = (a, t, w) => { let k = 0; for (const e of a) { if (e > t) break; if (e > t - w) k++; } return k; }, F = (c, t) => [cnt(c.pay, t, WP), cnt(c.call, t, WC)];
+const refill = (t) => (ui.v.H ? ui.v.H * Math.floor(t / ui.v.H) : t), asked = (c, j) => (j === "latest" ? END : j === "asof" ? c.t : refill(c.t));
+function logit(X, y) { let w = [0, 0, 0]; for (let it = 0; it < 12; it++) { const g = w.map((v) => -0.1 * v), H = L.range(3).map((i) => L.range(3).map((j) => (i === j ? 0.1 : 0))); X.forEach((x, r) => { const q = [1, ...x], p = L.sigmoid(L.dot(w, q)), v = p * (1 - p); for (let i = 0; i < 3; i++) { g[i] += (y[r] - p) * q[i]; for (let j = 0; j < 3; j++) H[i][j] += v * q[i] * q[j]; } }); w = w.map((v, i) => v + L.solve(H, g)[i]); } return w; }
+function auc(s, y) { const o = L.range(s.length).sort((a, b) => s[a] - s[b]); let r = 0, np = 0, i = 0; while (i < o.length) { let j = i; while (j < o.length && s[o[j]] === s[o[i]]) j++; const m = (i + j + 1) / 2; for (let k = i; k < j; k++) if (y[o[k]]) { r += m; np++; } i = j; } return (r - (np * (np + 1)) / 2) / (np * (o.length - np)); }
+function study(j) { const half = N / 2, X = D.C.map((c) => F(c, asked(c, j))), V = D.C.map((c) => F(c, refill(c.t))), y = D.C.map((c) => c.y), w = logit(X.slice(0, half), y.slice(0, half)), sc = (Z) => Z.slice(half).map((x) => w[0] + w[1] * x[0] + w[2] * x[1]); return { w, lab: auc(sc(X), y.slice(half)), live: auc(sc(V), y.slice(half)), skew: L.mean(X.map((x, i) => (x[0] !== V[i][0] || x[1] !== V[i][1] ? 1 : 0))) }; }
+const Pa = new L.Plot("#a", { height: 150, xlim: [0, END / 24], ylim: [0, 8], pad: { l: 54, b: 14, t: 14 } }), Pb = new L.Plot("#b", { height: 165, xlim: [0, END / 24], ylim: [0, 8], pad: { l: 54, b: 30, t: 14 } }), Pc = new L.Plot("#c", { height: 210, xlim: [0, 3], ylim: [0, 1.08], pad: { l: 54, b: 30 } });
+Pa.ondraw = Pb.ondraw = Pc.ondraw = draw;
+function feature(P, ev, w, title, last, c) { // step curve of a count feature, with the values that are picked up
+  const ts = L.linspace(0, END, 721), v = ts.map((t) => cnt(ev, t, w)), top = Math.max(5, ...v) * 1.25, jt = asked(c, ui.v.join), lt = refill(c.t); P.setLimits(null, [-0.09 * top, top]); P.clear().axes({ xlabel: last ? "day" : "", ylabel: "count", xfmt: (x) => (last ? x : "") });
+  P.rect(c.t / 24, P.ylim[0], END / 24, top, { color: L.col("s4"), alpha: 0.09 }); P.line(ts.map((t) => t / 24), v, { color: L.col("s1"), width: 1.8 }); ev.forEach((e) => P.line([e / 24, e / 24], [-0.085 * top, -0.02 * top], { color: L.col("ink2"), width: 1.2 })); P.vline(c.t / 24, { color: L.col(c.y ? "s8" : "ink2"), width: 2 });
+  P.dot(lt / 24, cnt(ev, lt, w), { color: L.col("s3"), r: 8 }); P.dot(jt / 24, cnt(ev, jt, w), { color: L.col("s7"), r: 5 }); P.text(title, P.pl + 8, P.pt + 5, { px: true, size: 12, weight: 650 }); if (!last) P.text(c.y ? "fraud" : "normal payment", c.t / 24, top * 0.94, { dx: 6, size: 12, color: L.col(c.y ? "s8" : "ink2") });
+}
+function draw() {
+  const c = D.C[who], j = ui.v.join, K = Object.keys(JOIN), R = Object.fromEntries(K.map((k) => [k, study(k)])), me = R[j];
+  feature(Pa, c.pay, WP, "payments in the last 24 hours", false, c); feature(Pb, c.call, WC, "calls to the bank in the last 7 days", true, c);
+  L.legend("#leg1", [{ label: "feature over time", color: L.col("s1"), kind: "line" }, { label: "value the live system sees", color: L.col("s3"), kind: "dot" }, { label: "value in the training table", color: L.col("s7"), kind: "dot" }, { label: "the future, seen from the event", color: L.rgba(L.col("s4"), 0.3) }]);
+  Pc.clear().axes({ ylabel: "AUC", x: false, yfmt: (v) => v.toFixed(1) }); Pc.hline(0.5, { color: L.col("ink2"), dash: [4, 4], width: 1.2 });
+  K.forEach((k, i) => { const on = k === j, a = on ? 1 : 0.35; [[R[k].lab, 0.3, "s7"], [R[k].live, 0.7, "s3"]].forEach(([v, d, col]) => { Pc.rect(i + d - 0.17, 0, i + d + 0.17, v, { color: L.col(col), alpha: a }); Pc.text(v.toFixed(2), i + d, v, { dy: -9, align: "center", size: 12, weight: 650, color: L.col(on ? "ink" : "ink2") }); }); Pc.text(["today's value", "at the event", "as seen live"][i], i + 0.5, 0, { dy: 14, align: "center", size: 12, weight: on ? 700 : 400, color: L.col(on ? "ink" : "ink2") }); });
+  L.legend("#leg2", [{ label: "AUC in the test of the data scientist", color: L.col("s7") }, { label: "AUC in production", color: L.col("s3") }, { label: "guessing", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { "AUC in the test": me.lab.toFixed(3), "AUC in production": me.live.toFixed(3), "skew: examples with different values": L.pct(me.skew, 0), "weight of payments / calls in the model": `${L.fmt(me.w[1], 2)} / ${L.fmt(me.w[2], 2)}`, "best possible here": Math.max(...K.map((k) => R[k].live)).toFixed(3) });
+}
+gen(); who = 0; draw();
+</script>
+</body></html>

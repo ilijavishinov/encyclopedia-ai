@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LoRA</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="lora">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Fine-tuning changes a giant weight matrix only a little — and that change tends to be simple. LoRA freezes the original weights and learns the change as the product of two skinny matrices. You train under 1% of the parameters, and can swap adapters in and out like plugins.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Freeze the pretrained weight $W_0$.</li>
+      <li>Add a trainable low-rank update $BA$ with small rank $r$ ($B$ starts at zero, so training starts from the original model).</li>
+      <li>Train only $A$ and $B$.</li>
+      <li>Merge $W_0+BA$ for inference — no extra latency.</li>
+    </ol>
+  </div>
+  <h2>Fine-tuning with a tiny low-rank update</h2>
+  <p>Fully fine-tuning a 70B-parameter model means storing gradients and Adam states for all 70B weights, and saving a full copy of the model for every task. <b>LoRA</b> (Hu et al., 2021) freezes the pretrained weight $W_0\in\mathbb R^{d\times k}$ and learns only a <b>low-rank</b> update:</p>
+  $$W=W_0+\Delta W=W_0+\frac{\alpha}{r}\,BA,\qquad B\in\mathbb R^{d\times r},\ A\in\mathbb R^{r\times k},\ r\ll\min(d,k)$$
+  <span class="fx"><b>In words:</b> The adapted weight is the frozen one plus a scaled product of two thin matrices.<span class="sym">$W_0$ — frozen pretrained weights; $r$ — rank; $\alpha$ — scaling factor</span><span class="sym">$B$ ($d\times r$), $A$ ($r\times k$) — the trainable factors</span></span>
+  <p>The trainable parameters drop from $dk$ to $r(d+k)$. For $d=k=4096$ and $r=8$ that is 65k instead of 16.8M, a factor of 256 for each matrix. $B$ is initialized to <b>zero</b>, so training starts exactly at the pretrained model. After training, $BA$ can be <b>merged</b> into $W_0$, so there is no extra inference cost.</p>
+  <h3>Why low rank works</h3>
+  <p>Aghajanyan et al. (2020) found that fine-tuning has a low <b>intrinsic dimension</b>: the change needed to adapt a pretrained model to a task lies in a small subspace. The singular values of real fine-tuning updates $\Delta W$ decay quickly. The best rank-$r$ approximation, by the Eckart–Young theorem, is the truncated SVD, and its error is</p>
+  $$\min_{\operatorname{rank}(M)\le r}\|\Delta W-M\|_F^2=\sum_{i&gt;r}\sigma_i^2$$
+  <span class="fx"><b>In words:</b> How well rank $r$ can approximate a full update: the error is the energy in the singular values beyond $r$.<span class="sym">$\sigma_i$ — singular values of the true update $\Delta W$</span></span>
+  <p>The lab sets a target update $\Delta W^*$ with a chosen true rank and decaying singular values. It then trains $B$ and $A$ by gradient descent to match it. Watch the error approach the Eckart–Young floor.</p>
+  <h3>Variants</h3>
+  <p><b>QLoRA</b> (Dettmers et al., 2023) keeps $W_0$ in 4-bit precision and so fine-tunes a 65B model on a single 48 GB GPU. DoRA, LoRA+ and rsLoRA tune the scaling and initialization. Serving systems can keep many LoRA adapters in memory and swap them per request.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set the LoRA rank r below the true rank of ΔW*. The error stalls at the floor $\sum_{i&gt;r}\sigma_i^2$, shown as the dashed line.</li>
+      <li>Set r ≥ the true rank and the error goes to about 0 using far fewer parameters than full fine-tuning (see the readout).</li>
+      <li>Make the spectrum decay faster. Even r = 2 then captures most of the update, which is the regime real fine-tuning is in.</li>
+    </ul>
+  </div>
+  <div class="refs">References: E. Hu et al., "LoRA: Low-Rank Adaptation of Large Language Models", ICLR (2022; arXiv 2021); A. Aghajanyan et al., "Intrinsic Dimensionality…" (2020); T. Dettmers et al., QLoRA (2023); C. Eckart & G. Young (1936).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div class="cap">Heatmaps (blue − / red +): pretrained W₀ · target ΔW* · learned (α/r)·BA · residual ΔW* − BA</div></div>
+  <div class="row2">
+    <div class="viz"><canvas id="sv"></canvas><div class="cap">Singular values of ΔW* (bars); LoRA rank r keeps the coloured ones</div></div>
+    <div class="viz"><canvas id="err"></canvas><div class="cap">‖ΔW* − BA‖²_F vs step; dashed = Eckart–Young floor</div></div>
+  </div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const d = 32;
+let W0, Dt, A, B, hist = [], step = 0, svals = [];
+const ui = L.controls("#ctl", {
+  r: { label: "LoRA rank r", min: 1, max: 16, value: 2 },
+  trueR: { label: "true rank of ΔW*", min: 1, max: 16, value: 6 },
+  decay: { label: "singular-value decay", min: 0.2, max: 0.95, step: 0.05, value: 0.55 },
+  lr: { label: "learning rate", min: 0.005, max: 0.2, step: 0.005, value: 0.05 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset B = 0", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "trueR" || k === "decay") target(); if (k !== "lr") init(); draw(); });
+function orth(R, n, k) { // k orthonormal columns
+  const cols = [];
+  for (let j = 0; j < k; j++) { let v = L.range(n).map(() => R.n()); cols.forEach((c) => { const p = L.dot(v, c); v = v.map((x, i) => x - p * c[i]); }); const nv = L.norm(v); cols.push(v.map((x) => x / nv)); }
+  return cols;
+}
+function target() {
+  const R = L.Random(21), k = ui.v.trueR, U = orth(R, d, k), V = orth(R, d, k);
+  svals = L.range(k).map((i) => 3 * ui.v.decay ** i);
+  Dt = L.zeros(d, d); for (let s = 0; s < k; s++) for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) Dt[i][j] += svals[s] * U[s][i] * V[s][j];
+  const R2 = L.Random(5); W0 = L.range(d).map(() => L.range(d).map(() => R2.n(0, 0.35)));
+}
+function init() { const R = L.Random(9), r = ui.v.r; A = L.range(r).map(() => L.range(d).map(() => R.n(0, 1 / Math.sqrt(d)))); B = L.zeros(d, r); hist = []; step = 0; hist.push([step, err()]); }
+const BA = () => L.matmul(B, A);
+function err() { const M = BA(); let s = 0; for (let i = 0; i < d; i++) for (let j = 0; j < d; j++) s += (Dt[i][j] - M[i][j]) ** 2; return s; }
+function trainStep() {
+  const M = BA(), E = Dt.map((row, i) => row.map((v, j) => M[i][j] - v)); // dL/dM = 2E (we drop the 2)
+  const gB = L.matmul(E, L.T(A)), gA = L.matmul(L.T(B), E), lr = ui.v.lr;
+  B = B.map((row, i) => row.map((v, k) => v - lr * gB[i][k]));
+  A = A.map((row, k) => row.map((v, j) => v - lr * gA[k][j]));
+  step++;
+}
+const loop = L.loop(() => { for (let k = 0; k < 10; k++) trainStep(); hist.push([step, err()]); draw(); if (step > 20000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { aspect: 0.27, xlim: [0, 4.3], ylim: [0, 1], pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Psv = new L.Plot("#sv", { height: 150, pad: { l: 30, b: 22 } });
+const Pe = new L.Plot("#err", { height: 150, pad: { l: 40, b: 22 } });
+Pm.ondraw = Psv.ondraw = Pe.ondraw = draw;
+function draw() {
+  const M = BA(), Res = Dt.map((row, i) => row.map((v, j) => v - M[i][j]));
+  const mx = Math.max(...Dt.flat().map(Math.abs), 1e-6);
+  Pm.clear();
+  [[W0, 1.2], [Dt, mx], [M, mx], [Res, mx]].forEach(([Mat, s], k) => Pm.matrix(Mat, (v) => L.div(v / s), [k * 1.1, 0, k * 1.1 + 1, 1]));
+  const r = ui.v.r;
+  Psv.setLimits([-0.6, 15.6], [0, 3.3]);
+  Psv.clear().axes({ xticks: [0, 4, 8, 12], xfmt: (v) => String(v + 1) });
+  const sv = L.range(16).map((i) => svals[i] || 0);
+  Psv.bars(L.range(16), sv, 0.8, { colors: L.range(16).map((i) => (i < r ? L.col("s1") : L.col("neutral"))) });
+  Psv.vline(r - 0.5, { color: L.col("s2"), width: 2, dash: [4, 3] });
+  const floor = L.sum(svals.slice(r).map((s) => s * s));
+  Pe.setLimits([0, Math.max(200, step)], [0, hist[0][1] * 1.05]);
+  Pe.clear().axes({});
+  Pe.hline(floor, { color: L.col("s2"), dash: [5, 4], width: 1.5 });
+  Pe.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2 });
+  const full = d * d, lora = r * 2 * d;
+  L.readout("#ro", { "trainable params (LoRA)": `${lora} = r·(d+k)`, "full fine-tune params": full, "ratio": `${(full / lora).toFixed(1)}×`, "error / floor": `${L.fmt(err(), 3)} / ${L.fmt(floor, 3)}` });
+}
+target(); init(); for (let i = 0; i < 100; i++) { trainStep(); if (step % 10 === 0) hist.push([step, err()]); } draw();
+</script>
+</body></html>

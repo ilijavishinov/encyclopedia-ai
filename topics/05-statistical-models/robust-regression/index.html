@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Robust regression: Huber, Tukey & RANSAC</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="robust-regression">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Least squares <i>squares</i> every error, so a point 10 units away pulls 100 times harder than a point 1 unit away. A single bad measurement can drag the whole line. Robust methods cap the pull. Huber's loss stops growing quadratically past a threshold, Tukey's ignores very distant points entirely, and RANSAC repeatedly fits lines to tiny random subsets and keeps the one most points agree with.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Fit an initial line, for example by least squares.</li>
+      <li>Measure residuals and scale them robustly (MAD).</li>
+      <li>Give each point a weight that shrinks as its residual grows: Huber $\min(1,\delta/|r|)$, or Tukey bisquare, which drops to 0.</li>
+      <li>Refit by weighted least squares and repeat (IRLS) until the weights settle.</li>
+    </ol>
+  </div>
+  <h2>M-estimators (Huber, 1964)</h2>
+  <p>Peter Huber replaced the squared loss with a function $\rho$ that grows more slowly for large residuals:</p>
+  $$\hat{\boldsymbol\beta}=\arg\min_{\boldsymbol\beta}\sum_i\rho\Big(\frac{y_i-\mathbf x_i^\top\boldsymbol\beta}{s}\Big),\qquad \rho_{\text{Huber}}(u)=\begin{cases}\tfrac12u^2&|u|\le\delta\\ \delta|u|-\tfrac12\delta^2&|u|&gt;\delta\end{cases}$$
+  <span class="fx"><b>In words:</b> Huber's loss is quadratic for small residuals (efficient, like least squares) and linear for large ones, so an outlier's pull is capped at δ instead of growing without limit.<span class="sym">$s$ — robust scale estimate, typically $\text{MAD}/0.6745$</span><span class="sym">$\delta$ — threshold where quadratic turns linear (1.345 gives 95% efficiency for Gaussian data)</span></span>
+  $$\rho_{\text{Tukey}}(u)=\frac{c^2}{6}\Big[1-\big(1-(u/c)^2\big)^3\Big]\ \text{ for }|u|\le c,\quad \frac{c^2}{6}\ \text{ otherwise}$$
+  <span class="fx"><b>In words:</b> Tukey's bisquare loss flattens out completely beyond $c$, so far-away points have zero influence. It is more robust than Huber, but non-convex, so it needs a good starting fit.<span class="sym">$c$ — rejection threshold (often 4.685)</span></span>
+  <p>Both are solved by <b>IRLS</b>, with weights $w_i=\psi(u_i)/u_i$ where $\psi=\rho'$ is the influence function.</p>
+  <h3>High-breakdown alternatives</h3>
+  <ul>
+    <li><b>Breakdown point</b>: the fraction of arbitrarily bad points an estimator can survive. OLS has 0% (one point ruins it). The median has 50%. Huber regression is still vulnerable to outliers in $x$ (leverage points).</li>
+    <li><b>Theil–Sen</b> (1950/1968): the median of the slopes over all pairs of points, with about 29% breakdown.</li>
+    <li><b>RANSAC</b> (Fischler & Bolles, 1981): repeatedly fit to minimal random subsets and keep the model with the most inliers. It is a staple of computer vision for fitting homographies.</li>
+    <li>LTS and MM-estimators reach 50% breakdown with good efficiency.</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Click anywhere in the plot to add outliers. OLS swings toward them immediately; Tukey and RANSAC hold the line.</li>
+      <li>Choose the preset <i>none</i> and click 3 to 5 points close together on the far right, near the bottom (high leverage). Huber bends toward them too, but Tukey and RANSAC hold the line.</li>
+      <li>Now choose the preset <i>leverage cluster</i> (7 points). Huber's fit is captured completely, and so is Tukey's, because it starts from Huber's fit. RANSAC still finds the 40 good points, and Theil–Sen bends only part of the way (slope about 0.47 instead of 0.6).</li>
+      <li>Shrink Huber's δ. It behaves more like least absolute deviation, which is more robust but less efficient.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P. Huber, "Robust estimation of a location parameter", <i>Ann. Math. Stat.</i> (1964); J. W. Tukey; P. J. Rousseeuw, "Least median of squares regression" (1984); M. Fischler & R. Bolles, "Random sample consensus", <i>CACM</i> (1981); H. Theil (1950), P. K. Sen (1968).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="r"></canvas><div class="cap">Loss functions ρ(u): squared (OLS), Huber, Tukey bisquare</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let pts = [], extra = [];
+const ui = L.controls("#ctl", {
+  delta: { label: "Huber δ", min: 0.3, max: 3, step: 0.05, value: 1.345 },
+  c: { label: "Tukey c", min: 2, max: 8, step: 0.05, value: 4.685 },
+  preset: { type: "select", label: "outlier preset", value: "y", options: { none: "none (click to add)", y: "outliers in y", lev: "leverage cluster" } },
+  btns: { type: "buttons", items: [{ label: "Clear outliers", onClick: () => { extra = []; draw(); } }, { label: "New data", primary: true, onClick: () => { gen(); draw(); } }] },
+}, (k) => { if (k === "preset") { gen(); } draw(); });
+function gen() {
+  pts = L.range(40).map(() => { const x = 8 * L.R.u(); return [x, 1 + 0.6 * x + L.R.n(0, 0.5)]; });
+  extra = ui.v.preset === "y" ? L.range(8).map(() => [8 * L.R.u(), 7 + 2 * L.R.u()]) : ui.v.preset === "lev" ? L.range(7).map(() => [11 + L.R.n(0, 0.4), -1 + L.R.n(0, 0.4)]) : [];
+}
+const wls = (P, w) => { const A = [[0, 0], [0, 0]], c = [0, 0]; P.forEach((p, i) => { const v = [1, p[0]]; for (let a = 0; a < 2; a++) { c[a] += w[i] * v[a] * p[1]; for (let b = 0; b < 2; b++) A[a][b] += w[i] * v[a] * v[b]; } }); A[0][0] += 1e-9; A[1][1] += 1e-9; return L.solve(A, c); };
+function irls(P, wfun, init) {
+  let b = init || wls(P, P.map(() => 1));
+  for (let it = 0; it < 50; it++) { const r = P.map((p) => p[1] - b[0] - b[1] * p[0]); const s = L.quantile(r.map(Math.abs).sort((a, b) => a - b), 0.5) / 0.6745 || 1e-6; b = wls(P, r.map((v) => wfun(v / s))); }
+  return b;
+}
+function theilSen(P) { const s = []; for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) if (Math.abs(P[j][0] - P[i][0]) > 1e-9) s.push((P[j][1] - P[i][1]) / (P[j][0] - P[i][0])); s.sort((a, b) => a - b); const m = L.quantile(s, 0.5); const ints = P.map((p) => p[1] - m * p[0]).sort((a, b) => a - b); return [L.quantile(ints, 0.5), m]; }
+function ransac(P) { const R = L.Random(7); let best = null, bc = -1; for (let t = 0; t < 300; t++) { const i = R.int(P.length), j = R.int(P.length); if (i === j || Math.abs(P[i][0] - P[j][0]) < 1e-6) continue; const m = (P[j][1] - P[i][1]) / (P[j][0] - P[i][0]), b = P[i][1] - m * P[i][0]; const inl = P.filter((p) => Math.abs(p[1] - b - m * p[0]) < 1.2); if (inl.length > bc) { bc = inl.length; best = inl; } } return { b: wls(best, best.map(() => 1)), inl: bc }; }
+const P = new L.Plot("#p", { height: 380, xlim: [-0.5, 12.5], ylim: [-3, 11], pad: { l: 36, b: 28 } });
+const Pr = new L.Plot("#r", { height: 160, xlim: [-6, 6], ylim: [0, 6], pad: { l: 36, b: 26 } });
+P.ondraw = Pr.ondraw = draw;
+P.interact({ click: (x, y) => { extra.push([x, y]); draw(); } });
+function draw() {
+  const all = pts.concat(extra), d = ui.v.delta, c = ui.v.c;
+  const ols = wls(all, all.map(() => 1));
+  const hub = irls(all, (u) => (Math.abs(u) <= d ? 1 : d / Math.abs(u)));
+  const tuk = irls(all, (u) => (Math.abs(u) < c ? (1 - (u / c) ** 2) ** 2 : 0), hub);
+  const ts = theilSen(all), rs = ransac(all);
+  P.clear().axes({ xlabel: "x  (click to add a point)" });
+  P.points(pts, { color: L.col("s1"), r: 3.6 });
+  P.points(extra, { color: L.col("bad"), r: 5 });
+  const lines = [[ols, "OLS", "ink2", [6, 4]], [hub, "Huber", "s2", []], [tuk, "Tukey bisquare", "s3", []], [ts, "Theil–Sen", "s5", [2, 3]], [rs.b, "RANSAC", "s4", [8, 3, 2, 3]]];
+  lines.forEach(([b, , col, dash]) => P.fn((x) => b[0] + b[1] * x, { color: L.col(col), width: 2.4, dash }));
+  P.fn((x) => 1 + 0.6 * x, { color: L.col("ink"), width: 1, dash: [1, 3] });
+  L.legend("#leg", lines.map(([, lab, col, dash]) => ({ label: lab, color: L.col(col), kind: dash.length ? "dash" : "line" })).concat([{ label: "truth y = 1 + 0.6x", color: L.col("ink"), kind: "dash" }, { label: "added outliers", color: L.col("bad"), kind: "dot" }]));
+  Pr.clear().axes({ xlabel: "u (scaled residual)" });
+  Pr.fn((u) => 0.5 * u * u, { color: L.col("ink2"), width: 2, dash: [6, 4] });
+  Pr.fn((u) => (Math.abs(u) <= d ? 0.5 * u * u : d * Math.abs(u) - 0.5 * d * d), { color: L.col("s2"), width: 2.4 });
+  Pr.fn((u) => (Math.abs(u) <= c ? (c * c / 6) * (1 - (1 - (u / c) ** 2) ** 3) : (c * c) / 6), { color: L.col("s3"), width: 2.4 });
+  L.readout("#ro", Object.fromEntries(lines.map(([b, lab]) => [lab + " slope", L.fmt(b[1], 3)]).concat([["true slope", "0.6"], ["RANSAC inliers", rs.inl + " / " + all.length]])));
+}
+gen(); draw();
+</script>
+</body></html>

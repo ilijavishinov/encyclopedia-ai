@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layer anatomy: pre-norm vs post-norm</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="pre-post-norm" data-noterms="branch, main road, road, stream">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A transformer layer is a main road with two detours. The main road is the <b>residual stream</b>: it carries each token's vector from the first layer to the last. At every layer, attention and then the feed-forward block take a detour: they read the vector, compute something, and <i>add</i> the result back to the road. A normalization step keeps the numbers at a sane size. The question is where to put it. <b>Post-norm</b> places a toll gate on the main road itself: after each addition, everything gets rescaled. <b>Pre-norm</b> places the gate at the entrance of each detour and leaves the main road free. It sounds like plumbing, yet with a free road the error signal can drive straight back to layer 1, and that decides whether a deep stack trains without special care.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Each layer has two sublayers $f$: attention (mixes tokens) and the feed-forward network (works on each token alone).</li>
+      <li>Each sublayer's output is added to its input: $x+f(\cdot)$. Without any normalization the sizes multiply layer after layer.</li>
+      <li>Post-norm: normalize <i>after</i> the addition, on the road. The stream is reset to size 1 again and again.</li>
+      <li>Pre-norm: normalize only what the sublayer <i>reads</i>. The stream itself is never touched, and one extra norm sits at the very end, before the output layer.</li>
+      <li>Newer mixes: normalize before and after the sublayer (Gemma 2), or only after it but still inside the detour (OLMo 2).</li>
+    </ol>
+  </div>
+  <h2>Post-norm (2017) → pre-norm (2018–2020) → sandwiches (2021–2025)</h2>
+  <p>The original transformer of Vaswani et al. (2017) was post-norm, and it needed a <b>warm-up</b>: start with a tiny learning rate and raise it slowly over thousands of steps. Translation and language-modelling groups found that moving the norm inside the detour made deep models easier to train (Baevski & Auli, 2018; Wang et al., 2019), and GPT-2 (2019) used it. Ruibin Xiong and colleagues (2020) explained why: in a fresh post-norm network the gradients near the output are large, so full-size first steps wreck it. Pre-norm gradients are well-behaved, and the warm-up can go. GPT-3 and Llama are pre-norm, usually with the cheaper <b>RMSNorm</b>.</p>
+  <p>The story did not end there. Post-norm models that do train often end up slightly better, so people looked for both benefits. DeepNet (2022) kept post-norm and scaled the road up, and trained 1,000 layers. Gemma 2 (2024) normalizes before and after each sublayer. OLMo 2 (2024) moves the norm to the sublayer's output, <i>before</i> the addition, following Swin Transformer V2, and combines it with QK-norm. None of these puts the gate back on the main road.</p>
+  $$\text{post-norm: }\;x_{l+1}=\operatorname{Norm}\big(x_l+f_l(x_l)\big)\qquad\quad \text{pre-norm: }\;x_{l+1}=x_l+f_l\big(\operatorname{Norm}(x_l)\big)$$
+  <span class="fx"><b>In words:</b> The only difference is a pair of brackets. Post-norm normalizes the sum, so the old stream is rescaled along with the new part. Pre-norm normalizes a <i>copy</i> for the sublayer to read, and adds the answer to the untouched stream.<span class="sym">$x_l$ — the stream at sublayer $l$ (one vector per token); $f_l$ — attention or feed-forward; Norm — layer normalization or RMSNorm</span></span>
+  $$\frac{\partial\mathcal L}{\partial x_l}=\frac{\partial\mathcal L}{\partial x_{N}}\prod_{k=l}^{N-1}\Big(I+\frac{\partial}{\partial x_k}f_k\big(\operatorname{Norm}(x_k)\big)\Big)$$
+  <span class="fx"><b>In words:</b> The gradient in a pre-norm network. Every factor contains the identity $I$: multiply the brackets out and one term is just $I\cdot I\cdots I$, a copy of the output gradient delivered unchanged to every layer. In post-norm each factor is additionally multiplied by the Jacobian of the norm, so there is no untouched route.<span class="sym">$\mathcal L$ — loss; $N$ — number of sublayers; $I$ — identity matrix</span></span>
+  $$\operatorname{Var}(x_{l})\approx \operatorname{Var}(x_0)+l\quad\Rightarrow\quad \Big\|\frac{\partial \mathcal L}{\partial W_{\text{last}}}\Big\|\;\sim\;\begin{cases}\mathcal O(1)&\text{post-norm}\\ \mathcal O(1/\sqrt{L})&\text{pre-norm}\end{cases}$$
+  <span class="fx"><b>In words:</b> In a fresh pre-norm network every sublayer adds an independent contribution of about size 1, so the stream's variance grows steadily. The final norm divides by that size, about $\sqrt L$, and the gradients shrink by the same factor. Deeper networks automatically take gentler first steps. Post-norm gets no such discount, which is why it needs the warm-up (Xiong et al., 2020).<span class="sym">$L$ — number of layers; $W_{\text{last}}$ — weights of the last layer</span></span>
+  <div class="callout"><b>The price of a free road.</b> In pre-norm models the stream keeps growing, so late layers add relatively less and less to it, and a few coordinates can become very large. That is the motive behind the sandwich variants, and behind QK-norm, which normalizes queries and keys so that attention scores cannot blow up.</div>
+  <p><b>About the data.</b> The lab trains real but tiny transformers (16-dimensional, one head) on an invented task: output the sum of the current and the previous token, modulo 6. The learning rate is high on purpose, because that is where the placement matters. Differences between the good variants are within the noise of the random seed and say nothing about large models.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶. At learning rate 0.01 and 4 layers the pre-norm network solves the task, while post-norm usually gets stuck close to the dashed line, which is pure guessing. Same parts, different brackets.</li>
+      <li>Now give post-norm its historical medicine: set the warm-up to 200 steps and train again. This time it usually learns the task too, only later than pre-norm. (The random seed changes with every restart, and an unlucky one can still fail.)</li>
+      <li>Set the layers to 2 without warm-up: post-norm is fine in a shallow network. Set them to 8: now even the warm-up does not save it within 400 steps, while pre-norm still learns. The problem grows with depth.</li>
+      <li>Watch the two lower-left plots while you change the depth. The post-norm stream is pinned at size 1. The pre-norm stream grows, and the gradient of its last layer is several times smaller than post-norm's. Select "no norm" to see why some norm is needed: the stream explodes.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. Vaswani et al., "Attention is all you need", NeurIPS (2017); A. Baevski & M. Auli, "Adaptive input representations for neural language modeling" (2018); Q. Wang et al., "Learning deep transformer models for machine translation", ACL (2019); A. Radford et al., "Language models are unsupervised multitask learners" (GPT-2, 2019); R. Xiong et al., "On layer normalization in the transformer architecture", ICML (2020); Z. Liu et al., "Swin Transformer V2" (2021); H. Wang et al., "DeepNet: scaling transformers to 1,000 layers" (2022); Gemma Team, "Gemma 2" (2024); Team OLMo, "2 OLMo 2 Furious" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div class="cap" id="cap"></div></div>
+  <div class="row2" style="margin-top:10px">
+    <div class="viz"><canvas id="s"></canvas></div>
+    <div class="viz"><canvas id="g"></canvas></div>
+  </div>
+  <div class="viz" style="margin-top:10px"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// name, colour, [norm before sublayer, norm after it, norm on the road]
+const KIND = {
+  post: ["post-norm (2017)", "s2", 0, 0, 1, "The norm sits on the main road: every addition is followed by a rescaling of everything."],
+  pre: ["pre-norm", "s1", 1, 0, 0, "The norm sits at the entrance of each detour. The main road runs through untouched."],
+  sand: ["pre + post (Gemma 2)", "s3", 1, 1, 0, "Norms before and after each sublayer, both inside the detour."],
+  reord: ["reordered (OLMo 2)", "s7", 0, 1, 0, "One norm on the sublayer's output, before the addition. The road stays free."],
+  none: ["no norm", "ink2", 0, 0, 0, "Nothing limits the size of the stream (not trained in the lab)."],
+};
+const D = 16, H = 32, N = 8, V = 6, MAX = 400, TR = ["post", "pre", "sand", "reord"];
+const ui = L.controls("#ctl", {
+  kind: { type: "select", label: "show the wiring of", options: Object.fromEntries(Object.entries(KIND).map(([k, v]) => [k, v[0]])), value: "post" },
+  layers: { label: "layers", min: 1, max: 12, step: 1, value: 4 },
+  lr: { type: "select", label: "learning rate", options: { 0.001: "0.001", 0.003: "0.003", 0.01: "0.01", 0.02: "0.02" }, value: "0.01" },
+  warm: { label: "warm-up steps", min: 0, max: 200, step: 10, value: 0 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Restart", onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k !== "kind") { init(2); clearTimeout(timer); timer = setTimeout(() => { if (step < 12) trainSome(12 - step); draw(); }, 200); } draw(); });
+let seed = 1, nets = {}, hist = [], stats = {}, step = 0, timer = null, statsFor = 0;
+
+// ---- a tiny tape: every operation stores how to send its gradient back ----
+const mat = (r, c) => ({ r, c, v: new Float64Array(r * c), g: new Float64Array(r * c) });
+const rnd = (R, r, c, sd) => { const m = mat(r, c); for (let i = 0; i < r * c; i++) m.v[i] = R.n(0, sd); m.m = new Float64Array(r * c); m.s = new Float64Array(r * c); return m; };
+let tape = [];
+function lin(x, W) {
+  const y = mat(x.r, W.c), n = W.c, d = W.r, r = x.r, xv = x.v, xg = x.g, wv = W.v, wg = W.g, yv = y.v, yg = y.g;
+  for (let i = 0; i < r; i++) for (let k = 0; k < d; k++) { const a = xv[i * d + k], wk = k * n, yi = i * n; if (a) for (let j = 0; j < n; j++) yv[yi + j] += a * wv[wk + j]; }
+  tape.push(() => { for (let i = 0; i < r; i++) for (let k = 0; k < d; k++) { const a = xv[i * d + k], wk = k * n, yi = i * n; let s = 0; for (let j = 0; j < n; j++) { const g = yg[yi + j]; s += g * wv[wk + j]; wg[wk + j] += a * g; } xg[i * d + k] += s; } });
+  return y;
+}
+function add(a, b) { const y = mat(a.r, a.c); for (let i = 0; i < y.v.length; i++) y.v[i] = a.v[i] + b.v[i]; tape.push(() => { for (let i = 0; i < y.v.length; i++) { a.g[i] += y.g[i]; b.g[i] += y.g[i]; } }); return y; }
+function relu(a) { const y = mat(a.r, a.c); for (let i = 0; i < y.v.length; i++) y.v[i] = Math.max(0, a.v[i]); tape.push(() => { for (let i = 0; i < y.v.length; i++) if (a.v[i] > 0) a.g[i] += y.g[i]; }); return y; }
+function norm(a) {
+  const y = mat(a.r, a.c), c = a.c, sd = new Float64Array(a.r);
+  for (let i = 0; i < a.r; i++) { let m = 0, s = 0; for (let j = 0; j < c; j++) m += a.v[i * c + j] / c; for (let j = 0; j < c; j++) s += (a.v[i * c + j] - m) ** 2 / c; sd[i] = Math.sqrt(s + 1e-6); for (let j = 0; j < c; j++) y.v[i * c + j] = (a.v[i * c + j] - m) / sd[i]; }
+  tape.push(() => { for (let i = 0; i < a.r; i++) { let m = 0, p = 0; for (let j = 0; j < c; j++) { m += y.g[i * c + j] / c; p += y.g[i * c + j] * y.v[i * c + j] / c; } for (let j = 0; j < c; j++) a.g[i * c + j] += (y.g[i * c + j] - m - y.v[i * c + j] * p) / sd[i]; } });
+  return y;
+}
+function attend(q, k, v) { // causal attention inside each block of N rows
+  const y = mat(q.r, q.c), c = q.c, sc = 1 / Math.sqrt(c), P = new Float64Array(q.r * N);
+  for (let i = 0; i < q.r; i++) { const b = i - (i % N), t = i % N; let mx = -1e9, z = 0; for (let j = 0; j <= t; j++) { let s = 0; for (let e = 0; e < c; e++) s += q.v[i * c + e] * k.v[(b + j) * c + e]; P[i * N + j] = s * sc; mx = Math.max(mx, s * sc); } for (let j = 0; j <= t; j++) z += P[i * N + j] = Math.exp(P[i * N + j] - mx); for (let j = 0; j <= t; j++) { const p = (P[i * N + j] /= z); for (let e = 0; e < c; e++) y.v[i * c + e] += p * v.v[(b + j) * c + e]; } }
+  tape.push(() => { for (let i = 0; i < q.r; i++) { const b = i - (i % N), t = i % N, ga = []; let m = 0; for (let j = 0; j <= t; j++) { let s = 0; for (let e = 0; e < c; e++) { const g = y.g[i * c + e]; s += g * v.v[(b + j) * c + e]; v.g[(b + j) * c + e] += P[i * N + j] * g; } ga[j] = s; m += s * P[i * N + j]; } for (let j = 0; j <= t; j++) { const gs = P[i * N + j] * (ga[j] - m) * sc; for (let e = 0; e < c; e++) { q.g[i * c + e] += gs * k.v[(b + j) * c + e]; k.g[(b + j) * c + e] += gs * q.v[i * c + e]; } } } });
+  return y;
+}
+function makeNet(kind, nl, sd) {
+  const R = L.Random(sd), w = { E: rnd(R, V, D, 1), P: rnd(R, N, D, 1), U: rnd(R, D, V, D ** -0.5), layers: [] };
+  for (let l = 0; l < nl; l++) w.layers.push({ q: rnd(R, D, D, D ** -0.5), k: rnd(R, D, D, D ** -0.5), v: rnd(R, D, D, D ** -0.5), o: rnd(R, D, D, D ** -0.5), up: rnd(R, D, H, (2 / D) ** 0.5), down: rnd(R, H, D, H ** -0.5) });
+  w.all = [w.E, w.P, w.U, ...w.layers.flatMap((l) => Object.values(l))]; w.kind = kind; return w;
+}
+function lossGrad(w, R, rms, B = 12) { // forward, cross-entropy, backward on one random batch of B sequences
+  const [, , before, after, road] = KIND[w.kind], X = L.range(B * N).map(() => R.int(V)); tape = []; w.all.forEach((p) => p.g.fill(0));
+  let x = mat(B * N, D); const x0 = x;
+  for (let i = 0; i < B * N; i++) for (let j = 0; j < D; j++) x.v[i * D + j] = w.E.v[X[i] * D + j] + w.P.v[(i % N) * D + j];
+  for (const l of w.layers) for (const f of [(z) => lin(attend(lin(z, l.q), lin(z, l.k), lin(z, l.v)), l.o), (z) => lin(relu(lin(z, l.up)), l.down)]) {
+    let y = f(before ? norm(x) : x); if (after) y = norm(y); x = add(x, y); if (road) x = norm(x);
+    if (rms) rms.push(Math.sqrt(x.v.reduce((a, b) => a + b * b, 0) / x.v.length));
+  }
+  if (before || after) x = norm(x);
+  const z = lin(x, w.U); let loss = 0;
+  for (let i = 0; i < B * N; i++) { const p = L.softmax(Array.from(z.v.subarray(i * V, i * V + V))), y = (X[i] + (i % N ? X[i - 1] : 0)) % V; loss -= Math.log(p[y] + 1e-12); for (let j = 0; j < V; j++) z.g[i * V + j] = (p[j] - (j === y)) / (B * N); }
+  for (let t = tape.length - 1; t >= 0; t--) tape[t]();
+  for (let i = 0; i < B * N; i++) for (let j = 0; j < D; j++) { w.E.g[X[i] * D + j] += x0.g[i * D + j]; w.P.g[(i % N) * D + j] += x0.g[i * D + j]; }
+  return loss / (B * N);
+}
+function adam(w, lr, t) { const a = 1 - 0.9 ** t, b = 1 - 0.999 ** t; for (const { v, g, m, s } of w.all) for (let i = 0; i < v.length; i++) { const q = g[i]; m[i] = 0.9 * m[i] + 0.1 * q; s[i] = 0.999 * s[i] + 0.001 * q * q; v[i] -= (lr * m[i] / a) / (Math.sqrt(s[i] / b) + 1e-8); } }
+function init(first = 12) {
+  const nl = ui.v.layers; step = 0; hist = [];
+  if (statsFor !== nl) for (const k in KIND) { // fresh networks, averaged over a few seeds
+    const S = 4, rms = new Array(2 * nl).fill(0), gr = new Array(nl).fill(0);
+    for (let s = 0; s < S; s++) { const w = makeNet(k, nl, 100 + s), r = []; lossGrad(w, L.Random(s + 1), r, 3); r.forEach((v, i) => (rms[i] += v / S)); w.layers.forEach((l, i) => (gr[i] += Math.sqrt(L.sum(Object.values(l).map((p) => p.g.reduce((a, b) => a + b * b, 0)))) / S)); }
+    stats[k] = { rms, gr };
+  }
+  TR.forEach((k) => (nets[k] = makeNet(k, nl, 10 + seed))); dataR = L.Random(500 + seed); statsFor = nl; trainSome(first);
+}
+let dataR = null;
+function trainSome(n) {
+  for (let i = 0; i < n && step < MAX; i++) { step++; const s = Math.floor(dataR.u() * 1e9), lr = +ui.v.lr * Math.min(1, step / Math.max(1, ui.v.warm)); hist.push(TR.map((k) => { const l = lossGrad(nets[k], L.Random(s)); adam(nets[k], lr, step); return l; })); }
+}
+const loop = L.loop(() => { if (step >= MAX) { seed++; init(); } const t0 = performance.now(); do trainSome(1); while (performance.now() - t0 < 30 && step < MAX); draw(); if (step >= MAX) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 150, xlim: [0, 100], ylim: [0, 30], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Ps = new L.Plot("#s", { height: 170, pad: { l: 46, r: 8, t: 22, b: 26 } }), Pg = new L.Plot("#g", { height: 170, pad: { l: 46, r: 8, t: 22, b: 26 } });
+const Pc = new L.Plot("#c", { height: 190, pad: { l: 44, b: 28, t: 10 } });
+Pa.ondraw = Ps.ondraw = Pg.ondraw = Pc.ondraw = draw;
+function box(x, w, y, label, fill) { Pa.rect(x - w / 2, y - 3.6, x + w / 2, y + 3.6, { fill: L.col("surface"), alpha: 1 }); Pa.rect(x - w / 2, y - 3.6, x + w / 2, y + 3.6, { fill, alpha: 0.25, stroke: fill, width: 1.5 }); Pa.text(label, x, y, { align: "center", baseline: "middle", size: 12, weight: 600, halo: false }); }
+function anatomy() {
+  const [name, , before, after, road, cap] = KIND[ui.v.kind], yr = 23, yb = 8, ink = L.col("ink2"), nc = L.col("s4"); Pa.clear();
+  Pa.line([1, 97], [yr, yr], { color: L.col("s1"), width: 6, alpha: 0.55 }); Pa.arrow(95, yr, 99, yr, { color: L.col("s1"), width: 3 });
+  Pa.text("residual stream", 1.5, yr + 4.6, { size: 11.5, color: ink });
+  [["attention", 2], ["feed-forward", 50]].forEach(([f, x]) => {
+    const a = x + 3, plus = x + 36; Pa.line([a, a, plus, plus], [yr, yb, yb, yr - 1.6], { color: ink, width: 1.8 }); Pa.arrow(plus, yb + 5, plus, yr - 1.8, { color: ink, width: 1.8, head: 8 });
+    if (before) box(a + 5.5, 8, yb, "norm", nc);
+    box(a + 17, 13, yb, f, L.col("s1")); if (after) box(a + 28.2, 8, yb, "norm", nc);
+    Pa.dot(plus, yr, { r: 9, color: L.col("surface"), stroke: ink }); Pa.text("+", plus, yr, { align: "center", baseline: "middle", size: 15, weight: 700, halo: false });
+    if (road) box(plus + 7, 8, yr, "norm", nc);
+  });
+  document.getElementById("cap").innerHTML = `One layer, <b>${name}</b>. ${cap}`;
+}
+function draw() {
+  anatomy(); const nl = ui.v.layers, K = Object.keys(KIND), lg = (v) => Math.log10(v), pw = (v) => (v < 0 ? L.fmt(10 ** v, 1) : v > 3 ? "10^" + v : String(Math.round(10 ** v)));
+  const sMax = Math.min(4, Math.max(1, ...K.map((k) => lg(Math.max(...stats[k].rms))))), gMax = Math.min(4, Math.max(1, ...K.map((k) => lg(Math.max(...stats[k].gr)))));
+  Ps.setLimits([0.4, nl + 0.1], [-0.3, sMax]); Ps.clear().axes({ xlabel: "layer", yfmt: pw, yticks: L.range(0, 5), xticks: nl > 6 ? [2, 4, 6, 8, 10] : L.range(1, nl + 1) }); Ps.text("size of the stream (fresh net)", 6, 10, { px: true, size: 11.5, weight: 600 });
+  Pg.setLimits([0.7, nl + 0.3], [-1, gMax]); Pg.clear().axes({ xlabel: "layer", yfmt: pw, yticks: L.range(-1, 5), xticks: nl > 6 ? [2, 4, 6, 8, 10] : L.range(1, nl + 1) }); Pg.text("gradient of the weights (fresh net)", 6, 10, { px: true, size: 11.5, weight: 600 });
+  K.forEach((k) => { const c = L.col(KIND[k][1]), w = k === ui.v.kind ? 3.4 : 1.6, a = k === ui.v.kind ? 1 : 0.75;
+    Ps.clip().line(stats[k].rms.map((_, i) => (i + 1) / 2), stats[k].rms.map(lg), { color: c, width: w, alpha: a }).clip(false);
+    Pg.clip().line(L.range(1, nl + 1), stats[k].gr.map(lg), { color: c, width: w, alpha: a }).points(stats[k].gr.map((v, i) => [i + 1, lg(v)]), { color: c, r: 3 }).clip(false); });
+  Pc.setLimits([0, MAX], [0, 2.6]); Pc.clear().axes({ xlabel: "training step", ylabel: "loss" });
+  Pc.hline(Math.log(V), { color: L.col("ink2"), dash: [4, 4], width: 1.2 }); Pc.text("guessing", MAX - 3, Math.log(V) + 0.12, { align: "right", size: 11, color: L.col("ink2") });
+  if (ui.v.warm > 0) Pc.rect(0, 0, ui.v.warm, 2.6, { color: L.col("s4"), alpha: 0.1 });
+  const sm = (j) => hist.map((_, i) => L.mean(hist.slice(Math.max(0, i - 9), i + 1).map((h) => h[j])));
+  const last = TR.map((k, j) => { const s = sm(j); Pc.clip().line(s.map((_, i) => i + 1), s, { color: L.col(KIND[k][1]), width: k === ui.v.kind ? 3.2 : 2 }).clip(false); return s[s.length - 1]; });
+  L.legend("#leg", K.map((k) => ({ label: KIND[k][0], color: L.col(KIND[k][1]), kind: "line" })));
+  L.readout("#ro", { step, "loss: post-norm": L.fmt(last[0], 2), "pre-norm": L.fmt(last[1], 2), "pre + post": L.fmt(last[2], 2), "reordered": L.fmt(last[3], 2), "last layer's gradient, post ÷ pre": L.fmt(stats.post.gr[nl - 1] / stats.pre.gr[nl - 1], 1) + "×" });
+}
+init(); draw();
+</script>
+</body></html>

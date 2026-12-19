@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Barlow Twins &amp; VICReg: redundancy reduction</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="barlow-vicreg">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Asking two views of the same image to have the same embedding is easy to satisfy in a useless way: output the same vector for every image. Contrastive methods prevent that with negatives. <b>Barlow Twins</b> and <b>VICReg</b> prevent it with statistics of the batch instead. Each embedding dimension is a "feature detector". Look at how it behaves across a whole batch: it should <i>vary</i> from image to image (otherwise it carries no information), it should give the <i>same</i> answer for two views of one image (invariance), and it should not merely copy another detector (no redundancy). A committee of experts is useful when each member knows something the others don't; ten people repeating the same opinion is a committee of one.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Augment each image of a batch twice; encode both views into $D$-dimensional embeddings $Z^A, Z^B$.</li>
+      <li>Barlow Twins: standardise each dimension over the batch and compute the $D\times D$ cross-correlation matrix $C$ between the two views.</li>
+      <li>Push the diagonal of $C$ to 1 (each feature agrees across views) and the off-diagonal to 0 (features are decorrelated).</li>
+      <li>VICReg splits the same idea into three explicit terms: invariance (mean squared distance between views), variance (a hinge keeping every dimension's standard deviation at least 1) and covariance (off-diagonal covariances to 0).</li>
+      <li>No negatives, no momentum encoder, no stop-gradient: the batch statistics alone rule out collapse.</li>
+    </ol>
+  </div>
+  <h2>Barlow (1961) → Barlow Twins (2021) → VICReg (2021)</h2>
+  <p>In 1961 the neuroscientist Horace Barlow proposed that sensory neurons recode their input to reduce redundancy: each neuron should report something the others do not. Sixty years later Jure Zbontar, Li Jing, Ishan Misra, Yann LeCun and Stéphane Deny turned the idea into a loss on the cross-correlation matrix of twin networks (Barlow Twins, March 2021), matching contrastive methods at 73.2% ImageNet linear-probe accuracy with small batches. A striking finding: performance kept improving with the embedding dimension up to 16,384, the opposite of contrastive methods. Adrien Bardes, Jean Ponce and LeCun's <b>VICReg</b> (May 2021, ICLR 2022) made each requirement a separate term with its own weight, and showed that the variance term alone also stabilises BYOL- and SimSiam-style methods. The same variance and covariance regularisers appear in LeCun's joint-embedding (JEPA) programme as one way to stop latent predictors from collapsing.</p>
+  $$\mathcal L_{BT}=\sum_{i}\big(1-C_{ii}\big)^2+\lambda\sum_{i}\sum_{j\ne i}C_{ij}^2,\qquad C_{ij}=\frac{1}{N}\sum_{b}\hat z^A_{b,i}\,\hat z^B_{b,j}$$
+  <span class="fx"><b>In words:</b> Barlow Twins wants the cross-correlation matrix between the two views to be the identity. The diagonal term makes each feature agree with itself across views (invariance); because the features are standardised over the batch, a feature that is constant has no defined correlation, so collapse is not a solution. The off-diagonal term, weighted by $\lambda$, stops two features from carrying the same information.<span class="sym">$\hat z^A_{b,i}$ — feature $i$ of view A of image $b$, standardised over the batch; $N$ — batch size; $\lambda$ — redundancy weight (0.005 for $D=8192$ in the paper)</span></span>
+  $$\mathcal L_{VIC}=\lambda\,\frac1N\sum_b\|z^A_b-z^B_b\|^2+\mu\big[v(Z^A)+v(Z^B)\big]+\nu\big[c(Z^A)+c(Z^B)\big]$$
+  <span class="fx"><b>In words:</b> VICReg's three terms. Invariance: the two views of an image should map to the same point. Variance and covariance, defined below, act on each branch separately, so the two encoders need not even share weights (useful for multimodal pairs). The paper uses $\lambda=\mu=25$, $\nu=1$.<span class="sym">$z^A_b, z^B_b$ — embeddings of the two views of image $b$; $\lambda,\mu,\nu$ — term weights</span></span>
+  $$v(Z)=\frac1D\sum_{j=1}^{D}\max\!\Big(0,\;1-\sqrt{\operatorname{Var}(z_{\cdot j})+\epsilon}\Big),\qquad c(Z)=\frac1D\sum_{i\ne j}\operatorname{Cov}(Z)_{ij}^2$$
+  <span class="fx"><b>In words:</b> The variance hinge only acts when a dimension's spread across the batch falls below 1, so it prevents collapse without forcing features to be large. The covariance term is Barlow's redundancy term on the covariance matrix of one branch: every pair of dimensions should be uncorrelated, so the information is spread over all $D$ dimensions instead of being copied.<span class="sym">$\operatorname{Var}(z_{\cdot j})$ — variance of dimension $j$ over the batch; $\operatorname{Cov}(Z)$ — $D\times D$ covariance matrix of the batch; $\epsilon$ — small constant</span></span>
+  <h2>The toy, and when to use these methods</h2>
+  <p>The lab's images have four factors that survive augmentation: a class-dependent shape (2 dimensions) and two continuous style factors. The augmentation perturbs the shape more than the style (think of a crop that changes the outline but not the texture), and re-draws four nuisance inputs completely; a fixed random rotation mixes all eight inputs. A small network maps them to a $D$-dimensional embedding. The heat map shows $C$ (Barlow Twins) or the correlation matrix of one branch (VICReg); the bars show the eigenvalues of that branch's correlation matrix, whose spread is summarised by the <b>effective rank</b> (1 = every dimension says the same thing, $D$ = all independent). The class probe is a nearest-class-mean classifier on held-out images. With only 6 dimensions instead of thousands, the redundancy weights must be larger than the papers' values: λ = 0.1 and ν = 10 here.</p>
+  <p>Redundancy-reduction methods need no large batch or negatives and are simple to implement, but they need a reasonably large batch to estimate a $D\times D$ correlation matrix, and the cost grows with $D^2$. They regularise the <i>second-order</i> statistics only: features can still be dependent in nonlinear ways.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ (Barlow Twins, D = 6). The cross-correlation matrix turns into a bright diagonal on a pale background, the effective rank climbs to almost 6 and the class probe ends near 90%.</li>
+      <li>Set the redundancy weight to 0 (training restarts). Only the diagonal term remains: every feature becomes invariant, but they all copy the most stable factors (the style), so the off-diagonal entries stay large (mean about 0.6), the effective rank sinks to about 2 and the class probe falls to chance (25%). This is <b>dimensional collapse</b>: no feature is constant, yet most of the information is gone.</li>
+      <li>Switch to VICReg and repeat: weight 1 gives an effective rank near 5 and a class probe above 90%; weight 0 gives an effective rank below 2 and a chance-level probe. The covariance term does the job of Barlow's off-diagonal term.</li>
+      <li>Set D = 2 with weight 1: two perfectly decorrelated features, yet the class probe is at chance, because the objective fills its only two slots with the two most augmentation-stable factors. With D = 4 there is room for the shape too and the probe reaches over 90%. This is a small version of Barlow Twins' finding that wider embeddings work better.</li>
+    </ul>
+  </div>
+  <div class="refs">References: H. Barlow, "Possible principles underlying the transformations of sensory messages" (1961); J. Zbontar, L. Jing, I. Misra, Y. LeCun & S. Deny, "Barlow Twins: self-supervised learning via redundancy reduction" (ICML 2021); A. Bardes, J. Ponce & Y. LeCun, "VICReg: variance-invariance-covariance regularization for self-supervised learning" (ICLR 2022); A. Ermolov et al., "Whitening for self-supervised representation learning" (ICML 2021); R. Balestriero et al., "A cookbook of self-supervised learning" (2023).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="m"></canvas><div id="leg1"></div></div>
+    <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  </div>
+  <div class="viz"><canvas id="l"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NC = 4, NB = 64, NP = 400, LR = 0.005, MAXSTEP = 1500;
+const ang = L.range(NC).map((k) => (2 * Math.PI * k) / NC + 0.4);
+let net, step, hist, rng, probeSet, ev, A8;
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "objective", options: { barlow: "Barlow Twins: cross-correlation → identity", vicreg: "VICReg: variance + invariance + covariance" }, value: "barlow" },
+  w: { label: "redundancy weight (× default: λ = 0.1, ν = 10)", min: 0, max: 3, step: 0.1, value: 1 },
+  D: { label: "embedding dimension D", min: 2, max: 8, step: 1, value: 6 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, () => { init(); draw(); });
+// 4 factors survive augmentation (2-D class shape, 2 style factors), 4 nuisance inputs are re-drawn per view; all mixed by a rotation
+function image(R) { const c = R.int(NC); return { c, f: [Math.cos(ang[c]) + R.n(0, 0.3), Math.sin(ang[c]) + R.n(0, 0.3), R.n(0, 0.8), R.n(0, 0.8)] }; }
+const VN = [0.25, 0.25, 0.05, 0.05]; // view noise per factor: the class shape is less stable under augmentation than the style factors
+function view(im, R) { return L.matvec(A8, [...im.f.map((v, k) => v + R.n(0, VN[k])), R.n(), R.n(), R.n(), R.n()]); }
+function init() {
+  const RA = L.Random(4); A8 = L.eigSym(L.range(8).map(() => L.range(8).map(() => RA.n())).map((r, i, M) => r.map((v, j) => v + M[j][i]))).vectors; // random orthogonal matrix
+  net = new NN.Net([8, 32, ui.v.D], ["tanh", "linear"], L.Random(7)); rng = L.Random(21); step = 0; hist = [];
+  const RP = L.Random(98); probeSet = L.range(NP).map(() => { const im = image(RP); return { a: view(im, RP), b: view(im, RP), c: im.c }; });
+  ev = evaluate();
+}
+// batch statistics: means, standard deviations, standardised values
+function stats(Z) { const N = Z.length, D = Z[0].length, mu = L.range(D).map((j) => L.mean(Z.map((z) => z[j]))), sd = L.range(D).map((j) => Math.sqrt(L.mean(Z.map((z) => (z[j] - mu[j]) ** 2)) + 1e-6)); return { N, D, mu, sd, H: Z.map((z) => z.map((v, j) => (v - mu[j]) / sd[j])) }; }
+const xcorr = (HA, HB) => L.range(HA[0].length).map((i) => L.range(HB[0].length).map((j) => L.mean(HA.map((h, b) => h[i] * HB[b][j]))));
+function lossGrads(ZA, ZB) { // returns per-term values and dL/dZA, dL/dZB
+  const D = ZA[0].length, N = ZA.length, w = ui.v.w;
+  if (ui.v.method === "barlow") {
+    const sA = stats(ZA), sB = stats(ZB), C = xcorr(sA.H, sB.H), lam = 0.1 * w;
+    const G = C.map((r, i) => r.map((v, j) => (i === j ? -2 * (1 - v) : 2 * lam * v)));
+    const gHA = sA.H.map((_, b) => L.range(D).map((i) => L.sum(L.range(D).map((j) => G[i][j] * sB.H[b][j])) / N));
+    const gHB = sB.H.map((_, b) => L.range(D).map((j) => L.sum(L.range(D).map((i) => G[i][j] * sA.H[b][i])) / N));
+    const bn = (s, g) => g.map((gb, b) => gb.map((v, i) => (v - L.mean(g.map((r) => r[i])) - s.H[b][i] * L.mean(g.map((r, k) => r[i] * s.H[k][i]))) / s.sd[i]));
+    const diag = L.sum(L.range(D).map((i) => C[i][i] ** 2)), all = L.sum(C.flat().map((v) => v * v));
+    return { terms: [L.sum(L.range(D).map((i) => (1 - C[i][i]) ** 2)), lam * (all - diag), 0], gA: bn(sA, gHA), gB: bn(sB, gHB) };
+  }
+  const la = 25, mu = 25, nu = 10 * w, gA = ZA.map((z, b) => z.map((v, j) => (la * 2 * (v - ZB[b][j])) / N)), gB = ZB.map((z, b) => z.map((v, j) => (-la * 2 * (ZA[b][j] - v)) / N));
+  let inv = la * L.mean(ZA.map((z, b) => L.sum(z.map((v, j) => (v - ZB[b][j]) ** 2)))), vr = 0, cv = 0;
+  [[ZA, gA], [ZB, gB]].forEach(([Z, g]) => {
+    const m = L.range(D).map((j) => L.mean(Z.map((z) => z[j]))), Zc = Z.map((z) => z.map((v, j) => v - m[j]));
+    const Cv = L.range(D).map((i) => L.range(D).map((j) => L.sum(Zc.map((z) => z[i] * z[j])) / (N - 1)));
+    for (let j = 0; j < D; j++) { const sd = Math.sqrt(Cv[j][j] + 1e-4); if (sd < 1) { vr += (mu * (1 - sd)) / D; Zc.forEach((z, b) => (g[b][j] -= (mu * z[j]) / (D * (N - 1) * sd))); } }
+    for (let i = 0; i < D; i++) for (let j = 0; j < D; j++) if (i !== j) { cv += (nu * Cv[i][j] ** 2) / D; Zc.forEach((z, b) => (g[b][i] += (nu * 4 * Cv[i][j] * z[j]) / (D * (N - 1)))); }
+  });
+  return { terms: [inv, vr, cv], gA, gB };
+}
+function trainStep() {
+  const XA = [], XB = [];
+  for (let b = 0; b < NB; b++) { const im = image(rng); XA.push(view(im, rng)); XB.push(view(im, rng)); }
+  const ZA = XA.map((x) => net.forward(x).slice()), ZB = XB.map((x) => net.forward(x).slice()), r = lossGrads(ZA, ZB);
+  XA.forEach((x, b) => { net.forward(x); net.backward(r.gA[b]); }); XB.forEach((x, b) => { net.forward(x); net.backward(r.gB[b]); });
+  net.step(LR); return r.terms;
+}
+function evaluate() {
+  const ZA = probeSet.map((p) => net.forward(p.a).slice()), ZB = probeSet.map((p) => net.forward(p.b).slice()), sA = stats(ZA), D = ZA[0].length;
+  const M = ui.v.method === "barlow" ? xcorr(sA.H, stats(ZB).H) : xcorr(sA.H, sA.H), Rm = xcorr(sA.H, sA.H);
+  const eig = L.eigSym(Rm).values.map((v) => Math.max(0, v)).sort((a, b) => b - a), p = eig.map((v) => v / (L.sum(eig) || 1));
+  const erank = Math.exp(-L.sum(p.map((v) => (v > 1e-12 ? v * Math.log(v) : 0))));
+  const half = NP >> 1, mus = L.range(NC).map((c) => { const S = sA.H.slice(0, half).filter((_, i) => probeSet[i].c === c); return L.range(D).map((j) => L.mean(S.map((h) => h[j]))); });
+  let ok = 0; for (let i = half; i < NP; i++) ok += L.argmin(mus.map((m) => L.sum(m.map((v, j) => (v - sA.H[i][j]) ** 2)))) === probeSet[i].c;
+  const off = L.mean(Rm.flatMap((r, i) => r.filter((_, j) => j !== i).map(Math.abs))) || 0;
+  return { M, eig, erank, acc: ok / (NP - half), off, inv: L.mean(L.range(D).map((i) => xcorr(sA.H, stats(ZB).H)[i][i])) };
+}
+const loop = L.loop(() => { let t = [0, 0, 0]; for (let i = 0; i < 10; i++) { const r = trainStep(); t = t.map((v, k) => v + r[k] / 10); } step += 10; ev = evaluate(); hist.push([step, ...t, ev.erank]); draw(); if (step >= MAXSTEP) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { height: 230, pad: { l: 6, r: 6, t: 20, b: 6 } });
+const Ps = new L.Plot("#s", { height: 230, pad: { l: 36, r: 6, t: 20, b: 26 } });
+const Pl = new L.Plot("#l", { height: 150, pad: { l: 44, b: 28 } });
+Pm.ondraw = Ps.ondraw = Pl.ondraw = draw;
+function draw() {
+  const D = ui.v.D, bt = ui.v.method === "barlow";
+  Pm.setLimits([0, D], [0, D]); Pm.clear().matrix(ev.M, (v) => L.div(L.clamp(v, -1, 1)), [0, 0, D, D]);
+  if (D <= 6) ev.M.forEach((r, i) => r.forEach((v, j) => Pm.text(Math.abs(v) < 0.05 ? "0.0" : v.toFixed(1), j + 0.5, D - i - 0.5, { align: "center", size: 10, color: L.col("ink") })));
+  Pm.text(bt ? "cross-correlation C (view A × view B)" : "correlation matrix of one branch", Pm.pl, 10, { px: true, size: 11.5, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "+1", color: L.rgbStr(L.div(1)) }, { label: "0", color: L.rgbStr(L.div(0)) }, { label: "−1", color: L.rgbStr(L.div(-1)) }]);
+  Ps.setLimits([0.4, D + 0.6], [0, Math.max(2, ...ev.eig) * 1.1]);
+  Ps.clear().axes({ xlabel: "eigen-direction (sorted)", ylabel: "variance", xticks: L.range(D).map((i) => i + 1), grid: false });
+  Ps.hline(1, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Ps.bars(L.range(D).map((i) => i + 1), ev.eig, 0.7, { color: L.col("s1"), alpha: 1 });
+  Ps.text(`effective rank ${ev.erank.toFixed(2)} of ${D}`, Ps.pr - 4, 10, { px: true, align: "right", size: 11.5, color: L.col("ink2") });
+  L.legend("#leg2", [{ label: "eigenvalues of the correlation matrix", color: L.col("s1") }, { label: "1 = perfectly decorrelated", color: L.col("neutral"), kind: "dash" }]);
+  const lg = (v) => Math.log10(Math.max(1e-4, v)), xs = hist.map((h) => h[0]);
+  Pl.setLimits([0, MAXSTEP], [-4, 2]); Pl.clear().axes({ xlabel: "training step", ylabel: "log₁₀ loss term", yfmt: (v) => L.fmt(v, 0) });
+  const terms = bt ? [["invariance (diagonal)", "s1", 1], ["redundancy (off-diagonal)", "s2", 2]] : [["invariance", "s1", 1], ["variance hinge", "s3", 2], ["covariance", "s2", 3]];
+  if (hist.length > 1) terms.forEach(([, c, k]) => Pl.line(xs, hist.map((h) => lg(h[k])), { color: L.col(c), width: 2.2 }));
+  L.legend("#leg3", terms.map(([n, c]) => ({ label: n, color: L.col(c), kind: "line" })));
+  L.readout("#ro", { step, "class probe": L.pct(ev.acc), "effective rank": `${ev.erank.toFixed(2)} / ${D}`, "mean |off-diagonal corr.|": ev.off.toFixed(2), "view agreement (mean Cᵢᵢ)": ev.inv.toFixed(2) });
+}
+init(); draw();
+L.preview(ui.els.play, () => { let t = [0, 0, 0]; for (let i = 0; i < 10; i++) { const r = trainStep(); t = t.map((v, k) => v + r[k] / 10); } step += 10; ev = evaluate(); hist.push([step, ...t, ev.erank]); return step < MAXSTEP; }, init, { draw });
+</script>
+</body></html>

@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hierarchical retrieval &amp; RAPTOR</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hierarchical-retrieval">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Ask "what is the book about?" and no single paragraph contains the answer. Ordinary RAG still returns five paragraphs, five pebbles from a beach. A human would use the back cover, the table of contents or the chapter summaries. <b>Hierarchical retrieval</b> gives the machine the same thing. It groups similar chunks, lets an LLM summarise each group, groups and summarises the summaries, and so on until a few nodes are left. Search can then pick the level that fits the question: a leaf for a detail, a summary for a theme.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split the document into chunks and embed them. These are the leaves.</li>
+      <li>Cluster the embeddings, so that chunks about the same thing meet even when they are far apart in the text.</li>
+      <li>Let an LLM write a summary of every cluster, and embed the summaries. They form the next level.</li>
+      <li>Repeat until only a few nodes remain.</li>
+      <li>At question time either walk down the tree from the top (<b>tree traversal</b>) or throw all nodes of all levels into one pool and take the most similar ones (<b>collapsed tree</b>).</li>
+    </ol>
+  </div>
+  <h2>Clustered search (1971) → RAPTOR (2024)</h2>
+  <p>Nick Jardine and Keith van Rijsbergen proposed in 1971 to cluster a document collection hierarchically and to search the clusters instead of single documents, on the idea that documents relevant to the same question resemble each other. Later systems searched in two stages, first the document or section and then its passages. <b>RAPTOR</b> (Parth Sarthi and colleagues at Stanford, 2024) added what LLMs make possible: every inner node is a <i>written summary</i>, not just an average. They cut texts into chunks of about 100 tokens, grouped them with a Gaussian mixture model in which a chunk may belong to several clusters, and reported that between 18.5% and 57% of the nodes retrieved in their experiments were summaries. GraphRAG's community summaries follow the same plan with a graph in place of embedding clusters.</p>
+  $$\cos(\mathbf s,\mathbf x_i)=\frac{a}{\sqrt{a^2+b^2}},\qquad \cos\Big(\mathbf s,\tfrac1m\sum_{i=1}^m\mathbf x_i\Big)=\frac{a}{\sqrt{a^2+b^2/m}}$$
+  <span class="fx"><b>In words:</b> Why a summary answers broad questions better than any chunk. Picture each chunk as a shared theme plus a detail of its own. When $m$ chunks are summarised, the theme stays and the details, which point in all directions, cancel. The summary therefore lies closer to a question about the theme than every chunk it was made from.<span class="sym">$\mathbf x_i=a\,\mathbf s+b\,\mathbf d_i$ — chunk $i$; $\mathbf s$ — direction of the theme; $\mathbf d_i$ — the private detail of chunk $i$ (all directions of length 1 and at right angles); $a,b$ — their strengths; $m$ — cluster size</span></span>
+  $$P(\text{cluster }j\mid\mathbf x)=\frac{\pi_j\,\mathcal N(\mathbf x;\boldsymbol\mu_j,\boldsymbol\Sigma_j)}{\sum_l\pi_l\,\mathcal N(\mathbf x;\boldsymbol\mu_l,\boldsymbol\Sigma_l)}$$
+  <span class="fx"><b>In words:</b> RAPTOR's soft clustering. A Gaussian mixture gives the probability that a chunk belongs to each cluster, and the chunk joins every cluster whose probability is high enough. A paragraph about two themes is then summarised twice, once in each place. The number of clusters is chosen with the Bayesian information criterion. The lab uses plain k-means, where every chunk has exactly one parent.<span class="sym">$\pi_j,\boldsymbol\mu_j,\boldsymbol\Sigma_j$ — size, centre and spread of cluster $j$</span></span>
+  $$\begin{gathered}\text{take the best nodes by }\cos(\mathbf q,\mathbf e_v),\quad v\in V_0\cup V_1\cup\dots\cup V_H\\ \text{as long as }\textstyle\sum_v \text{tokens}(v)\le B\end{gathered}$$
+  <span class="fx"><b>In words:</b> Collapsed-tree search. Forget the tree and rank leaves and summaries together, then fill the prompt from the top until the token budget is used up. Nobody has to decide in advance which level a question needs.<span class="sym">$V_0$ — the leaves; $V_1,\dots,V_H$ — summary levels; $\mathbf e_v$ — embedding of node $v$; $B$ — token budget</span></span>
+  <h2>Costs and limits</h2>
+  <p>Building the tree needs one LLM call per cluster. With clusters of $m$ chunks that is about $n/(m-1)$ summaries for $n$ chunks, all of which must be redone, at least along one branch, when the text changes. Summaries can contain mistakes, and an error near the root colours every broad answer. Traversal has another weakness: one wrong turn at the top and the right leaf can no longer be reached. For collections where people only ask for details ("what is the error code for …"), the tree adds cost and little else.</p>
+  <p><b>About the data.</b> The document is simulated: 64 chunk vectors in 48 dimensions, built as a mix of a chapter direction, a section direction and a private detail (4 chapters × 4 sections × 4 chunks). A summary's vector is the average of its children plus an error you can change. A question is counted as answered to the degree that the relevant chunks are covered by the nodes retrieved. A summary covers questions at its own level fully and keeps only 30% of finer detail per level. The main effect does not depend on the random draw: in five other documents the collapsed tree answered 61–82% of the chapter questions, the leaves 24–25%.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>At the start the question is about a chapter (16 chunks) and the LLM gets 4 nodes. Leaves alone can cover 4 of 16 chunks, 25%. The collapsed tree uses summaries and reaches 89% on average.</li>
+      <li>Choose "one detail". Leaves and the collapsed tree find it every time, tree traversal only in 72% of the cases: it sometimes takes a wrong turn near the top and never sees the right leaf.</li>
+      <li>Choose "a section" and set k to 1. A single summary covers 68% of the question on average, a single leaf 25%. Summaries buy breadth for few tokens.</li>
+      <li>Raise the error in the summaries to 1.5. On chapter questions the collapsed tree falls from 89% to 27%, hardly better than no tree. Details are still found, since the leaves are untouched.</li>
+      <li>Set "chunks per cluster" to 2. The tree now needs 62 LLM calls instead of 20, and because every level adds its own error, chapter questions drop to 44%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: N. Jardine & C. J. van Rijsbergen, "The use of hierarchic clustering in information retrieval", <i>Information Storage and Retrieval</i> (1971); P. Sarthi, S. Abdullah, A. Tuli, S. Khanna, A. Goldie & C. Manning, "RAPTOR: recursive abstractive processing for tree-organized retrieval", ICLR (2024); D. Edge et al., "From local to global: a GraphRAG approach to query-focused summarization" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="t"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const D = 48, KEEP = 0.3, LV = ["one detail", "a section", "a chapter", "the whole text"], MT = { flat: ["leaves only (plain RAG)", "s4"], walk: ["tree traversal", "s3"], pool: ["collapsed tree", "s1"] };
+const ui = L.controls("#ctl", {
+  lv: { type: "select", label: "the question is about …", value: "2", options: Object.fromEntries(LV.map((s, i) => [i, s])) },
+  mt: { type: "select", label: "search", value: "pool", options: Object.fromEntries(Object.entries(MT).map(([k, v]) => [k, v[0]])) },
+  k: { label: "nodes given to the LLM (k)", min: 1, max: 16, value: 4 },
+  m: { label: "chunks per cluster", min: 2, max: 8, value: 4 },
+  err: { label: "error in the summaries", min: 0, max: 1.5, step: 0.1, value: 0.4, fmt: (v) => v.toFixed(1) },
+  btns: { type: "buttons", items: [{ label: "Another document", primary: true, onClick: () => { seed++; build(); draw(); } }] },
+}, (key) => { if (key === "m" || key === "err") build(); draw(); });
+let seed = 1, W, T, leaf = 21;
+const unit = (v) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }, mix = (...a) => { const v = new Array(D).fill(0); a.forEach(([w, u]) => { for (let i = 0; i < D; i++) v[i] += w * u[i]; }); return v; };
+const dot = (a, b) => { let s = 0; for (let i = 0; i < D; i++) s += a[i] * b[i]; return s; };
+function kmeans(X, k, R) { // cosine k-means, started from points that are far apart
+  const c = [R.int(X.length)]; while (c.length < k) c.push(L.argmin(X.map((x) => Math.max(...c.map((j) => dot(x, X[j]))))));
+  let M = c.map((j) => X[j]), a = [];
+  for (let it = 0; it < 12; it++) { a = X.map((x) => L.argmax(M.map((m) => dot(x, m)))); M = M.map((m, j) => { const own = X.filter((_, i) => a[i] === j); return own.length ? unit(mix(...own.map((x) => [1, x]))) : m; }); }
+  return a;
+}
+function build() {
+  const R = L.Random(seed), r = () => unit(L.range(D).map(() => R.n()));
+  const C = L.range(4).map(r), S = L.range(16).map(r), X = L.range(64).map(r); // chapter, section and private directions
+  W = { C, S, X }; const V = L.range(64).map((i) => ({ e: unit(mix([0.45, C[i >> 4]], [0.6, S[i >> 2]], [0.75, X[i]])), h: 0, leaves: [i], kids: [] }));
+  W.Q = [0, 1, 2, 3].map((l) => L.range(64).map((i) => { const core = l === 0 ? mix([0.5, S[i >> 2]], [0.85, X[i]]) : l === 1 ? mix([0.4, C[i >> 4]], [0.9, S[i >> 2]]) : l === 2 ? C[i >> 4] : mix(...C.map((c) => [1, c])); return unit(mix([1, unit(core)], [0.4, r()])); }));
+  let layer = L.range(64); const layers = [layer];
+  while (layer.length > Math.max(2, ui.v.m)) {
+    const k = Math.max(1, Math.round(layer.length / ui.v.m)), a = kmeans(layer.map((i) => V[i].e), k, R), next = [];
+    for (let j = 0; j < k; j++) { const kids = layer.filter((_, i) => a[i] === j); if (!kids.length) continue; const e = unit(mix([1, unit(mix(...kids.map((i) => [1, V[i].e])))], [ui.v.err, r()])); V.push({ e, h: layers.length, kids, leaves: kids.flatMap((i) => V[i].leaves) }); next.push(V.length - 1); }
+    if (next.length >= layer.length) break; layer = next; layers.push(layer);
+  }
+  let x = 0; const place = (i) => { const v = V[i]; if (!v.kids.length) v.x = x++; else { v.kids.forEach(place); v.x = L.mean(v.kids.map((j) => V[j].x)); } }; layer.forEach(place); // drawing order
+  T = { V, layers };
+}
+const relevant = (l, i) => (l === 0 ? [i] : l === 3 ? L.range(64) : L.range(4 ** l).map((j) => (i >> (2 * l)) * 4 ** l + j));
+function pick(mt, q, k) {
+  const { V, layers } = T, s = V.map((v) => dot(v.e, q)), best = (ids, n) => ids.slice().sort((a, b) => s[b] - s[a]).slice(0, n);
+  if (mt === "flat") return best(layers[0], k); if (mt === "pool") return best(L.range(V.length), k);
+  const out = [], H = layers.length; let cand = layers[H - 1]; // traversal: the k nodes are shared between the levels
+  for (let d = 0; d < H && out.length < k && cand.length; d++) { const n = Math.min(k - out.length, Math.max(1, Math.floor(k * (d + 1) / H) - Math.floor(k * d / H))), p = best(cand, n); out.push(...p); cand = p.flatMap((i) => V[i].kids); }
+  return out;
+}
+function cover(sel, G, l) { const c = new Map(G.map((i) => [i, 0])); sel.forEach((n) => T.V[n].leaves.forEach((i) => { if (c.has(i)) c.set(i, Math.max(c.get(i), KEEP ** Math.max(0, T.V[n].h - l))); })); return c; }
+const score = (mt, l, i, k) => L.mean([...cover(pick(mt, W.Q[l][i], k), relevant(l, i), l).values()]);
+const Pt = new L.Plot("#t", { height: 300, xlim: [-1, 64], ylim: [-0.75, 1.08], pad: { l: 8, r: 8, t: 6, b: 4 } });
+const Pb = new L.Plot("#b", { height: 190, xlim: [-0.5, 3.5], ylim: [0, 1.06], pad: { l: 60, r: 8, t: 8, b: 26 } });
+Pt.ondraw = Pb.ondraw = draw;
+Pt.interact({ click: (x) => { let b = 0; T.layers[0].forEach((i) => { if (Math.abs(T.V[i].x - x) < Math.abs(T.V[b].x - x)) b = i; }); leaf = b; draw(); } });
+Pb.interact({ click: (x) => { ui.set("lv", String(L.clamp(Math.round(x), 0, 3)), false); draw(); } });
+function draw() {
+  const l = +ui.v.lv, { mt, k } = ui.v, { V, layers } = T, q = W.Q[l][leaf], sel = pick(mt, q, k), G = relevant(l, leaf), cov = cover(sel, G, l), H = layers.length - 1, y = (v) => v.h / H;
+  const sims = V.map((v) => dot(v.e, q)), mx = Math.max(...sims);
+  Pt.clear();
+  V.forEach((v) => v.kids.forEach((j) => Pt.line([v.x, V[j].x], [y(v), y(V[j])], { color: L.col("ink2"), width: 0.8, alpha: 0.35 })));
+  V.forEach((v, i) => { const on = sel.includes(i), r = (v.h ? 7 : 4) + (on ? 1.5 : 0); Pt.dot(v.x, y(v), { r, color: L.rgbStr(L.seq(0.1 + 0.9 * L.clamp(sims[i] / mx, 0, 1))), ring: false }); Pt.marker(v.x, y(v), { r, color: L.col(on ? "s2" : "ink2"), width: on ? 3 : 0.7 }); });
+  layers[0].forEach((i) => { const x = V[i].x; Pt.rect(x - 0.42, -0.3, x + 0.42, -0.16, { color: L.col(cov.has(i) ? "s7" : "neutral"), alpha: cov.has(i) ? 0.9 : 0.6 }); const c = cov.get(i) || 0; Pt.rect(x - 0.42, -0.52, x + 0.42, -0.38, { color: L.col(c ? "s3" : "neutral"), alpha: c ? 0.25 + 0.75 * c : 0.6 }); });
+  Pt.text("↑ chunks the question is about   ·   ↓ chunks covered by what was found", 31.5, -0.66, { align: "center", size: 11, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "node, darker = more similar to the question", color: L.rgbStr(L.seq(0.75)), kind: "dot" }, { label: "given to the LLM", color: L.col("s2"), kind: "dot" }, { label: "relevant chunk", color: L.col("s7") }, { label: "covered", color: L.col("s3") }]);
+  document.getElementById("cap").innerHTML = `Bottom row: the 64 chunks. Above: ${layers.slice(1).map((a) => a.length).join(" → ")} summaries. Click a chunk to ask about it.`;
+  const M = Object.keys(MT), avg = M.map((m) => LV.map((_, a) => L.mean(L.range(64).map((i) => score(m, a, i, k)))));
+  Pb.clear().axes({ ylabel: "question answered", yfmt: (v) => L.pct(v, 0), yticks: [0, 0.25, 0.5, 0.75, 1], xticks: [0, 1, 2, 3], xfmt: (v) => LV[v] || "" });
+  Pb.rect(l - 0.47, 0, l + 0.47, 1.06, { color: L.col("neutral"), alpha: 0.5 });
+  M.forEach((m, j) => LV.forEach((_, a) => { const x = a + (j - 1) * 0.27; Pb.rect(x - 0.12, 0, x + 0.12, avg[j][a], { color: L.col(MT[m][1]), alpha: m === mt ? 1 : 0.65 }); Pb.text(Math.round(100 * avg[j][a]), x, avg[j][a] + 0.01, { align: "center", baseline: "bottom", size: 10.5, color: L.col("ink2") }); }));
+  L.legend("#leg2", M.map((m) => ({ label: MT[m][0], color: L.col(MT[m][1]) })));
+  const nS = V.length - 64; L.readout("#ro", { "this question answered": L.pct(score(mt, l, leaf, k), 0), "average, this kind": L.pct(avg[M.indexOf(mt)][l], 0), "average, all four kinds": L.pct(L.mean(avg[M.indexOf(mt)]), 0), "summaries among the nodes": `${sel.filter((i) => V[i].h).length} of ${sel.length}`, "LLM calls to build": nS });
+}
+build(); draw();
+</script>
+</body></html>

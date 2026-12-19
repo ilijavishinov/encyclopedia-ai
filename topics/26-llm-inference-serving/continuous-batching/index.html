@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuous batching &amp; PagedAttention</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="continuous-batching" data-noterms="moment, chunk, chunks, page, pages, memory, reservation">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A GPU serves many users at once, because one pass through the model costs about the same for 1 user as for 30. Imagine a minibus. With <b>static batching</b> the bus fills up, drives, and nobody may board until the last passenger has got off. One person going to the far end of the line keeps 7 empty seats driving around. With <b>continuous batching</b> the bus stops after every token: whoever is finished gets off, whoever is waiting gets on.</p>
+    <p>The second waste is memory. Nobody knows in advance how long an answer will be, so the simple solution reserves space for the longest possible one. That is like booking a whole row per passenger in case they fall asleep. <b>PagedAttention</b> hands out memory in small pages, only when they are needed. More passengers fit, and the bus is full.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Keep a queue of waiting requests and a set of running ones.</li>
+      <li>After each pass, remove the requests that produced their end token and free their memory.</li>
+      <li>Admit waiting requests as long as a seat and enough free memory for their prompt are available.</li>
+      <li>Store each request's KV cache in fixed-size pages. A page table records which page holds which part, so the pages may lie anywhere.</li>
+      <li>When a request needs one more page and none is left, pause the newest request, take its pages, and continue it later.</li>
+    </ol>
+  </div>
+  <h2>Orca (2022) → vLLM (2023)</h2>
+  <p>Gyeong-In Yu and colleagues at Seoul National University built <b>Orca</b> (OSDI 2022) and introduced <i>iteration-level scheduling</i>: the scheduler decides after every single pass, not after every batch. Woosuk Kwon and colleagues at UC Berkeley then looked at the memory and found that existing systems used only 20% to 38% of the reserved KV-cache memory for actual tokens. Their answer, <b>PagedAttention</b> in the open-source server <b>vLLM</b> (SOSP 2023), borrows virtual memory from operating systems. They report 2 to 4 times the throughput of earlier systems at the same latency. Both ideas are standard today, in vLLM, SGLang and TensorRT-LLM.</p>
+  $$\text{seat use}_{\text{static}}=\frac{\tfrac1B\sum_{i=1}^{B} o_i}{\max_i\,o_i}$$
+  <span class="fx"><b>In words:</b> In a static batch every seat stays occupied until the longest answer is done. The useful share is the average answer length divided by the longest one. If all answers have the same length, nothing is lost. With one long answer among short ones, most of the work is wasted, and larger batches make it worse because the maximum grows.<span class="sym">$B$ — requests in the batch; $o_i$ — output tokens of request $i$</span></span>
+  $$B_{\text{reserve}}=\Big\lfloor\frac{M}{L_{\max}}\Big\rfloor\qquad\text{versus}\qquad B_{\text{pages}}\approx\frac{M}{\overline{L}+\tfrac{g}{2}}$$
+  <span class="fx"><b>In words:</b> How many requests fit. With reservation each one takes the maximum length. With pages each one takes what it uses right now, plus on average half a page that is started but not full. Since the current average length is far below the maximum, several times more requests run side by side.<span class="sym">$M$ — cache memory in tokens; $L_{\max}$ — longest allowed length; $\overline L$ — average current length of running requests; $g$ — page size in tokens; $\lfloor\cdot\rfloor$ — round down</span></span>
+  $$\text{address}(i)=\text{table}\big[\lfloor i/g\rfloor\big]\cdot g+(i \bmod g)$$
+  <span class="fx"><b>In words:</b> To find token $i$ of a request, look up which page holds it, then count forward inside the page. This one extra lookup is all that attention has to pay for the freedom to put pages anywhere. Two requests with the same beginning can even point to the same pages, which is the basis of prefix caching.<span class="sym">$i$ — token position; $g$ — page size; table — the request's list of pages</span></span>
+  <p><b>What to watch.</b> More users per pass means each of them gets tokens a little more slowly, so servers cap the number of seats. When memory runs out, paused requests must recompute their cache, which wastes work: if you see many preemptions, lower the cap. Admitting a long prompt delays everyone who is already running unless the prefill is done in chunks. And large pages waste memory at the end of each request, while tiny ones make the table long. vLLM uses 16 tokens per page by default.</p>
+  <p><b>About the data.</b> The lab simulates 60 requests that are all waiting at time 0. Answer lengths are random with a long tail (log-normal), because that is what real traffic looks like. Every pass counts as one time step, whatever its size, and prompt processing is free. Real gains are therefore smaller than the ones shown here.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Compare the three systems in the list. Static batching needs about 4,600 passes for the 60 requests, refilling seats brings it to about 2,200, pages to about 1,050. Other random requests give the same order: refilling is 2 to 3 times faster than static, pages 3 to 6 times.</li>
+      <li>Set the spread of answer lengths to 0. All answers are equally long and static batching is as good as continuous batching: the first trick only pays when lengths differ. Pages still help.</li>
+      <li>With static batching, click into the upper plot at a moment when most rows are grey. The memory map shows blocks that stay reserved for finished requests.</li>
+      <li>Choose pages and raise the page size to 256 tokens. The end of each request now wastes a lot, requests get paused, and the number of passes grows by about a quarter.</li>
+    </ul>
+  </div>
+  <div class="refs">References: G.-I. Yu et al., "Orca: a distributed serving system for transformer-based generative models" (OSDI, 2022); W. Kwon et al., "Efficient memory management for large language model serving with PagedAttention" (SOSP, 2023); A. Agrawal et al., "Taming throughput-latency tradeoff in LLM inference with Sarathi-Serve" (OSDI, 2024). See also <a href="../../24-transformer-architectures/kv-cache/index.html">KV cache</a> and <a href="../../26-llm-inference-serving/prefill-decode/index.html">prefill vs decode</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="m"></canvas><div class="cap" id="mcap"></div></div>
+  <div class="viz"><canvas id="d"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const MEM = 8192, LMAX = 1024, NREQ = 60, SEATS = 32, HUES = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"];
+const SYS = { static: "static batching, space reserved", cont: "continuous batching, space reserved", paged: "continuous batching, pages" };
+const ui = L.controls("#ctl", {
+  sys: { type: "select", label: "system shown above", options: SYS, value: "static" },
+  sd: { label: "spread of answer lengths", min: 0, max: 1.5, step: 0.1, value: 1 },
+  g: { label: "page size (tokens)", min: 3, max: 8, value: 4, fmt: (v) => String(2 ** v) },
+  seed: { label: "random requests no.", min: 1, max: 10, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Run through time", primary: true, id: "play", onClick: () => {} }] },
+}, (k) => { if (k !== "sys") build(); else cursor = null; draw(); });
+let reqs = [], runs = {}, cursor = null;
+function requests() {
+  const R = L.Random(100 + ui.v.seed), sd = ui.v.sd;
+  return L.range(NREQ).map((id) => { const p = 40 + R.int(160), z = R.n(); return { id, p, o: L.clamp(Math.round(220 * Math.exp(sd * z - sd * sd / 2)), 5, LMAX - p) }; });
+}
+// Simulates one system. Records who sits where, and (until step `stop`) which memory blocks belong to whom.
+function simulate(sys, stop = Infinity) {
+  const g = sys === "paged" ? 2 ** ui.v.g : 16, nb = MEM / g, owner = new Int16Array(nb).fill(-1), seats = sys === "paged" ? SEATS : MEM / LMAX, sit = new Array(seats).fill(null);
+  const q = reqs.map((r) => ({ ...r, out: 0, pages: [] })), bars = [], done = []; let t = 0, free = nb, used = 0, held = 0, busy = 0, pre = 0;
+  const give = (r) => { r.pages.forEach((b) => { owner[b] = -1; }); free += r.pages.length; r.pages = []; };
+  const take = (r, n) => { for (let b = 0; b < nb && n > 0; b++) if (owner[b] < 0) { owner[b] = r.id; r.pages.push(b); free--; n--; } };
+  const leave = (r, why) => { sit[r.seat] = null; bars.push({ id: r.id, seat: r.seat, t0: r.t0, t1: t, why }); };
+  while ((q.length || sit.some(Boolean)) && t < stop && t < 20000) {
+    if (sys !== "static" || !sit.some(Boolean)) for (let s = 0; s < seats && q.length; s++) if (!sit[s]) { const r = q[0], need = sys === "paged" ? Math.ceil((r.p + r.out + 1) / g) : LMAX / g; if (need > free) break; q.shift(); r.seat = s; r.t0 = t; sit[s] = r; take(r, need); }
+    if (sys === "paged") sit.filter(Boolean).sort((a, b) => a.id - b.id).forEach((r) => { // the oldest get their page first
+      while (sit[r.seat] === r && r.pages.length * g < r.p + r.out + 1) { if (free) take(r, 1); else { const v = sit.filter(Boolean).sort((a, b) => b.id - a.id)[0]; give(v); leave(v, "paused"); q.unshift(v); pre++; } } });
+    t++; let n = 0, u = 0; sit.forEach((r) => { if (r && r.out < r.o) { r.out++; n++; if (r.out === r.o) { r.end = t; done.push(t); } } if (r) u += r.p + r.out; });
+    busy += n; used += u; held += (nb - free) * g;
+    if (t >= stop) return { owner, g, sit, nb };
+    sit.forEach((r) => { if (r && r.out >= r.o && (sys !== "static" || sit.every((x) => !x || x.out >= x.o))) { give(r); leave(r, "done"); bars[bars.length - 1].end = r.end; } });
+  }
+  return { T: t, bars, done, avg: busy / t, memUse: used / held, pre, seats, meanEnd: L.mean(done) };
+}
+function build() { reqs = requests(); runs = {}; Object.keys(SYS).forEach((s) => { runs[s] = simulate(s); }); cursor = null; }
+const loop = L.loop(() => { const T = runs[ui.v.sys].T; cursor = (cursor === null || cursor >= T ? 0 : cursor) + T / 240; draw(); if (cursor >= T) { cursor = T; draw(); return false; } });
+L.playButton(ui.els.play, loop, ["▶ Run through time", "⏸ Pause"]);
+const Pg = new L.Plot("#g", { height: 230, xlim: [0, 1000], ylim: [8, 0], pad: { l: 46, b: 30 } });
+const Pm = new L.Plot("#m", { height: 130, xlim: [0, 64], ylim: [8, 0], pad: { l: 6, r: 6, t: 4, b: 4 } });
+const Pd = new L.Plot("#d", { height: 170, xlim: [0, 1000], ylim: [0, NREQ], pad: { l: 46, b: 30 } });
+Pg.ondraw = Pm.ondraw = Pd.ondraw = draw;
+const pick = (x) => { cursor = L.clamp(x, 1, runs[ui.v.sys].T); draw(); }; Pg.interact({ down: (x) => { pick(x); return true; }, drag: pick, click: pick });
+const hue = (id) => L.col(HUES[id % 8]);
+function draw() {
+  const r = runs[ui.v.sys], now = Math.max(1, Math.round(cursor === null ? r.T * 0.4 : cursor)), xmax = Math.max(...Object.values(runs).map((q) => q.T));
+  Pg.setLimits([0, xmax], [r.seats, 0]); Pg.clear().axes({ xlabel: "passes through the model", ylabel: "seat", grid: false, yticks: r.seats > 10 ? [0, 8, 16, 24, 32] : [0, 2, 4, 6, 8] });
+  Pg.rect(0, 0, r.T, r.seats, { color: L.col("neutral"), alpha: 0.35 });
+  r.bars.forEach((b) => { const e = b.end || b.t1; Pg.rect(b.t0, b.seat + 0.08, e, b.seat + 0.92, { color: hue(b.id), alpha: 0.85 }); if (e < b.t1) Pg.rect(e, b.seat + 0.08, b.t1, b.seat + 0.92, { color: L.col("ink2"), alpha: 0.35 }); if (b.why === "paused") Pg.cross(b.t1, b.seat + 0.5, { size: 3.5, color: L.col("ink") }); });
+  Pg.vline(now, { color: L.col("ink"), width: 2 });
+  L.legend("#leg1", [{ label: "request is writing (colours = requests)", color: L.col("s1") }, { label: "finished, seat still blocked", color: L.col("ink2") }, { label: "empty seat", color: L.col("neutral") }, { label: "moment shown in the memory map (click)", color: L.col("ink"), kind: "line" }]);
+  const S = simulate(ui.v.sys, now), cols = S.nb >= 256 ? 64 : 32, rows = S.nb / cols, count = {}; let used = 0;
+  Pm.setLimits([0, cols], [rows, 0]); Pm.clear(); const by = {}; S.sit.forEach((x) => { if (x) by[x.id] = x; });
+  for (let b = 0; b < S.nb; b++) { const x = b % cols, y = Math.floor(b / cols), id = S.owner[b]; if (id < 0) { Pm.rect(x + 0.06, y + 0.06, x + 0.94, y + 0.94, { color: L.col("neutral"), alpha: 0.5 }); continue; } const q = by[id], k = (count[id] = (count[id] || 0) + 1) - 1, live = q.out < q.o || ui.v.sys !== "static", f = L.clamp((q.p + q.out - k * S.g) / S.g, 0, 1); used += f * S.g;
+    Pm.rect(x + 0.06, y + 0.06, x + 0.94, y + 0.94, { color: hue(id), alpha: 0.22 }); if (f > 0) Pm.rect(x + 0.06, y + 0.06, x + 0.06 + 0.88 * f, y + 0.94, { color: live ? hue(id) : L.col("ink2"), alpha: live ? 1 : 0.45 }); }
+  document.getElementById("mcap").textContent = `Cache memory after ${now} passes, one cell = ${S.g} tokens. Full colour: holds tokens (${L.pct(used / MEM, 0)} of the memory). Pale: reserved but empty. Dark grey: belongs to a finished request. Light grey: free.`;
+  Pd.setLimits([0, xmax], [0, NREQ * 1.03]); Pd.clear().axes({ xlabel: "passes through the model", ylabel: "requests finished" });
+  const cs = { static: "s8", cont: "s4", paged: "s1" }; Object.entries(runs).forEach(([k, q]) => { const d = q.done.slice().sort((a, b) => a - b), X = [0], Y = [0]; d.forEach((t, i) => { X.push(t, t); Y.push(i, i + 1); }); X.push(xmax); Y.push(NREQ); Pd.line(X, Y, { color: L.col(cs[k]), width: k === ui.v.sys ? 3 : 1.8 }); });
+  L.legend("#leg2", Object.entries(SYS).map(([k, label]) => ({ label, color: L.col(cs[k]), kind: "line" })));
+  L.readout("#ro", { "passes for all 60 requests": r.T.toLocaleString("en"), "requests writing at once (average)": L.fmt(r.avg, 1), "reserved memory that holds tokens": L.pct(r.memUse, 0), "average time until a request is done": Math.round(r.meanEnd) + " passes", "requests paused for lack of memory": r.pre, "speed compared with static": L.fmt(runs.static.T / r.T, 1) + "×" });
+}
+build(); draw();
+</script>
+</body></html>

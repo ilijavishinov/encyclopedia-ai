@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-token prediction (MTP)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="multi-token-prediction">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A standard LLM is trained to guess just the very next token. <b>Multi-token prediction</b> adds extra small heads that, from the same position, also guess the token after that, and the one after that. During training this is a richer signal: the model must plan a little ahead rather than greedily matching the next word, which helps especially for code and reasoning. At inference the extra heads come for free as a <b>draft</b>: guess the next k tokens at once, then check them with the main head in a single forward pass. When the guesses are right (often, for predictable text), you emit several tokens per step. This is self-speculative decoding with no separate draft model.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>A shared trunk produces a hidden state $\mathbf h_t$ for position $t$.</li>
+      <li>Head $i$ ($i=1..k$) predicts token $x_{t+i}$ from $\mathbf h_t$. In DeepSeek-V3 the heads are chained small transformer blocks.</li>
+      <li>Train on the sum of all heads' cross-entropies.</li>
+      <li>Inference: heads 2..k draft future tokens; the next forward pass verifies them, and the longest prefix that matches what the main model itself samples is accepted. The output distribution is unchanged.</li>
+    </ol>
+  </div>
+  <h2>Gloeckle et al. (Meta, 2024), DeepSeek-V3 (2024), and 2025–26 models</h2>
+  <p>Earlier, Stern et al. (2018) proposed blockwise parallel decoding, and Medusa (2024) bolted extra heads onto a frozen LLM for speculation. Gloeckle et al. showed that <i>training</i> with 4-token prediction made 7–13B code models notably better (more problems solved on HumanEval/MBPP) and up to 3× faster at inference. DeepSeek-V3 used one sequential MTP module for denser training signals and reported an 85–90% acceptance rate for the second token, giving ~1.8× decoding throughput. Several 2025–26 open models (e.g. GLM-4.5, MiMo, Qwen3-Next) ship MTP layers for speculative decoding.</p>
+  $$\mathcal L_{\text{MTP}}=-\sum_t\sum_{i=1}^{k}w_i\log p_{\theta}^{(i)}\big(x_{t+i}\mid x_{\le t}\big)$$
+  <span class="fx"><b>In words:</b> Each position is trained to predict not just the next token but the next k tokens, with head $i$ responsible for the token $i$ steps ahead. The weights $w_i$ balance near and far predictions (DeepSeek-V3 weights the extra module by a small factor).<span class="sym">$p^{(i)}$ — head $i$'s distribution; $k$ — number of predicted tokens</span></span>
+  $$\mathbb E[\text{tokens per step}]=1+\sum_{j=1}^{k-1}\prod_{i=2}^{j+1}a_i$$
+  <span class="fx"><b>In words:</b> You always get the verified next token, plus each drafted token as long as all drafts before it were also correct. So the gain depends on the per-head acceptance rates $a_i$, which fall off with distance.<span class="sym">$a_i$ — probability head $i$'s draft matches what the main head would output</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Watch the per-head accuracy bars: head 1 (next token) is most accurate, and accuracy falls with distance.</li>
+      <li>Press ▶ to decode with self-speculation. Green tokens were accepted drafts, so several tokens are emitted per step on predictable stretches.</li>
+      <li>Raise "text randomness". Drafts get rejected more often and the speed-up shrinks toward 1×.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Stern, N. Shazeer & J. Uszkoreit, "Blockwise parallel decoding for deep autoregressive models", NeurIPS (2018); F. Gloeckle et al., "Better &amp; faster large language models via multi-token prediction", ICML (2024); T. Cai et al., "Medusa" (2024); DeepSeek-AI, "DeepSeek-V3 technical report" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div class="cap">Held-out accuracy of each prediction head (head i predicts the token i steps ahead)</div></div>
+  <div class="viz"><canvas id="t"></canvas><div class="cap" id="tcap">Self-speculative decoding: each row is one forward pass</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// Toy "language": a sequence generator with templates (predictable) + random fills
+const VOC = ["the", "cat", "dog", "sat", "ran", "on", "under", "a", "mat", "rug", "and", "then", "slept", "ate", ".", "it"];
+const TPL = [["the", "*", "sat", "on", "the", "mat", "."], ["a", "*", "ran", "under", "a", "rug", "."], ["then", "it", "slept", "."], ["the", "*", "ate", "and", "then", "it", "slept", "."]];
+let heads = null, test = [], out = [], steps = [], ctxPos = 0;
+const ui = L.controls("#ctl", {
+  k: { label: "heads k (tokens predicted per position)", min: 1, max: 6, value: 4 },
+  noise: { label: "text randomness", min: 0, max: 0.6, step: 0.02, value: 0.08 },
+  btns: { type: "buttons", items: [{ label: "▶ Decode", primary: true, id: "play", onClick: () => {} }, { label: "Restart", onClick: () => { startDecode(); draw(); } }] },
+}, () => { train(); startDecode(); draw(); });
+function corpus(n, R) { const out = []; while (out.length < n) { const t = TPL[R.int(TPL.length)]; t.forEach((w) => out.push(w === "*" ? (R.u() < 0.5 ? "cat" : "dog") : R.u() < ui.v.noise ? VOC[R.int(VOC.length)] : w)); } return out; }
+// "model": head i predicts x_{t+i} from context (x_{t-1}, x_t) by counting (an n-gram stand-in for a trained network)
+function train() { const R = L.Random(4), tr = corpus(6000, R); test = corpus(1200, L.Random(9)); heads = L.range(6).map((i) => { const tab = new Map(); for (let t = 1; t + i + 1 < tr.length; t++) { const key = tr[t - 1] + "|" + tr[t], m = tab.get(key) || new Map(); m.set(tr[t + i + 1], (m.get(tr[t + i + 1]) || 0) + 1); tab.set(key, m); } return tab; }); }
+function pred(i, a, b) { const m = heads[i].get(a + "|" + b); if (!m) return "."; let best = null, bc = -1; m.forEach((c, w) => { if (c > bc) { bc = c; best = w; } }); return best; }
+function acc(i) { let c = 0, n = 0; for (let t = 1; t + i + 1 < test.length; t++) { n++; if (pred(i, test[t - 1], test[t]) === test[t + i + 1]) c++; } return c / n; }
+// Verification by sampling: at each position the main model (head 1) samples a token; a draft is accepted only if it equals that sample.
+// The emitted text therefore has exactly the main model's distribution, whatever the drafts were.
+function sample(a, b) { const m = heads[0].get(a + "|" + b); if (!m) return "."; let tot = 0; m.forEach((c) => (tot += c)); let u = L.R.u() * tot; for (const [w, c] of m) { u -= c; if (u <= 0) return w; } return "."; }
+let nDraft = 0, nAcc = 0, pending = null;
+// One forward pass = emit the main model's token computed by the previous pass ("pending"), plus every draft that matches
+// what the main model samples at that position. The main model's sample at the first mismatch (correction), or after all
+// drafts (bonus), is computed in this same pass and becomes the next pass's first token. Tokens per pass = 1 + accepted.
+function startDecode() { out = ["the", "cat"]; steps = []; nDraft = 0; nAcc = 0; pending = sample("the", "cat"); }
+function decodeStep() {
+  const k = ui.v.k, n = out.length, a = out[n - 2], b = out[n - 1];
+  const draft = [null]; for (let i = 1; i < k; i++) draft.push(pred(i, a, b));
+  const first = pending, row = [first], ctx = [a, b, first]; let next = null;
+  for (let i = 1; i < k; i++) { const s = sample(ctx[ctx.length - 2], ctx[ctx.length - 1]); nDraft++; if (s === draft[i]) { nAcc++; row.push(s); ctx.push(s); } else { row.push({ rej: draft[i] }); next = s; break; } }
+  if (next === null) next = sample(ctx[ctx.length - 2], ctx[ctx.length - 1]);
+  row.forEach((x) => { if (typeof x === "string") out.push(x); }); pending = next; steps.push({ draft, acc: row }); return out.length < 80;
+}
+let accT = 0;
+const loop = L.loop((dt) => { accT += dt; if (accT > 0.45) { accT = 0; const ok = decodeStep(); draw(); if (!ok || steps.length >= 14) return false; } });
+L.playButton(ui.els.play, loop, ["▶ Decode", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 150, xlim: [0.4, 6.6], ylim: [0, 1], pad: { l: 44, b: 26 } });
+const Pt = new L.Plot("#t", { height: 300, xlim: [0, 12], ylim: [0, 14], pad: { l: 8, r: 8, t: 8, b: 8 } });
+Pa.ondraw = Pt.ondraw = draw;
+function draw() {
+  const k = ui.v.k, accs = L.range(6).map(acc);
+  Pa.clear().axes({ xlabel: "head (tokens ahead)", ylabel: "accuracy", xticks: L.range(6).map((i) => i + 1), yfmt: (v) => L.pct(v, 0) });
+  Pa.bars(L.range(6).map((i) => i + 1), accs, 0.6, { colors: accs.map((_, i) => L.col(i < k ? "s1" : "soft")) });
+  accs.forEach((a, i) => Pa.text(L.pct(a, 0), i + 1, a, { dy: -8, align: "center", size: 10 }));
+  Pt.setLimits([0, 12], [0, 14.5]); Pt.clear();
+  steps.slice(-14).forEach((s, r) => { const y = 14 - r - 0.5; Pt.text(`pass ${steps.length > 14 ? steps.length - 14 + r + 1 : r + 1}`, 0.1, y, { size: 10, color: L.col("ink2") });
+    s.acc.forEach((x, i) => { const ok = typeof x === "string", w = ok ? x : "✗ " + x.rej, x0 = 1.6 + i * 1.6; Pt.rect(x0, y - 0.38, x0 + 1.5, y + 0.38, { color: i === 0 ? L.col("s1") : ok ? L.col("good") : L.col("s2"), alpha: 0.85 }); Pt.text(w, x0 + 0.75, y, { align: "center", size: 10, color: "#fff", weight: 600 }); }); });
+  if (!steps.length) Pt.text("press ▶ Decode", 6, 7, { align: "center", size: 13, color: L.col("ink2") });
+  document.getElementById("tcap").innerHTML = `Each row = one forward pass. <b>Blue</b>: the verified next token. <b>Green</b>: accepted draft tokens (free). <b>Orange ✗</b>: first rejected draft (discarded). The main model's own token at that position, computed in the same pass, starts the next row.`;
+  const tokPerStep = steps.length ? L.mean(steps.map((s) => s.acc.filter((x) => typeof x === "string").length)) : NaN;
+  L.readout("#ro", { "generated": out.slice(2).join(" ").slice(-70), "tokens per forward pass": isNaN(tokPerStep) ? "—" : L.fmt(tokPerStep, 2), "draft acceptance rate": nDraft ? L.pct(nAcc / nDraft, 0) : "—" });
+}
+train(); startDecode(); draw();
+L.preview(ui.els.play, () => decodeStep() && steps.length < 14, startDecode, { draw });
+</script>
+</body></html>

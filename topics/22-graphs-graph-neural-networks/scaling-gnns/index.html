@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scaling GNNs: neighbour sampling, Cluster-GCN &amp; GraphSAINT</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="scaling-gnns" data-noterms="batch, cluster, exponential">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>You want an honest opinion about a restaurant, so you ask your friends. To be sure, your friends ask their friends, and those ask theirs. With 100 friends each, three rounds of asking already involve a million people, all for a single restaurant.</p>
+    <p>A <b>graph neural network</b> has the same problem. To compute the output of one node with three layers it needs everything within three hops. On a photo data set you can simply take 100 random photos per training step. On a graph, 100 random nodes drag almost the whole graph into memory. This is called the <b>neighbour explosion</b>.</p>
+    <p>There are two ways out. Either everyone asks only a few random friends (<b>neighbour sampling</b>), or you take one whole neighbourhood, close its borders and let people talk only among themselves (<b>subgraph sampling</b>: Cluster-GCN and GraphSAINT).</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Pick a small batch of $B$ <i>target</i> nodes whose labels are known.</li>
+      <li><b>Neighbour sampling:</b> starting from the targets, go back layer by layer. For each node draw at most $s$ of its neighbours and forget the rest.</li>
+      <li><b>Cluster-GCN:</b> cut the graph once into many tightly knit parts. A batch is a few random parts plus the links between them.</li>
+      <li><b>GraphSAINT:</b> start short random walks in random places. All visited nodes and the links between them form the batch.</li>
+      <li>Run the network and backpropagation only on that piece, update the weights, then draw a new piece.</li>
+      <li>For the final predictions, go through the full graph once, layer by layer, on the CPU if needed.</li>
+    </ol>
+  </div>
+  <h2>GraphSAGE (2017) → FastGCN, PinSage (2018) → Cluster-GCN (2019) → GraphSAINT, SIGN (2020)</h2>
+  <p>The first GCN was trained on the whole graph at once, which worked for citation networks with a few thousand papers. William Hamilton, Rex Ying and Jure Leskovec introduced neighbour sampling in <b>GraphSAGE</b> (2017). A year later Pinterest used the idea in <b>PinSage</b>, on a graph of 3 billion nodes and 18 billion edges. <b>FastGCN</b> (Chen, Ma &amp; Xiao, 2018) sampled a fixed number of nodes per <i>layer</i> instead of per node. Wei-Lin Chiang and colleagues then noticed that a batch is most efficient when its nodes are each other's neighbours, because then every computed vector is used many times: <b>Cluster-GCN</b> (2019). Hanqing Zeng and colleagues replaced the fixed parts by random subgraphs and corrected the resulting bias: <b>GraphSAINT</b> (2020).</p>
+  $$\text{nodes needed}\;\le\; B\sum_{l=0}^{L} d^{\,l}\quad\text{(all neighbours)}\qquad\text{vs.}\qquad B\sum_{l=0}^{L} s^{\,l}\quad\text{(sampling)}$$
+  <span class="fx"><b>In words:</b> each layer multiplies the number of nodes by the number of neighbours. With $d=50$ and three layers one target needs up to 127,551 nodes; with $s=5$ at most 156. Sampling does not remove the exponential growth, it only makes its base small. The sum is an upper limit, since the same node can be reached on several paths and is loaded only once.<span class="sym">$B$ — number of target nodes in the batch; $L$ — number of layers; $d$ — average number of neighbours; $s$ — neighbours drawn per node (the <i>fan-out</i>)</span></span>
+  $$\tilde{\mathbf m}_v=\frac{1}{d_v+1}\Big(\mathbf h_v+\frac{d_v}{s}\sum_{u\in S_v}\mathbf h_u\Big),\qquad \mathrm{Var}(\tilde{\mathbf m}_v)\;\propto\;\frac1s-\frac1{d_v}$$
+  <span class="fx"><b>In words:</b> the sampled neighbours stand in for all of them, so their sum is scaled up by $d_v/s$. On average the result equals the mean over all neighbours; what we pay is noise. The noise disappears when $s=d_v$ and falls quickly at first, which is why 5 to 25 neighbours are usually enough. (The whole network is not linear, so the final gradient still has a small bias.)<span class="sym">$\mathbf h_u$ — vector of node $u$; $S_v$ — the $s$ neighbours drawn for node $v$; $d_v$ — its number of neighbours; $\tilde{\mathbf m}_v$ — the estimated average</span></span>
+  $$\mathcal L_{\text{batch}}=\sum_{v\in \mathcal S}\frac{\ell_v}{p_v},\qquad p_v=P(v\in\mathcal S)$$
+  <span class="fx"><b>In words:</b> a random walk visits well-connected nodes more often than lonely ones. GraphSAINT therefore divides each node's loss by its chance of being drawn. Averaged over many subgraphs this gives the loss of the full graph. The chances are estimated by drawing a few hundred subgraphs before training.<span class="sym">$\mathcal S$ — nodes of the sampled subgraph; $\ell_v$ — loss of node $v$; $p_v$ — probability that $v$ is in the subgraph</span></span>
+  <h2>What each method gives up</h2>
+  <p><b>Neighbour sampling</b> uses real neighbourhoods and works for every graph, but its cost still grows with depth, and most of the time goes into fetching vectors from main memory. <b>Cluster-GCN</b> has a cost that does not depend on depth. However, it ignores the links between parts that are not in the same batch, and nodes in one part tend to belong to one class. A batch made of a single part is therefore lopsided; taking several random parts per step repairs this. <b>GraphSAINT</b> mixes the graph better but its subgraphs are thin, so the training signal is noisier.</p>
+  <p>A third idea avoids the problem altogether. <b>SGC</b> (2019) and <b>SIGN</b> (2020) average the raw features over 1, 2, 3 … hops once, before training, and then train an ordinary network on the result. If your graph fits in memory, start with the full graph: it is the simplest option and has no sampling noise.</p>
+  <p><b>About the data.</b> The graph is simulated: 2,400 nodes in 80 tight groups of 30, about 8 links per node, a quarter of them to random other places. All nodes of a group share one of four classes, and their features are so noisy that a node alone is not enough. Cluster-GCN is given the true groups, a job that a program such as METIS does on real data. Real graphs are far larger, so there the savings are far larger too.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Choose "all neighbours". With 2 layers, 45 targets already need about 1,460 of the 2,400 nodes; drawing 4 neighbours per node cuts that to about 700. Now raise the layers to 4: both load more than 90% of the graph. The two subgraph methods stay below 100 nodes at every depth.</li>
+      <li>Go back to 2 layers and press ▶. After 200 steps the full graph reaches 83.2%, neighbour sampling 81.8% with 18 times less work, Cluster-GCN 80.4%. GraphSAINT is behind (72.5%): its subgraphs of about 80 nodes are thin and noisy here. With 150 targets per batch it gets to 79.6%.</li>
+      <li>Draw only 1 neighbour per node and train: sampling drops to 59%, the estimate of the neighbourhood is mostly noise. With 10 neighbours it is as good as with 4 (81.7%), but the work is 1.6 times larger.</li>
+      <li>Set the targets to 15, so that Cluster-GCN gets a single part with a single class per step, and train. The green curve jumps around and dips to 63% in the middle of the training. With 150 targets (ten parts per step) it does not fall below 79% after step 40.</li>
+    </ul>
+  </div>
+  <div class="refs">References: W. Hamilton, R. Ying &amp; J. Leskovec, "Inductive representation learning on large graphs" (NeurIPS, 2017); J. Chen, T. Ma &amp; C. Xiao, "FastGCN" (ICLR, 2018); R. Ying et al., "Graph convolutional neural networks for web-scale recommender systems" (KDD, 2018); W.-L. Chiang et al., "Cluster-GCN: an efficient algorithm for training deep and large graph convolutional networks" (KDD, 2019); F. Wu et al., "Simplifying graph convolutional networks" (ICML, 2019); H. Zeng et al., "GraphSAINT: graph sampling based inductive learning method" (ICLR, 2020); F. Frasca et al., "SIGN: scalable inception graph neural networks" (2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg"></div></div>
+  <div class="row2"><div class="viz"><canvas id="a"></canvas></div><div class="viz"><canvas id="b"></canvas></div></div>
+  <div id="leg2"></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 2400, C = 80, K = 4, F = 8, HID = 16, STEPS = 200;
+const ui = L.controls("#ctl", {
+  m: { type: "select", label: "how the batch is built (top picture)", options: { all: "all neighbours", ns: "neighbour sampling", cl: "Cluster-GCN", sa: "GraphSAINT" }, value: "ns" },
+  L: { label: "layers L", min: 1, max: 4, value: 2 },
+  B: { label: "target nodes per batch B", min: 15, max: 150, step: 15, value: 45 },
+  s: { label: "neighbours drawn per node s", min: 1, max: 10, value: 4 },
+  btns: { type: "buttons", items: [{ label: "▶ Train all four", primary: true, id: "play", onClick: () => {} }, { label: "Draw another batch", onClick: () => { seed++; pick(); draw(); } }] },
+}, (k) => { if (k !== "m") { if (k !== "L") counts(); init(); } pick(); draw(); });
+const COL = { all: "s4", ns: "s1", cl: "s3", sa: "s7" }, NAME = { ns: "neighbour sampling", cl: "Cluster-GCN", sa: "GraphSAINT" };
+// ---- the graph
+const R0 = L.Random(3), com = L.range(N).map((i) => Math.floor(i / 30)), cls = com.map((c) => c % K), nb = L.range(N).map(() => new Set());
+const link = (a, b) => { if (a !== b) { nb[a].add(b); nb[b].add(a); } };
+for (let v = 0; v < N; v++) { for (let i = R0.poisson(3.5); i > 0; i--) link(v, com[v] * 30 + R0.int(30)); for (let i = R0.poisson(1); i > 0; i--) link(v, R0.int(N)); }
+const NB = nb.map((s) => [...s]), deg = NB.map((x) => x.length), NE = L.sum(deg) / 2, cut = L.sum(NB.map((x, v) => x.filter((u) => com[u] !== com[v]).length)) / 2 / NE;
+const mu = L.range(K).map(() => { const a = L.range(F).map(() => R0.n()), n = L.norm(a); return a.map((v) => v / n); }), X = new Float64Array(N * F);
+for (let v = 0; v < N; v++) for (let f = 0; f < F; f++) X[v * F + f] = mu[cls[v]][f] + R0.n(0, 2);
+const isTrain = L.range(N).map(() => R0.u() < 0.5), TR = L.range(N).filter((v) => isTrain[v]);
+const pos = L.range(N).map((v) => { const c = com[v], g = c % 10, h = Math.floor(c / 10), a = 2.4 * (v % 30) + c, r = 0.075 * Math.sqrt(v % 30 + 0.6); return [g + 0.5 + r * Math.cos(a), (h + 0.5) * 0.92 + r * Math.sin(a)]; });
+// ---- batches. A block = { V: node lists per layer (V[0] = inputs), P: rows of (columns, weights) per layer }
+const where = new Int32Array(N).fill(-1);
+function rowsOf(list) { // average over all neighbours that are inside the list
+  list.forEach((v, i) => (where[v] = i)); const P = list.map((v, i) => { const c = [i]; NB[v].forEach((u) => { if (where[u] >= 0) c.push(where[u]); }); return [c, c.map(() => 1 / c.length)]; }); list.forEach((v) => (where[v] = -1)); return P;
+}
+function sampled(targets, Ls, s, R) {
+  const V = [targets], P = [];
+  for (let l = 0; l < Ls; l++) {
+    const rows = V[0], all = rows.slice(); rows.forEach((v, i) => (where[v] = i));
+    const M = rows.map((v, i) => { const n = NB[v]; let p = n; if (n.length > s) { p = n.slice(); for (let j = 0; j < s; j++) { const r = j + R.int(p.length - j), t = p[j]; p[j] = p[r]; p[r] = t; } p.length = s; }
+      const w = p.length ? n.length / p.length / (n.length + 1) : 0, c = [i], ws = [1 / (n.length + 1)]; p.forEach((u) => { if (where[u] < 0) { where[u] = all.length; all.push(u); } c.push(where[u]); ws.push(w); }); return [c, ws]; });
+    all.forEach((v) => (where[v] = -1)); V.unshift(all); P.unshift(M);
+  }
+  return { V, P };
+}
+const some = (arr, k, R) => { const a = arr.slice(); for (let j = 0; j < k; j++) { const r = j + R.int(a.length - j), t = a[j]; a[j] = a[r]; a[r] = t; } return a.slice(0, k); };
+function walkSet(B, R) { const S = new Set(); for (let r = Math.round(0.4 * B); r > 0; r--) { let v = R.int(N); S.add(v); for (let h = 0; h < 4; h++) if (deg[v]) { v = NB[v][R.int(deg[v])]; S.add(v); } } return [...S]; }
+const subNodes = (m, B, R) => (m === "cl" ? some(L.range(C), Math.max(1, Math.round(B / 15)), R).flatMap((c) => L.range(30).map((i) => 30 * c + i)) : walkSet(B, R));
+function batch(m, Ls, B, s, R) { if (m === "all" || m === "ns") return sampled(some(TR, B, R), Ls, m === "all" ? 1e9 : s, R); const v = subNodes(m, B, R), P = rowsOf(v); return { V: new Array(Ls + 1).fill(v), P: new Array(Ls).fill(P) }; }
+const FULL = { v: L.range(N), P: rowsOf(L.range(N)) };
+// ---- the network: average over neighbours, matrix, ReLU; trained with Adam
+let runs, t, seed = 1, cur, cnt, RT, first = true; // first: a longer run on load, a short one while a slider moves
+function init() {
+  t = 0; RT = L.Random(9); const D = [F, ...new Array(ui.v.L - 1).fill(HID), K], pv = new Float64Array(N); for (let i = 0; i < 100; i++) walkSet(ui.v.B, RT).forEach((v) => pv[v]++);
+  runs = {}; Object.keys(COL).forEach((m) => { const R = L.Random(2); runs[m] = { W: D.slice(1).map((o, l) => { const n = (D[l] + 1) * o, w = new Float64Array(n); for (let i = 0; i < D[l] * o; i++) w[i] = R.n(0, Math.sqrt(2 / (D[l] + o))); return { w, a: D[l], o, m: new Float64Array(n), v: new Float64Array(n) }; }), cost: 0, hist: [], pv }; });
+  advance(first ? 40 : 4); first = false;
+}
+function fwd(W, P, H0) { let H = H0; const Hs = [], As = []; W.forEach((q, l) => { const n = P[l].length, A = new Float64Array(n * q.a), Z = new Float64Array(n * q.o), b = q.a * q.o;
+  for (let i = 0; i < n; i++) { const [c, w] = P[l][i]; for (let j = 0; j < c.length; j++) { const x = w[j], k = c[j] * q.a; for (let f = 0; f < q.a; f++) A[i * q.a + f] += x * H[k + f]; } for (let f = 0; f < q.a; f++) { const x = A[i * q.a + f]; for (let o = 0; o < q.o; o++) Z[i * q.o + o] += x * q.w[f * q.o + o]; } for (let o = 0; o < q.o; o++) { let z = Z[i * q.o + o] + q.w[b + o]; if (l < W.length - 1 && z < 0) z = 0; Z[i * q.o + o] = z; } }
+  As.push(A); Hs.push(H); H = Z; }); return { H, Hs, As }; }
+function trainStep(r, V, P, wt) {
+  const v0 = V[0], H0 = new Float64Array(v0.length * F); v0.forEach((v, i) => H0.set(X.subarray(v * F, v * F + F), i * F)); const f = fwd(r.W, P, H0), out = V[V.length - 1], n = out.length; let D = new Float64Array(n * K);
+  for (let i = 0; i < n; i++) { if (!wt[i]) continue; const p = L.softmax(Array.from(f.H.subarray(i * K, i * K + K))); for (let k = 0; k < K; k++) D[i * K + k] = wt[i] * (p[k] - (k === cls[out[i]] ? 1 : 0)); }
+  const lr = 0.02 * (1 - 0.9 * Math.min(1, t / STEPS)), c1 = 1 - 0.9 ** t, c2 = 1 - 0.999 ** t;
+  for (let l = r.W.length - 1; l >= 0; l--) { const q = r.W[l], A = f.As[l], nr = P[l].length, g = new Float64Array(q.w.length), b = q.a * q.o, back = new Float64Array(nr * q.a);
+    for (let i = 0; i < nr; i++) { for (let a = 0; a < q.a; a++) { let s = 0; const x = A[i * q.a + a]; for (let o = 0; o < q.o; o++) { const d = D[i * q.o + o]; g[a * q.o + o] += x * d; s += d * q.w[a * q.o + o]; } back[i * q.a + a] = s; } for (let o = 0; o < q.o; o++) g[b + o] += D[i * q.o + o]; }
+    if (l) { const H = f.Hs[l], E = new Float64Array(H.length); for (let i = 0; i < nr; i++) { const [c, w] = P[l][i]; for (let j = 0; j < c.length; j++) for (let a = 0; a < q.a; a++) E[c[j] * q.a + a] += w[j] * back[i * q.a + a]; } for (let i = 0; i < E.length; i++) if (H[i] <= 0) E[i] = 0; D = E; }
+    for (let i = 0; i < g.length; i++) { q.m[i] += 0.1 * (g[i] - q.m[i]); q.v[i] += 0.001 * (g[i] * g[i] - q.v[i]); q.w[i] -= (lr * q.m[i] / c1) / (Math.sqrt(q.v[i] / c2) + 1e-8); } }
+}
+const testAcc = (r) => { const z = fwd(r.W, r.W.map(() => FULL.P), X).H; let ok = 0, n = 0; for (let v = 0; v < N; v++) if (!isTrain[v]) { n++; let b = 0; for (let k = 1; k < K; k++) if (z[v * K + k] > z[v * K + b]) b = k; ok += b === cls[v]; } return ok / n; };
+function advance(k) {
+  for (let i = 0; i < k && t < STEPS; i++) { t++; Object.entries(runs).forEach(([m, r]) => { let V, P, wt;
+    if (m === "all") { V = new Array(ui.v.L + 1).fill(FULL.v); P = new Array(ui.v.L).fill(FULL.P); wt = isTrain.map((x) => (x ? 1 / TR.length : 0)); }
+    else { const q = batch(m, ui.v.L, ui.v.B, ui.v.s, RT); V = q.V; P = q.P; const o = V[V.length - 1]; wt = o.map((v) => (isTrain[v] ? (m === "sa" ? 1 / Math.max(1, r.pv[v]) : 1) : 0)); const S = L.sum(wt) || 1; wt = wt.map((x) => x / S); }
+    trainStep(r, V, P, wt); for (let l = 1; l < V.length; l++) r.cost += V[l].length; r.mem = V[0].length; if (t % 5 === 0 || t < 5) r.hist.push([r.cost, testAcc(r)]); }); }
+}
+function counts() { const R = L.Random(4); cnt = {}; Object.keys(COL).forEach((m) => { cnt[m] = L.range(6).map((l) => { if (!l) return ui.v.B; if (m === "cl" || m === "sa") return 0; return L.mean(L.range(3).map(() => sampled(some(TR, ui.v.B, R), l, m === "all" ? 1e9 : ui.v.s, R).V[0].length)); }); }); ["cl", "sa"].forEach((m) => { const v = L.mean(L.range(20).map(() => subNodes(m, ui.v.B, R).length)); cnt[m] = L.range(6).map(() => v); }); }
+function pick() { const R = L.Random(100 + seed), b = batch(ui.v.m, ui.v.L, ui.v.B, ui.v.s, R); const hop = new Int8Array(N).fill(-1); b.V.forEach((v, l) => v.forEach((x) => (hop[x] = Math.max(hop[x], l)))); cur = { b, hop }; }
+const loop = L.loop(() => { advance(2); draw(); if (t >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train all four", "⏸ Pause"]);
+const G = new L.Plot("#g", { height: 330, xlim: [0, 10], ylim: [0, 7.36], pad: { l: 4, r: 4, t: 6, b: 6 } }), Pa = new L.Plot("#a", { height: 210, xlim: [0, 5], ylim: [1, 3.5], pad: { l: 46, r: 8, b: 30 } }), Pb = new L.Plot("#b", { height: 210, xlim: [3, 6], ylim: [0.2, 1], pad: { l: 52, r: 8, b: 30 } });
+G.ondraw = Pa.ondraw = Pb.ondraw = draw;
+const TEN = (v) => ({ 1: "10", 2: "100", 3: "1k", 4: "10k", 5: "100k", 6: "1M" }[v] || "");
+function draw() {
+  const c = G.ctx, { b, hop } = cur, Ls = ui.v.L, sub = ui.v.m === "cl" || ui.v.m === "sa"; G.clear();
+  c.save(); c.strokeStyle = L.col("ink2"); c.globalAlpha = 0.45; c.lineWidth = 0.9; c.beginPath();
+  b.P.forEach((P, l) => { if (sub && l) return; const from = b.V[l], to = b.V[l + 1]; P.forEach(([cs], i) => cs.forEach((j) => { if (from[j] !== to[i]) { c.moveTo(G.X(pos[from[j]][0]), G.Y(pos[from[j]][1])); c.lineTo(G.X(pos[to[i]][0]), G.Y(pos[to[i]][1])); } })); }); c.stroke(); c.restore();
+  const idle = L.rgba(L.col("ink2"), 0.4), shade = (h) => (h === Ls ? L.col("s2") : L.rgbStr(L.seq(0.35 + 0.55 * (h + 1) / Ls)));
+  for (let v = 0; v < N; v++) if (hop[v] < 0) { c.fillStyle = idle; c.fillRect(G.X(pos[v][0]) - 1.2, G.Y(pos[v][1]) - 1.2, 2.4, 2.4); }
+  for (let h = 0; h <= Ls; h++) for (let v = 0; v < N; v++) if (hop[v] === h) { const tr = h === Ls && (!sub || isTrain[v]); c.fillStyle = tr ? L.col("s2") : sub ? L.rgbStr(L.seq(0.6)) : shade(h); c.beginPath(); c.arc(G.X(pos[v][0]), G.Y(pos[v][1]), tr ? 3.6 : 2.6, 0, 7); c.fill(); }
+  L.legend("#leg", [{ label: "target nodes (their loss is used)", color: L.col("s2"), kind: "dot" }, ...(sub ? [{ label: "other nodes of the batch", color: L.rgbStr(L.seq(0.6)), kind: "dot" }] : L.range(Ls).map((h) => ({ label: `needed ${h + 1} hop${h ? "s" : ""} away`, color: shade(Ls - 1 - h), kind: "dot" }))), { label: "not loaded", color: idle, kind: "dot" }]);
+  Pa.setLimits([0, 5], [1, 3.6]); Pa.clear().axes({ xlabel: "layers", ylabel: "nodes loaded per step", xticks: [0, 1, 2, 3, 4, 5], yticks: [1, 2, 3], yfmt: TEN });
+  Pa.hline(Math.log10(N), { color: L.col("ink2"), dash: [5, 4], width: 1.3 }); Pa.text("whole graph", 0.1, Math.log10(N), { size: 11, color: L.col("ink2"), dy: -8 });
+  Object.entries(COL).forEach(([m, k]) => Pa.line(L.range(6), cnt[m].map(Math.log10), { color: L.col(k), width: 2.4 })); Pa.vline(Ls, { color: L.col("ink"), dash: [4, 3], width: 1.1 });
+  const xs = Object.values(runs).flatMap((r) => r.hist.map((h) => Math.log10(h[0]))); Pb.setLimits([Math.floor(Math.min(...xs) * 2) / 2, Math.max(...xs) + 0.1], [0.2, 1]); Pb.clear().axes({ xlabel: "vectors computed", ylabel: "test accuracy", xticks: [2, 3, 4, 5, 6].filter((x) => x >= Pb.xlim[0] && x <= Pb.xlim[1]), xfmt: TEN, yticks: [0.25, 0.5, 0.75, 1], yfmt: (v) => L.pct(v, 0) });
+  Object.entries(COL).forEach(([m, k]) => Pb.line(runs[m].hist.map((h) => Math.log10(h[0])), runs[m].hist.map((h) => h[1]), { color: L.col(k), width: 2.2 }));
+  L.legend("#leg2", [{ label: "all neighbours (training: the full graph in every step)", color: L.col(COL.all), kind: "line" }, ...["ns", "cl", "sa"].map((m) => ({ label: NAME[m], color: L.col(COL[m]), kind: "line" }))]);
+  const last = (m) => runs[m].hist[runs[m].hist.length - 1], show = {}; show["this batch loads"] = `${b.V[0].length} of ${N} nodes`; show["per target node"] = L.fmt(b.V[0].length / (sub ? b.V[0].filter((v) => isTrain[v]).length : ui.v.B), 1); show["training step"] = `${t} of ${STEPS}`;
+  show["test accuracy: full graph"] = L.pct(last("all")[1], 1); ["ns", "cl", "sa"].forEach((m) => (show[NAME[m]] = L.pct(last(m)[1], 1))); show["work: full ÷ sampling"] = L.fmt(runs.all.cost / runs.ns.cost, 1) + "×"; L.readout("#ro", show);
+}
+counts(); init(); pick(); draw();
+</script>
+</body></html>

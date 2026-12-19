@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HippoRAG: personalized PageRank as associative memory</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hipporag">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>You hear "that Pellmar professor who works on glowing fish" and a name pops up, although nobody ever told you both facts in one sentence. Your memory stores the facts separately but keeps an <b>index of what is connected to what</b>; two faint cues meet at the same person and that person lights up. Ordinary vector search cannot do this: it compares the question with one passage at a time, and no single passage contains both cues. <b>HippoRAG</b> copies the trick. It stores the passages plus a graph of the people, places and things in them. A question drops some ink on the entities it mentions, the ink spreads along the links, and the passages whose entities end up darkest are retrieved. One search, several hops.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Index (once)</b>: an LLM reads each passage and writes down (subject, relation, object) triples. Every noun phrase becomes a node, every triple a link.</li>
+      <li>Phrases that mean nearly the same ("Tamsin Reed", "T. Reed") are joined by <b>synonymy</b> links when their embeddings have cosine similarity above 0.8.</li>
+      <li><b>Question</b>: the LLM extracts its named entities, and each is matched to the closest node. These are the <b>seeds</b>.</li>
+      <li>Run <b>personalized PageRank</b>: a walker follows random links, but at every step jumps back to a seed with probability 0.5.</li>
+      <li>A passage scores the total visit probability of the phrases it contains. The top passages go into the prompt.</li>
+    </ol>
+  </div>
+  <h2>Teyler & DiScenna (1986) → HippoRAG (2024) → HippoRAG 2 (2025)</h2>
+  <p>The <i>hippocampal memory indexing theory</i> says that the neocortex keeps the content of our memories while the hippocampus keeps only an index of which pieces belong together. A partial cue reactivates the index, which brings back the whole. Bernal Jiménez Gutiérrez, Yu Su and colleagues at Ohio State turned it into a retriever: the LLM plays the neocortex, the open knowledge graph is the hippocampal index, and personalized PageRank does the completion. In their tests a single retrieval step matched or beat iterative retrieval, where an LLM searches again after every hop, at a fraction of the cost.</p>
+  <p>The first version had a weakness: it matched only entity names, so it forgot what the question was <i>about</i>, and it lost to good embedding models on simple factual questions. <b>HippoRAG 2</b> puts the passages themselves into the graph as nodes, gives them a little starting ink according to their similarity to the question, and links the whole question to triples, which an LLM then filters.</p>
+  $$\mathbf p_{t+1}=c\,\mathbf s+(1-c)\,W^\top\mathbf p_t$$
+  <span class="fx"><b>In words:</b> At each step a share $c$ of the walkers jumps back to the seeds, and the rest move to a random neighbour. Repeating this converges to a fixed distribution: high for nodes that are close to the seeds <i>and</i> reachable from several of them. Plain PageRank restarts anywhere; restarting only at the seeds makes it "personalized".<span class="sym">$\mathbf p_t$ — probability of being at each node after $t$ steps; $\mathbf s$ — seed distribution; $c$ — restart probability (0.5 in the paper); $W_{ij}$ — share of node $i$'s links that go to $j$</span></span>
+  $$s_i\;\propto\;\frac{1}{|P_i|}\quad\text{for each seed } i$$
+  <span class="fx"><b>In words:</b> Node specificity. A phrase found in hundreds of passages says little, so it gets less ink than a rare one. It is the same idea as the IDF part of TF-IDF, but it needs only a count stored at the node itself.<span class="sym">$P_i$ — the set of passages that mention phrase $i$</span></span>
+  $$\text{score}(d)=\sum_{i} p_i\,n_{i,d}$$
+  <span class="fx"><b>In words:</b> Passages collect the ink of their phrases. A passage can rank high without sharing a single word with the question, as long as its phrases are close to the seeds in the graph.<span class="sym">$p_i$ — final visit probability of phrase $i$; $n_{i,d}$ — how often phrase $i$ occurs in passage $d$</span></span>
+  <h2>When it helps, and when it does not</h2>
+  <p>It shines when the evidence is spread over passages that share an entity, not words. It adds little for questions answered by a single passage. The index costs LLM calls for every passage, an entity the LLM misses is invisible later, and two nodes for one person cut the path in half. Walks also drift to <b>hubs</b>: a phrase such as "United States" is close to everything.</p>
+  <p><b>About the data.</b> The sixteen passages are invented, and the triples were written by hand, as a careful LLM would extract them. The first question was designed so that no single passage holds both clues. Real indexes have millions of noisier nodes.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with the first question. No passage contains both clues. Text similarity gives the four professors nearly the same score (0.44 and three times 0.43) and puts Reed's glimmerfish passage only 8th. In the graph both clues meet at Tamsin Reed, so her two passages take ranks 1 and 2.</li>
+      <li>Choose "Which prize did Tamsin Reed receive?". The answer is filed under "T. Reed". With synonymy links its passage ranks 3rd; switch them off and it falls to 15th of 16, because the two names are then two different people.</li>
+      <li>Choose "Who founded the institute…" and lower the restart probability to 0.05. The walker forgets where it came from and the second needed passage slips from rank 3 to 5. Near 0.95 it hardly leaves the seed: the order stays, but the passage two links away gets a score of only 0.02.</li>
+      <li>Build your own question: click Ada Brenn, then the glimmerfish. With node specificity on, the second passage is the one about where Lena Sorrel works, one link from the institute. Switch it off and the common seed pulls in a passage about the glimmerfish instead.</li>
+    </ul>
+  </div>
+  <div class="refs">References: B. Jiménez Gutiérrez, Y. Shu, Y. Gu, M. Yasunaga & Y. Su, "HippoRAG: neurobiologically inspired long-term memory for large language models", NeurIPS (2024); B. Jiménez Gutiérrez et al., "From RAG to memory: non-parametric continual learning for large language models" (HippoRAG 2), ICML (2025); T. Teyler & P. DiScenna, "The hippocampal memory indexing theory", Behavioral Neuroscience (1986); T. Haveliwala, "Topic-sensitive PageRank", WWW (2002).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// phrase nodes: name, x, y (positions chosen by hand so that labels do not overlap)
+const ENT = [["Pellmar University", 3.0, 3.15], ["glimmerfish", 7.0, 3.15], ["Tamsin Reed", 5.0, 4.2], ["Oren Vale", 2.1, 4.8], ["tides", 0.7, 5.6], ["Mira Holt", 1.0, 3.5], ["wind turbines", 0.8, 2.1],
+  ["Jonas Pike", 2.5, 1.5], ["Kestrel Bridge", 1.1, 0.7], ["Lena Sorrel", 8.5, 3.9], ["Saro Institute", 9.3, 2.7], ["Ada Brenn", 9.3, 1.2], ["Dara Quill", 7.0, 5.2], ["Lake Orvan", 7.4, 1.7],
+  ["winter ice", 7.9, 0.6], ["T. Reed", 5.0, 2.2], ["Vela Prize", 4.2, 0.8], ["Orvan Academy", 5.9, 0.7]];
+// passages: text, triples (subject, relation, object) as an LLM would extract them
+const PAS = [
+  ["Tamsin Reed is a professor of biology at Pellmar University.", [[2, "professor at", 0]]],
+  ["Oren Vale is a professor of physics at Pellmar University.", [[3, "professor at", 0]]],
+  ["Mira Holt is a professor of engineering at Pellmar University.", [[5, "professor at", 0]]],
+  ["Jonas Pike is a professor of history at Pellmar University.", [[7, "professor at", 0]]],
+  ["Tamsin Reed explained how the glimmerfish makes its blue light.", [[2, "explained", 1]]],
+  ["Lena Sorrel studies the diet of the glimmerfish.", [[9, "studies", 1]]],
+  ["Dara Quill films the glimmerfish at night.", [[12, "films", 1]]],
+  ["The glimmerfish lives only in Lake Orvan.", [[1, "lives in", 13]]],
+  ["Every winter Lake Orvan freezes and the ice carries wagons.", [[13, "covered by", 14]]],
+  ["Lena Sorrel works at the Saro Institute.", [[9, "works at", 10]]],
+  ["The Saro Institute was founded by Ada Brenn.", [[10, "founded by", 11]]],
+  ["T. Reed received the Vela Prize for work on living light.", [[15, "received", 16]]],
+  ["The Vela Prize is awarded every second year by the Orvan Academy.", [[16, "awarded by", 17]]],
+  ["Oren Vale predicts the tides.", [[3, "predicts", 4]]],
+  ["Mira Holt designs wind turbines.", [[5, "designs", 6]]],
+  ["Jonas Pike wrote a book about the Kestrel Bridge.", [[7, "wrote about", 8]]],
+];
+const QS = {
+  a: { q: "Which Pellmar University professor studies the glimmerfish?", seeds: [0, 1], gold: [0, 4] },
+  b: { q: "Which prize did Tamsin Reed receive?", seeds: [2], gold: [11] },
+  c: { q: "Who founded the institute where Lena Sorrel works?", seeds: [9], gold: [9, 10] },
+  d: { q: "What happens to Lake Orvan in winter?", seeds: [13], gold: [8] },
+};
+const SYN = [[2, 15]], NE = ENT.length, NP = PAS.length;
+// --- text similarity baseline: TF-IDF cosine ---
+const STOP = new Set("the a an of in on is are and by to at for its it every how what where which who did does do happens".split(" "));
+const tok = (s) => s.toLowerCase().replace(/[^a-z ]/g, " ").split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/(ed|es|s)$/, "") : w));
+const DT = PAS.map((p) => tok(p[0])), idf = (w) => Math.log((NP + 1) / (DT.filter((d) => d.includes(w)).length + 1)) + 1;
+const vec = (ws) => { const v = {}; ws.forEach((w) => (v[w] = (v[w] || 0) + idf(w))); return v; };
+const cos = (a, b) => { let s = 0, na = 0, nb = 0; for (const k in a) { s += a[k] * (b[k] || 0); na += a[k] ** 2; } for (const k in b) nb += b[k] ** 2; return s / Math.sqrt(na * nb || 1); };
+const DV = DT.map(vec), textSim = (q) => { const v = vec(tok(q)); return DV.map((d) => cos(v, d)); };
+// --- graph index ---
+const CNT = L.zeros(NE, NP); // occurrences of phrase i in passage d
+PAS.forEach(([, tr], d) => { const s = new Set(); tr.forEach(([a, , b]) => { s.add(a); s.add(b); }); s.forEach((i) => (CNT[i][d] = 1)); });
+const nPas = CNT.map((r) => L.sum(r));
+let seeds = new Set(QS.a.seeds), custom = false;
+const ui = L.controls("#ctl", {
+  q: { type: "select", label: "question", value: "a", options: Object.fromEntries(Object.entries(QS).map(([k, o]) => [k, o.q])), wide: true },
+  c: { label: "restart probability c", min: 0.05, max: 0.95, step: 0.05, value: 0.5 },
+  t: { label: "walk steps", min: 0, max: 30, value: 30 },
+  syn: { type: "check", label: "synonymy links", value: true },
+  spec: { type: "check", label: "node specificity (rare seeds get more ink)", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Spread the activation", primary: true, id: "play", onClick: () => {} }] },
+}, (k) => { if (k === "q") { seeds = new Set(QS[ui.v.q].seeds); custom = false; } draw(); });
+const loop = L.loop(() => { tick += 1; if (tick % 12) return; ui.set("t", ui.v.t + 1); draw(); if (ui.v.t >= 12) return false; });
+let tick = 0;
+L.playButton(ui.els.play, loop, ["▶ Spread the activation", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (loop.running) { tick = 0; ui.set("t", 0); draw(); } });
+function graph() { // undirected adjacency matrix; a link counts once per triple
+  const A = L.zeros(NE, NE), add = (a, b) => { A[a][b] += 1; A[b][a] += 1; };
+  PAS.forEach(([, tr]) => tr.forEach(([a, , b]) => add(a, b)));
+  if (ui.v.syn) SYN.forEach(([a, b]) => add(a, b));
+  return A;
+}
+function retrieve(sd = [...seeds], q = custom ? "" : QS[ui.v.q].q, steps = ui.v.t) {
+  const A = graph(), n = NE, deg = A.map((r) => L.sum(r)), s = new Array(n).fill(0), sim = textSim(q), c = ui.v.c;
+  sd.forEach((i) => (s[i] = ui.v.spec ? 1 / nPas[i] : 1)); // seeds, weighted by node specificity
+  const z = L.sum(s) || 1; for (let i = 0; i < n; i++) s[i] /= z;
+  let p = s.slice();
+  for (let t = 0; t < steps; t++) { const nx = s.map((v) => c * v); for (let i = 0; i < n; i++) if (p[i]) { if (!deg[i]) nx[i] += (1 - c) * p[i]; else for (let j = 0; j < n; j++) if (A[i][j]) nx[j] += ((1 - c) * p[i] * A[i][j]) / deg[i]; } p = nx; }
+  const score = L.range(NP).map((d) => L.sum(L.range(NE).map((i) => p[i] * CNT[i][d])));
+  return { p, score, sim };
+}
+const order = (s) => L.range(s.length).sort((a, b) => s[b] - s[a] || a - b), rank = (s, d) => order(s).indexOf(d) + 1;
+const G = new L.Plot("#g", { height: 330, xlim: [-0.1, 10.1], ylim: [0, 6.2], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const B = new L.Plot("#b", { height: 290, xlim: [0, 1], ylim: [-0.5, NP - 0.5], pad: { l: 4, r: 6, t: 20, b: 4 } });
+G.ondraw = B.ondraw = draw;
+G.interact({ click: (x, y) => { const i = G.nearest(ENT.map((e) => [e[1], e[2]]), x, y, 24); if (i < 0) return; if (!custom) { custom = true; seeds = new Set(); } seeds.has(i) ? seeds.delete(i) : seeds.add(i); if (!seeds.size) { custom = false; seeds = new Set(QS[ui.v.q].seeds); } draw(); } });
+function draw() {
+  const r = retrieve(), gold = custom ? [] : QS[ui.v.q].gold, od = order(r.score), top = new Set(od.slice(0, 2)), pm = Math.max(...r.p.slice(0, NE));
+  const low = L.mix(L.hex2rgb(L.col("surface")), L.hex2rgb(L.col("ink2")), 0.45), rad = (i) => 5 + 17 * Math.sqrt(r.p[i] / pm);
+  G.clear();
+  PAS.forEach(([, tr], d) => tr.forEach(([a, , b]) => G.line([ENT[a][1], ENT[b][1]], [ENT[a][2], ENT[b][2]], { color: L.col(gold.includes(d) ? "s2" : "ink2"), width: gold.includes(d) ? 2.6 : 1.1, alpha: gold.includes(d) ? 0.9 : 0.5 })));
+  if (ui.v.syn) SYN.forEach(([a, b]) => G.line([ENT[a][1], ENT[b][1]], [ENT[a][2], ENT[b][2]], { color: L.col("s3"), width: 2, dash: [5, 4] }));
+  ENT.forEach(([name, x, y], i) => {
+    G.dot(x, y, { r: rad(i), color: L.rgbStr(L.mix(low, L.hex2rgb(L.col("s1")), Math.sqrt(r.p[i] / pm))) });
+    if (seeds.has(i)) G.marker(x, y, { r: rad(i) + 4, color: L.col("s4"), width: 2.5 });
+    G.text(name, x, y, { align: "center", baseline: "top", dy: rad(i) + (seeds.has(i) ? 6 : 3), size: 11, weight: r.p[i] > 0.3 * pm ? 700 : 400, color: L.col(r.p[i] > 0.05 * pm ? "ink" : "ink2") });
+  });
+  G.text(custom ? "your own seeds (click to add or remove; remove all to go back)" : "click nodes to choose your own seeds", 8, 12, { px: true, size: 11, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "activation (size, colour)", color: L.col("s1"), kind: "dot" }, { label: "ring: seed", color: L.col("s4"), kind: "dot" }, { label: "link from a needed passage", color: L.col("s2"), kind: "line" }, { label: "synonymy link", color: L.col("s3"), kind: "dash" }]);
+  B.clear();
+  const ms = Math.max(...r.score), mt = Math.max(...r.sim, 1e-9), st = order(r.sim);
+  B.text("graph score", 0.005, NP - 0.35, { size: 11, weight: 600, baseline: "bottom", color: L.col("s1") });
+  B.text("text similarity", 0.145, NP - 0.35, { size: 11, weight: 600, baseline: "bottom", color: L.col("s7") });
+  od.forEach((d, k) => { const y = NP - 1 - k, g = gold.includes(d);
+    B.rect(0, y - 0.34, Math.max(0.002, 0.125 * r.score[d] / ms), y + 0.34, { color: L.col("s1"), alpha: 1 });
+    if (!custom) { B.rect(0.145, y - 0.34, 0.145 + Math.max(0.002, 0.095 * r.sim[d] / mt), y + 0.34, { color: L.col("s7"), alpha: 1 }); B.text("#" + (st.indexOf(d) + 1), 0.25, y, { size: 10, color: L.col("ink2") }); }
+    B.text((g ? "★ " : "") + PAS[d][0], 0.3, y, { size: 10.5, weight: g ? 700 : 400, color: L.col(g ? "s2" : "ink") }); });
+  L.legend("#leg2", [{ label: "graph score (order of this list)", color: L.col("s1") }, { label: "text similarity (TF-IDF cosine) and its rank", color: L.col("s7") }, { label: "★ passage needed for the answer", color: L.col("s2"), kind: "dot" }]);
+  const tn = order(r.p.slice(0, NE)).filter((i) => !seeds.has(i))[0];
+  L.readout("#ro", { "needed passages: graph rank": gold.length ? gold.map((d) => rank(r.score, d)).join(", ") : "–", "needed passages: text rank": gold.length ? gold.map((d) => rank(r.sim, d)).join(", ") : "–", "most activated non-seed": ENT[tn][0] + " (" + L.pct(r.p[tn]) + ")", "seeds": [...seeds].map((i) => ENT[i][0]).join(", ") });
+}
+draw();
+</script>
+</body></html>

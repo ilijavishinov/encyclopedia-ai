@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DETR &amp; set prediction</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="detr" data-noterms="set, DINO, feature">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Classic detectors shout many boxes per object and clean up the duplicates afterwards. DETR wants a clean answer from the start: a short list in which every object appears <i>once</i>. Imagine a newsroom with ten reporters and four stories. If every reporter simply runs to the nearest story, some are covered five times. An editor who assigns <b>one reporter per story</b>, and tells the others to stay home, fixes this. In DETR the reporters are <b>object queries</b>, and the editor is a <b>bipartite matching</b> computed at every training step. Only the matched query is rewarded for an object; a second one that predicts the same box is told "no object". So duplicates are trained away instead of filtered away.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>A CNN turns the image into a grid of features; a transformer encoder lets all positions exchange information.</li>
+      <li>$N$ learned <b>object queries</b> (100 in the paper) enter a decoder. They look at the image features by cross-attention and at each other by self-attention.</li>
+      <li>Each query outputs one box and one class, or the special class <b>no object</b> ($\varnothing$).</li>
+      <li>Training: compute the cost of every (query, object) pair and find the cheapest one-to-one assignment with the Hungarian algorithm.</li>
+      <li>Matched queries learn class and box of their object; all others learn $\varnothing$.</li>
+      <li>At test time: keep the queries that do not say $\varnothing$. No anchors, no NMS.</li>
+    </ol>
+  </div>
+  <h2>Set losses (2016) → DETR (2020) → DINO, RT-DETR (2022–24)</h2>
+  <p>Stewart, Andriluka & Ng had trained a people detector with Hungarian matching in 2016, with an LSTM that produced boxes one after the other. Nicolas Carion and colleagues at Facebook AI replaced it with a transformer that outputs all boxes in parallel, and the paper prints the complete inference code in under 50 lines. It matched a well-tuned Faster R-CNN on COCO, better on large objects and worse on small ones, but needed about 500 epochs of training.</p>
+  <p>The follow-ups attacked that slowness. <b>Deformable DETR</b> (2021) lets each query look at a few sampled points instead of the whole image. <b>DN-DETR</b> (2022) found that the matching is unstable early on: the same query is assigned to different objects from step to step. It adds noisy copies of the true boxes as extra queries whose target is known, so the decoder gets a steady signal. <b>DINO</b> (2022) combined these ideas, and <b>RT-DETR</b> (2024) reached real-time speed. The same one-query-one-object recipe now drives segmentation (MaskFormer, 2021) and tracking.</p>
+  $$\hat\sigma=\arg\min_{\sigma}\sum_{i=1}^{N}\mathcal C\big(y_i,\hat y_{\sigma(i)}\big)$$
+  <span class="fx"><b>In words:</b> Of all ways to pair the true objects with different queries, take the one with the lowest total cost. Since $N$ is larger than the number of objects, the list of truths is padded with "no object", which costs nothing to match.<span class="sym">$\sigma$ — an assignment of objects to queries, each query used once; $y_i$ — true object $i$; $\hat y_{\sigma(i)}$ — the prediction assigned to it; $\hat\sigma$ — the best assignment, found in about $N^3$ steps</span></span>
+  $$\mathcal C(y_i,\hat y_j)=-\hat p_j(c_i)+\lambda_{1}\lVert b_i-\hat b_j\rVert_1+\lambda_{g}\big(1-\mathrm{GIoU}(b_i,\hat b_j)\big)$$
+  <span class="fx"><b>In words:</b> A query is a cheap match for an object if it already believes in the right class and its box is close. The L1 term compares coordinates and gives a useful pull even from far away; the GIoU term judges the overlap independently of object size. The paper uses $\lambda_1=5$ and $\lambda_g=2$.<span class="sym">$\hat p_j(c_i)$ — probability query $j$ gives to the true class; $b_i,\hat b_j$ — true and predicted box (centre, width, height, scaled to 0–1)</span></span>
+  $$\mathrm{GIoU}(A,B)=\mathrm{IoU}(A,B)-\frac{|H\setminus(A\cup B)|}{|H|}$$
+  <span class="fx"><b>In words:</b> Plain IoU is 0 for any two boxes that do not touch, so it cannot say in which direction to move. Generalised IoU subtracts the wasted share of the smallest box around both. It becomes more negative the farther apart they are, so it still has a slope.<span class="sym">$H$ — smallest box that contains $A$ and $B$; $|H\setminus(A\cup B)|$ — the part of it covered by neither</span></span>
+  $$\mathcal L=\sum_{i=1}^{N}\Big[-w_i\log\hat p_{\hat\sigma(i)}(c_i)+\mathbf 1[c_i\neq\varnothing]\,\mathcal L_{\text{box}}\big(b_i,\hat b_{\hat\sigma(i)}\big)\Big]$$
+  <span class="fx"><b>In words:</b> With the assignment fixed, the rest is ordinary supervised learning: cross-entropy for the class and the same L1 + GIoU loss for the box. "No object" is by far the most common target, so its weight is cut to a tenth.<span class="sym">$c_i$ — true class of object $i$ or $\varnothing$; $\mathcal L_{\text{box}}=\lambda_1 L_1+\lambda_g(1-\mathrm{GIoU})$; $w_i$ — 0.1 if $c_i=\varnothing$, otherwise 1</span></span>
+  <h2>What one-to-one costs</h2>
+  <p>One-to-one matching is clean but stingy: with 4 objects only 4 of 100 queries get a box lesson per image, while a classic detector trains dozens of anchors per object. Many recent detectors therefore train two heads, one with many matches per object for a rich signal and one with a single match for clean output, and keep only the second for use. YOLOv10 (2024) brought this trick, and with it NMS-free detection, to the YOLO family.</p>
+  <p><b>About the data.</b> The scene is drawn by the page, and there is no image network here: each query's box and class scores are free numbers that gradient descent changes directly. This isolates the effect of the matching rule. In the real DETR the same gradients flow on into a transformer, which must learn to produce good predictions for images it has never seen.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>At the start, one-to-one matching is on. All 4 objects are found, 6 of the 10 queries have learned to say "no object", and there are no duplicates. Switch to "every query takes its cheapest object": all 10 queries fire and 6 of them are duplicates. With 20 queries it is 16. A detector trained like that needs NMS.</li>
+      <li>Watch the purple spikes after ▶ Train: while the predictions are still rough, queries keep swapping targets (about 40 changes, nearly all in the first 60 steps). Set the disturbance to 0 and there are none. Set it to 1: well over 100 changes, and after 300 steps some objects are still missing. This is the instability that DN-DETR treats.</li>
+      <li>Set the disturbance to 0, use 4 queries and choose "plain IoU only". Some queries start without touching their object, get no slope at all and stay where they are: only 3 of 4 objects are found (often 2, try "Other start"). With "GIoU only" all 4 are found every time.</li>
+      <li>When training has finished, drag an object. The query that owns it follows. Swap two objects quickly and queries may trade places, because the matching always looks for the cheapest overall assignment, not for loyalty.</li>
+    </ul>
+  </div>
+  <div class="refs">References: N. Carion et al., "End-to-end object detection with transformers" (ECCV 2020); R. Stewart, M. Andriluka & A. Ng, "End-to-end people detection in crowded scenes" (CVPR 2016); H. Rezatofighi et al., "Generalized intersection over union" (CVPR 2019); X. Zhu et al., "Deformable DETR" (ICLR 2021); F. Li et al., "DN-DETR" (CVPR 2022); H. Zhang et al., "DINO: DETR with improved denoising anchor boxes" (2022); Y. Zhao et al., "DETRs beat YOLOs on real-time object detection" (RT-DETR, CVPR 2024); A. Wang et al., "YOLOv10" (NeurIPS 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c" style="cursor:grab"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div class="viz"><canvas id="m"></canvas><div class="cap">Matching cost of every query (column) for every object (row); cells that stand out are cheap. Framed = matched in this step.</div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg2"></div></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const CLS = ["disc", "box", "triangle"], COL = ["s1", "s2", "s3"], W = 1.5; // image is 1.5 wide and 1 high; boxes are [centre x, centre y, width, height]
+const START = [[0.3, 0.68, 0.34, 0.34, 0], [0.62, 0.6, 0.26, 0.4, 1], [1.2, 0.72, 0.3, 0.3, 2], [1.05, 0.24, 0.42, 0.22, 1]];
+let objs = START.map((o) => o.slice()), q, step, hist, rng, SEED = 4, last;
+const ui = L.controls("#ctl", {
+  rule: { type: "select", label: "who is responsible for an object?", options: { one: "one query per object (Hungarian, as in DETR)", near: "every query takes its cheapest object", many: "the 3 cheapest queries per object" }, value: "one" },
+  n: { label: "number of queries", min: 4, max: 20, step: 1, value: 10 },
+  box: { type: "select", label: "box loss", options: { both: "L1 + GIoU (DETR)", giou: "GIoU only", iou: "plain IoU only" }, value: "both" },
+  shake: { label: "disturbance by other images", min: 0, max: 1, step: 0.05, value: 0.2 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Other start", onClick: () => { SEED++; restart(); } }, { label: "Reset objects", onClick: () => { objs = START.map((o) => o.slice()); restart(); } }] },
+}, () => restart());
+function giou(a, b) { // returns [IoU, GIoU] of two centre-format boxes
+  const ax = a[0] - a[2] / 2, aX = a[0] + a[2] / 2, ay = a[1] - a[3] / 2, aY = a[1] + a[3] / 2, bx = b[0] - b[2] / 2, bX = b[0] + b[2] / 2, by = b[1] - b[3] / 2, bY = b[1] + b[3] / 2;
+  const i = Math.max(0, Math.min(aX, bX) - Math.max(ax, bx)) * Math.max(0, Math.min(aY, bY) - Math.max(ay, by)), u = a[2] * a[3] + b[2] * b[3] - i, h = (Math.max(aX, bX) - Math.min(ax, bx)) * (Math.max(aY, bY) - Math.min(ay, by));
+  return [i / u, i / u - (h - u) / h];
+}
+const boxLoss = (b, o) => (ui.v.box === "both" ? 5 * (Math.abs(b[0] - o[0]) / W + Math.abs(b[1] - o[1]) + Math.abs(b[2] - o[2]) / W + Math.abs(b[3] - o[3])) : 0) + 2 * (1 - giou(b, o)[ui.v.box === "iou" ? 0 : 1]);
+const boxOf = (z) => [W * L.sigmoid(z[0]), L.sigmoid(z[1]), W * L.sigmoid(z[2]), L.sigmoid(z[3])]; // four free numbers → a box inside the image
+function hungarian(C) { // rows = objects, columns = queries (at least as many); returns the column of each row
+  const n = C.length, m = C[0].length, u = Array(n + 1).fill(0), v = Array(m + 1).fill(0), p = Array(m + 1).fill(0), way = Array(m + 1).fill(0);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i; let j0 = 0; const minv = Array(m + 1).fill(Infinity), used = Array(m + 1).fill(false);
+    do { used[j0] = true; const i0 = p[j0]; let d = Infinity, j1 = 0; for (let j = 1; j <= m; j++) if (!used[j]) { const c = C[i0 - 1][j - 1] - u[i0] - v[j]; if (c < minv[j]) { minv[j] = c; way[j] = j0; } if (minv[j] < d) { d = minv[j]; j1 = j; } } for (let j = 0; j <= m; j++) if (used[j]) { u[p[j]] += d; v[j] -= d; } else minv[j] -= d; j0 = j1; } while (p[j0] !== 0);
+    do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
+  }
+  const out = Array(n); for (let j = 1; j <= m; j++) if (p[j]) out[p[j] - 1] = j - 1; return out;
+}
+function init() { const R = (rng = L.Random(SEED)); q = L.range(ui.v.n).map(() => ({ z: [R.n(0, 1.1), R.n(0, 1.1), R.n(-1.4, 0.3), R.n(-1.2, 0.3)], s: [0, 1, 2, 3].map(() => R.n(0, 0.3)), m: new Float64Array(8), v: new Float64Array(8) })); step = 0; hist = []; last = null; }
+const cost = () => { const P = q.map((k) => L.softmax(k.s)), B = q.map((k) => boxOf(k.z)); return objs.map((o) => q.map((_, j) => -P[j][o[4]] + boxLoss(B[j], o))); };
+function assign(C) { // object index for every query, -1 = no object
+  const a = Array(q.length).fill(-1);
+  if (ui.v.rule === "one") hungarian(C).forEach((j, i) => (a[j] = i));
+  else if (ui.v.rule === "near") q.forEach((_, j) => (a[j] = L.argmin(C.map((r) => r[j]))));
+  else C.forEach((r, i) => L.range(q.length).sort((x, y) => r[x] - r[y]).slice(0, 3).forEach((j) => { if (a[j] < 0 || r[j] < C[a[j]][j]) a[j] = i; }));
+  return a;
+}
+function train() {
+  const a = assign(cost()); let loss = 0; const nm = Math.max(1, a.filter((i) => i >= 0).length);
+  const changed = last ? a.filter((i, j) => i !== last[j]).length : 0; last = a; step++;
+  q.forEach((k, j) => {
+    const i = a[j], t = i >= 0 ? objs[i][4] : 3, w = i >= 0 ? 1 : 0.1, p = L.softmax(k.s), g = new Float64Array(8);
+    loss -= w * Math.log(p[t]); for (let c = 0; c < 4; c++) g[4 + c] = w * (p[c] - (c === t));
+    if (i >= 0) { const f = (z) => boxLoss(boxOf(z), objs[i]); loss += f(k.z); for (let d = 0; d < 4; d++) { const z = k.z.slice(); z[d] += 1e-4; const hi = f(z); z[d] -= 2e-4; g[d] = (hi - f(z)) / 2e-4; } }
+    for (let d = 0; d < 8; d++) { k.m[d] = 0.9 * k.m[d] + 0.1 * g[d]; k.v[d] = 0.99 * k.v[d] + 0.01 * g[d] * g[d]; const up = 0.04 * (k.m[d] / (1 - 0.9 ** step)) / (Math.sqrt(k.v[d] / (1 - 0.99 ** step)) + 1e-6); if (d < 4) k.z[d] -= up; else k.s[d - 4] -= up; }
+    const jolt = ui.v.shake * Math.exp(-step / 80); for (let d = 0; d < 4; d++) k.z[d] += rng.n(0, jolt); // lessons from other images push the shared weights around, less and less
+  });
+  hist.push([step, loss / nm, changed, stats().dup]);
+}
+function stats() { // what a user of the detector sees: queries whose best class is a real one
+  const found = new Set(), shown = []; let dup = 0, wrong = 0;
+  q.forEach((k, j) => { const p = L.softmax(k.s), c = L.argmax(p); if (c < 3) shown.push([j, p[c], c]); }); shown.sort((x, y) => y[1] - x[1]);
+  for (const [j, , c] of shown) { const b = boxOf(q[j].z), i = L.argmax(objs.map((o) => giou(b, o)[0])); if (giou(b, objs[i])[0] >= 0.5 && c === objs[i][4]) { if (found.has(i)) dup++; else found.add(i); } else wrong++; }
+  return { shown: shown.length, found: found.size, dup, wrong };
+}
+const MAX = 300, restart = () => { init(); loop.start(); ui.els.play.textContent = "⏸ Pause"; };
+const loop = L.loop(() => { if (step >= MAX) init(); train(); if (step % 2 === 0) train(); draw(); if (step >= MAX) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#c", { aspect: 0.6, xlim: [0, W], ylim: [0, 1], pad: { l: 1, r: 1, t: 1, b: 1 } }), Pm = new L.Plot("#m", { height: 120, pad: { l: 62, r: 4, t: 6, b: 20 } }), Ph = new L.Plot("#h", { height: 170, pad: { l: 46, b: 28, r: 8 } });
+P.ondraw = Pm.ondraw = Ph.ondraw = draw;
+let grab = -1;
+P.interact({ down: (x, y) => { grab = objs.findLastIndex((o) => Math.abs(x - o[0]) < o[2] / 2 && Math.abs(y - o[1]) < o[3] / 2); return grab >= 0; }, drag: (x, y) => { const o = objs[grab]; o[0] = L.clamp(x, o[2] / 2, W - o[2] / 2); o[1] = L.clamp(y, o[3] / 2, 1 - o[3] / 2); if (!loop.running) for (let i = 0; i < 2; i++) { train(); hist.length > MAX && hist.shift(); } draw(); } });
+function draw() {
+  P.clear(); P.rect(0, 0, W, 1, { color: L.col("neutral"), alpha: 0.25 });
+  objs.forEach((o) => { const c = L.col(COL[o[4]]), [x, y, w, h] = o; if (o[4] === 0) { const cx = P.ctx; cx.save(); cx.globalAlpha = 0.35; cx.fillStyle = c; cx.beginPath(); cx.ellipse(P.X(x), P.Y(y), P.sx(w / 2), P.sy(h / 2), 0, 0, 7); cx.fill(); cx.restore(); } else if (o[4] === 1) P.rect(x - w / 2, y - h / 2, x + w / 2, y + h / 2, { color: c, alpha: 0.35 }); else P.band([x - w / 2, x, x + w / 2], [0, 0, 0].map(() => y - h / 2), [y - h / 2, y + h / 2, y - h / 2], { color: c, alpha: 0.35 }); });
+  const C = cost(), a = assign(C), S = stats();
+  q.forEach((k, j) => {
+    const p = L.softmax(k.s), c = L.argmax(p), b = boxOf(k.z), conf = 1 - p[3], on = c < 3, col = on ? L.col(COL[c]) : L.col("ink2");
+    P.rect(b[0] - b[2] / 2, b[1] - b[3] / 2, b[0] + b[2] / 2, b[1] + b[3] / 2, { fill: false }); P.polyline([[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([u, v]) => [b[0] + u * b[2] / 2, b[1] + v * b[3] / 2]), { color: col, width: on ? 2.6 : 1, dash: on ? [] : [3, 4], alpha: on ? 1 : 0.6 });
+    if (a[j] >= 0) P.line([b[0], objs[a[j]][0]], [b[1], objs[a[j]][1]], { color: L.col("ink"), width: 1.4 });
+    P.text(j + 1, b[0] - b[2] / 2, b[1] + b[3] / 2, { dx: 4, dy: 8, size: 11, weight: on ? 700 : 400, color: on ? L.col("ink") : L.col("ink2") });
+  });
+  L.legend("#leg", [...CLS.map((c, i) => ({ label: c, color: L.col(COL[i]) })), { label: "query that says “no object”", color: L.col("ink2"), kind: "dash" }, { label: "matched this step", color: L.col("ink"), kind: "line" }]);
+  const n = q.length, flat = C.flat(), lo = Math.min(...flat), hi = Math.max(...flat);
+  Pm.setLimits([0, n], [0, objs.length]); Pm.clear(); Pm.matrix(C, (v) => L.seq(0.95 - 0.95 * Math.sqrt((v - lo) / (hi - lo))), [0, 0, n, objs.length]);
+  a.forEach((i, j) => { if (i >= 0) Pm.rect(j + 0.03, objs.length - i - 0.97, j + 0.97, objs.length - i - 0.03, { fill: false, stroke: L.col("s4"), width: 3 }); });
+  objs.forEach((o, i) => Pm.text(CLS[o[4]], -0.1, objs.length - i - 0.5, { align: "right", size: 11.5, halo: false, color: L.col(COL[o[4]]) })); q.forEach((_, j) => Pm.text(j + 1, j + 0.5, 0, { dy: 11, align: "center", size: 11, halo: false, color: L.col("ink2") }));
+  const X = hist.map((h) => h[0]), top = Math.max(4, ...hist.map((h) => h[1])), ch = Math.max(4, ...hist.map((h) => Math.max(h[2], h[3])));
+  Ph.setLimits([0, Math.max(MAX, step)], [0, ch * 1.05]); Ph.clear().axes({ xlabel: "training step", ylabel: "queries" });
+  hist.forEach((h) => { if (h[2]) Ph.line([h[0], h[0]], [0, h[2]], { color: L.col("s7"), width: 1.5 }); });
+  Ph.line(X, hist.map((h) => h[3]), { color: L.col("s8"), width: 2.2 }); Ph.line(X, hist.map((h) => h[1] / top * ch), { color: L.col("ink2"), width: 1.6 });
+  L.legend("#leg2", [{ label: "loss per match (rescaled)", color: L.col("ink2"), kind: "line" }, { label: "duplicate detections", color: L.col("s8"), kind: "line" }, { label: "queries that changed their target", color: L.col("s7"), kind: "line" }]);
+  L.readout("#ro", { step, "boxes shown to the user": S.shown, "objects found": `${S.found} of ${objs.length}`, duplicates: S.dup, "wrong boxes": S.wrong, "target changes so far": L.sum(hist.map((h) => h[2])) });
+}
+init(); while (step < MAX) train(); draw();
+</script>
+</body></html>

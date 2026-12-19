@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM-as-a-judge: rubric grading &amp; pairwise judging</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="llm-as-judge">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Open-ended answers (an essay, an explanation, a chat reply) have no single correct string, so overlap metrics fail and human raters are slow and expensive. An <b>LLM judge</b> is a strong model prompted to act as the grader. It can work <b>pointwise</b>, reading one answer and a rubric and returning a score from 1 to 10, or <b>pairwise</b>, reading two answers to the same prompt and saying which is better. Pairwise judging is usually more reliable for comparing systems: it is easier to tell which of two answers is better than to place one answer on an absolute scale that drifts from call to call. Pointwise grading scales better (each answer is graded once) and gives absolute numbers to track over time; a precise rubric with described score levels makes it much steadier. Reading the judge's probabilities over the score tokens instead of its single most likely digit turns a coarse 1–10 grade into a smooth score. Whatever the setup, a judge is a measuring instrument: check its agreement with human labels before trusting it.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Write the judge prompt: task, rubric with anchored score levels (what a 2, a 5 and a 9 look like), and the output format; ask for reasoning before the verdict.</li>
+    <li>Pointwise: score each answer; optionally take the probability-weighted score $\sum_s s\,p(s)$ from the judge's logprobs.</li>
+    <li>Pairwise: show both answers, ask for A, B or tie; run both orders to cancel position bias (see judge biases).</li>
+    <li>Aggregate: mean score per system, or win rate with ties counted as half, with error bars.</li>
+    <li>Validate on a few hundred human-labelled examples: report agreement or Cohen's κ, and compare it with the agreement between two humans.</li>
+  </ol>
+</div>
+<h2>Zheng et al.: MT-Bench (2023) → G-Eval, AlpacaEval, Prometheus → judges everywhere</h2>
+<p>Lianmin Zheng and colleagues at LMSYS (2023) asked GPT-4 to grade multi-turn conversations (MT-Bench) and found that its pairwise verdicts agreed with expert humans over 80% of the time on non-tied pairs, about as often as two experts agreed with each other. They also catalogued the judges' biases: position, verbosity and self-preference. Yang Liu and colleagues' <b>G-Eval</b> (2023) graded summaries with a chain-of-thought rubric and weighted each score by the judge's token probabilities, which improved correlation with humans. Stanford's AlpacaEval (Dubois et al., 2023) turned pairwise judging against a fixed reference model into a cheap leaderboard, and open judge models such as Prometheus (Kim et al., 2023) were fine-tuned specifically to grade with rubrics. The same idea powers AI feedback for training (Constitutional AI, RLAIF) and the reward models of RLHF.</p>
+$$\text{score}=\sum_{s=1}^{10} s\;p_{\text{judge}}(s\mid\text{rubric},\text{answer})$$
+<span class="fx"><b>In words:</b> Instead of keeping only the digit the judge is most likely to output, average all possible scores weighted by the judge's probability for each. A judge torn between 7 and 8 returns 7.5 instead of always "7", so near-ties between systems become visible and far fewer comparisons end in exact ties.<span class="sym">$p_{\text{judge}}(s\mid\cdot)$ — the judge's probability of writing score $s$, read from its token logprobs</span></span>
+$$\hat w_{B}=\frac1n\sum_{k=1}^{n}\Big(\mathbb 1[B\succ A]_k+\tfrac12\,\mathbb 1[\text{tie}]_k\Big),\qquad \mathrm{SE}\approx\sqrt{\frac{\hat w_B(1-\hat w_B)}{n}}$$
+<span class="fx"><b>In words:</b> Pairwise result: the fraction of prompts on which the judge preferred system B, ties counted as half a win. B is better if this is reliably above 50%; the standard error tells you how many prompts that takes. Win rates against several opponents are combined into a ranking with the Bradley–Terry model.<span class="sym">$n$ — number of prompts; $B\succ A$ — judge preferred B's answer</span></span>
+$$\kappa=\frac{p_o-p_e}{1-p_e}$$
+<span class="fx"><b>In words:</b> Cohen's kappa: agreement between the judge and a human, corrected for the agreement expected by chance. 0 means chance level, 1 perfect agreement. A judge is good enough when its agreement with humans is close to the agreement between two independent humans on the same items; that human–human rate, not 100%, is the realistic ceiling.<span class="sym">$p_o$ — observed agreement rate; $p_e$ — agreement expected if both labelled at random with their own label frequencies</span></span>
+<p>Pitfalls: judges are biased toward the first answer shown, toward longer answers and toward their own model family (see judge biases); they grade hard math and code poorly unless given a reference answer or tests; and the scale drifts when the judge model is updated, so pin the judge version and re-validate it.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Top panel: without a rubric the judge crowds its scores into 6–9 and its absolute scale drifts from call to call, so scores track true quality only loosely (rank correlation 0.62; “New seed” draws other answers, usually 0.59 to 0.65) and 22% of pointwise comparisons end in a tie. Tick the rubric: the scores spread over the whole scale and the correlation rises to 0.82 (usually 0.80 to 0.84).</li>
+    <li>Untick the rubric and press ▶ to simulate 400 evaluations of two systems whose true gap is 0.2. Pairwise judging picks the right winner 90% of the time with 100 prompts, comparing mean pointwise scores only 84%: the scale drift adds noise to every pointwise score but cancels when both answers are judged in the same call.</li>
+    <li>Tick the rubric and press ▶ again. With the drift gone, pointwise scores, which keep <i>how much</i> better an answer is and not just which one, catch up: about 93% at 100 prompts. Switch to probability-weighted scores: ties vanish (18% → 0%), while the system-level accuracy barely changes in this toy.</li>
+    <li>Validation readouts: the pairwise judge agrees with a simulated human on 81% of non-tied pairs, while two humans agree with each other on 91%. Lower the judge noise to 0.2 and the judge reaches 92%, on par with human–human agreement, which is what Zheng et al. reported for GPT-4.</li>
+  </ul>
+</div>
+<div class="refs">References: L. Zheng et al., "Judging LLM-as-a-judge with MT-Bench and Chatbot Arena" (NeurIPS 2023); Y. Liu et al., "G-Eval: NLG evaluation using GPT-4 with better human alignment" (EMNLP 2023); Y. Dubois et al., "AlpacaFarm: a simulation framework for methods that learn from human feedback" (2023); S. Kim et al., "Prometheus: inducing fine-grained evaluation capability in language models" (ICLR 2024); Y. Bai et al., "Constitutional AI: harmlessness from AI feedback" (2022); J. Cohen, "A coefficient of agreement for nominal scales" (1960).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// toy model: answer quality q; the pointwise judge sees q + per-call scale drift + noise and writes a 1-10 score;
+// the pairwise judge sees both answers in one call (the drift cancels) and says A, B or tie
+const S10 = L.range(10).map((i) => i + 1), NS = [5, 10, 20, 50, 100, 200, 500];
+let R, seed = 3, tally = null, trials = 0, scat = null, agree = null;
+const ui = L.controls("#ctl", {
+  sj: { label: "judge noise σ (per answer read)", min: 0.1, max: 1.5, step: 0.05, value: 0.6 },
+  rubric: { type: "check", label: "detailed rubric with anchored score levels", value: false },
+  agg: { type: "select", label: "pointwise score", options: { argmax: "most likely digit (argmax)", wavg: "probability-weighted (G-Eval)" }, value: "argmax" },
+  gap: { label: "true quality gap between systems B − A", min: 0, max: 0.5, step: 0.01, value: 0.2 },
+  btns: { type: "buttons", items: [{ label: "▶ Run more comparisons", primary: true, id: "play", onClick: () => {} }, { label: "New seed", onClick: () => { seed++; init(); draw(); } }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, () => { init(); draw(); });
+const prm = () => (ui.v.rubric ? { c: 5.5, sl: 1.7, drift: 0.25, w: 0.6 } : { c: 7.2, sl: 0.9, drift: 1.0, w: 0.7 });
+function point(q) { const P = prm(), m = P.c + P.sl * (q + R.n(0, P.drift) + R.n(0, ui.v.sj)), pr = L.softmax(S10.map((s) => -((s - m) ** 2) / (2 * P.w * P.w))); return ui.v.agg === "argmax" ? S10[L.argmax(pr)] : L.sum(pr.map((p, i) => p * S10[i])); }
+const pair = (qa, qb) => { const d = qb - qa + R.n(0, ui.v.sj * Math.SQRT2); return d > 0.1 ? 1 : d < -0.1 ? 0 : 0.5; };
+const human = (qa, qb) => { const d = qb - qa + R.n(0, 0.5); return d > 0.25 ? 1 : d < -0.25 ? 0 : 0.5; };
+function trial() { // one simulated evaluation of systems A and B on n prompts, for every n
+  NS.forEach((n, k) => { let sa = 0, sb = 0, w = 0;
+    for (let p = 0; p < n; p++) { const d = R.n(), qa = d + R.n(0, 0.7), qb = d + ui.v.gap + R.n(0, 0.7); sa += point(qa); sb += point(qb); w += pair(qa, qb); }
+    tally.pt[k] += sb > sa ? 1 : sb === sa ? 0.5 : 0; tally.pw[k] += w > n / 2 ? 1 : w === n / 2 ? 0.5 : 0; });
+  trials++;
+}
+function init() {
+  R = L.Random(seed); tally = { pt: NS.map(() => 0), pw: NS.map(() => 0) }; trials = 0;
+  scat = L.range(220).map(() => { const q = R.n(); return [q, point(q)]; });
+  let ties = 0, jh = 0, jhN = 0, hh = 0, hhN = 0, pp = 0, ppN = 0;
+  for (let k = 0; k < 600; k++) { const d = R.n(), qa = d + R.n(0, 0.7), qb = d + R.n(0, 0.7), j = pair(qa, qb), h1 = human(qa, qb), h2 = human(qa, qb), sa = point(qa), sb = point(qb), pj = sb > sa ? 1 : sb < sa ? 0 : 0.5;
+    if (pj === 0.5) ties++; if (j !== 0.5 && h1 !== 0.5) { jhN++; jh += j === h1; } if (h1 !== 0.5 && h2 !== 0.5) { hhN++; hh += h1 === h2; } if (pj !== 0.5 && h1 !== 0.5) { ppN++; pp += pj === h1; } }
+  agree = { ties: ties / 600, jh: jh / jhN, hh: hh / hhN, pp: pp / ppN };
+  for (let i = 0; i < 30; i++) trial();
+}
+function spearman(x, y) { const rk = (v) => { const o = L.range(v.length).sort((i, j) => v[i] - v[j]), r = new Array(v.length); let i = 0; while (i < o.length) { let j = i; while (j + 1 < o.length && v[o[j + 1]] === v[o[i]]) j++; for (let k = i; k <= j; k++) r[o[k]] = (i + j) / 2; i = j + 1; } return r; }; const a = rk(x), b = rk(y), ma = L.mean(a), mb = L.mean(b); let s = 0, sa = 0, sb = 0; a.forEach((v, i) => { s += (v - ma) * (b[i] - mb); sa += (v - ma) ** 2; sb += (b[i] - mb) ** 2; }); return s / Math.sqrt(sa * sb); }
+const loop = L.loop(() => { for (let i = 0; i < 6; i++) trial(); draw(); if (trials >= 400) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run more comparisons", "⏸ Pause"]);
+const Pc = new L.Plot("#c", { height: 220, xlim: [-3, 3], ylim: [0.5, 10.5], pad: { l: 44, b: 28 } }), Ps = new L.Plot("#s", { height: 210, xlim: [Math.log10(4), Math.log10(600)], ylim: [0.4, 1.005], pad: { l: 50, b: 28 } });
+Pc.ondraw = Ps.ondraw = draw;
+function draw() {
+  Pc.clear().axes({ xlabel: "true answer quality", ylabel: "judge's score", yticks: [1, 2, 4, 6, 8, 10] });
+  const J = L.Random(2), am = ui.v.agg === "argmax";
+  Pc.points(scat.map(([q, s]) => [q, s + (am ? (J.u() - 0.5) * 0.45 : 0)]), { color: L.col("s1"), r: 3, alpha: 0.7 });
+  L.legend("#leg", [{ label: `pointwise judge scores for 220 answers${am ? " (jittered: only whole digits)" : ""}`, color: L.col("s1"), kind: "dot" }]);
+  const lx = NS.map(Math.log10), fpt = tally.pt.map((v) => v / trials), fpw = tally.pw.map((v) => v / trials);
+  Ps.clear().axes({ xlabel: "prompts per evaluation", ylabel: "right winner picked", xticks: lx, xfmt: (v) => String(Math.round(10 ** v)), yfmt: (v) => L.pct(v, 0) });
+  Ps.hline(0.9, { color: L.col("ink2"), dash: [4, 4], width: 1 }); Ps.text("90%", Math.log10(4.3), 0.9, { dy: -8, size: 10.5, color: L.col("ink2") });
+  Ps.line(lx, fpt, { color: L.col("s2"), width: 2.2 }); Ps.points(lx.map((x, i) => [x, fpt[i]]), { color: L.col("s2"), r: 3.5 });
+  Ps.line(lx, fpw, { color: L.col("s3"), width: 2.2 }); Ps.points(lx.map((x, i) => [x, fpw[i]]), { color: L.col("s3"), r: 3.5 });
+  L.legend("#leg2", [{ label: "pointwise: compare mean scores", color: L.col("s2"), kind: "line" }, { label: "pairwise: win rate > 50%", color: L.col("s3"), kind: "line" }, { label: `over ${trials} simulated evaluations`, color: L.col("ink2"), kind: "dot" }]);
+  L.readout("#ro", { "rank corr. judge score vs quality": L.fmt(spearman(scat.map((p) => p[0]), scat.map((p) => p[1])), 3), "pointwise pairs ending in a tie": L.pct(agree.ties, 0),
+    "agreement with a human (non-tie pairs): pairwise / pointwise": `${L.pct(agree.jh, 0)} / ${L.pct(agree.pp, 0)}`, "human–human agreement": L.pct(agree.hh, 0), "right winner with 100 prompts: pointwise / pairwise": `${L.pct(fpt[4], 0)} / ${L.pct(fpw[4], 0)}` });
+}
+init(); draw();
+</script>
+</body></html>

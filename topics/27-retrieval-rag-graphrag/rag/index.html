@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retrieval-augmented generation (RAG)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rag">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>An LLM only knows what was in its training data, frozen at a cutoff date, and it can confidently make things up. <b>Retrieval-augmented generation</b> gives it an open-book exam. Before answering, search a document collection for the passages most relevant to the question, paste them into the prompt, and ask the model to answer <i>from those passages</i>. The model's knowledge becomes updatable (just add documents), private data stays out of the weights, and answers can cite sources. Quality hinges on the retrieval step: if the right passage isn't in the top k, the model can't use it. So the craft is in chunking, choosing keyword vs embedding search (or both), and reranking.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Index: split documents into chunks and compute a representation for each (keyword index such as BM25, and/or a dense embedding vector).</li>
+      <li>Retrieve: score every chunk against the query and take the top k. Hybrid search fuses keyword and dense rankings.</li>
+      <li>(Optional) Rerank the candidates with a stronger cross-encoder.</li>
+      <li>Generate: put the top chunks in the prompt with the question; the LLM answers and cites them.</li>
+    </ol>
+  </div>
+  <h2>Lewis et al. (2020) and the retrieval stack</h2>
+  <p>RAG was named by Lewis et al. (Facebook AI, 2020), building on dense passage retrieval (DPR) and REALM. It is now the default pattern for enterprise assistants, search engines with LLM answers, and coding tools. Extensions include query rewriting, multi-hop and agentic retrieval (the model decides when and what to search), GraphRAG (Microsoft, 2024), and late-interaction retrievers (ColBERT). Long-context models (1M+ tokens) reduce but don't remove the need: retrieval is cheaper, fresher and more precise than stuffing everything into the context.</p>
+  $$\text{sim}(q,d)=\frac{\mathbf e_q^\top\mathbf e_d}{\|\mathbf e_q\|\,\|\mathbf e_d\|}$$
+  <span class="fx"><b>In words:</b> Dense retrieval compares the query's embedding vector with each chunk's embedding by the cosine of the angle between them. Chunks about the same <i>meaning</i> score high even without shared words.<span class="sym">$\mathbf e_q,\mathbf e_d$ — embedding vectors of query and document chunk</span></span>
+  $$\text{RRF}(d)=\sum_{r\in\text{rankers}}\frac{1}{k_{\text{rrf}}+\text{rank}_r(d)}$$
+  <span class="fx"><b>In words:</b> Reciprocal rank fusion merges several ranked lists (e.g. BM25 and dense) by giving each document points for being near the top of any list. It is robust because it ignores the incompatible raw scores.<span class="sym">$\text{rank}_r(d)$ — position of $d$ in ranker $r$'s list; $k_{\text{rrf}}\approx60$</span></span>
+  $$\text{Recall@}k=\frac{\#\{\text{questions whose gold chunk is in the top }k\}}{\#\{\text{questions}\}}$$
+  <span class="fx"><b>In words:</b> The fraction of questions for which the passage containing the answer was actually retrieved. Generation can't fix a retrieval miss, so this is the first metric to watch.<span class="sym">$k$ — number of chunks passed to the LLM</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Pick the question about the "glimmerfish". Keyword search (BM25) finds it from exact word overlap.</li>
+      <li>Pick a paraphrased question (e.g. the "mariners' direction-finding instrument"). It shares no word with any passage, so BM25 scores every chunk 0 and its order is just the storage order. The dense (embedding) retriever matches the synonyms and puts the right passage 2nd, behind a look-alike about a physician's navigation tool. In the Recall@k chart, dense search is best at k = 1 to 3, but fusion (hybrid) is the only retriever that reaches 100% recall once k ≥ 5. Each method's misses differ, which is why fusion helps.</li>
+      <li>Set k = 1 vs k = 4. Larger k raises recall but makes the prompt longer and adds distracting passages.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P. Lewis et al., "Retrieval-augmented generation for knowledge-intensive NLP tasks", NeurIPS (2020); V. Karpukhin et al., "Dense passage retrieval" (2020); K. Guu et al., "REALM" (2020); G. Cormack, C. Clarke & S. Büttcher, "Reciprocal rank fusion" (2009); O. Khattab & M. Zaharia, "ColBERT" (2020); D. Edge et al., "From local to global: a GraphRAG approach" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="r"></canvas><div class="cap" id="rcap"></div></div>
+  <div class="viz"><canvas id="k"></canvas><div id="leg"></div></div>
+  <div class="viz"><div id="prompt" style="font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; padding: 10px; border: 1px solid var(--border); border-radius: 8px; max-height: 210px; overflow: auto;"></div><div class="cap">The prompt actually sent to the LLM</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// A fictional knowledge base (facts no pre-trained model could know)
+const DOCS = [
+  "The glimmerfish lives in the caves of Lake Orvan and glows blue at night.",
+  "Lake Orvan freezes every winter; its ice is thick enough for wagons.",
+  "Dr. Ilsa Moreno invented the brass compass used by Orvan sailors in 1871.",
+  "The town of Pellmar exports dried apricots and wool blankets.",
+  "Pellmar's annual festival honours bees with honey cakes and lantern parades.",
+  "The Kestrel Bridge connects Pellmar to the island of Saro and opened in 1903.",
+  "Saro island has no cars; residents travel by bicycle or ferry.",
+  "The Saro ferry departs hourly from the north pier between six and ten.",
+  "Orvan sailors navigated by the star Vela when compasses failed.",
+  "Wool from Pellmar sheep is unusually soft because of the mountain grass.",
+  "The physician who created the sailors' brass navigation tool was born in Saro.",
+  "Honey cakes in Pellmar are baked with lavender and toasted almonds.",
+];
+const QS = [
+  { q: "Where does the glimmerfish live?", gold: 0 },
+  { q: "What does Pellmar export?", gold: 3 },
+  { q: "When did the Kestrel Bridge open?", gold: 5 },
+  { q: "How do people get around on Saro?", gold: 6 },
+  { q: "Which doctor made the mariners' direction-finding instrument?", gold: 2 },
+  { q: "What celebration features insects that make honey?", gold: 4 },
+  { q: "What time does the boat to the island leave?", gold: 7 },
+  { q: "Why is the fleece from the town's livestock so gentle?", gold: 9 },
+];
+// tiny "embedding" model: words map to concept vectors (synonyms share concepts)
+const SYN = { compass: "nav", navigation: "nav", "direction-finding": "nav", instrument: "tool", tool: "tool", invented: "make", made: "make", created: "make", make: "make", doctor: "doc", physician: "doc", dr: "doc", sailors: "sailor", mariners: "sailor", sailors: "sailor", boat: "ferry", ferry: "ferry", departs: "leave", leave: "leave", time: "when", hourly: "when", when: "when", opened: "when", festival: "fest", celebration: "fest", honours: "fest", bees: "bee", insects: "bee", honey: "bee", wool: "wool", fleece: "wool", soft: "soft", gentle: "soft", sheep: "animal", livestock: "animal", town: "town", pellmar: "town", island: "island", saro: "island", cars: "travel", bicycle: "travel", travel: "travel", "around": "travel", lives: "habitat", live: "habitat", caves: "habitat", exports: "trade", export: "trade", glimmerfish: "fish", fish: "fish" };
+const STOP = new Set("the a an of in on is are and by to from its it what where which who how when why does do people get used for at between with no or be has have every enough our".split(" "));
+const tok = (s) => s.toLowerCase().replace(/['’]s\b/g, "").replace(/[?;,.']/g, " ").split(/\s+/).filter((w) => w && !STOP.has(w)).map((w) => w.replace(/s$/, (m) => (w.length > 4 && !SYN[w] ? "" : m)));
+const DT = DOCS.map(tok), N = DOCS.length, avgdl = L.mean(DT.map((d) => d.length)), df = new Map();
+DT.forEach((d) => new Set(d).forEach((w) => df.set(w, (df.get(w) || 0) + 1)));
+function bm25(q, k1 = 1.2, b = 0.75) { const qt = tok(q); return DT.map((d) => L.sum(qt.map((w) => { const f = d.filter((x) => x === w).length; if (!f) return 0; const idf = Math.log(1 + (N - (df.get(w) || 0) + 0.5) / ((df.get(w) || 0) + 0.5)); return (idf * f * (k1 + 1)) / (f + k1 * (1 - b + (b * d.length) / avgdl)); }))); }
+const CONCEPTS = [...new Set(Object.values(SYN))];
+function embed(words) { const v = new Array(CONCEPTS.length + 1).fill(0); words.forEach((w) => { const c = SYN[w]; if (c) v[CONCEPTS.indexOf(c)] += 1; else v[CONCEPTS.length] += 0.15; }); const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }
+const DE = DT.map(embed);
+const dense = (q) => { const e = embed(tok(q)); return DE.map((d) => L.dot(d, e)); };
+const rankOf = (sc) => { const idx = L.range(N).sort((a, b) => sc[b] - sc[a]); const r = new Array(N); idx.forEach((d, i) => (r[d] = i + 1)); return r; };
+function scores(q, m) { if (m === "bm25") return bm25(q); if (m === "dense") return dense(q); const r1 = rankOf(bm25(q)), r2 = rankOf(dense(q)); return L.range(N).map((d) => 1 / (60 + r1[d]) + 1 / (60 + r2[d])); }
+const ui = L.controls("#ctl", {
+  qi: { type: "select", label: "question", value: "0", options: Object.fromEntries(QS.map((q, i) => [i, q.q])) },
+  method: { type: "select", label: "retriever", value: "hybrid", options: { bm25: "keyword (BM25)", dense: "dense embeddings", hybrid: "hybrid (reciprocal rank fusion)" } },
+  k: { label: "chunks passed to the LLM (k)", min: 1, max: 6, value: 2 },
+}, draw);
+const Pr = new L.Plot("#r", { height: 250, xlim: [0, 1], ylim: [-0.5, N - 0.5], pad: { l: 20, r: 8, t: 8, b: 26 } });
+const Pk = new L.Plot("#k", { height: 160, xlim: [0.5, 6.5], ylim: [0, 1], pad: { l: 44, b: 26 } });
+Pr.ondraw = Pk.ondraw = draw;
+function draw() {
+  const Q = QS[+ui.v.qi], sc = scores(Q.q, ui.v.method), order = L.range(N).sort((a, b) => sc[b] - sc[a]), mx = Math.max(...sc) || 1, k = ui.v.k;
+  Pr.setLimits([0, 1], [-0.5, N - 0.5]); Pr.clear();
+  order.forEach((d, r) => { const y = N - 1 - r, w = Math.max(0.01, sc[d] / mx) * 0.32; Pr.rect(0, y - 0.36, w, y + 0.36, { color: L.col(d === Q.gold ? "s2" : r < k ? "s1" : "neutral"), alpha: r < k ? 1 : 0.55 }); Pr.text(`${d === Q.gold ? "★ " : ""}${DOCS[d].length > 64 ? DOCS[d].slice(0, 62) + "…" : DOCS[d]}`, 0.34, y, { size: 10.5, weight: r < k ? 600 : 400, color: r < k ? L.col("ink") : L.col("ink2") }); });
+  Pr.hline(N - 1 - k + 0.5, { color: L.col("ink"), width: 1.5, dash: [5, 3] });
+  document.getElementById("rcap").innerHTML = `All chunks ranked by the ${ui.v.method} score (bar). Above the dashed line = top-${k} retrieved; ★ = the chunk containing the answer (rank ${order.indexOf(Q.gold) + 1}).`;
+  const ks = L.range(6).map((i) => i + 1), rec = (m) => ks.map((kk) => L.mean(QS.map((qq) => { const s = scores(qq.q, m); return +(rankOf(s)[qq.gold] <= kk); })));
+  Pk.clear().axes({ xlabel: "k", ylabel: "Recall@k (8 questions)", xticks: ks, yfmt: (v) => L.pct(v, 0) });
+  [["bm25", "s4"], ["dense", "s3"], ["hybrid", "s1"]].forEach(([m, c]) => { const r = rec(m); Pk.line(ks, r, { color: L.col(c), width: m === ui.v.method ? 3 : 1.6 }); Pk.points(ks.map((x, i) => [x, r[i]]), { color: L.col(c), r: 3 }); });
+  Pk.vline(k, { color: L.col("ink"), dash: [3, 3], width: 1 });
+  L.legend("#leg", [{ label: "BM25 (keywords)", color: L.col("s4"), kind: "line" }, { label: "dense (embeddings)", color: L.col("s3"), kind: "line" }, { label: "hybrid (RRF)", color: L.col("s1"), kind: "line" }]);
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  document.getElementById("prompt").innerHTML = esc(`Answer the question using only the context. Cite sources as [n].\n\nContext:\n${order.slice(0, k).map((d, i) => `[${i + 1}] ${DOCS[d]}`).join("\n")}\n\nQuestion: ${Q.q}\nAnswer:`);
+  const hit = order.slice(0, k).includes(Q.gold);
+  L.readout("#ro", { "gold chunk retrieved?": hit ? "yes ✓" : "no ✗ (the LLM cannot answer faithfully)", "gold rank": order.indexOf(Q.gold) + 1, "prompt context length": L.sum(order.slice(0, k).map((d) => DOCS[d].split(" ").length)) + " words" });
+}
+draw();
+</script>
+</body></html>

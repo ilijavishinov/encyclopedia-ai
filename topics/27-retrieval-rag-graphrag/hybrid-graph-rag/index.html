@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hybrid vector + graph RAG: fusing three kinds of search</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hybrid-graph-rag" data-noterms="router, rank">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Three witnesses describe the same scene. One remembers exact words and numbers, one remembers what it was about, one remembers who was connected to whom. Each is excellent at some questions and useless at others. <b>Keyword search</b> finds "error E-4471" and is lost when you paraphrase. <b>Vector search</b> finds "the machine gets too hot" for "overheating" and blurs codes and names. <b>Graph search</b> finds "the supplier of the supplier" and returns nothing when the question names no known entity. A hybrid system asks all three. The design question is how to combine their answers: let everybody vote, or first decide whom to believe.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Index the same passages three times: an inverted index for words, an embedding per passage, and a knowledge graph whose nodes point back to the passages they came from.</li>
+      <li>Send the question to all three. Each returns a ranked list of <i>passages</i>, so the lists can be compared.</li>
+      <li><b>Fuse</b> by rank (reciprocal rank fusion) or by rescaled scores, possibly with a weight per retriever.</li>
+      <li>Or <b>route</b>: classify the question first and use only the retriever that suits it.</li>
+      <li>Rerank the merged list if you can afford it, and put the top $k$ into the prompt.</li>
+    </ol>
+  </div>
+  <h2>Hybrid search (1990s) → HybridRAG (2024) → production recipes (2025)</h2>
+  <p>Combining rankings is much older than RAG: Fox and Shaw summed the scores of several retrievers in 1994, and reciprocal rank fusion dates from 2009. <b>HybridRAG</b> (Bhaskarjit Sarmah, Dhagash Mehta and colleagues, 2024) simply concatenated the context from a vector store and a knowledge graph built from earnings-call transcripts, and did better than with either alone. Min et al. (2025) fused vector search and graph traversal by reciprocal rank. Han et al. (2025) compared both strategies directly: <b>integration</b> (use both lists) usually beat <b>selection</b> (route to one), but costs about twice the retrieval work. HippoRAG 2 and KAG build the mix into the graph itself.</p>
+  $$\text{RRF}(d)=\sum_{r}\frac{w_r}{60+\operatorname{rank}_r(d)}$$
+  <span class="fx"><b>In words:</b> Weighted reciprocal rank fusion. Each retriever gives a passage points for being near the top of its own list. Raw scores are ignored, which is the point: a BM25 score of 14, a cosine of 0.71 and a PageRank of 0.003 cannot be added. A passage that two retrievers put near the top beats one that a single retriever puts first.<span class="sym">$\operatorname{rank}_r(d)$ — position of passage $d$ in the list of retriever $r$; $w_r$ — weight of that retriever; 60 — a constant that softens the difference between rank 1 and rank 5</span></span>
+  $$s(d)=\sum_r w_r\,\frac{s_r(d)-\min s_r}{\max s_r-\min s_r}$$
+  <span class="fx"><b>In words:</b> The alternative: rescale every retriever's scores to 0–1, then take the weighted sum. This keeps the information "first by a wide margin", which ranks throw away. The price is sensitivity: one freak score stretches the scale for everybody.<span class="sym">$s_r(d)$ — raw score of passage $d$ from retriever $r$; $\min,\max$ — taken over the candidates of that retriever</span></span>
+  $$\text{Recall}=\sum_{t}\pi_t\,\text{Recall}_t(w)\;\le\;\sum_t \pi_t\,\max_w \text{Recall}_t(w)$$
+  <span class="fx"><b>In words:</b> Why routing can win. One set of weights must serve every type of question, so it is a compromise. A perfect router would choose the best weights for each type separately, which is at least as good. A real router makes mistakes, and a mistake can be worse than a compromise.<span class="sym">$t$ — question type; $\pi_t$ — its share of the traffic; $w$ — the three weights</span></span>
+  <h2>Practical advice</h2>
+  <p>Measure which types of questions your users really ask before adding a graph; it is by far the most expensive of the three indexes. Make all retrievers return the same unit (passages). Start with equal weights and reciprocal rank fusion, then tune the weights on a few hundred labelled questions. Watch <b>coverage</b>: a graph that has missed a third of the facts during extraction should not get a third of the votes.</p>
+  <p><b>About the data.</b> The lab is a simulation with 300 passages and 80 questions per type. Each retriever gives the right passage a head start that depends on the type of question: large for its speciality, small otherwise. These head starts were chosen by hand to mirror the strengths described above; your own data will have other numbers.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Compare the bars. Each retriever is above 85% on its own type of question and weak on the other two, so the best single one (vector) reaches only 54% on this traffic. Equal votes reach 74% without any tuning, and the tuned optimum ★ is just one point better.</li>
+      <li>Lower "facts that made it into the graph" to 40%. The graph still votes with a third of the weight, but is often wrong: the equal mix drops to 56%, barely above vector alone. Press "Jump to the best mix": the graph's weight falls to 14% and recall recovers to 67%.</li>
+      <li>Move the router slider. Routing beats the equal mix only if the router picks the right type more than about 73% of the time (71% to 80% with other random draws); at 80% it wins by five points, at 60% it loses by ten.</li>
+      <li>Switch the fusion to rescaled scores: the equal mix rises from 74% to 86%, because a passage that is first <i>by a wide margin</i> now counts for more. The simulated scores are well behaved; with real scores and outliers the ranking-based method is the safer start.</li>
+    </ul>
+  </div>
+  <div class="refs">References: B. Sarmah et al., "HybridRAG: integrating knowledge graphs and vector retrieval augmented generation for efficient information extraction" (2024); C. Min et al., "Towards practical GraphRAG" (2025); H. Han et al., "RAG vs. GraphRAG: a systematic evaluation and key insights" (2025); E. Fox & J. Shaw, "Combination of multiple searches", TREC-2 (1994); G. Cormack, C. Clarke & S. Büttcher, "Reciprocal rank fusion outperforms Condorcet and individual rank learning methods", SIGIR (2009).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="t"></canvas><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const RET = ["keyword", "vector", "graph"], TYPE = ["exact names & codes", "paraphrased", "multi-hop"], TS = ["exact", "paraphrase", "multi-hop"], ND = 300, NQ = 80, K60 = 60;
+// head start of the right passage (in standard deviations of the noise): row = question type, column = retriever
+const LIFT = [[4.2, 1.6, 1.6], [0.8, 3.8, 1.4], [1.0, 1.6, 4.2]];
+const R0 = L.Random(12), BASE = TYPE.map(() => L.range(NQ).map(() => ({ z: L.range(3).map(() => { const a = new Float64Array(ND); for (let d = 0; d < ND; d++) a[d] = R0.n(); return a; }), u: R0.u() }))); // passage 0 is the right one
+let w = [1 / 3, 1 / 3, 1 / 3], data = null, grid = null;
+const ui = L.controls("#ctl", {
+  mix1: { label: "share of exact-name questions", min: 0, max: 10, value: 3 }, mix2: { label: "share of paraphrased questions", min: 0, max: 10, value: 4 }, mix3: { label: "share of multi-hop questions", min: 0, max: 10, value: 3 },
+  cov: { label: "facts that made it into the graph", min: 0.2, max: 1, step: 0.05, value: 0.85, fmt: (v) => L.pct(v, 0) },
+  fuse: { type: "select", label: "fusion", value: "rrf", options: { rrf: "by rank (weighted RRF)", sum: "by rescaled score" } },
+  k: { label: "passages in the prompt k", min: 1, max: 20, value: 5 },
+  rt: { label: "router picks the right type", min: 0.33, max: 1, step: 0.01, value: 0.8, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "Equal weights", onClick: () => { w = [1 / 3, 1 / 3, 1 / 3]; draw(); } }, { label: "Jump to the best mix", primary: true, onClick: () => { w = grid.best.w.slice(); draw(); } }] },
+}, (key) => { if (key === "cov" || key === "fuse") build(); draw(); });
+function build() { // turn raw scores into what is added up: 1/(60+rank) or a rescaled score
+  data = BASE.map((qs, t) => qs.map((q) => q.z.map((z, r) => {
+    const s = Float64Array.from(z), miss = r === 2 && q.u > ui.v.cov; s[0] += miss ? 0 : LIFT[t][r]; const o = new Float64Array(ND);
+    if (ui.v.fuse === "rrf") { const id = Array.from({ length: ND }, (_, i) => i).sort((a, b) => s[b] - s[a]); id.forEach((d, i) => (o[d] = 1 / (K60 + i + 1))); } else { let lo = Infinity, hi = -Infinity; for (const v of s) { if (v < lo) lo = v; if (v > hi) hi = v; } for (let d = 0; d < ND; d++) o[d] = (s[d] - lo) / (hi - lo); }
+    return o; })));
+  const pts = [], n = 14; for (let i = 0; i <= n; i++) for (let j = 0; j <= n - i; j++) pts.push([i / n, j / n, (n - i - j) / n]); grid = { n, pts, ranks: pts.map((p) => ranks(p)) };
+}
+function ranks(p) { // rank of the right passage for every question under weights p
+  return data.map((qs) => qs.map(([a, b, c]) => { const g = p[0] * a[0] + p[1] * b[0] + p[2] * c[0]; let r = 1; for (let d = 1; d < ND; d++) if (p[0] * a[d] + p[1] * b[d] + p[2] * c[d] > g) r++; return r; })); }
+const recs = (rk) => rk.map((x) => x.filter((r) => r <= ui.v.k).length / NQ);
+const mix = () => { const m = [ui.v.mix1, ui.v.mix2, ui.v.mix3], s = L.sum(m); return s ? m.map((v) => v / s) : [1 / 3, 1 / 3, 1 / 3]; };
+const Pt = new L.Plot("#t", { height: 300, xlim: [-0.45, 1.75], ylim: [-0.12, 0.98], pad: { l: 4, r: 4, t: 4, b: 4 }, equal: true });
+const Pb = new L.Plot("#b", { height: 210, xlim: [-0.5, 5.5], ylim: [0, 1.1], pad: { l: 58, b: 26 } });
+Pt.ondraw = Pb.ondraw = draw;
+const H = Math.sqrt(3) / 2, XY = (p) => [p[1] + p[2] / 2, p[2] * H]; // keyword: left corner, vector: right corner, graph: top
+const inv = (x, y) => { let g = L.clamp(y / H, 0, 1), v = L.clamp(x - g / 2, 0, 1 - g); return [1 - g - v, v, g]; };
+Pt.interact({ down: (x, y) => { if (x > 1.3) return false; w = inv(x, y); draw(); return true; }, drag: (x, y) => { w = inv(x, y); draw(); } });
+function draw() {
+  const pi = mix(), val = grid.ranks.map((r) => L.dot(recs(r), pi)), lo = Math.min(...val), hi = Math.max(...val), bi = L.argmax(val); grid.best = { w: grid.pts[bi], v: val[bi] };
+  Pt.clear(); const c = Pt.ctx, s = 1 / grid.n, tri = (p, col) => { c.beginPath(); p.forEach((q, i) => (i ? c.lineTo(Pt.X(q[0]), Pt.Y(q[1])) : c.moveTo(Pt.X(q[0]), Pt.Y(q[1])))); c.closePath(); c.fillStyle = col; c.strokeStyle = col; c.fill(); c.stroke(); };
+  const at = new Map(grid.pts.map((p, i) => [Math.round(p[1] * grid.n) + "|" + Math.round(p[2] * grid.n), val[i]])), shade = (v) => L.rgbStr(L.seq(0.05 + 0.9 * (v - lo) / (hi - lo || 1)));
+  for (let g = 0; g < grid.n; g++) for (let v = 0; v < grid.n - g; v++) { const P = (a, b) => XY([0, a * s, b * s]), V = (a, b) => at.get(a + "|" + b); tri([P(v, g), P(v + 1, g), P(v, g + 1)], shade((V(v, g) + V(v + 1, g) + V(v, g + 1)) / 3)); if (v + g + 2 <= grid.n) tri([P(v + 1, g), P(v + 1, g + 1), P(v, g + 1)], shade((V(v + 1, g) + V(v + 1, g + 1) + V(v, g + 1)) / 3)); }
+  const mine = recs(ranks(w)), my = L.dot(mine, pi), [mx, myy] = XY(w), [bx, by] = XY(grid.best.w);
+  Pt.text("keyword only", -0.04, -0.05, { align: "center", size: 12, weight: 600 }); Pt.text("vector only", 1.04, -0.05, { align: "center", size: 12, weight: 600 }); Pt.text("graph only", 0.5, H + 0.06, { align: "center", size: 12, weight: 600 });
+  Pt.text("★", bx, by, { align: "center", size: 22, color: L.col("s2") }); Pt.dot(mx, myy, { r: 8, color: L.col("s2") }); Pt.marker(mx, myy, { r: 12, color: L.col("ink"), width: 2 });
+  L.linspace(0, 1, 30).forEach((t) => Pt.rect(1.36, 0.12 + t * 0.5, 1.42, 0.12 + (t + 1 / 29) * 0.5, { color: L.rgbStr(L.seq(0.05 + 0.9 * t)), alpha: 1 })); Pt.text(L.pct(hi, 0), 1.45, 0.64, { size: 11 }); Pt.text(L.pct(lo, 0), 1.45, 0.13, { size: 11 }); Pt.text(`right passage in top ${ui.v.k}`, 1.39, 0.74, { size: 11, align: "center", color: L.col("ink2") });
+  document.getElementById("cap").innerHTML = `Every point of the triangle is a mix of the three retrievers. <b>Drag the dot.</b> Your weights: keyword ${L.pct(w[0], 0)}, vector ${L.pct(w[1], 0)}, graph ${L.pct(w[2], 0)}. ★ = best mix for this traffic.`;
+  const solo = [0, 1, 2].map((i) => recs(ranks([0, 1, 2].map((j) => +(i === j))))), eq = recs(ranks([1 / 3, 1 / 3, 1 / 3])); // solo[retriever][type]
+  const pr = ui.v.rt, route = [0, 1, 2].map((t) => pr * solo[t][t] + (1 - pr) * L.mean([0, 1, 2].filter((r) => r !== t).map((r) => solo[r][t])));
+  const rows = [["keyword", solo[0]], ["vector", solo[1]], ["graph", solo[2]], ["equal mix", eq], ["your mix", mine], ["router", route]];
+  Pb.setLimits([-0.5, 5.5], [0, 1.12]); Pb.clear().axes({ xticks: L.range(6), xfmt: (v) => rows[v] ? rows[v][0] : "", ylabel: `recall@${ui.v.k}`, yfmt: (v) => L.pct(v, 0), yticks: [0, 0.5, 1] });
+  rows.forEach(([, r], i) => { r.forEach((v, t) => Pb.bars([i - 0.24 + t * 0.24], [v], 0.2, { color: L.col(["s4", "s3", "s7"][t]) })); const tot = L.dot(r, pi); Pb.line([i - 0.38, i + 0.38], [tot, tot], { color: L.col("ink"), width: 2.5 }); Pb.text(L.pct(tot, 0), i, 1.06, { align: "center", size: 12, weight: 700 }); });
+  L.legend("#leg", [...TYPE.map((t, i) => ({ label: t, color: L.col(["s4", "s3", "s7"][i]) })), { label: "average over your traffic (number on top)", color: L.col("ink"), kind: "line" }]);
+  const bs = L.argmax(solo.map((r) => L.dot(r, pi)));
+  L.readout("#ro", { "best single retriever": `${RET[bs]}, ${L.pct(L.dot(solo[bs], pi), 0)}`, "equal mix": L.pct(L.dot(eq, pi), 0), "your mix": L.pct(my, 0), "best mix ★": `${L.pct(grid.best.v, 0)} at ${grid.best.w.map((v) => Math.round(v * 100)).join(" / ")}`, "router": L.pct(L.dot(route, pi), 0) });
+}
+build(); draw();
+</script>
+</body></html>

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sparse and sliding-window attention</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="sparse-attention">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Full attention lets every token look at every earlier token: $N^2$ comparisons. Most of those weights end up near zero anyway. <b>Sparse attention</b> decides in advance (or learns) which few positions each token may look at. The most common choice is a <b>sliding window</b>: just the last $w$ tokens. One layer then sees only $w$ back, but stacking layers relays information like a bucket brigade, so after $L$ layers a token can be influenced by tokens $L\cdot w$ away. Add a few <b>global</b> tokens that everyone can see (and that see everyone), and information can cross the whole sequence in two hops. Cost drops from $O(N^2)$ to $O(N\cdot w)$.</p>
+    <div class="how-title">How to read the lab</div>
+    <ol class="how">
+      <li>Left: the attention mask (row = query, column = key; causal by default). Filled = allowed.</li>
+      <li>Right: the receptive field of the last token after 1, 2, … layers: which earlier tokens can influence it.</li>
+      <li>Readouts give the fraction of the full N² work and the number of layers needed to reach token 0.</li>
+    </ol>
+  </div>
+  <h2>Sparse Transformer (2019) → Longformer, BigBird (2020) → today's hybrids</h2>
+  <p>Child et al. (OpenAI) introduced strided and fixed sparse patterns. Longformer combined sliding windows with task-specific global tokens; BigBird added random links and proved such sparse attention is still a universal approximator. Mistral 7B (2023) used sliding-window attention (w = 4096). Gemma 2/3 and several 2025 models interleave local sliding-window layers with occasional global layers (e.g. 5 local : 1 global) to shrink the KV cache. StreamingLLM (2023) found that keeping the first few "attention sink" tokens plus a window lets models stream indefinitely. Learned/dynamic sparsity followed: NSA (DeepSeek, 2025) and DeepSeek Sparse Attention (V3.2, 2025) select the top-k relevant blocks per query.</p>
+  $$\text{Attn}_i=\sum_{j\in\mathcal S(i)}\frac{\exp(\mathbf q_i^\top\mathbf k_j/\sqrt d)}{\sum_{j'\in\mathcal S(i)}\exp(\mathbf q_i^\top\mathbf k_{j'}/\sqrt d)}\mathbf v_j$$
+  <span class="fx"><b>In words:</b> Exactly ordinary attention, but each query only sums over its allowed set $\mathcal S(i)$ instead of all earlier positions. With $|\mathcal S(i)|\le s$ the cost is $O(Ns)$.<span class="sym">$\mathcal S(i)$ — allowed keys for query $i$ (window, stride, globals, random…)</span></span>
+  $$\text{receptive field after }L\text{ layers (window }w\text{)}=\min\big(N,\ L(w-1)+1\big)$$
+  <span class="fx"><b>In words:</b> Each layer extends how far back information can travel by $w-1$ positions, so depth substitutes for width. This is the same reason stacked small convolutions see far.<span class="sym">$L$ — number of layers; $w$ — window size including self</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Sliding window, w = 4: it takes many layers for token 0 to reach the last token (right panel fills in a staircase).</li>
+      <li>Choose BigBird with 1 global token and switch "causal" off (Longformer and BigBird are bidirectional encoders): everything is reachable in 2 layers, the "hub" effect. In a causal model the hub does not work: token 0 is visible to everyone but sees only itself, so it has nothing to pass on.</li>
+      <li>Try "dilated / strided". Holes in the pattern are filled by other layers, mixing local and long-range.</li>
+      <li>"Attention sinks + window" (StreamingLLM) is just window + the first few tokens kept forever.</li>
+    </ul>
+  </div>
+  <div class="refs">References: R. Child, S. Gray, A. Radford & I. Sutskever, "Generating long sequences with sparse transformers" (2019); I. Beltagy, M. Peters & A. Cohan, "Longformer" (2020); M. Zaheer et al., "Big Bird: transformers for longer sequences", NeurIPS (2020); A. Jiang et al., "Mistral 7B" (2023); G. Xiao et al., "Efficient streaming language models with attention sinks" (2023); J. Yuan et al., "Native sparse attention" (2025); DeepSeek-AI, "DeepSeek-V3.2" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const ui = L.controls("#ctl", {
+  pat: { type: "select", label: "pattern", value: "window", options: { full: "full causal", window: "sliding window", dilated: "dilated / strided (Sparse Transformer)", bigbird: "window + global + random (BigBird)", sink: "attention sinks + window (StreamingLLM)" } },
+  N: { label: "sequence length N", min: 16, max: 64, step: 4, value: 40 },
+  w: { label: "window w", min: 2, max: 16, value: 4 },
+  g: { label: "global tokens (BigBird) / sinks", min: 0, max: 4, value: 1 },
+  r: { label: "random links per row (BigBird)", min: 0, max: 4, value: 1 },
+  layers: { label: "layers shown on the right", min: 1, max: 12, value: 4 },
+  causal: { type: "check", label: "causal (a token cannot see later tokens)", value: true },
+}, draw);
+function mask() {
+  const N = ui.v.N, w = ui.v.w, g = ui.v.g, p = ui.v.pat, causal = ui.v.causal, R = L.Random(3), M = L.range(N).map(() => new Array(N).fill(false));
+  for (let i = 0; i < N; i++) for (let j = 0; j < (causal ? i + 1 : N); j++) {
+    const dist = Math.abs(i - j);
+    if (p === "full") M[i][j] = true;
+    else if (p === "window") M[i][j] = dist < w;
+    else if (p === "dilated") M[i][j] = dist < w || dist % w === 0;
+    else if (p === "bigbird") M[i][j] = dist < w || j < g || i < g;
+    else if (p === "sink") M[i][j] = dist < w || j < g;
+  }
+  if (p === "bigbird") for (let i = 0; i < N; i++) for (let k = 0; k < ui.v.r; k++) { const j = R.int(causal ? i + 1 : N); M[i][j] = true; }
+  return M;
+}
+function reach(M, L_) { const N = M.length; let can = new Array(N).fill(false); can[N - 1] = true; const out = []; for (let l = 0; l < L_; l++) { const nx = can.slice(); for (let i = 0; i < N; i++) if (can[i]) for (let j = 0; j < N; j++) if (M[i][j]) nx[j] = true; can = nx; out.push(can.slice()); } return out; }
+const P = new L.Plot("#m", { height: 360, xlim: [0, 1], ylim: [0, 1], pad: { l: 8, r: 8, t: 22, b: 8 } });
+P.ondraw = draw;
+function draw() {
+  const M = mask(), N = M.length, Lr = ui.v.layers, rf = reach(M, Lr), on = L.hex2rgb(L.col("s1")), off = L.hex2rgb(L.col("soft")), bg = L.hex2rgb(L.col("surface")), up = L.hex2rgb(L.col("s2"));
+  const gap = N * 0.12, W2 = Lr * (N / 12) + 1; P.setLimits([0, N + gap + W2 * 1.6], [0, N]); P.clear();
+  P.matrix(M, (v, r, c) => (ui.v.causal && c > r ? bg : v ? on : off), [0, 0, N, N]);
+  P.text("mask (row = query, col = key)", N / 2, N, { dy: -8, align: "center", size: 11, weight: 600 });
+  // receptive field columns: one column of N cells per layer, transposed (token index vertical)
+  const cw = (W2 * 1.6) / Lr; rf.forEach((can, l) => { const x0 = N + gap + l * cw; can.forEach((c, j) => P.rect(x0 + 0.1, N - j - 1, x0 + cw - 0.1, N - j, { color: L.rgbStr(c ? up : off), alpha: 1 })); P.text(`L${l + 1}`, x0 + cw / 2, 0, { dy: 10, align: "center", size: 10 }); });
+  P.text("tokens reaching the last token", N + gap + (W2 * 1.6) / 2, N, { dy: -8, align: "center", size: 11, weight: 600 });
+  L.legend("#leg", [{ label: "allowed", color: L.col("s1") }, { label: "blocked", color: L.col("soft") }, { label: "can influence the last token after k layers (token 0 at top)", color: L.col("s2") }]);
+  const nz = L.sum(M.map((r) => r.filter(Boolean).length)), full = ui.v.causal ? (N * (N + 1)) / 2 : N * N;
+  let need = "—"; const rr = reach(M, 64); for (let l = 0; l < rr.length; l++) if (rr[l][0]) { need = l + 1; break; }
+  const all = rr.findIndex((can) => can.every(Boolean)) + 1;
+  L.readout("#ro", { "attended pairs": `${nz} / ${full}`, "fraction of full cost": L.pct(nz / full, 1), "layers until token 0 reaches the last token": need, "layers until every token reaches it": all || "—", "max keys per query": Math.max(...M.map((r) => r.filter(Boolean).length)) });
+}
+draw();
+</script>
+</body></html>

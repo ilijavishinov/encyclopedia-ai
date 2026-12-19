@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pretraining data pipelines: from web crawl to training set</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="pretraining-data-pipelines" data-noterms="project, projects, rank, recall, precision, batch, support, score, loss scale, code, classifier threshold">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A web crawl is like the river water of a big city: there is drinking water in it, but nobody should drink it as it comes. Most pages are menus, cookie notices, spam and lists of product names, and many pages exist in hundreds of copies. A data pipeline is the waterworks: coarse grids first, fine filters later, and at every stage something is thrown away.</p>
+  <p>How clean should the water be? A very strict filter leaves only the best pages, but few of them, so a long training run has to read them again and again. A loose filter leaves plenty, but the model spends most of its time on rubbish. So there is no best threshold as such. It depends on how much the model is going to read.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Extract</b> the main text from the HTML and drop navigation, scripts and adult or spam sites (URL lists).</li>
+    <li><b>Rules</b>: keep the wanted languages; remove pages with repeated lines, odd word lengths or almost no punctuation.</li>
+    <li><b>Deduplicate</b>: find pages that are equal or nearly equal and keep one of each group.</li>
+    <li><b>Quality classifier</b>: a small, fast model gives each page a score; keep the pages above a threshold.</li>
+    <li><b>Check</b>: remove private data and benchmark questions, then train small models on the candidates and compare them.</li>
+  </ol>
+</div>
+<h2>C4 (2019) → deduplication (2021) → FineWeb and DCLM (2024)</h2>
+<p>Colin Raffel and colleagues built C4 for the T5 model in 2019: one month of Common Crawl, cleaned with a handful of simple rules. DeepMind's Gopher team (2021) published a list of quality rules that many later projects copied. In the same year Katherine Lee and colleagues showed how much was still duplicated: one 61-word sentence occurred more than 60,000 times in C4, and over 1% of the text that models wrote without a prompt was copied word for word from the training data. Deduplication cut this copying by about a factor of ten. <b>FineWeb</b> (Penedo et al., 2024) documented every choice openly: 96 Common Crawl snapshots, 15 trillion tokens at the end, and a surprise. Removing duplicates across all snapshots at once made the models worse than doing it inside each snapshot. Its offspring FineWeb-Edu kept the 1.3 trillion tokens that a classifier rated as educational. The DCLM project (2024) compared filters on a common pool of 240 trillion tokens; its best recipe used a simple text classifier and kept only the top 10% of the pages.</p>
+$$P(\text{pair found})=1-\big(1-s^{\,r}\big)^{b}$$
+<span class="fx"><b>In words:</b> How near-copies are found without comparing every pair of pages. <b>MinHash</b> gives each page a short list of numbers; two pages agree in any one of them with probability $s$, their similarity. The list is cut into $b$ bands of $r$ numbers, and a pair is found if at least one whole band agrees. The result is an S-shaped switch: FineWeb uses $r=8$ and $b=14$, which finds 77% of the pairs with similarity 0.75, 99.9% at 0.9 and only 5% at 0.5.<span class="sym">$s$ — Jaccard similarity of the two pages' sets of word 5-grams; $r$ — numbers per band; $b$ — number of bands</span></span>
+$$D_{\text{eff}}=U+U\,R^{*}\big(1-e^{-R/R^{*}}\big),\qquad R^{*}\approx15.4$$
+<span class="fx"><b>In words:</b> What reading the same text again is worth. The first few repetitions count almost like new text; later ones add less and less; after very many, $U$ tokens can never be worth more than about 16 times themselves. Niklas Muennighoff and colleagues (2023) fitted this to a large set of training runs. A page with ten copies in the crawl is read ten times per pass, so duplicates burn this budget for nothing.<span class="sym">$D_{\text{eff}}$ — effective number of tokens; $U$ — unique tokens; $R$ — repetitions after the first reading; $R^{*}$ — fitted constant</span></span>
+$$L=E+\frac{B}{D_{\text{eff}}^{\,\beta}}$$
+<span class="fx"><b>In words:</b> The data term of the Chinchilla scaling law, used by the lab as a thermometer. More effective tokens give a lower loss, with strongly diminishing returns. In the lab each page's tokens are first multiplied by the usefulness of the page (0 = worthless, 1 = textbook).<span class="sym">$L$ — loss of a large model; $E=1.69$ — loss that no amount of data removes; $B=411$, $\beta=0.28$ — fitted constants (Hoffmann et al., 2022)</span></span>
+<h2>Filtering is not free</h2>
+<p>Sachin Goyal and colleagues (2024) made the point of this page for image–text models: <i>data curation cannot be compute agnostic</i>. The best filter for a short run is too strict for a long one. There are other costs. A classifier trained on school-like text also throws away dialects, forums and small languages, and what it removes is hard to see afterwards. Filters for toxic words remove texts about the groups those words are used against. And a "quality" score measures similarity to whatever its makers took as good examples. Looking at random samples of the <i>removed</i> pages is the cheapest check there is.</p>
+<p><b>About the data.</b> The crawl is simulated: 4,000 groups of pages, 40% junk, 45% ordinary and 15% good, each with a usefulness that I assigned; three in ten groups have copies, a few of them up to a hundred. Junk only wastes training time here, while in reality it can also teach bad habits. The two loss formulas come from the papers, but applying them to single pages is a simplification. Use the lab to see which way things move, not to read off real thresholds. I repeated it with other random crawls: the best share was always small for 10 billion tokens (12–26%) and large for 1 trillion (78–86%). In between, at 100 billion, the valley is flat and the minimum moved between 24% and 46%.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>The page opens with the quality filter switched off and a short training run of 10 billion tokens: loss 2.49. Drag the threshold until about 10% of the tokens are left. Now 98% of the tokens come from good pages and the loss drops to about 2.38, the best this run can reach.</li>
+    <li>Leave the filter at 10% and raise the budget to 100 billion. The model now reads the same few pages 26 times and the loss stops at 2.13; keeping 44% gives 2.09. At 1 trillion tokens the best filter keeps 84%. The longer the training, the less picky you can afford to be.</li>
+    <li>Switch deduplication to "none" at 100 billion tokens and 100% kept. The training set almost doubles (39 to 73 billion), but the loss gets worse (2.12 to 2.15), because more than half of the reading goes into extra copies.</li>
+    <li>Set the classifier's mistakes to 0.8 at 100 billion tokens. The valley becomes shallow and moves to the right (from 44% to 64%): a filter that cannot tell good from bad should remove less.</li>
+  </ul>
+</div>
+<div class="refs">References: C. Raffel et al., "Exploring the limits of transfer learning with a unified text-to-text transformer" (C4, 2019); J. Rae et al., "Scaling language models: methods, analysis &amp; insights from training Gopher" (2021); K. Lee et al., "Deduplicating training data makes language models better" (ACL 2022); J. Hoffmann et al., "Training compute-optimal large language models" (2022); N. Muennighoff et al., "Scaling data-constrained language models" (NeurIPS 2023); G. Penedo et al., "The FineWeb datasets: decanting the web for the finest text data at scale" (NeurIPS 2024); J. Li et al., "DataComp-LM: in search of the next generation of training sets for language models" (2024); S. Goyal et al., "Scaling laws for data filtering: data curation cannot be compute agnostic" (CVPR 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="b"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="a"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// A simulated crawl: groups of (near-)identical pages with a type, a usefulness w, a length and a number of copies.
+const N = 4000, CRAWL = 1e11, RSTAR = 15.4, KEEP = L.linspace(0.02, 1, 50);
+const R = L.Random(6), DOC = L.range(N).map((i) => {
+  const u = R.u(), type = u < 0.4 ? 0 : u < 0.85 ? 1 : 2, w = type === 0 ? 0.15 * R.u() : type === 1 ? 0.25 + 0.4 * R.u() : 0.8 + 0.2 * R.u();
+  const copies = R.u() < 0.7 ? 1 : Math.min(100, 1 + Math.ceil(R.u() ** (-1 / 1.3))), same = R.u() < 0.4 ? 1 : 0.5 + 0.5 * R.u(); // same = similarity of the copies
+  return { type, w, len: Math.exp(R.n(6.3, 0.9)), copies, same, rule: R.u(), z: R.n() };
+});
+const RAW = L.sum(DOC.map((d) => d.len * d.copies)), UNIT = CRAWL / RAW; // scale the toy crawl to 100 billion tokens
+const big = (v) => (v >= 1e12 ? L.fmt(v / 1e12, 1) + " trillion" : L.fmt(v / 1e9, v < 1e10 ? 1 : 0) + " billion");
+const ui = L.controls("#ctl", {
+  keep: { label: "quality filter: keep the best … of the tokens", min: 2, max: 100, step: 2, value: 100, fmt: (v) => v + "%" },
+  budget: { label: "training budget (tokens the model reads)", min: 9, max: 12.5, step: 0.1, value: 10, fmt: (v) => big(10 ** v) },
+  noise: { label: "mistakes of the quality classifier", min: 0, max: 0.8, step: 0.05, value: 0.15 },
+  dedup: { type: "select", label: "deduplication", options: { none: "none", exact: "exact copies only", minhash: "MinHash, 14 bands of 8" }, value: "minhash" },
+  rules: { type: "check", label: "simple rules (language, repetition, URL lists)", value: true },
+}, () => { compute(); draw(); });
+const found = (s) => (ui.v.dedup === "none" ? 0 : ui.v.dedup === "exact" ? (s === 1 ? 1 : 0) : 1 - (1 - s ** 8) ** 14);
+const value = (n) => (n <= 1 ? n : 1 + RSTAR * (1 - Math.exp(-(n - 1) / RSTAR))); // worth of reading a text n times
+let docs, stages, curves, now;
+function compute() {
+  const pass = DOC.filter((d) => !ui.v.rules || d.rule > [0.6, 0.05, 0.03][d.type]);
+  docs = pass.map((d) => ({ ...d, left: 1 + (d.copies - 1) * (1 - found(d.same)), score: d.w + ui.v.noise * d.z })).sort((a, b) => b.score - a.score);
+  let c = 0; const tot = L.sum(docs.map((d) => d.len * d.left)); docs.forEach((d) => { c += d.len * d.left; d.cum = c / tot; });
+  const split = (ds, n) => { const o = [0, 0, 0, 0]; ds.forEach((d) => { o[d.type] += d.len * UNIT; o[3] += d.len * (n(d) - 1) * UNIT; }); return o; };
+  stages = [split(DOC, (d) => d.copies), split(pass, (d) => d.copies), split(docs, (d) => d.left), split(kept(ui.v.keep / 100), (d) => d.left)];
+  const B = 10 ** ui.v.budget; now = outcome(ui.v.keep / 100, B);
+  curves = [B / 10, B, B * 10].map((b) => { const ys = KEEP.map((k) => outcome(k, b).loss); return { b, ys, best: KEEP[L.argmin(ys)] }; });
+}
+const kept = (k) => docs.filter((d, i) => i === 0 || docs[i - 1].cum < k - 1e-9);
+function outcome(k, budget) {
+  const ds = kept(k), size = L.sum(ds.map((d) => d.len * d.left)) * UNIT, passes = budget / size;
+  const eff = UNIT * L.sum(ds.map((d) => d.w * d.len * value(d.left * passes)));
+  return { size, passes, eff, loss: 1.69 + 411 / eff ** 0.28, good: L.sum(ds.filter((d) => d.type === 2).map((d) => d.len * d.left)) * UNIT / size };
+}
+const Pb = new L.Plot("#b", { height: 165, pad: { l: 112, r: 14, b: 28 } }), Pa = new L.Plot("#a", { height: 165, pad: { l: 52, b: 28 } }), Pc = new L.Plot("#c", { height: 210, pad: { l: 52, b: 30 } });
+Pa.ondraw = Pb.ondraw = Pc.ondraw = draw;
+const pick = (x) => { const d = docs.find((q) => q.score <= x) || docs[docs.length - 1]; ui.set("keep", L.clamp(Math.round((d.cum * 100) / 2) * 2, 2, 100)); compute(); draw(); };
+Pa.interact({ down: (x) => { pick(x); return true; }, drag: (x) => pick(x) });
+function draw() {
+  const C = ["s8", "s4", "s3"].map((c) => L.col(c)), G = L.col("ink2"), names = ["raw crawl", "after rules", "deduplicated", "quality filter"];
+  Pb.setLimits([0, CRAWL / 1e9], [-0.5, 3.5]); Pb.clear().axes({ xlabel: "billion tokens", yticks: [0, 1, 2, 3], yfmt: (v) => names[3 - v] });
+  stages.forEach((s, i) => { let x = 0; s.forEach((v, j) => { Pb.rect(x / 1e9, 3 - i - 0.32, (x + v) / 1e9, 3 - i + 0.32, { color: j < 3 ? C[j] : G, alpha: j < 3 ? 0.9 : 0.45 }); x += v; }); if (x < 0.86 * CRAWL) Pb.text(L.fmt(x / 1e9, x < 1e10 ? 1 : 0), x / 1e9, 3 - i, { dx: 6, size: 11.5, color: L.col("ink2") }); });
+  L.legend("#leg1", [{ label: "junk", color: C[0] }, { label: "ordinary pages", color: C[1] }, { label: "good pages", color: C[2] }, { label: "extra copies", color: L.rgba(G, 0.45) }]);
+  const lo = Math.min(-0.2, docs[docs.length - 1].score), hi = Math.max(1.2, docs[0].score), nb = 46, bw = (hi - lo) / nb, H = [0, 1, 2].map(() => new Array(nb).fill(0));
+  docs.forEach((d) => { H[d.type][Math.min(nb - 1, Math.floor((d.score - lo) / bw))] += (d.len * d.left * UNIT) / 1e9; });
+  const tops = L.range(nb).map((i) => H[0][i] + H[1][i] + H[2][i]), last = kept(ui.v.keep / 100).length - 1, cut = ui.v.keep >= 100 ? lo : docs[last].score;
+  Pa.setLimits([lo, hi], [0, Math.max(...tops) * 1.12]); Pa.clear().axes({ xlabel: "quality score of the page (drag the line)", ylabel: "billion tokens" });
+  L.range(nb).forEach((i) => { let y = 0; [0, 1, 2].forEach((t) => { if (H[t][i]) Pa.rect(lo + i * bw, y, lo + (i + 0.92) * bw, y + H[t][i], { color: C[t], alpha: 0.9 }); y += H[t][i]; }); });
+  Pa.rect(lo, 0, cut, Pa.ylim[1], { color: L.col("surface"), alpha: 0.65 }); Pa.vline(cut, { color: L.col("ink"), width: 2 });
+  L.legend("#leg2", [{ label: "threshold: everything to the left is removed", color: L.col("ink"), kind: "line" }]);
+  const cs = ["s7", "s1", "s2"].map((c) => L.col(c)), all = curves.flatMap((c) => c.ys);
+  Pc.setLimits([0, 100], [Math.min(...all) - 0.06, Math.min(Math.max(...all), Math.min(...all) + 3) + 0.05]); Pc.clear().axes({ xlabel: "share of the tokens kept by the quality filter", ylabel: "loss of the trained model", xfmt: (v) => v + "%" });
+  curves.forEach((c, i) => { Pc.line(KEEP.map((k) => k * 100), c.ys, { color: cs[i], width: i === 1 ? 2.8 : 1.8 }); Pc.dot(c.best * 100, Math.min(...c.ys), { color: cs[i], r: 5 }); });
+  Pc.vline(ui.v.keep, { color: L.col("ink"), dash: [3, 3], width: 1.2 });
+  L.legend("#leg3", [...curves.map((c, i) => ({ label: `reads ${big(c.b)} tokens${i === 1 ? " (your budget)" : ""}`, color: cs[i], kind: "line" })), { label: "best threshold", color: L.col("ink2"), kind: "dot" }]);
+  L.readout("#ro", { "training set": big(now.size), "passes over it": L.fmt(now.passes, now.passes < 1 ? 2 : 1), "good pages in it": L.pct(now.good, 0), "effective tokens": `${big(now.eff)} (${L.pct(now.eff / 10 ** ui.v.budget, 0)} of the reading)`, loss: L.fmt(now.loss, 3), "best share to keep": `${L.pct(curves[1].best, 0)} (loss ${L.fmt(Math.min(...curves[1].ys), 3)})` });
+}
+compute(); draw();
+</script>
+</body></html>

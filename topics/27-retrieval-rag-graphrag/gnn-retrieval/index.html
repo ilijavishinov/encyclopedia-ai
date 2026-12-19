@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GNN-based retrieval: GNN-RAG &amp; G-Retriever</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="gnn-retrieval" data-noterms="prize, cost">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A language model is good with words and poor at walking through a graph of a million links. A <b>graph neural network</b> is the opposite: it cannot write a sentence, but passing messages along links is all it ever does. <b>GNN-based retrieval</b> lets each do its own job. Picture a drop of dye placed on the person in the question. At every layer the dye moves one link further, but only through the pipes whose label fits the question: "plays for", then "based in". After three layers the dye sits on the answer, and the pipes it took are the evidence the language model gets to read.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Turn the question into a vector with a small language model, and find the entities it mentions.</li>
+      <li>Run a GNN whose messages are weighted by how well each <b>relation</b> fits the question. Each layer reaches one hop further.</li>
+      <li>The GNN was trained on question–answer pairs to mark every node as "answer" or "not answer". Take the nodes with the highest score as <b>candidates</b>.</li>
+      <li><b>GNN-RAG</b>: extract the shortest paths from the question's entities to the candidates, write them as text, let the LLM read them.</li>
+      <li><b>G-Retriever</b> (other route): score nodes and links by text similarity, then cut out the best small <b>connected</b> piece of graph.</li>
+    </ol>
+  </div>
+  <h2>GraftNet (2018) → ReaRev (2022) → G-Retriever and GNN-RAG (2024)</h2>
+  <p>GNNs answered questions over knowledge graphs years before LLMs did: GraftNet (Sun et al., 2018), NSM (He et al., 2021) and ReaRev (Mavromatis & Karypis, 2022) all spread question-aware messages from the entities in the question. <b>GNN-RAG</b> (Costas Mavromatis & George Karypis, 2024) kept ReaRev but demoted it from answerer to <i>retriever</i>: the LLM has the last word. The authors found that GNNs were strongest on multi-hop questions, while an LLM-written plan was better on single-hop ones, so they also take the union of both. <b>G-Retriever</b> (Xiaoxin He, Xavier Bresson and colleagues, 2024) works on any graph whose nodes and links carry text. It chooses a subgraph with a classic optimisation problem, the prize-collecting Steiner tree, and gives it to a frozen LLM twice: as text, and as one "graph token" made by a GNN.</p>
+  $$\mathbf h_v^{(t+1)}=\sum_{(u,r,v)\in G}\omega_t(q,r)\;\mathbf h_u^{(t)},\qquad \omega_t(q,r)=\operatorname{softmax}_r\big(\mathbf w_{t,r}^\top\mathbf q\big)$$
+  <span class="fx"><b>In words:</b> A node's new state is the sum of its neighbours' states, each weighted by how much the question cares about the link between them at this layer. That gate is the whole trick: an ordinary GNN averages all neighbours, this one listens only along the links the question asks about.<span class="sym">$\mathbf h_v^{(t)}$ — state of node $v$ after $t$ layers; $(u,r,v)$ — a link from $u$ to $v$ with relation $r$; $\omega_t$ — relevance weight; $\mathbf q$ — question vector; $\mathbf w_{t,r}$ — learned weights of layer $t$</span></span>
+  $$\mathcal L=-\log h_{a}^{(L)}$$
+  <span class="fx"><b>In words:</b> Start with one unit of dye on the question's entity and train so that as much as possible of it ends on the right node. Nobody tells the network which links to follow; it finds out which relations lead to the answer, because dye sent along a relation that the node does not have is lost.<span class="sym">$a$ — the answer node; $L$ — number of layers</span></span>
+  $$S^*=\operatorname*{argmax}_{S\subseteq G,\;S\text{ connected}}\;\sum_{n\in V_S}\text{prize}(n)+\sum_{e\in E_S}\text{prize}(e)-C_e\,|E_S|$$
+  <span class="fx"><b>In words:</b> Prize-collecting Steiner tree. The $k$ nodes and links most similar to the question get prizes $k, k-1,\dots,1$, everything else gets 0, and every link used costs $C_e$. The best connected piece collects many prizes with few links, so it may include an unremarkable node because it <i>bridges</i> two valuable ones.<span class="sym">$V_S,E_S$ — nodes and links of the piece $S$; $C_e$ — cost per link, which controls the size</span></span>
+  <h2>Limits</h2>
+  <p>An $L$-layer GNN cannot see beyond $L$ hops, however long you train it. It needs question–answer pairs from a similar graph, and a new relation type means retraining. The Steiner route needs no training for retrieval, but trusts text similarity to place the prizes. Neither helps if the graph lacks the fact.</p>
+  <p><b>About the data.</b> The sports league is invented. The network in this lab is a minimal version of the question-gated GNNs above: scalar node states, 3 × 6 × 16 weights, links followed forwards only. It is trained in your browser on questions about random leagues and tested on leagues it has never seen. The "question vectors" are simulated: a random code for each relation and position, plus noise for different wordings.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Read the weight table for the first question: layer 1 listens to "plays for", layer 2 to "based in", layer 3 to "located in". The network was never told this chain. Press ▶ to watch it being learned; after 300 steps the right node is on top for 95%, 89% and 98% of the 1-, 2- and 3-hop questions about unseen leagues.</li>
+      <li>Set the GNN to 2 layers: three-hop questions drop to 27%, and those are lucky shortcuts. With 1 layer, two-hop questions drop to 1%. The reach of a GNN equals its depth. Deeper is not free: raise the wording noise to 1.0 and one layer answers 97% of the 1-hop questions, three layers only 72%.</li>
+      <li>Click Sena Ito. The answer "Thule Coast" is right, but the <i>shortest</i> path runs through her birthplace, not through her team. The LLM would receive a true fact that does not justify the answer.</li>
+      <li>Switch to G-Retriever. At a cost of 2 per link the best piece is exactly the chain of three links; the Falcons and Pellmar have no prize themselves and are included as bridges. At 0.5 the piece grows to 12 links, at 2.5 it shrinks to one and loses the answer. This is a lucky draw: text similarity cannot tell <i>which</i> country is meant. Press "New similarity noise": over 60 draws (all four players) the answer was inside in 55% of the cases at cost 2, 98% at cost 0.5 and 28% at cost 3.</li>
+    </ul>
+  </div>
+  <div class="refs">References: C. Mavromatis & G. Karypis, "GNN-RAG: graph neural retrieval for large language model reasoning" (2024); X. He et al., "G-Retriever: retrieval-augmented generation for textual graph understanding and question answering", NeurIPS (2024); C. Mavromatis & G. Karypis, "ReaRev: adaptive reasoning for question answering over knowledge graphs", Findings of EMNLP (2022); G. He et al., "Improving multi-hop knowledge base question answering by learning intermediate supervision signals" (NSM), WSDM (2021); H. Sun et al., "Open domain question answering using early fusion of knowledge bases and text" (GraftNet), EMNLP (2018).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg"></div><div class="cap" id="gcap"></div></div>
+  <div class="viz" id="v2"><canvas id="w"></canvas><div class="cap" id="wcap"></div></div>
+  <div class="viz" id="v3"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const REL = ["plays for", "born in", "coached by", "based in", "located in", "stay"], NR = 5, DQ = 16;
+// question templates: text and the chain of relations that answers it
+const TPL = [["Which team does X play for?", [0]], ["Where was X born?", [1]], ["Where is the team of X based?", [0, 3]], ["Who coaches the team of X?", [0, 2]], ["In which country was X born?", [1, 4]],
+  ["In which country is the team of X based?", [0, 3, 4]], ["Where was the coach of X's team born?", [0, 2, 1]]];
+const TYPED = { 0: "team", 1: "city", 2: "city", 3: "person", 4: "country", 5: "country", 6: "city" }; // what kind of thing is asked for
+// --- the league shown in the picture: name, kind, x, y ---
+const ND = [["Dana Wolfe", "person", 0.9, 5.3], ["Kai Moreau", "person", 0.9, 3.8], ["Lior Finn", "person", 0.9, 2.2], ["Sena Ito", "person", 0.9, 0.7], ["Falcons", "team", 3.4, 5.1], ["Otters", "team", 3.4, 3.1], ["Comets", "team", 3.4, 1.1],
+  ["Ruth Adler", "person", 5.1, 4.3], ["Bo Tran", "person", 5.1, 1.9], ["Pellmar", "city", 7.0, 5.5], ["Kestrel", "city", 7.0, 3.9], ["Brightwater", "city", 7.0, 2.4], ["Saro", "city", 7.0, 0.7], ["Orvania", "country", 9.3, 4.8], ["Marrow Isles", "country", 9.3, 2.9], ["Thule Coast", "country", 9.3, 1.1]];
+const KG = [[0, 0, 4], [1, 0, 5], [2, 0, 5], [3, 0, 6], [0, 1, 11], [1, 1, 9], [2, 1, 10], [3, 1, 12], [4, 2, 7], [5, 2, 7], [6, 2, 8], [4, 3, 9], [5, 3, 11], [6, 3, 12], [7, 1, 11], [8, 1, 10], [9, 4, 13], [10, 4, 13], [11, 4, 14], [12, 4, 15]];
+const follow = (E, x, path) => path.reduce((at, r) => { const e = E.find((k) => k[0] === at && k[1] === r); return e ? e[2] : -1; }, x);
+function league(R) { // random league: 12 players, 5 teams, 4 coaches, 8 cities, 4 countries
+  const E = []; for (let i = 0; i < 12; i++) E.push([i, 0, 12 + R.int(5)], [i, 1, 21 + R.int(8)]);
+  for (let i = 12; i < 17; i++) E.push([i, 2, 17 + R.int(4)], [i, 3, 21 + R.int(8)]);
+  for (let i = 17; i < 21; i++) E.push([i, 1, 21 + R.int(8)]); for (let i = 21; i < 29; i++) E.push([i, 4, 29 + R.int(4)]);
+  return { n: 33, E };
+}
+const RC = L.Random(4), CODE = L.range(3).map(() => L.range(NR).map(() => L.range(DQ).map(() => RC.n() / Math.sqrt(DQ)))); // code of relation r at position h
+const qvec = (path, R, s) => L.range(DQ).map((k) => L.sum(path.map((r, h) => CODE[h][r][k])) + (s * R.n()) / Math.sqrt(DQ));
+let W, mom, vel, step = 0, hist = [], R, TEST, subj = 0;
+const ui = L.controls("#ctl", {
+  view: { type: "select", label: "retriever", value: "gnn", options: { gnn: "GNN-RAG: message passing, then shortest paths", pcst: "G-Retriever: prize-collecting Steiner tree" }, wide: true },
+  q: { type: "select", label: "question (click a player to change X)", value: 5, options: Object.fromEntries(TPL.map((t, i) => [i, `${t[1].length}-hop: ${t[0]}`])), wide: true },
+  L: { label: "GNN layers", min: 1, max: 3, value: 3 },
+  noise: { label: "wording noise", min: 0, max: 2, step: 0.1, value: 0.6 },
+  k: { label: "top-k that get a prize", min: 1, max: 6, value: 5 },
+  ce: { label: "cost per link Cₑ", min: 0, max: 4, step: 0.1, value: 2 },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }, { label: "New similarity noise", id: "noisy", onClick: () => { draw0 += 97; draw(); } }] },
+}, (k) => { show(); if (k === "L" || k === "noise") { init(); for (let i = 0; i < STEPS; i++) train(); } draw(); });
+const STEPS = 300;
+function show() { const g = ui.v.view === "gnn"; [["L", g], ["noise", g], ["k", !g], ["ce", !g]].forEach(([k, on]) => (ui.els[k].closest(".ctl").style.display = on ? "" : "none")); ui.els.play.style.display = g ? "" : "none"; ui.els.noisy.style.display = g ? "none" : ""; document.getElementById("v2").style.display = document.getElementById("v3").style.display = g ? "" : "none"; }
+function init() {
+  R = L.Random(7); const z = () => L.range(3).map(() => L.range(NR + 1).map(() => new Array(DQ).fill(0))); W = z(); mom = z(); vel = z(); step = 0; hist = [];
+  TEST = L.range(210).map((i) => { const G = league(R), [, path] = TPL[i % 7], x = R.int(12); return { G, x, path, q: qvec(path, R, ui.v.noise), a: follow(G.E, x, path) }; });
+}
+function forward(n, E, x, q, depth = ui.v.L) { // question-gated message passing
+  const h = [new Array(n).fill(0)], A = []; h[0][x] = 1;
+  for (let t = 0; t < depth; t++) { const a = L.softmax(W[t].map((w) => L.dot(w, q))), p = h[t], nx = p.map((v) => a[NR] * v); E.forEach(([u, r, v]) => { if (p[u]) nx[v] += a[r] * p[u]; }); A.push(a); h.push(nx); }
+  return { h, A };
+}
+function train() { // one Adam step on 16 questions about random leagues
+  const g = W.map((m) => m.map((r) => r.map(() => 0))), D = ui.v.L;
+  for (let b = 0; b < 16; b++) {
+    const G = league(R), [, path] = TPL[R.int(7)], x = R.int(12), q = qvec(path, R, ui.v.noise), a = follow(G.E, x, path), f = forward(G.n, G.E, x, q), out = f.h[D];
+    if (out[a] < 1e-12) continue; // the answer is further away than the network can reach
+    let d = out.map((v, i) => (i === a ? -1 / out[a] : 0)); // gradient of −log h_a
+    for (let t = D - 1; t >= 0; t--) { const A = f.A[t], p = f.h[t], da = new Array(NR + 1).fill(0), prev = d.map((v) => A[NR] * v); d.forEach((v, i) => (da[NR] += v * p[i])); G.E.forEach(([u, r, v]) => { da[r] += d[v] * p[u]; prev[u] += A[r] * d[v]; }); const m = L.dot(A, da); for (let r = 0; r <= NR; r++) { const dz = A[r] * (da[r] - m); for (let j = 0; j < DQ; j++) g[t][r][j] += (dz * q[j]) / 16; } d = prev; }
+  }
+  step++; const b1 = 1 - 0.9 ** step, b2 = 1 - 0.999 ** step;
+  W.forEach((m, t) => m.forEach((w, r) => w.forEach((_, j) => { const G = g[t][r][j]; mom[t][r][j] = 0.9 * mom[t][r][j] + 0.1 * G; vel[t][r][j] = 0.999 * vel[t][r][j] + 0.001 * G * G; w[j] -= (0.05 * mom[t][r][j] / b1) / (Math.sqrt(vel[t][r][j] / b2) + 1e-8); })));
+  if (step % 10 === 0 || step === 1) hist.push([step, ...accuracy()]);
+}
+function accuracy() { const ok = [0, 0, 0], n = [0, 0, 0]; TEST.forEach((c) => { const o = forward(c.G.n, c.G.E, c.x, c.q).h[ui.v.L], k = c.path.length - 1; n[k]++; if (L.argmax(o) === c.a) ok[k]++; }); return ok.map((v, i) => v / n[i]); }
+const loop = L.loop(() => { for (let i = 0; i < 3; i++) if (step < STEPS) train(); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (loop.running && step >= STEPS) { init(); draw(); } });
+function shortest(x, goal) { // breadth-first search along link directions
+  const prev = new Map([[x, null]]), qu = [x]; while (qu.length) { const u = qu.shift(); if (u === goal) break; KG.forEach(([a, , b], i) => { if (a === u && !prev.has(b)) { prev.set(b, i); qu.push(b); } }); }
+  if (!prev.has(goal)) return []; const p = []; let v = goal; while (prev.get(v) !== null) { p.unshift(prev.get(v)); v = KG[prev.get(v)][0]; } return p;
+}
+// --- exact prize-collecting Steiner tree: try every connected set of the 16 nodes ---
+let CONN = null, draw0 = 21; // draw0: seed of the noise in the text similarities
+function connected() { if (CONN) return CONN; const N = ND.length, nb = new Array(N).fill(0); KG.forEach(([a, , b]) => { nb[a] |= 1 << b; nb[b] |= 1 << a; }); CONN = [];
+  for (let m = 1; m < 1 << N; m++) { let s = m & -m, f = s; while (f) { const i = 31 - Math.clz32(f); f &= ~(1 << i); const nw = nb[i] & m & ~s; s |= nw; f |= nw; } if (s === m) CONN.push(m); } return CONN; }
+function prizes(k) {
+  const RR = L.Random(draw0 + +ui.v.q), path = TPL[ui.v.q][1], give = (sc) => { const p = new Array(sc.length).fill(0); L.range(sc.length).sort((a, b) => sc[b] - sc[a]).slice(0, k).forEach((i, r) => (p[i] = k - r)); return p; };
+  return { node: give(ND.map((nd, i) => (i === subj ? 2 : nd[1] === TYPED[ui.v.q] ? 1 : 0) + 0.3 * RR.n())), edge: give(KG.map(([a, r]) => (path.includes(r) ? 1 : 0) + (a === subj ? 0.5 : 0) + 0.3 * RR.n())) };
+}
+function steiner(k, ce) {
+  const P = prizes(k), od = L.range(KG.length).sort((a, b) => P.edge[b] - P.edge[a]), par = new Array(ND.length), find = (i) => { while (par[i] !== i) i = par[i]; return i; }; let best = -1e9, set = null;
+  connected().forEach((m) => { let s = 0; for (let i = 0; i < ND.length; i++) { par[i] = i; if (m >> i & 1) s += P.node[i]; } const use = [];
+    for (const e of od) { const [a, , b] = KG[e]; if (!(m >> a & 1) || !(m >> b & 1)) continue; const x = find(a), y = find(b), net = P.edge[e] - ce; if (net > 0 || x !== y) { s += net; use.push(e); if (x !== y) par[x] = y; } }
+    if (s > best + 1e-9) { best = s; set = { m, use }; } });
+  return { ...set, best, P };
+}
+const Pg = new L.Plot("#g", { height: 330, xlim: [0, 10.2], ylim: [0.1, 6.1], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pw = new L.Plot("#w", { height: 120, xlim: [0, NR + 1], ylim: [0, 3], pad: { l: 52, r: 6, t: 20, b: 6 } });
+const Pb = new L.Plot("#b", { height: 150, xlim: [0, STEPS], ylim: [0, 1.04], pad: { l: 60, b: 28 } });
+Pg.ondraw = Pw.ondraw = Pb.ondraw = draw;
+Pg.interact({ click: (x, y) => { const i = Pg.nearest(ND.map((e) => [e[2], e[3]]), x, y, 26); if (i >= 0 && i < 4) { subj = i; draw(); } } });
+function edgeLine(i, o, lab, c) { const [a, , b] = KG[i], [, , x0, y0] = ND[a], [, , x1, y1] = ND[b], g = 13 / Math.hypot(Pg.X(x1) - Pg.X(x0), Pg.Y(y1) - Pg.Y(y0)), f = 1 - g; Pg.arrow(L.lerp(x0, x1, g), L.lerp(y0, y1, g), L.lerp(x0, x1, f), L.lerp(y0, y1, f), o); if (lab) Pg.text(lab, L.lerp(x0, x1, 0.45), L.lerp(y0, y1, 0.45), { align: "center", size: 10.5, weight: 600, color: L.col(c) }); }
+function draw() {
+  const [text, path] = TPL[ui.v.q], ans = follow(KG, subj, path); Pg.clear();
+  if (ui.v.view === "gnn") {
+    const f = forward(ND.length, KG, subj, qvec(path, L.Random(100 + +ui.v.q), ui.v.noise)), o = f.h[ui.v.L], top = L.argmax(o), pth = shortest(subj, top);
+    KG.forEach((_, i) => { if (!pth.includes(i)) edgeLine(i, { color: L.col("ink2"), width: 1, alpha: 0.4, head: 6 }); }); pth.forEach((i) => edgeLine(i, { color: L.col("s1"), width: 3 }, REL[KG[i][1]], "s1"));
+    ND.forEach(([n, , x, y], i) => { const p = o[i]; Pg.dot(x, y, { r: 6 + 13 * Math.sqrt(p), color: p > 0.02 ? L.col("s1") : L.rgbStr(L.mix(L.hex2rgb(L.col("surface")), L.hex2rgb(L.col("ink2")), 0.45)) }); if (i === subj) Pg.marker(x, y, { r: 11, color: L.col("s2"), width: 2.5 }); if (i === ans) Pg.marker(x, y, { r: 10 + 13 * Math.sqrt(p), color: L.col("s3"), width: 2.5 }); Pg.text(n + (p > 0.02 ? ` ${L.pct(p, 0)}` : ""), x, y, { align: "center", baseline: "bottom", dy: -10 - 13 * Math.sqrt(p) - (i === ans ? 2 : 0), size: 11, weight: p > 0.02 || i === subj ? 700 : 400 }); });
+    L.legend("#leg", [{ label: "share of the dye after the last layer", color: L.col("s1"), kind: "dot" }, { label: "shortest path handed to the LLM", color: L.col("s1"), kind: "line" }, { label: "entity X", color: L.col("s2"), kind: "dot" }, { label: "true answer", color: L.col("s3"), kind: "dot" }]);
+    const D = ui.v.L; Pw.setLimits([0, NR + 1], [0, D]); Pw.clear(); f.A.forEach((a, t) => { a.forEach((v, r) => { Pw.rect(r + 0.02, D - t - 0.96, r + 0.98, D - t - 0.04, { color: L.col("s1"), alpha: 0.06 + 0.94 * v }); Pw.text(v.toFixed(2), r + 0.5, D - t - 0.5, { align: "center", size: 11, halo: false, color: v > 0.55 ? "#fff" : L.col("ink") }); }); Pw.text("layer " + (t + 1), 4, Pw.Y(D - t - 0.5), { px: true, size: 11, color: L.col("ink2") }); });
+    REL.forEach((r, i) => Pw.text(r === "stay" ? "(stay put)" : r, Pw.X(i + 0.5), 10, { px: true, align: "center", size: 11, color: L.col("ink2") }));
+    document.getElementById("wcap").textContent = "Which links each layer listens to for this question: the learned weights ω.";
+    Pb.setLimits([0, STEPS], [0, 1.04]); Pb.clear().axes({ xlabel: "training step", ylabel: "answer on top", yfmt: (v) => L.pct(v, 0) });
+    ["s3", "s1", "s2"].forEach((c, j) => { if (hist.length > 1) Pb.line(hist.map((h) => h[0]), hist.map((h) => h[j + 1]), { color: L.col(c), width: 2.4 }); });
+    L.legend("#leg2", [{ label: "1-hop questions", color: L.col("s3"), kind: "line" }, { label: "2-hop", color: L.col("s1"), kind: "line" }, { label: "3-hop", color: L.col("s2"), kind: "line" }]);
+    const h = hist[hist.length - 1] || [0, 0, 0, 0];
+    const good = pth.length === path.length && pth.every((i, t) => KG[i][1] === path[t]);
+    document.getElementById("gcap").innerHTML = `<b>${text.replace("X", ND[subj][0])}</b> Path for the prompt: ${pth.length ? ND[subj][0] + pth.map((i) => ` –${REL[KG[i][1]]}→ ${ND[KG[i][2]][0]}`).join("") : "none"}.`;
+    L.readout("#ro", { "top candidate": ND[top][0] + (top === ans ? " ✓" : " ✗"), "path gives the right reason?": good ? "yes ✓" : "no ✗", "unseen leagues, 1 / 2 / 3 hops": [1, 2, 3].map((j) => L.pct(h[j], 0)).join(" / ") });
+  } else {
+    const s = steiner(ui.v.k, ui.v.ce), inn = (i) => s.m >> i & 1;
+    KG.forEach((_, i) => { const u = s.use.includes(i), p = s.P.edge[i]; edgeLine(i, { color: L.col(u ? "s1" : p ? "s4" : "ink2"), width: u ? 3 : p ? 1.8 : 1, alpha: u || p ? 1 : 0.4, head: u ? 10 : 6 }, p ? `${REL[KG[i][1]]} +${p}` : u ? REL[KG[i][1]] : "", u ? "s1" : "ink2"); });
+    ND.forEach(([n, , x, y], i) => { const p = s.P.node[i]; Pg.dot(x, y, { r: 6 + 2 * p, color: L.col(inn(i) ? "s1" : p ? "s4" : "ink2"), alpha: inn(i) || p ? 1 : 0.5 }); if (i === ans) Pg.marker(x, y, { r: 10 + 2 * p, color: L.col("s3"), width: 2.5 }); Pg.text(n + (p ? ` +${p}` : ""), x, y, { align: "center", baseline: "bottom", dy: -10 - 2 * p - (i === ans ? 2 : 0), size: 11, weight: inn(i) ? 700 : 400 }); });
+    L.legend("#leg", [{ label: "chosen connected piece", color: L.col("s1"), kind: "line" }, { label: "has a prize (+) but was left out", color: L.col("s4"), kind: "line" }, { label: "true answer", color: L.col("s3"), kind: "dot" }]);
+    const need = path.map((r, t) => KG.findIndex((e) => e[0] === follow(KG, subj, path.slice(0, t)) && e[1] === r));
+    document.getElementById("gcap").innerHTML = `<b>${text.replace("X", ND[subj][0])}</b>`;
+    L.readout("#ro", { "nodes / links kept": `${L.range(ND.length).filter(inn).length} / ${s.use.length}`, "prizes − cost": L.fmt(s.best, 1), "answer inside?": inn(ans) ? "yes ✓" : "no ✗", "links of the true chain inside": `${need.filter((i) => s.use.includes(i)).length} of ${need.length}` });
+  }
+}
+show(); init(); for (let i = 0; i < STEPS; i++) train(); draw();
+</script>
+</body></html>

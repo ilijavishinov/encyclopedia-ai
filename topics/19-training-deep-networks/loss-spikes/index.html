@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loss spikes &amp; training instabilities</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="loss-spikes" data-noterms="reward, rewards">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Picture a driver who turns the steering wheel by a fixed amount for every correction. On a gentle road that is fine. Now let the steering get more and more direct while the corrections stay the same size: at some point one normal correction throws the car off the road. A training run can go the same way. The loss falls for a long time, but the network slowly grows <b>touchier</b>: in attention layers the scores (logits) grow, the softmax turns into a hard switch, and a step of ordinary size suddenly points the attention at the wrong token. The loss jumps: a <b>loss spike</b>. Often the run recovers after some steps; sometimes it never does. The cures either keep the touchy quantities small (QK-norm, soft-capping, z-loss) or limit the size of the step (a lower learning rate, warm-up, gradient clipping).</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>The loss rewards confident answers, so the optimizer keeps enlarging queries and keys and the attention logits $q\cdot k$ grow.</li>
+      <li>With large logits the softmax puts all its weight on one token, and small changes of the weights change the logits a lot.</li>
+      <li>One step at a high learning rate makes a wrong token win. The loss jumps from nearly 0 to 1 or more.</li>
+      <li>The gradient of that one batch is huge compared with the ones before. Adam had adapted to tiny gradients, so it answers with full-size steps for a while, and these spread the damage.</li>
+      <li>Cure: bound the logits by design, so that step 2 never happens, or make the steps smaller.</li>
+    </ol>
+  </div>
+  <h2>Exploding gradients (2013) → spikes in giant models (2022) → small-scale proxies (2023)</h2>
+  <p>Sudden jumps are as old as recurrent networks: Razvan Pascanu, Tomas Mikolov and Yoshua Bengio recommended gradient clipping against them in 2013. With very large transformers the problem came back at great expense. The PaLM team (2022) saw about 20 loss spikes while training their largest model, although gradients were clipped; they went back to a checkpoint from before the spike and skipped some batches of data. Mostafa Dehghani and colleagues (2023) traced the divergence of vision transformers with about 8 billion parameters to exploding attention logits and stopped it by normalising queries and keys, an idea Alex Henry and co-authors had proposed for translation models in 2020. Mitchell Wortsman and colleagues (2023) then showed that two of these large-scale problems, growing attention logits and drifting output logits, also appear in small models if the learning rate is high enough, which makes them cheap to study. (They looked at slow divergence rather than at sudden spikes.)</p>
+  $$\eta\cdot\lambda_{\max}<2$$
+  <span class="fx"><b>In words:</b> The speed limit of gradient descent. In a valley with curvature $\lambda$, a step that is too long lands on the other side, higher up than before; that happens when the learning rate times the curvature exceeds 2. Cohen and colleagues (2021) found that networks drive up to this limit by themselves: the curvature rises until it hovers around $2/\eta$. Anything that raises the curvature further, such as growing logits, then causes jumps.<span class="sym">$\eta$ — learning rate; $\lambda_{\max}$ — largest curvature of the loss (largest eigenvalue of its Hessian)</span></span>
+  $$z_{ij}=\frac{q_i\cdot k_j}{\sqrt d}\quad\longrightarrow\quad z_{ij}=\frac{\hat q_i\cdot\hat k_j}{\sqrt d},\qquad \hat q=\frac{q}{\mathrm{rms}(q)}\quad\Rightarrow\quad|z_{ij}|\le\sqrt d$$
+  <span class="fx"><b>In words:</b> <b>QK-norm</b>. Queries and keys are rescaled to a fixed size before they are multiplied. Only their directions count, so however much the weights grow, the attention logit cannot exceed $\sqrt d$. In practice a learned scale is often added per channel or per head.<span class="sym">$q_i,k_j$ — query and key vectors; $d$ — their length; $z_{ij}$ — attention logit; rms — root of the mean squared entry</span></span>
+  $$z\ \leftarrow\ c\cdot\tanh\!\left(\frac zc\right)$$
+  <span class="fx"><b>In words:</b> <b>Soft-capping</b>. Small logits pass almost unchanged, large ones are squeezed smoothly below the cap $c$. Gemma 2 (2024) uses $c=50$ for attention logits and $c=30$ for the output logits. The weak point: far beyond the cap the curve is flat, so almost no gradient comes back.<span class="sym">$c$ — cap; $z$ — logit</span></span>
+  $$L=-\log\frac{e^{o_y}}{Z}+\alpha\,(\log Z)^2,\qquad Z=\sum_k e^{o_k}$$
+  <span class="fx"><b>In words:</b> The <b>z-loss</b> looks after the other end of the network. Adding the same number to all output logits changes no probability, so the normal loss lets them drift, until low-precision numbers become too coarse. The extra term pulls $\log Z$ towards 0. PaLM used $\alpha=10^{-4}$.<span class="sym">$o_k$ — output logit of token $k$; $y$ — correct token; $Z$ — normaliser of the softmax; $\alpha$ — strength</span></span>
+  <h2>In practice</h2>
+  <p>Monitor more than the loss: the norm of the gradient and the largest logits often move before the loss does. When a run spikes, the usual ladder is to wait and see whether it recovers, to return to an earlier checkpoint and skip the data, and to lower the learning rate. Not every spike is a fault of the model: corrupt batches, broken hardware and <a href="../../19-training-deep-networks/mixed-precision/index.html">number overflow</a> look much the same.</p>
+  <p><b>About the data.</b> The lab really trains a network in your browser, but a tiny one: a single attention head (width 16) that must find the queried key among 8 simulated key–value pairs and report its value, one of 8. It runs for 400 Adam steps with batches of 16 and 20 steps of warm-up. Real models spike at far lower learning rates. The strengths of the cures are chosen for this toy (cap 10, z-loss 0.01, clipping at norm 0.3).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with the default, $\eta=0.2$. Without a cure the loss first falls to about 0.015 and then jumps again and again (45 times) while the largest attention logit climbs into the hundreds; this run calms down after step 260, many others do not. With QK-norm the logit cannot pass 4, and there is not a single spike. In 10 random starts we counted 10 to 90 spikes without the cure and none with it.</li>
+      <li>Lower the learning rate to 0.1. Now the uncured network is fine too, in most random starts, and even slightly better than with QK-norm (0.003 against 0.006). A smaller step is the simplest cure; the fancier ones let you keep a high rate.</li>
+      <li>Choose soft-capping. At 0.2 it works almost as well as QK-norm. At 0.4 it makes things <i>worse</i> than no cure (loss 1.16 against 0.87): the logits sit on the flat part of the tanh, where no gradient tells them how to get back.</li>
+      <li>Compare gradient clipping at 0.2 over several random starts: fewer spikes (42 instead of 69 on average over 10 starts), but they rarely disappear. The PaLM team had the same experience. Then choose the z-loss and show $|\log Z|$: it drops from about 5 to 0.4, yet the spikes stay. It cures the drifting output logits, which is a different disease.</li>
+    </ul>
+  </div>
+  <div class="refs">References: R. Pascanu, T. Mikolov & Y. Bengio, "On the difficulty of training recurrent neural networks", ICML (2013); A. Henry et al., "Query-key normalization for transformers", Findings of EMNLP (2020); J. Cohen et al., "Gradient descent on neural networks typically occurs at the edge of stability", ICLR (2021); A. Chowdhery et al., "PaLM: scaling language modeling with Pathways", arXiv:2204.02311 (2022); M. Dehghani et al., "Scaling vision transformers to 22 billion parameters", ICML (2023); M. Wortsman et al., "Small-scale proxies for large-scale Transformer training instabilities", arXiv:2309.14322 (2023), ICLR (2024); Gemma Team, "Gemma 2: improving open language models at a practical size", arXiv:2408.00118 (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="l"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="z"></canvas></div>
+  <div class="viz"><canvas id="s"></canvas><div id="legs"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div class="note" id="note"></div>
+</aside>
+</div>
+<script>
+const V = 24, T = 8, C = 8, E = 16, DK = 16, B = 16, ROOT = Math.sqrt(DK), CAP = 10, ZL = 0.01, CLIP = 0.3;
+const EMB = (() => { const R = L.Random(99); return L.range(V).map(() => { const v = L.range(E).map(() => R.n()), n = L.norm(v); return Float64Array.from(v.map((x) => x / n * Math.sqrt(E) / 2)); }); })();
+function trainRun(o) { // one attention head + linear read-out, Adam; returns per-step loss, largest attention logit, |log Z|
+  const R = L.Random(o.seed * 1000 + 7), A = (k) => new Float64Array(k), qk = o.fix === "qk", P = [A(E * DK), A(E * DK), A(C * C), A(C)];
+  for (let i = 0; i < E * DK; i++) { P[0][i] = R.n(0, 1 / Math.sqrt(E)); P[1][i] = R.n(0, 1 / Math.sqrt(E)); } for (let i = 0; i < C * C; i++) P[2][i] = R.n(0, 1 / Math.sqrt(C));
+  const [WQ, WK, WO, bO] = P, G = P.map((p) => A(p.length)), M = P.map((p) => A(p.length)), S = P.map((p) => A(p.length)), q = A(DK), ks = L.range(T).map(() => A(DK)), rk = A(T), z = A(T), a = A(T), h = A(C), out = A(C), go = A(C), gh = A(C), gq = A(DK), gk = A(DK), deck = L.range(V), vals = new Array(T), hist = { loss: [], logit: [], logZ: [] };
+  const rmsnorm = (v) => { let s = 0; for (let i = 0; i < DK; i++) s += v[i] * v[i]; s = Math.sqrt(s / DK) + 1e-9; for (let i = 0; i < DK; i++) v[i] /= s; return s; }, unnorm = (g, v, r) => { let d = 0; for (let i = 0; i < DK; i++) d += g[i] * v[i]; d /= DK; for (let i = 0; i < DK; i++) g[i] = (g[i] - d * v[i]) / r; };
+  for (let t = 1; t <= o.steps; t++) {
+    G.forEach((g) => g.fill(0)); let loss = 0, top = 0, lz = 0;
+    for (let b = 0; b < B; b++) {
+      for (let n = 0; n < T; n++) { const j = n + R.int(V - n), s = deck[n]; deck[n] = deck[j]; deck[j] = s; vals[n] = R.int(C); } // T different keys, each with a value
+      const tq = R.int(T), qe = EMB[deck[tq]], y = R.u() < o.noise ? R.int(C) : vals[tq];
+      for (let i = 0; i < DK; i++) { let s = 0; for (let j = 0; j < E; j++) s += WQ[i * E + j] * qe[j]; q[i] = s; }
+      for (let n = 0; n < T; n++) { const e = EMB[deck[n]], k = ks[n]; for (let i = 0; i < DK; i++) { let s = 0; const r = i * E; for (let j = 0; j < E; j++) s += WK[r + j] * e[j]; k[i] = s; } if (qk) rk[n] = rmsnorm(k); }
+      const rq = qk ? rmsnorm(q) : 1; let m = -Infinity, Za = 0;
+      for (let n = 0; n < T; n++) { let s = 0; const k = ks[n]; for (let i = 0; i < DK; i++) s += q[i] * k[i]; s /= ROOT; if (o.fix === "cap") s = CAP * Math.tanh(s / CAP); z[n] = s; m = Math.max(m, s); top = Math.max(top, Math.abs(s)); }
+      for (let n = 0; n < T; n++) Za += a[n] = Math.exp(z[n] - m); h.fill(0); for (let n = 0; n < T; n++) { a[n] /= Za; h[vals[n]] += a[n]; }
+      let mo = -Infinity, Zo = 0; for (let i = 0; i < C; i++) { let s = bO[i]; for (let j = 0; j < C; j++) s += WO[i * C + j] * h[j]; out[i] = s; mo = Math.max(mo, s); } for (let i = 0; i < C; i++) Zo += Math.exp(out[i] - mo); const logZ = mo + Math.log(Zo); loss += (logZ - out[y]) / B; lz += Math.abs(logZ) / B;
+      gh.fill(0); for (let i = 0; i < C; i++) { const p = Math.exp(out[i] - logZ), g = go[i] = (p - (i === y ? 1 : 0) + (o.fix === "zl" ? 2 * ZL * logZ * p : 0)) / B; G[3][i] += g; for (let j = 0; j < C; j++) { G[2][i * C + j] += g * h[j]; gh[j] += g * WO[i * C + j]; } }
+      let av = 0; for (let n = 0; n < T; n++) av += a[n] * gh[vals[n]]; gq.fill(0);
+      for (let n = 0; n < T; n++) { let g = a[n] * (gh[vals[n]] - av) / ROOT; if (o.fix === "cap") g *= 1 - (z[n] / CAP) ** 2; if (Math.abs(g) < 1e-15) continue; const k = ks[n], e = EMB[deck[n]]; for (let i = 0; i < DK; i++) { gq[i] += g * k[i]; gk[i] = g * q[i]; } if (qk) unnorm(gk, k, rk[n]); for (let i = 0; i < DK; i++) { const r = i * E; for (let j = 0; j < E; j++) G[1][r + j] += gk[i] * e[j]; } }
+      if (qk) unnorm(gq, q, rq); for (let i = 0; i < DK; i++) for (let j = 0; j < E; j++) G[0][i * E + j] += gq[i] * qe[j];
+    }
+    let cs = 1; if (o.fix === "clip") { let n2 = 0; for (const g of G) for (let i = 0; i < g.length; i++) n2 += g[i] * g[i]; cs = Math.min(1, CLIP / Math.sqrt(n2)); }
+    const c1 = 1 - 0.9 ** t, c2 = 1 - 0.99 ** t, lr = o.lr * Math.min(1, t / 20); P.forEach((p, w) => { const g = G[w], m = M[w], v = S[w]; for (let i = 0; i < p.length; i++) { const x = g[i] * cs; m[i] += 0.1 * (x - m[i]); v[i] += 0.01 * (x * x - v[i]); p[i] -= lr * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); } });
+    hist.loss.push(loss); hist.logit.push(top); hist.logZ.push(lz);
+  }
+  return hist;
+}
+const STEPS = 400, SWEEP = L.range(9).map((i) => +(-1.7 + 0.2 * i).toFixed(1)), FIX = { none: ["no cure", "s8"], qk: ["QK-norm", "s1"], cap: ["soft-capping", "s3"], zl: ["z-loss", "s7"], clip: ["gradient clipping", "s2"] };
+let cache = {}, start = 1, timer = 0, queue = [], shown = STEPS;
+const ui = L.controls("#ctl", {
+  lr: { label: "learning rate η", min: -1.7, max: -0.1, step: 0.1, value: -0.7, fmt: (v) => (10 ** v).toPrecision(2) },
+  fix: { type: "select", label: "cure (compared with none)", options: { qk: "QK-norm", cap: "soft-capping of the attention logits", clip: "gradient clipping", zl: "z-loss on the output logits" }, value: "qk" },
+  what: { type: "select", label: "middle plot", options: { logit: "largest attention logit", logZ: "|log Z| of the output softmax" }, value: "logit" },
+  btns: { type: "buttons", items: [{ label: "▶ Replay the training", primary: true, id: "play", onClick: () => {} }, { label: "New random start", onClick: () => { start++; shown = STEPS; draw(); } }] },
+}, () => { draw(); });
+const runOf = (fix, lr, seed) => { const id = [fix, lr.toFixed(1), seed].join("|"); return cache[id] || (cache[id] = trainRun({ seed, steps: STEPS, lr: 10 ** lr, noise: 0, fix })); };
+const tail = (h) => L.mean(h.loss.slice(STEPS / 2)), median = (a) => L.quantile(a.slice().sort((x, y) => x - y), 0.5);
+function spikes(loss) { let n = 0, up = false; for (let t = 40; t < loss.length; t++) { const low = L.quantile(loss.slice(t - 30, t).sort((x, y) => x - y), 0.25), now = loss[t] > low + 0.3; if (now && !up) n++; up = now; } return n; } // times the loss jumps 0.3 above the calm level (lower quartile) of the last 30 steps
+function init() { clearTimeout(timer); queue = []; for (const s of [1, 2]) for (const f of Object.keys(FIX)) for (const lr of SWEEP) queue.push([f, lr, s]); timer = setTimeout(background, 60); }
+function background() { const t0 = performance.now(); while (queue.length && performance.now() - t0 < 35) runOf(...queue.shift()); drawSweep(); if (queue.length) timer = setTimeout(background, 12); }
+const lg = (v) => Math.log10(Math.max(v, 1e-4)), pow = (v) => String(+(10 ** v).toPrecision(1));
+const Pl = new L.Plot("#l", { height: 235, xlim: [0, STEPS], ylim: [-4.1, 1], pad: { l: 52, b: 28, t: 10 } });
+const Pz = new L.Plot("#z", { height: 165, xlim: [0, STEPS], ylim: [0, 4], pad: { l: 52, b: 28, t: 10 } });
+const Ps = new L.Plot("#s", { height: 200, xlim: [-1.8, 0], ylim: [-4.1, 1], pad: { l: 52, b: 30, t: 10 } });
+Pl.ondraw = Pz.ondraw = Ps.ondraw = draw;
+const pick = (x) => { ui.set("lr", L.clamp(Math.round(x * 10) / 10, -1.7, -0.1), false); shown = STEPS; draw(); };
+Ps.interact({ down: (x) => { pick(x); return true; }, drag: (x) => pick(x) });
+const YT = [-4, -3, -2, -1, 0];
+function drawSweep() {
+  Ps.clear().axes({ xlabel: "learning rate η", ylabel: "mean loss, last 200 steps", xticks: [0.02, 0.05, 0.1, 0.2, 0.4, 0.8].map(lg), xfmt: pow, yticks: YT, yfmt: pow }); Ps.vline(ui.v.lr, { color: L.col("ink2"), dash: [4, 4], width: 1.2 });
+  Object.keys(FIX).forEach((f) => { const on = f === ui.v.fix || f === "none", pts = SWEEP.map((lr) => [lr, [1, 2].map((s) => cache[[f, lr.toFixed(1), s].join("|")]).filter(Boolean)]).filter((p) => p[1].length).map(([lr, hs]) => [lr, lg(L.mean(hs.map(tail)))]); if (pts.length > 1) Ps.polyline(pts, { color: L.col(FIX[f][1]), width: on ? 2.6 : 1.4, alpha: on ? 1 : 0.6 }); Ps.points(pts, { r: on ? 4 : 2.5, color: L.col(FIX[f][1]), alpha: on ? 1 : 0.6 }); });
+  L.legend("#legs", Object.values(FIX).map(([label, c]) => ({ label, color: L.col(c), kind: "line" })));
+  document.getElementById("note").textContent = queue.length ? `Bottom plot: ${90 - queue.length} of 90 training runs done…` : "Bottom plot: average of two random starts per point. Click it to choose a learning rate.";
+}
+function draw() {
+  const a = runOf("none", ui.v.lr, start), b = runOf(ui.v.fix, ui.v.lr, start), cb = L.col(FIX[ui.v.fix][1]), ca = L.col("s8"), xs = L.range(shown).map((i) => i + 1), cut = (v) => xs.map((_, i) => lg(v[i]));
+  Pl.clear().axes({ xlabel: "training step", ylabel: "loss of the batch", yticks: YT, yfmt: pow }); Pl.hline(lg(Math.log(C)), { color: L.col("ink2"), dash: [4, 4], width: 1 }); Pl.text("guessing", STEPS, lg(Math.log(C)), { align: "right", dy: -7, size: 11, color: L.col("ink2") });
+  Pl.line(xs, cut(a.loss), { color: ca, width: 1.6 }); Pl.line(xs, cut(b.loss), { color: cb, width: 2 });
+  L.legend("#leg", [{ label: "no cure", color: ca, kind: "line" }, { label: FIX[ui.v.fix][0], color: cb, kind: "line" }]);
+  const w = ui.v.what, va = a[w], vb = b[w], z = w === "logit", hi = Math.max(...va, ...vb), lim = z ? [-0.35, Math.max(2, lg(hi) + 0.15)] : [0, hi * 1.08];
+  Pz.setLimits([0, STEPS], lim); Pz.clear().axes({ xlabel: "training step", ylabel: z ? "largest logit" : "|log Z|", yticks: z ? [0, 1, 2, 3, 4] : undefined, yfmt: z ? (v) => L.fmt(10 ** v, 0) : undefined });
+  const y = (v) => xs.map((_, i) => (z ? lg(v[i]) : v[i])); Pz.line(xs, y(va), { color: ca, width: 1.6 }); Pz.line(xs, y(vb), { color: cb, width: 2 });
+  const f = (v) => L.fmt(v, 3), m = (h, k) => L.fmt(median(h[k].slice(STEPS / 2)), k === "logit" ? 0 : 1);
+  L.readout("#ro", { "spikes, no cure": spikes(a.loss), "spikes, with cure": spikes(b.loss), "mean loss of steps 201–400, no cure": f(tail(a)), "with cure": f(tail(b)), "typical largest logit, no cure": m(a, "logit"), "with the cure": m(b, "logit"), "typical |log Z|, no cure": m(a, "logZ"), "|log Z| with cure": m(b, "logZ") });
+  drawSweep();
+}
+const loop = L.loop((dt) => { shown = Math.min(STEPS, shown + Math.max(1, Math.round(dt * 80))); draw(); if (shown >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Replay the training", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (shown >= STEPS) shown = 1; });
+init(); draw();
+</script>
+</body></html>

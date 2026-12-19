@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sequential recommenders: SASRec &amp; BERT4Rec</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="sequential-recommenders">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Somebody has just watched episodes 1, 2 and 3 of a series. What comes next? Obviously episode 4. But a classic recommender sees only a <i>set</i> of liked items, not their order, and may well suggest episode 2 again. A <b>sequential recommender</b> reads the history like a sentence, where items are words, and predicts the next word. The simplest version looks only at the last item. That works until the user clicks a random clip in between. Models with <b>self-attention</b> can look back over the whole history, find the items that matter for the next step, and ignore the rest.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>List the user's last $n$ interactions in order: $s_1,s_2,\dots,s_n$.</li>
+      <li>Give each item an embedding and add a position embedding, so the model knows what came when.</li>
+      <li>In a self-attention layer, the last position scores every earlier item and takes a weighted mix of them.</li>
+      <li>A causal mask hides the future, so every position in the sequence gives a training example.</li>
+      <li>Compare the final state with all item embeddings. The highest dot products are the recommendations.</li>
+    </ol>
+  </div>
+  <h2>Markov chains (2010) → GRU4Rec (2015) → SASRec (2018) → BERT4Rec (2019)</h2>
+  <p>Rendle, Freudenthaler and Schmidt-Thieme mixed Markov chains with matrix factorization in 2010 (FPMC). Balázs Hidasi and colleagues used recurrent networks for anonymous shopping sessions (<b>GRU4Rec</b>, 2015). Then the Transformer arrived: Wang-Cheng Kang and Julian McAuley's <b>SASRec</b> (2018) is in essence a small GPT over item IDs, and was both more accurate and much faster to train than recurrent models. <b>BERT4Rec</b> (Fei Sun et al., Alibaba, 2019) masks random items and predicts them from both sides. Later comparisons found that SASRec does just as well when trained with the same loss. Since 2023 the industry has been scaling this recipe, with very long histories and billions of parameters.</p>
+  $$P(s_{t+1}=j\mid s_t=i)=\frac{n_{ij}}{\sum_{j'}n_{ij'}}$$
+  <span class="fx"><b>In words:</b> The baseline to beat, a first-order Markov chain: count how often item $j$ directly followed item $i$. It is simple and strong for short sessions, but blind to everything before the last click.<span class="sym">$s_t$ — item at step $t$; $n_{ij}$ — number of times $j$ came right after $i$ in the data</span></span>
+  $$\mathbf h_t=\mathbf x_t+\sum_{s\le t}\alpha_{ts}\,\mathbf x_sW^V,\qquad\alpha_{ts}=\underset{s\le t}{\mathrm{softmax}}\left(\frac{(\mathbf x_tW^Q)(\mathbf x_sW^K)^\top}{\sqrt d}\right)$$
+  <span class="fx"><b>In words:</b> Causal self-attention. The current position asks a question (query), each earlier item offers a label (key), and the match decides how much of that item's content (value) flows in. Only positions up to $t$ take part, so the model cannot peek at the answer.<span class="sym">$\mathbf x_t=\mathbf e_{s_t}+\mathbf p_t$ — item plus position embedding; $W^Q,W^K,W^V$ — learned matrices; $\alpha_{ts}$ — attention from step $t$ to step $s$; $d$ — embedding size</span></span>
+  $$P(s_{t+1}=j)=\frac{e^{\mathbf h_t^\top\mathbf e_j+b_j}}{\sum_{j'}e^{\mathbf h_t^\top\mathbf e_{j'}+b_{j'}}},\qquad \mathcal L=-\sum_t\log P(s_{t+1})$$
+  <span class="fx"><b>In words:</b> Score every item by the dot product of the history state and the item's embedding, turn the scores into probabilities, and maximise the probability of what really came next. The sum over all items gets too expensive for large catalogues, so it is estimated from a sample of negatives.<span class="sym">$\mathbf h_t$ — state after reading $t$ items; $\mathbf e_j$ — embedding of item $j$ (the same table as in the input); $b_j$ — popularity bias of item $j$</span></span>
+  $$\mathcal L_{\text{BERT4Rec}}=-\frac{1}{|\mathcal M|}\sum_{t\in\mathcal M}\log P\big(s_t\mid \text{history with }\mathcal M\text{ hidden}\big)$$
+  <span class="fx"><b>In words:</b> The fill-in-the-blank alternative. Hide a random subset of the items and predict them from both the past and the future. To recommend, append one blank at the end of the history.<span class="sym">$\mathcal M$ — the masked positions</span></span>
+  <h2>In practice</h2>
+  <p>Split the data <b>by time</b> when evaluating. Leaving out each user's last item while training on other users' later clicks leaks the future. Include a Markov chain or item-kNN baseline, which is often embarrassingly close on short sessions. And decide whether repeats make sense: for music yes, for washing machines no.</p>
+  <p><b>About the data.</b> The viewers and their histories are simulated: people follow a series and sometimes watch a random clip. Because we wrote that rule ourselves, the best possible score is known. Real viewing histories are far less tidy, and so are the gaps between methods.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Look at the arcs: they show where the last position attends. In 99% of the test histories the strongest arc points to the last <i>episode</i>, hopping over any random clips after it. Nobody programmed this rule. It is simply the most useful place to look.</li>
+      <li>Build your own history: press "Empty history" and click items. Try A1, A2, c1, c2: the model still suggests A3 (71%), while the Markov chain, which sees only c2, suggests clip c1, the most popular one. Finish a series (A1 to A4), and the bets spread over the first episodes of the other series.</li>
+      <li>Drag the share of random clips. At 0% the Markov chain ties with attention (80% both): the last item says it all. At 40% attention scores 49%, practically the best possible, against 38% for the chain. At 70% almost everything is random, and both do no better than the most popular clip.</li>
+      <li>Set the visible history to 1, then switch off the positions at full length. With one visible item it becomes a Markov chain (37%). Without positions it reaches only 41%: it knows <i>what</i> was watched but not <i>which came last</i>.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Rendle, C. Freudenthaler & L. Schmidt-Thieme, "Factorizing personalized Markov chains for next-basket recommendation" (WWW, 2010); B. Hidasi et al., "Session-based recommendations with recurrent neural networks" (ICLR, 2016); W.-C. Kang & J. McAuley, "Self-attentive sequential recommendation" (ICDM, 2018); F. Sun et al., "BERT4Rec" (CIKM, 2019); A. Klenitskiy & A. Vasilev, "Turning dross into gold loss: is BERT4Rec really better than SASRec?" (RecSys, 2023); J. Zhai et al., "Actions speak louder than words: trillion-parameter sequential transducers for generative recommendations" (ICML, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="h"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="p"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 5, E = 4, O = 6, V = S * E + O, T = 8, D = 16, STEPS = 1000, B = 16, NTR = 2000, F = (n) => new Float64Array(n), SC = ["s1", "s2", "s3", "s5", "s7"];
+const name = (i) => (i < S * E ? "ABCDE"[Math.floor(i / E)] + ((i % E) + 1) : "c" + (i - S * E + 1)), color = (i) => (i < S * E ? L.col(SC[Math.floor(i / E)]) : L.col("ink2"));
+const ZIPF = (() => { const z = L.range(O).map((i) => 1 / (i + 1)), s = L.sum(z); return z.map((v) => v / s); })();
+let train, test, base, model, step = 0, hist = [], H, seed = 1, timer, RB;
+const ui = L.controls("#ctl", {
+  noise: { label: "random clips between the episodes", min: 0, max: 0.7, step: 0.05, value: 0.4, fmt: (v) => L.pct(v, 0) },
+  win: { label: "history the model may see", min: 1, max: T, value: T, fmt: (v) => v + (v === 1 ? " item" : " items") },
+  pos: { type: "check", label: "position embeddings", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }, { label: "Another user", onClick: () => { seed++; H = test[(seed * 7) % test.length].x.slice(); draw(); } }, { label: "Empty history", onClick: () => { H = []; draw(); } }] },
+}, (key) => { loop.stop(); clearTimeout(timer); timer = setTimeout(() => { if (key === "noise") gen(); trainAll(); draw(); }, 150); });
+function session(R, n) { // one viewer: follows a series episode by episode, starts another when it ends, random clips in between
+  let s = R.int(S), e = R.int(E); const out = []; for (let t = 0; t < n; t++) { if (R.u() < ui.v.noise) out.push(S * E + R.categorical(ZIPF)); else { out.push(s * E + e); if (++e === E) { e = 0; s = (s + 1 + R.int(S - 1)) % S; } } } return out;
+}
+function truth(h) { // exact next-item probabilities given the visible history
+  const p = new Array(V).fill(0), q = ui.v.noise; ZIPF.forEach((z, i) => (p[S * E + i] = q * z)); const last = h.filter((i) => i < S * E).pop();
+  if (last === undefined) for (let i = 0; i < S * E; i++) p[i] = (1 - q) / (S * E); else if (last % E < E - 1) p[last + 1] = 1 - q; else for (let s = 0; s < S; s++) if (s !== Math.floor(last / E)) p[s * E] = (1 - q) / (S - 1); return p;
+}
+function gen() {
+  const R = L.Random(3); train = L.range(NTR).map(() => session(R, T + 1)); test = L.range(400).map(() => { const x = session(R, T); return { x, p: truth(x) }; }); H = test[7].x.slice();
+  const pop = new Array(V).fill(0), mk = L.zeros(V, V), bag = L.zeros(V, V); train.forEach((x) => x.forEach((i, a) => { pop[i]++; if (a < T) mk[i][x[a + 1]]++; for (let b = a + 1; b <= T; b++) bag[i][x[b]]++; })); const tot = L.sum(pop), norm = (M) => M.map((r) => { const s = L.sum(r) + 1; return r.map((v, j) => (v + pop[j] / tot) / s); }); base = { pop: pop.map((v) => v / tot), mk: norm(mk), bag: norm(bag) };
+  base.score = { pop: score(() => base.pop), mk: score((x) => base.mk[x[x.length - 1]]), bag: score(bagOf), best: L.mean(test.map((q) => Math.max(...q.p))) };
+}
+const bagOf = (x) => { const s = new Array(V).fill(0); x.forEach((i) => base.bag[i].forEach((v, j) => (s[j] += v / x.length))); x.forEach((i) => (s[i] = 0)); return s; }; // order-free: every past item votes, seen items are excluded
+const score = (f) => L.mean(test.map((q) => q.p[L.argmax(f(q.x))])); // probability that the top suggestion is the next item
+const buf = Object.fromEntries(["x", "q", "k", "w", "h", "dx", "dh", "dq", "dk", "dw"].map((k) => [k, F(T * D)])); buf.a = F(T * T); buf.z = F(T * V);
+function make() { const R = L.Random(8), rn = (n, s) => F(n).map(() => R.n(0, s)), p = { E: rn(V * D, 0.3), P: rn(T * D, 0.1), Q: rn(D * D, 0.3), K: rn(D * D, 0.3), W: rn(D * D, 0.1), b: F(V) }, z = () => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, F(v.length)])); return { p, g: z(), m: z(), v: z(), t: 0 }; }
+function forward(X) { // one causal self-attention layer with a residual connection; output layer = item embeddings
+  const { p } = model, { x, q, k, w, h, a, z } = buf, n = X.length, off = T - n, win = ui.v.win, usePos = ui.v.pos;
+  for (let t = 0; t < n; t++) for (let j = 0; j < D; j++) x[t * D + j] = p.E[X[t] * D + j] + (usePos ? p.P[(off + t) * D + j] : 0);
+  for (const [o, M] of [[q, p.Q], [k, p.K], [w, p.W]]) for (let t = 0; t < n; t++) for (let j = 0; j < D; j++) { let s = 0; for (let i = 0; i < D; i++) s += x[t * D + i] * M[i * D + j]; o[t * D + j] = s; }
+  for (let t = 0; t < n; t++) { let mx = -1e9, sum = 0; const lo = Math.max(0, t - win + 1);
+    for (let s = lo; s <= t; s++) { let d = 0; for (let j = 0; j < D; j++) d += q[t * D + j] * k[s * D + j]; a[t * T + s] = d / 4; if (d / 4 > mx) mx = d / 4; } for (let s = lo; s <= t; s++) sum += a[t * T + s] = Math.exp(a[t * T + s] - mx);
+    for (let j = 0; j < D; j++) h[t * D + j] = x[t * D + j]; for (let s = 0; s <= t; s++) { if (s < lo) { a[t * T + s] = 0; continue; } const c = (a[t * T + s] /= sum); for (let j = 0; j < D; j++) h[t * D + j] += c * w[s * D + j]; }
+    for (let v = 0; v < V; v++) { let s = p.b[v]; for (let j = 0; j < D; j++) s += h[t * D + j] * p.E[v * D + j]; z[t * V + v] = s; } }
+}
+const predict = (X) => { if (!X.length) return base.pop; forward(X); return L.softmax(Array.from(buf.z.slice((X.length - 1) * V, X.length * V))); };
+function backward(X, Y) {
+  const { p, g } = model, { x, q, k, w, h, a, z, dx, dh, dq, dk, dw } = buf, n = X.length, off = T - n; for (const d of [dh, dq, dk, dw]) d.fill(0);
+  for (let t = 0; t < n; t++) { let mx = -1e9, s = 0; for (let v = 0; v < V; v++) mx = Math.max(mx, z[t * V + v]); for (let v = 0; v < V; v++) s += Math.exp(z[t * V + v] - mx); for (let v = 0; v < V; v++) { const e = Math.exp(z[t * V + v] - mx) / s - (v === Y[t] ? 1 : 0); g.b[v] += e; for (let j = 0; j < D; j++) { g.E[v * D + j] += e * h[t * D + j]; dh[t * D + j] += e * p.E[v * D + j]; } } }
+  dx.set(dh);
+  for (let t = 0; t < n; t++) { const da = []; let avg = 0; for (let s = 0; s <= t; s++) { let d = 0; for (let j = 0; j < D; j++) { d += dh[t * D + j] * w[s * D + j]; dw[s * D + j] += a[t * T + s] * dh[t * D + j]; } da.push(d); avg += a[t * T + s] * d; } for (let s = 0; s <= t; s++) { const e = a[t * T + s] * (da[s] - avg) / 4; for (let j = 0; j < D; j++) { dq[t * D + j] += e * k[s * D + j]; dk[s * D + j] += e * q[t * D + j]; } } }
+  for (const [d, M, G] of [[dq, p.Q, g.Q], [dk, p.K, g.K], [dw, p.W, g.W]]) for (let t = 0; t < n; t++) for (let i = 0; i < D; i++) { let s = 0; for (let j = 0; j < D; j++) { G[i * D + j] += x[t * D + i] * d[t * D + j]; s += d[t * D + j] * M[i * D + j]; } dx[t * D + i] += s; }
+  for (let t = 0; t < n; t++) for (let j = 0; j < D; j++) { g.E[X[t] * D + j] += dx[t * D + j]; g.P[(off + t) * D + j] += dx[t * D + j]; }
+}
+function trainStep() { // Adam on a batch of 16 histories; every position predicts its next item
+  for (let b = 0; b < B; b++) { const s = RB.choice(train), X = s.slice(0, T); forward(X); backward(X, s.slice(1)); }
+  const M = model, lr = 0.02 * Math.max(0.05, 1 - step / STEPS); M.t++; const c1 = 1 - 0.9 ** M.t, c2 = 1 - 0.999 ** M.t; for (const key in M.p) { const p = M.p[key], g = M.g[key], m = M.m[key], v = M.v[key]; for (let i = 0; i < p.length; i++) { const x = g[i] / (B * T); m[i] += 0.1 * (x - m[i]); v[i] += 0.001 * (x * x - v[i]); p[i] -= lr * (m[i] / c1) / (Math.sqrt(v[i] / c2) + 1e-8); g[i] = 0; } } step++;
+}
+function init() { model = make(); RB = L.Random(17); step = 0; hist = [[0, score(predict)]]; }
+function trainAll() { init(); while (step < STEPS) { trainStep(); if (step % 50 === 0) hist.push([step, score(predict)]); } }
+const loop = L.loop(() => { if (step >= STEPS) init(); for (let i = 0; i < 25; i++) trainStep(); hist.push([step, score(predict)]); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+const Ph = new L.Plot("#h", { height: 250, xlim: [0, 13], ylim: [0, 10], pad: { l: 6, r: 6, t: 4, b: 4 } });
+const Pp = new L.Plot("#p", { height: 190, xlim: [-0.5, V - 0.5], ylim: [0, 1], pad: { l: 40, b: 24 } });
+const Pc = new L.Plot("#c", { height: 180, xlim: [0, STEPS], ylim: [0, 1], pad: { l: 40, b: 32 } });
+Ph.ondraw = Pp.ondraw = Pc.ondraw = draw;
+const tile = (i) => [(i < S * E ? (i % 10) : i - S * E) * 1.28 + 0.1, i < S * E ? 2.15 - Math.floor(i / 10) * 1.05 : 0.02]; // catalogue layout
+Ph.interact({ click(x, y) { for (let i = 0; i < V; i++) { const [a, b] = tile(i); if (x >= a && x <= a + 1.18 && y >= b && y <= b + 0.95) { H = H.concat(i).slice(-T); draw(); return; } } } });
+function draw() {
+  const pr = predict(H), att = H.length ? Array.from(buf.a.slice((H.length - 1) * T, (H.length - 1) * T + H.length)) : [], ink = L.col("ink"), n = H.length, X0 = (i) => 0.15 + (T - n + i) * 1.35, best = L.argmax(pr);
+  const box = (x, y, w, h, i, a, size = 14) => { Ph.rect(x, y, x + w, y + h, { color: color(i), alpha: a, stroke: color(i), width: 1.4 }); Ph.text(name(i), x + w / 2, y + h / 2, { align: "center", weight: 700, size, halo: false }); };
+  Ph.clear(); Ph.text("history (old → new)", 0.1, 4.35, { size: 12, weight: 600, color: L.col("ink2") }); Ph.text("catalogue: click to add to the history", 0.1, 3.4, { size: 12, weight: 600, color: L.col("ink2") });
+  H.forEach((it, i) => box(X0(i), 4.8, 1.15, 1.35, it, 0.25)); const c = Ph.ctx, xe = Ph.X(X0(n - 1) + 0.575), ye = Ph.Y(6.2);
+  att.forEach((w, i) => { if (w < 0.02) return; const xs = Ph.X(X0(i) + 0.575); c.save(); c.globalAlpha = 0.25 + 0.75 * w; c.strokeStyle = c.fillStyle = L.col("s4"); c.lineWidth = 1 + 7 * w; c.beginPath(); if (i === n - 1) c.arc(xe, ye - 13, 11, Math.PI * 0.6, Math.PI * 2.4); else { c.moveTo(xe, ye); c.bezierCurveTo(xe, ye - 30 - 11 * (n - i), xs, ye - 30 - 11 * (n - i), xs, ye); } c.stroke(); c.restore(); if (w > 0.06) Ph.text(L.pct(w, 0), X0(i) + 0.575, 6.2, { dy: i === n - 1 ? -34 : -8, dx: i === n - 1 ? 0 : -18, align: "center", size: 11.5, weight: 700 }); });
+  Ph.text("→", X0(T - 1) * 0 + 0.15 + T * 1.35 + 0.02, 5.45, { size: 18 }); box(0.15 + T * 1.35 + 0.55, 4.8, 1.15, 1.35, best, 0.6); Ph.text(`next? ${L.pct(pr[best], 0)}`, 0.15 + T * 1.35 + 1.12, 4.35, { align: "center", size: 12, weight: 600 });
+  for (let i = 0; i < V; i++) box(...tile(i), 1.18, 0.95, i, 0.08 + 0.75 * pr[i], 12);
+  L.legend("#leg1", [{ label: "attention of the last position", color: L.col("s4"), kind: "line" }, ...[..."ABCDE"].map((s, i) => ({ label: "series " + s, color: L.col(SC[i]) })), { label: "random clips", color: L.col("ink2") }]);
+  const tr = truth(H), mk = H.length ? base.mk[H[n - 1]] : base.pop, top = Math.max(...tr, ...pr, ...mk); Pp.setLimits([-0.6, V - 0.4], [0, Math.min(1, top * 1.1)]); Pp.clear().axes({ ylabel: "P(next item)", xticks: [], yfmt: (v) => L.fmt(v, 2) });
+  Pp.bars(L.range(V).map((i) => i - 0.2), pr, 0.42, { color: L.col("s1") }); Pp.bars(L.range(V).map((i) => i + 0.2), mk, 0.42, { color: L.rgba(L.col("ink2"), 0.55) }); tr.forEach((p, i) => p > 0.004 && Pp.line([i - 0.45, i + 0.45], [p, p], { color: L.col("s8"), width: 2.2 })); for (let i = 0; i < V; i++) Pp.text(name(i), i, 0, { dy: 11, align: "center", size: 10, color: L.col("ink2") });
+  L.legend("#leg2", [{ label: "SASRec-style attention model", color: L.col("s1") }, { label: "Markov chain (last item only)", color: L.rgba(L.col("ink2"), 0.55) }, { label: "true probability", color: L.col("s8"), kind: "line" }]);
+  const s = base.score; Pc.setLimits([0, STEPS], [0, Math.max(0.3, s.best * 1.12)]); Pc.clear().axes({ xlabel: "training step", ylabel: "hit rate@1", yfmt: (v) => L.fmt(v, 1) }); Pc.hline(s.best, { color: L.col("ink2"), dash: [5, 4], width: 1.5 }); Pc.hline(s.mk, { color: L.col("s3"), width: 2 }); Pc.hline(s.bag, { color: L.col("s5"), width: 2 }); Pc.hline(s.pop, { color: L.col("s2"), width: 2 }); Pc.line(hist.map((v) => v[0]), hist.map((v) => v[1]), { color: L.col("s1"), width: 2.6 });
+  L.legend("#leg3", [{ label: "attention model", color: L.col("s1"), kind: "line" }, { label: "Markov chain", color: L.col("s3"), kind: "line" }, { label: "item co-occurrence, order ignored", color: L.col("s5"), kind: "line" }, { label: "most popular", color: L.col("s2"), kind: "line" }, { label: "best possible", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { step, "hit rate@1: attention": L.pct(hist[hist.length - 1][1], 1), "Markov chain": L.pct(s.mk, 1), "order ignored": L.pct(s.bag, 1), "most popular": L.pct(s.pop, 1), "best possible": L.pct(s.best, 1), "suggestion now": `${name(best)} (Markov: ${name(L.argmax(mk))})` });
+}
+gen(); trainAll(); draw();
+</script>
+</body></html>

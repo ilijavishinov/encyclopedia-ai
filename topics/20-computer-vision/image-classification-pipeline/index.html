@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Image classification pipeline</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.pair{display:grid;grid-template-columns:1.45fr 1fr;gap:8px}.pair>div{min-width:0}</style>
+</head>
+<body data-topic="image-classification-pipeline" data-noterms="project, margin, attention, squash, feature">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A classifier never sees your photo. It sees a small grid of numbers that a chain of mechanical steps made from it: shrink, cut out the middle, rescale the numbers. Only then does the network turn the grid into a score per label. Think of a kitchen: the recipe (the network) gets all the attention, but if one cook measures in cups and another in grams, the cake fails. The same happens here. A forgotten rescaling or two swapped colour channels raises no error message; the model just quietly gets worse.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Decode and resize</b>: photos of any size are shrunk so that the short side has a fixed length.</li>
+      <li><b>Crop</b>: cut out a square, the centre when testing, a random one when training.</li>
+      <li><b>Normalise</b>: subtract the mean and divide by the standard deviation of each colour channel.</li>
+      <li><b>Augment</b> (training only): shift, flip and re-light the image at random, so the network sees more variety than you collected.</li>
+      <li><b>Network + softmax</b>: pixels → features → one score per class → probabilities that sum to 1.</li>
+      <li><b>Evaluate</b> on images that played no part in training, with a confusion matrix and not only one number.</li>
+    </ol>
+  </div>
+  <h2>One summer (1966) → ImageNet (2009) → AlexNet (2012)</h2>
+  <p>In 1966 Seymour Papert's "Summer Vision Project" at MIT hoped to solve a good part of vision with a group of summer students. It took about 50 years more. What unlocked progress was as much data as algorithms: Fei-Fei Li's group released <b>ImageNet</b> in 2009, millions of photos labelled by crowd workers, and its yearly contest (2010–2017, 1,000 classes, 1.2 million training photos) gave everyone the same test. In 2012 AlexNet, a deep CNN trained with random crops, flips and colour changes, won by a wide margin, and hand-designed features disappeared from the contest within about two years.</p>
+  <p>Today few people train from scratch. The usual pipeline takes a network <b>pretrained</b> on a large collection, replaces the last layer and fine-tunes it on a few hundred of your own images. The steps around the network stay the same, and they must match what the pretrained network was trained with.</p>
+  $$\tilde x_{c}(i,j)=\frac{x_{c}(i,j)/255-\mu_c}{\sigma_c}$$
+  <span class="fx"><b>In words:</b> Bring the stored values 0–255 to the range 0–1, then shift and scale every colour channel so that it has mean 0 and standard deviation 1 over the <i>training</i> set. The network's weights were tuned for inputs of that size, so the same $\mu_c$ and $\sigma_c$ must be used forever after.<span class="sym">$x_c(i,j)$ — pixel value of channel $c$ (red, green, blue); $\mu_c,\sigma_c$ — training-set mean and standard deviation of that channel</span></span>
+  $$\min_\theta\ \frac1n\sum_{i=1}^{n}\mathbb{E}_{t\sim\mathcal T}\Big[-\log p_\theta\big(y_i\mid t(x_i)\big)\Big],\qquad p_\theta(k\mid x)=\frac{e^{z_k(x)}}{\sum_j e^{z_j(x)}}$$
+  <span class="fx"><b>In words:</b> Training makes the probability of the correct label large for every training image, averaged over all the random edits $t$ that should not change the label. In practice each pass simply draws one fresh edit per image. The softmax on the right turns raw scores into probabilities.<span class="sym">$\theta$ — network weights; $\mathcal T$ — the set of random edits; $z_k$ — score (logit) of class $k$; $y_i$ — correct label</span></span>
+  $$\text{top-}k\text{ accuracy}=\frac1N\sum_{i=1}^{N}\mathbf 1\big[\,y_i\in\text{the }k\text{ highest-scoring classes of }x_i\,\big]$$
+  <span class="fx"><b>In words:</b> The share of test images whose true label is among the model's $k$ best guesses. ImageNet used $k=5$ for its headline number because many photos show more than one labelled thing.<span class="sym">$N$ — number of test images; $\mathbf 1[\cdot]$ — 1 if true, 0 if false</span></span>
+  <h2>Where pipelines break</h2>
+  <p>The classic silent bugs all sit between the file and the network. OpenCV loads images as blue-green-red while most networks expect red-green-blue. A serving system written in another language resizes with a different filter or squashes the photo instead of cropping it. Someone normalises twice, or never. Touvron et al. (2019) even found that the <i>correct</i> textbook recipe has a mismatch: random crops make objects look larger in training than in centre-cropped test images, and testing at a somewhat higher resolution than training repairs it.</p>
+  <p>The best defence is cheap: save one image and its expected probabilities together with the model, and compare them in every environment that runs it. Also look at what the network receives, after all steps, as a picture.</p>
+  <p><b>About the data.</b> All photos are drawn by the page: discs and long boxes in red or blue, with random position, size, lighting and noise. The four classes differ in both colour and shape on purpose, so you can see <i>which</i> of the two a bug destroys. Real photos are far more varied, so the exact percentages carry no meaning outside this page.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>At the start the network gets 100% of its 200 training photos right but only about 81% of new ones: it memorised. Switch augmentation to "random shift + flip". New photos rise to about 96%, at the cost of slightly lower training accuracy. The dashed line keeps the previous run for comparison.</li>
+      <li>Keep that setting and swap the colour channels. Accuracy drops from 96% to 0%, far below guessing. The confusion matrix explains it: the <i>shape</i> is still recognised, but nearly every tomato becomes a blueberry and every blue bus turns into something red.</li>
+      <li>Choose "forgot to subtract the mean": about 80% instead of 96%. This is the dangerous kind of bug, because the model still looks plausible. How much it costs is a matter of luck: with other training sets this toy lands anywhere between 55% and 95%. "Squashed instead of cropped" also costs over 10 points, because squeezed red buses look as round as tomatoes.</li>
+      <li>Augmentation is not free. With the linear network it <i>lowers</i> accuracy on new photos (80% → 73%), because that model is too simple to fit all the shifted versions. With only 40 photos the hidden-layer network also gets worse: 40 short passes are too few to learn from harder, ever-changing images.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Papert, "The Summer Vision Project" (MIT AI Memo 100, 1966); J. Deng et al., "ImageNet: a large-scale hierarchical image database" (CVPR 2009); A. Krizhevsky, I. Sutskever & G. Hinton, "ImageNet classification with deep convolutional neural networks" (NeurIPS 2012); O. Russakovsky et al., "ImageNet large scale visual recognition challenge" (IJCV 2015); H. Touvron et al., "Fixing the train-test resolution discrepancy" (NeurIPS 2019); R. Wightman, H. Touvron & H. Jégou, "ResNet strikes back: an improved training procedure in timm" (2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas></div>
+  <div class="viz"><div class="pair"><div><canvas id="h"></canvas><div id="leg"></div></div><div><canvas id="m"></canvas></div></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H = 32, W = 44, S = 16, WS = 22, NAMES = ["tomato", "red bus", "blueberry", "blue bus"], EPOCHS = 40, D = S * S * 3, HID = 24, LR = { mlp: 0.008, linear: 0.002 }, NT = 240;
+// ---- the "camera": class = shape (disc / long box) + 2 · colour (red / blue) ----
+function photo(cls, R) {
+  const px = new Float32Array(H * W * 3), bus = cls & 1, blue = cls >> 1;
+  const cx = W / 2 + (R.u() - 0.5) * 14, cy = H / 2 + (R.u() - 0.5) * 9, r = 5.5 + 4 * R.u(), light = 0.55 + 0.7 * R.u();
+  const bg = 90 + 90 * R.u(), tilt = (R.u() - 0.5) * 70, col = (blue ? [70, 95, 190] : [195, 75, 60]).map((v) => v + R.n(0, 22));
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = x - cx, dy = y - cy, inside = bus ? Math.abs(dx) < 1.4 * r && Math.abs(dy) < 0.56 * r : dx * dx + dy * dy < r * r;
+    for (let c = 0; c < 3; c++) px[3 * (y * W + x) + c] = L.clamp(Math.round(light * (inside ? col[c] : bg + tilt * (x / W - 0.5)) + R.n(0, 16)), 0, 255);
+  }
+  return px;
+}
+// ---- preprocessing ----
+function shrink(px, sx) { // average blocks of 2 rows and sx columns, values 0–1
+  const w = Math.round(W / sx), o = new Float32Array(S * w * 3);
+  for (let y = 0; y < S; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) { let s = 0, n = 0; for (let v = 2 * y; v < 2 * y + 2; v++) for (let u = Math.floor(x * sx); u < Math.min(W, Math.ceil((x + 1) * sx)); u++) { s += px[3 * (v * W + u) + c]; n++; } o[3 * (y * w + x) + c] = s / n / 255; }
+  return o;
+}
+function crop(sm, w, ox, oy, flip, gain) { // 16×16 window of the shrunken photo, edge pixels repeated outside
+  const o = new Float32Array(D);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const u = L.clamp(ox + (flip ? S - 1 - x : x), 0, w - 1), v = L.clamp(y + oy, 0, S - 1); for (let c = 0; c < 3; c++) o[3 * (y * S + x) + c] = Math.min(1, gain * sm[3 * (v * w + u) + c]); }
+  return o;
+}
+const augment = (sm, R, kind) => (kind === "none" ? crop(sm, WS, 3, 0, false, 1) : crop(sm, WS, R.int(7), R.int(5) - 2, R.u() < 0.5, kind === "all" ? 0.7 + 0.6 * R.u() : 1));
+function modelInput(px, how) { // what arrives at the network when the deployed code does `how`
+  const x = how === "squash" ? shrink(px, W / S) : crop(shrink(px, 2), WS, 3, 0, false, 1), o = new Float32Array(D);
+  for (let i = 0; i < D; i += 3) for (let c = 0; c < 3; c++) { const v = x[i + (how === "bgr" ? 2 - c : c)]; o[i + c] = how === "raw" ? v : how === "shift" ? v / sd[c] : (v - mu[c]) / sd[c]; }
+  return o;
+}
+// ---- network: pixels → (24 ReLU features) → 4 scores, plain momentum SGD ----
+let SEED = 1, net, train, test, mu, sd, hist = [], prev = null, epoch = 0, rng, cur = 0;
+function newNet(R) { const h = ui.v.model === "mlp" ? HID : 0, a = h || D, g = (n, s) => Float32Array.from({ length: n }, () => R.n(0, s)); return { h, W1: h ? g(h * D, Math.sqrt(1 / D)) : null, b1: new Float32Array(h), W2: g(4 * a, h ? 0.1 : 0.001), b2: new Float32Array(4), v1: new Float32Array(h * D), v2: new Float32Array(4 * a) }; }
+function forward(x) {
+  const { h, W1, b1, W2, b2 } = net; let f = x;
+  if (h) { f = new Float32Array(h); for (let j = 0; j < h; j++) { let s = b1[j]; for (let i = 0, k = j * D; i < D; i++) s += W1[k + i] * x[i]; f[j] = s > 0 ? s : 0; } }
+  const n = f.length, z = [0, 1, 2, 3].map((k) => { let s = b2[k]; for (let i = 0; i < n; i++) s += W2[k * n + i] * f[i]; return s; });
+  return { f, p: L.softmax(z) };
+}
+function trainEpoch() {
+  const order = R_shuffle(train.length), B = 16, lr = (net.h ? LR.mlp : LR.linear) * (1 - epoch / EPOCHS), { h, W1, b1, W2, b2, v1, v2 } = net;
+  for (let s = 0; s < order.length; s += B) {
+    const idx = order.slice(s, s + B), g = lr / idx.length; for (let i = 0; i < v1.length; i++) v1[i] *= 0.9; for (let i = 0; i < v2.length; i++) v2[i] *= 0.9;
+    for (const q of idx) {
+      const t = train[q], x = augment(t.sm, rng, ui.v.aug); for (let i = 0; i < D; i += 3) for (let c = 0; c < 3; c++) x[i + c] = (x[i + c] - mu[c]) / sd[c];
+      const { f, p } = forward(x), n = f.length, e = p.map((v, k) => v - (k === t.y));
+      if (h) for (let j = 0; j < h; j++) if (f[j] > 0) { let d = 0; for (let k = 0; k < 4; k++) d += e[k] * W2[k * n + j]; d *= g; b1[j] -= d; for (let i = 0, o = j * D; i < D; i++) v1[o + i] -= d * x[i]; }
+      for (let k = 0; k < 4; k++) { const d = g * e[k]; b2[k] -= d; for (let i = 0, o = k * n; i < n; i++) v2[o + i] -= d * f[i]; }
+    }
+    for (let i = 0; i < v1.length; i++) W1[i] += v1[i]; for (let i = 0; i < v2.length; i++) W2[i] += v2[i];
+  }
+  epoch++; hist.push([epoch, acc(train.slice(0, 120), "ok"), acc(test, "ok")]);
+}
+const R_shuffle = (n) => rng.shuffle(L.range(n));
+const acc = (set, how) => { let ok = 0; for (const t of set) ok += L.argmax(forward(input(t, how)).p) === t.y; return ok / set.length; };
+const input = (t, how) => { t.c = t.c || {}; return t.c[how] || (t.c[how] = modelInput(t.px, how)); };
+const make = (n, seed) => { const R = L.Random(seed); return L.range(n).map((i) => { const px = photo(i % 4, R); return { px, y: i % 4, sm: shrink(px, 2) }; }); };
+const ui = L.controls("#ctl", {
+  n: { label: "training photos", min: 20, max: 400, step: 20, value: 200 },
+  aug: { type: "select", label: "augmentation (training)", options: { none: "none", geo: "random shift + flip", all: "shift + flip + brightness" }, value: "none" },
+  model: { type: "select", label: "network", options: { linear: "linear (pixels → scores)", mlp: "one hidden layer, 24 units" }, value: "mlp" },
+  how: { type: "select", label: "deployed preprocessing", options: { ok: "same as in training", bgr: "colour channels swapped (BGR)", shift: "forgot to subtract the mean", raw: "not normalised at all", squash: "squashed instead of cropped" }, value: "ok" },
+  btns: { type: "buttons", items: [{ label: "▶ Train again", primary: true, id: "play", onClick: () => {} }, { label: "Next test photo", onClick: () => { cur = (cur + 1) % test.length; draw(); } }] },
+}, (k) => { if (k === "how") return draw(); reset(); loop.start(); ui.els.play.textContent = "⏸ Pause"; });
+function reset() {
+  if (hist.length > 5) prev = hist; hist = []; epoch = 0; rng = L.Random(SEED + 10);
+  train = make(ui.v.n, SEED); test = test || make(NT, 999); mu = [0, 0, 0]; sd = [0, 0, 0]; test.forEach((t) => (t.c = null));
+  for (let c = 0; c < 3; c++) { let s = 0, q = 0, n = 0; for (const t of train) for (let i = c; i < t.sm.length; i += 3) { s += t.sm[i]; q += t.sm[i] ** 2; n++; } mu[c] = s / n; sd[c] = Math.sqrt(q / n - mu[c] ** 2); }
+  net = newNet(rng);
+}
+const loop = L.loop(() => { if (epoch >= EPOCHS) reset(); trainEpoch(); draw(); if (epoch >= EPOCHS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train again", "⏸ Pause"]);
+const Pp = new L.Plot("#p", { aspect: 0.42, pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Ph = new L.Plot("#h", { height: 230, pad: { l: 54, b: 28, r: 8 } }), Pm = new L.Plot("#m", { height: 230, pad: { l: 70, r: 4, t: 34, b: 10 } });
+Pp.ondraw = Ph.ondraw = Pm.ondraw = draw;
+const image = (P, a, w, h, x0, y0, x1, y1, f) => P.matrix(L.range(h).map((r) => L.range(w).map((c) => 3 * (r * w + c))), (i) => [f(a[i]), f(a[i + 1]), f(a[i + 2])], [x0, y0, x1, y1]);
+function draw() {
+  const t = test[cur], x = input(t, ui.v.how), p = forward(x).p, cap = (s, u, v) => Pp.text(s, u, v, { size: 11.5, color: L.col("ink2") });
+  Pp.setLimits([0, 5], [0, 2.1]); Pp.clear();
+  image(Pp, t.px, W, H, 0, 0.85, 1.375, 1.85, (v) => v); Pp.rect(0.1875, 0.85, 1.1875, 1.85, { fill: false, stroke: L.col("s4"), width: 2 }); cap("1 photo, 44 × 32", 0, 1.96);
+  image(Pp, ui.v.how === "squash" ? shrink(t.px, W / S) : crop(t.sm, WS, 3, 0, false, 1), S, S, 1.55, 0.85, 2.55, 1.85, (v) => 255 * v); cap(ui.v.how === "squash" ? "2 squashed, 16 × 16" : "2 shrunk + cropped", 1.55, 1.96);
+  image(Pp, x, S, S, 2.72, 0.85, 3.72, 1.85, (v) => L.clamp(128 + 56 * v, 0, 255)); cap("3 what the net gets", 2.72, 1.96);
+  cap("4 probabilities", 3.86, 1.96);
+  p.forEach((v, k) => { const y = 1.68 - 0.25 * k; Pp.rect(3.86, y - 0.19, 4.96, y - 0.12, { color: L.col("neutral"), alpha: 0.5 }); Pp.rect(3.86, y - 0.19, 3.86 + 1.1 * v, y - 0.12, { color: L.col(k === t.y ? "s3" : "s2"), alpha: 1 }); Pp.text(`${NAMES[k]} ${L.pct(v, 0)}`, 3.86, y - 0.04, { size: 11.5, weight: k === L.argmax(p) ? 700 : 400 }); });
+  const R = L.Random(cur + 5), tr = train[cur % train.length]; cap(ui.v.aug === "none" ? "a training photo: without augmentation the net sees the same pixels in every pass" : "a training photo: augmentation shows a different version in every pass", 0, 0.7);
+  for (let k = 0; k < 8; k++) image(Pp, augment(tr.sm, R, ui.v.aug), S, S, k * 0.625, 0, k * 0.625 + 0.585, 0.585, (v) => 255 * v);
+  Ph.setLimits([0, EPOCHS], [0.2, 1.02]); Ph.clear().axes({ xlabel: "pass over the data (epoch)", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0) });
+  if (prev) Ph.line(prev.map((h) => h[0]), prev.map((h) => h[2]), { color: L.col("ink2"), dash: [4, 4], width: 1.5 });
+  Ph.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s2"), width: 2 }); Ph.line(hist.map((h) => h[0]), hist.map((h) => h[2]), { color: L.col("s1"), width: 2.5 });
+  L.legend("#leg", [{ label: "training photos", color: L.col("s2"), kind: "line" }, { label: "new photos", color: L.col("s1"), kind: "line" }].concat(prev ? [{ label: "new photos, previous run", color: L.col("ink2"), kind: "dash" }] : []));
+  const C = L.zeros(4, 4); for (const q of test) C[q.y][L.argmax(forward(input(q, ui.v.how)).p)]++;
+  Pm.setLimits([0, 4], [0, 4]); Pm.clear(); Pm.matrix(C, (v) => L.seq(0.08 + 0.75 * v / (NT / 4)), [0, 0, 4, 4]);
+  C.forEach((r, i) => { Pm.text(NAMES[i], -0.08, 3.5 - i, { align: "right", size: 11, halo: false }); Pm.text(NAMES[i], i + 0.5, 4.2, { align: "center", size: 10.5, halo: false }); r.forEach((v, j) => Pm.text(v, j + 0.5, 3.5 - i, { align: "center", size: 12.5, weight: i === j ? 700 : 400 })); });
+  Pm.text("predicted →  (rows: truth)", 2, 4.55, { align: "center", size: 11, color: L.col("ink2"), halo: false });
+  const dep = L.sum(C.map((r, i) => r[i])) / NT, h = hist[hist.length - 1] || [0, NaN, NaN];
+  L.readout("#ro", { "training accuracy": L.pct(h[1]), "new photos, correct pipeline": L.pct(h[2]), "new photos, as deployed": L.pct(dep), "weights": ((net.h ? net.h * (D + 1) : 0) + 4 * ((net.h || D) + 1)).toLocaleString("en"), epoch });
+}
+reset(); for (let i = 0; i < EPOCHS; i++) trainEpoch(); draw();
+</script>
+</body></html>

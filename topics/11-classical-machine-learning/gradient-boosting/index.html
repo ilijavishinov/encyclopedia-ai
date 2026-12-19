@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gradient boosting</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/tree.js"></script>
+</head>
+<body data-topic="gradient-boosting">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Build a team where each new member fixes the previous team's mistakes. Start with a simple guess, look at what's still wrong (the residuals), fit a small tree to those errors, add a damped version of it, repeat. Hundreds of small corrections add up to a very accurate model.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Start with a constant prediction (the mean).</li>
+      <li>Compute residuals — more generally, the negative gradient of the loss.</li>
+      <li>Fit a small tree to the residuals.</li>
+      <li>Add it scaled by the learning rate $\eta$; repeat for $M$ rounds.</li>
+    </ol>
+  </div>
+  <h2>Many weak learners, added one at a time</h2>
+  <p>Random forests average independent deep trees to reduce variance. <b>Boosting</b> does the opposite: it adds small, weak trees <b>sequentially</b>, each one correcting the mistakes of the ensemble so far, which reduces bias.</p>
+  $$F_m(x)=F_{m-1}(x)+\eta\,h_m(x),\qquad F_0(x)=\bar y$$
+  <span class="fx"><b>In words:</b> The model grows additively: each round adds a small step $\eta$ times the new tree.<span class="sym">$F_m$ — the ensemble after $m$ rounds; $h_m$ — the new tree; $\eta$ — learning rate (shrinkage)</span></span>
+  <h3>Gradient descent in function space (Friedman, 2001)</h3>
+  <p>For a loss $\ell(y,F)$, the best direction to move each prediction is the negative gradient, the <b>pseudo-residual</b>:</p>
+  $$r_{im}=-\left[\frac{\partial\,\ell(y_i,F(x_i))}{\partial F(x_i)}\right]_{F=F_{m-1}}\;\overset{\text{squared loss}}{=}\;y_i-F_{m-1}(x_i)$$
+  <span class="fx"><b>In words:</b> The new tree is fit to pseudo-residuals: the direction that most reduces the loss; for squared error that's simply the ordinary residual.<span class="sym">$\ell$ — loss function; $r_{im}$ — pseudo-residual of point $i$ in round $m$</span></span>
+  <p>Fit a small regression tree $h_m$ to these residuals and take a step of size $\eta$, the <b>learning rate</b> or shrinkage. With squared loss this literally means "fit the residuals". With log-loss you get boosted classification.</p>
+  <h3>Knobs</h3>
+  <ul>
+    <li><b>η (shrinkage)</b>: smaller steps need more trees but generalize better.</li>
+    <li><b>Tree depth</b>: depth 1 trees (stumps) give an additive model, while deeper trees capture interactions.</li>
+    <li><b>Number of rounds M</b>: too many overfit, so choose M by early stopping on validation loss.</li>
+  </ul>
+  <p>AdaBoost (Freund & Schapire, 1995) was the first practical boosting algorithm and was later understood as gradient boosting with exponential loss. Today <b>XGBoost</b> (2016), <b>LightGBM</b> and <b>CatBoost</b> add second-order steps, regularization and fast histogram splits. They win most tabular-data competitions.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Step M from 0 upward. The middle plot shows the residuals the next tree must fit, and the step function is that tree's fit.</li>
+      <li>Set η = 1 with deep trees. The fit nails the training data within a few rounds and then overfits (watch the test curve).</li>
+      <li>Set η = 0.05 with stumps. Progress is slow and steady. With M near 200 the test error is usually better than anything η = 1 reaches.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Freund & R. Schapire, <i>JCSS</i> 55 (1997, conf. 1995); J. Friedman, <i>Ann. Statist.</i> 29 (2001); T. Chen & C. Guestrin, "XGBoost", KDD (2016).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="fit"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="res"></canvas><div class="cap" id="rescap"></div></div>
+  <div class="viz"><canvas id="loss"></canvas><div class="cap">Training (solid) and test (dashed) MSE vs boosting rounds</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const f = (x) => Math.sin(6 * x) * (1 - x) + 0.6 * x * x;
+let tr = [], te = [], trees = [], F0 = 0;
+const MAXM = 200;
+const ui = L.controls("#ctl", {
+  M: { label: "boosting rounds M", min: 0, max: MAXM, value: 5 },
+  eta: { label: "learning rate η", min: 0.01, max: 1, step: 0.01, value: 0.3 },
+  depth: { label: "tree depth", min: 1, max: 5, value: 2 },
+  noise: { label: "noise σ", min: 0.02, max: 0.6, step: 0.01, value: 0.2 },
+  btns: { type: "buttons", items: [{ label: "▶ Animate rounds", primary: true, id: "play", onClick: () => {} }, { label: "New data", onClick: () => { gen(); fit(); draw(); } }] },
+}, (k) => { if (k === "noise") gen(); if (k !== "M") fit(); draw(); });
+function gen() { tr = L.range(70).map(() => { const x = L.R.u(); return [x, f(x) + L.R.n(0, ui.v.noise)]; }); te = L.range(300).map(() => { const x = L.R.u(); return [x, f(x) + L.R.n(0, ui.v.noise)]; }); }
+function fit() {
+  F0 = L.mean(tr.map((p) => p[1])); trees = [];
+  let pred = tr.map(() => F0);
+  for (let m = 0; m < MAXM; m++) {
+    const r = tr.map((p, i) => p[1] - pred[i]);
+    const t = Tree.build(tr.map((p) => [p[0]]), r, { maxDepth: ui.v.depth, minLeaf: 2, criterion: "mse" });
+    trees.push(t);
+    pred = pred.map((v, i) => v + ui.v.eta * Tree.predict(t, [tr[i][0]]));
+  }
+}
+const F = (x, M) => { let s = F0; for (let m = 0; m < M; m++) s += ui.v.eta * Tree.predict(trees[m], [x]); return s; };
+const mse = (S, M) => L.mean(S.map((p) => (p[1] - F(p[0], M)) ** 2));
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt * 6; if (acc >= 1) { acc = 0; if (ui.v.M >= MAXM) return false; ui.set("M", ui.v.M + 1); draw(); } });
+L.playButton(ui.els.play, loop, ["▶ Animate rounds", "⏸ Pause"]);
+const Pf = new L.Plot("#fit", { height: 220, xlim: [0, 1], ylim: [-1.2, 1.6], pad: { l: 36, b: 24 } });
+const Pr = new L.Plot("#res", { height: 150, xlim: [0, 1], pad: { l: 36, b: 24 } });
+const Pl = new L.Plot("#loss", { height: 140, xlim: [0, MAXM], pad: { l: 44, b: 26 } });
+Pf.ondraw = Pr.ondraw = Pl.ondraw = draw;
+let curve = null, ckey = "";
+function draw() {
+  const M = ui.v.M, xs = L.linspace(0, 1, 400);
+  Pf.clear().axes();
+  Pf.fn(f, { color: L.col("ink2"), dash: [5, 4], width: 1.5 });
+  Pf.points(tr, { color: L.col("s2"), r: 3.5 });
+  Pf.line(xs, xs.map((x) => F(x, M)), { color: L.col("s1"), width: 2.5 });
+  L.legend("#leg", [{ label: "training data", color: L.col("s2"), kind: "dot" }, { label: `ensemble F_${M}(x)`, color: L.col("s1"), kind: "line" }, { label: "true function", color: L.col("ink2"), kind: "dash" }]);
+  // residuals for the NEXT tree (round M+1)
+  const next = Math.min(M, MAXM - 1), res = tr.map((p) => [p[0], p[1] - F(p[0], next)]);
+  const rm = Math.max(0.3, ...res.map((r) => Math.abs(r[1]))) * 1.1;
+  Pr.setLimits(null, [-rm, rm]);
+  Pr.clear().axes();
+  Pr.hline(0, { color: L.col("axis"), width: 1 });
+  res.forEach((r) => Pr.line([r[0], r[0]], [0, r[1]], { color: L.col("s2"), width: 1, alpha: 0.5 }));
+  Pr.points(res, { color: L.col("s2"), r: 3 });
+  Pr.line(xs, xs.map((x) => Tree.predict(trees[next], [x])), { color: L.col("s7"), width: 2.5 });
+  document.getElementById("rescap").innerHTML = `Residuals y − F<sub>${next}</sub>(x) (orange) and tree h<sub>${next + 1}</sub> fitted to them (purple); it is added with weight η`;
+  const key = [ui.v.eta, ui.v.depth, ui.v.noise, tr[0][0]].join("|");
+  if (key !== ckey) { ckey = key; curve = { tr: [], te: [] }; for (let m = 0; m <= MAXM; m += 2) { curve.tr.push([m, mse(tr, m)]); curve.te.push([m, mse(te, m)]); } }
+  const ymax = Math.max(...curve.te.map((p) => p[1]), ...curve.tr.map((p) => p[1]));
+  Pl.setLimits(null, [0, ymax * 1.05]);
+  Pl.clear().axes({ xlabel: "rounds" });
+  Pl.hline(ui.v.noise ** 2, { color: L.col("ink2"), dash: [2, 3], width: 1 });
+  Pl.polyline(curve.tr, { color: L.col("s1"), width: 2 }).polyline(curve.te, { color: L.col("s1"), width: 2, dash: [6, 4] });
+  Pl.vline(M, { color: L.col("ink2"), width: 1 });
+  const best = curve.te.reduce((a, b) => (b[1] < a[1] ? b : a));
+  L.readout("#ro", { "train MSE": L.fmt(mse(tr, M), 4), "test MSE": L.fmt(mse(te, M), 4), "noise floor σ²": L.fmt(ui.v.noise ** 2, 4), "best M (test)": best[0] });
+}
+gen(); fit(); draw();
+</script>
+</body></html>

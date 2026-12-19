@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nested &amp; time-series cross-validation</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="nested-cv">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Cross-validation is honest only if each validation fold is truly unseen and looks like the situation the model will face. Two everyday habits break this. <b>Selection:</b> you try many configurations, keep the one with the best CV score, and report that same score. That is like holding a coin-flipping contest among 200 people and declaring the winner skilled: the best of many noisy scores is lucky by construction. <b>Time:</b> with time-ordered data, random folds put tomorrow in the training set while you "predict" today, so a model can simply look up the neighbouring days. In deployment it must forecast a future it has never seen. Nested CV fixes the first problem, forward-chaining (rolling-origin) CV the second.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Nested CV: split the data into $K$ outer folds.</li>
+    <li>For each outer fold, run the <i>whole</i> tuning procedure (inner CV over all configurations) on the other $K-1$ folds only, pick the winner and refit it there.</li>
+    <li>Score that winner on the untouched outer fold. The average outer score estimates the performance of "tune, then fit": the procedure you will actually ship.</li>
+    <li>Time series: always train on the past and validate on the future. Move the forecast origin forward step by step (expanding or sliding window) and leave a gap (embargo) when features or targets overlap in time.</li>
+    <li>For the final model, run the tuning once on all the data; the nested (or forward-chaining) estimate describes how well that procedure works.</li>
+  </ol>
+</div>
+<h2>Stone (1974) → Varma & Simon (2006) → rolling-origin evaluation</h2>
+<p>Mervyn Stone (1974) already separated "cross-validatory choice" from "cross-validatory assessment" and pointed out that assessing a choice needs a second, outer level. The problem became famous in genomics, where thousands of features meet a few dozen patients: Sudhir Varma and Richard Simon (2006) showed that reporting the tuned CV error of classifiers on <i>pure-noise</i> data gave error rates far below chance, while nested CV did not. Gavin Cawley and Nicola Talbot (2010) showed that this selection bias can be as large as the differences between learning algorithms. In forecasting, Leonard Tashman (2000) argued for rolling-origin evaluation, Christoph Bergmeir and José Benítez (2012) compared blocked and forward schemes, and Bergmeir, Hyndman and Koo (2018) showed when ordinary K-fold is still valid (purely autoregressive models with uncorrelated errors). Finance added "purged and embargoed" CV (López de Prado, 2018), ecology "blocked" spatial CV (Roberts et al., 2017).</p>
+$$\mathbb{E}\Big[\max_{j\le M}\hat A_j\Big]\;\le\;A+s\sqrt{2\ln M}$$
+<span class="fx"><b>In words:</b> if $M$ configurations all have the same true accuracy $A$ and each CV estimate wobbles with standard deviation $s$, the best of them overshoots by up to about $s\sqrt{2\ln M}$. With $n=60$ examples $s\approx0.065$, and the bound for 200 configurations is about +0.2: a useless model can look 70% accurate. The bias grows with the number of things you tried and shrinks only like $1/\sqrt n$.<span class="sym">$\hat A_j$ — CV accuracy of configuration $j$; $A$ — true accuracy; $s$ — standard deviation of a CV estimate; $M$ — configurations tried</span></span>
+$$\hat A_{\text{nested}}=\frac1K\sum_{k=1}^{K}\operatorname{acc}\big(\mathcal{T}(D_{-k}),\,D_k\big)$$
+<span class="fx"><b>In words:</b> $\mathcal T$ is the complete training procedure, including the inner search over configurations. It is run $K$ times, each time without ever seeing fold $D_k$, and fold $D_k$ then grades the model it produced. Because the selection happens inside, its luck cannot leak into the score.<span class="sym">$D_k$ — outer fold $k$; $D_{-k}$ — all other folds; $\mathcal T$ — tune-and-fit procedure; acc — accuracy (or any metric)</span></span>
+$$\widehat{\text{err}}=\frac{1}{|O|}\sum_{o\in O}\frac1h\sum_{t=o+g+1}^{o+g+h}L\big(y_t,\;\hat f_{[1,\,o]}(x_t)\big)$$
+<span class="fx"><b>In words:</b> forward chaining. For each forecast origin $o$, fit on everything up to $o$, skip a gap of $g$ steps, and score the next $h$ points; then roll the origin forward. Every prediction is a genuine forecast, exactly like deployment.<span class="sym">$O$ — set of origins; $h$ — validation horizon; $g$ — gap; $\hat f_{[1,o]}$ — model trained on times 1…$o$; $L$ — loss</span></span>
+<div class="callout"><b>When ordinary K-fold is fine.</b> Independent rows (no time, space or group structure) and no tuning on the reported score. If rows come in groups (patients, users, stores), split by group (GroupKFold); if the score was used for any choice, add an outer loop or a final untouched test set.</div>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>With signal = 0 every feature is noise (true accuracy 50%). Top plot: the non-nested "best CV accuracy" climbs to about 0.69 at 200 configurations, while the nested estimate stays at 0.50, matching the truth.</li>
+    <li>Raise $n$ to 150: the optimism at 200 configurations shrinks to about +0.12 (0.62 reported) but does not vanish.</li>
+    <li>Set signal to 1.2 ($n=60$): feature 1 is genuinely useful (accuracy 0.72). With 200 competitors a noise feature sometimes wins, so the selected model's true accuracy drops to about 0.68, yet the non-nested score reports 0.74. The nested estimate (about 0.65) is slightly pessimistic, as nested CV tends to be: each inner search sees only 80% of the data.</li>
+    <li>Middle and bottom plots, autocorrelation 0.95: random 5-fold reports an error of about 0.29 although the true error on the next 20 points is about 1.0. Forward chaining (0.97) is close, and blocked folds with a gap are slightly pessimistic (1.13). Press "Next fold" to see why random folds leak: every validation point sits between training neighbours. Set the autocorrelation to 0 and all schemes agree (about 1.4).</li>
+  </ul>
+</div>
+<div class="refs">References: M. Stone, "Cross-validatory choice and assessment of statistical predictions" (JRSS B, 1974); S. Varma & R. Simon, "Bias in error estimation when using cross-validation for model selection" (BMC Bioinformatics, 2006); G. Cawley & N. Talbot, "On over-fitting in model selection and subsequent selection bias in performance evaluation" (JMLR, 2010); L. Tashman, "Out-of-sample tests of forecasting accuracy" (Int. J. Forecasting, 2000); C. Bergmeir & J. Benítez, "On the use of cross-validation for time series predictor evaluation" (Information Sciences, 2012); C. Bergmeir, R. Hyndman & B. Koo, "A note on the validity of cross-validation for evaluating autoregressive time series prediction" (2018); D. Roberts et al., "Cross-validation strategies for data with temporal, spatial, hierarchical, or phylogenetic structure" (Ecography, 2017).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c3"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- part 1: selection bias. 200 candidate "configurations" = nearest-centroid stumps on 200 features ----
+const MF = 200, MS = [1, 2, 5, 10, 20, 50, 100, 200], K = 5, REPS = 30;
+let NC = null, TS = null, fold = 0;
+function selection() { // per-feature class sums per (outer fold, inner fold) cell make every refit O(K²)
+  const n = ui.v.n, del = ui.v.sig, R = L.Random(7 + n), KK = K * K, acc = { non: MS.map(() => []), nest: MS.map(() => []), tru: MS.map(() => []) };
+  const cellsWhere = (ok) => L.range(KK).filter((c) => ok(Math.floor(c / K), c % K));
+  const trNon = L.range(K).map((k) => cellsWhere((a) => a !== k)), vaNon = L.range(K).map((k) => cellsWhere((a) => a === k));
+  const trIn = L.range(K).map((o) => L.range(K).map((k) => cellsWhere((a, b) => a !== o && b !== k))), vaIn = L.range(K).map((o) => L.range(K).map((k) => cellsWhere((a, b) => a !== o && b === k)));
+  const trOut = L.range(K).map((o) => cellsWhere((a) => a !== o)), ALLC = L.range(KK);
+  for (let rep = 0; rep < REPS; rep++) {
+    const y = L.range(n).map((i) => i % 2), X = L.range(MF).map((j) => Float64Array.from(y, (yi) => R.n() + (j === 0 ? (yi ? del / 2 : -del / 2) : 0)));
+    const a = new Array(n), b = new Array(n); R.shuffle(L.range(n)).forEach((i, r) => (a[i] = r % K)); R.shuffle(L.range(n)).forEach((i, r) => (b[i] = r % K));
+    const cells = L.range(KK).map(() => []), N1 = new Float64Array(KK), N0 = new Float64Array(KK);
+    for (let i = 0; i < n; i++) { const c = a[i] * K + b[i]; cells[c].push(i); (y[i] ? N1 : N0)[c]++; }
+    const stat = X.map((x) => { const S1 = new Float64Array(KK), S0 = new Float64Array(KK); for (let i = 0; i < n; i++) (y[i] ? S1 : S0)[a[i] * K + b[i]] += x[i]; return { S1, S0 }; });
+    const fit = (st, cl) => { let s1 = 0, s0 = 0, n1 = 0, n0 = 0; for (const c of cl) { s1 += st.S1[c]; s0 += st.S0[c]; n1 += N1[c]; n0 += N0[c]; } const m1 = n1 ? s1 / n1 : 0, m0 = n0 ? s0 / n0 : 0; return { t: (m1 + m0) / 2, s: m1 >= m0 ? 1 : -1 }; };
+    const hits = (m, x, cl) => { let h = 0, c = 0; for (const q of cl) for (const i of cells[q]) { h += (m.s * (x[i] - m.t) > 0 ? 1 : 0) === y[i] ? 1 : 0; c++; } return [h, c]; };
+    const cvAcc = (j, tr, va) => { let h = 0, c = 0; for (let k = 0; k < K; k++) { const r = hits(fit(stat[j], tr[k]), X[j], va[k]); h += r[0]; c += r[1]; } return h / c; };
+    const cv = X.map((x, j) => cvAcc(j, trNon, vaNon)), inner = L.range(K).map((o) => X.map((x, j) => cvAcc(j, trIn[o], vaIn[o])));
+    const trueAcc = (j, m) => { const mu1 = j === 0 ? del / 2 : 0, p1 = 1 - L.normCdf(m.t - mu1), p0 = L.normCdf(m.t + mu1); return m.s > 0 ? (p1 + p0) / 2 : (2 - p1 - p0) / 2; };
+    MS.forEach((M, mi) => {
+      const jb = L.argmax(cv.slice(0, M)); acc.non[mi].push(cv[jb]); acc.tru[mi].push(trueAcc(jb, fit(stat[jb], ALLC)));
+      let h = 0; for (let o = 0; o < K; o++) { const j = L.argmax(inner[o].slice(0, M)); h += hits(fit(stat[j], trOut[o]), X[j], vaNon[o])[0]; }
+      acc.nest[mi].push(h / n);
+    });
+  }
+  const q = (arr, p) => L.quantile(arr.slice().sort((u, v) => u - v), p), S = (k) => ({ m: acc[k].map(L.mean), lo: acc[k].map((r) => q(r, 0.25)), hi: acc[k].map((r) => q(r, 0.75)) });
+  NC = { non: S("non"), nest: S("nest"), tru: S("tru") };
+}
+// ---- part 2: time series. kNN-on-time model (k = 5): it predicts from the nearest training time stamps ----
+const T = 240, H = 20, KN = 5, GAP = 5, NSER = 60, SCH = { random: "random 5-fold", blocked: "blocked 10-fold + gap 5", forward: "forward chaining (expanding window)" }, NF = { random: 5, blocked: 10, forward: 5 };
+function knn(y, mask, t) { let s = 0, c = 0; for (let d = 0; c < KN && d < T + H; d++) for (const u of d ? [t - d, t + d] : [t]) if (u >= 0 && u < T && mask[u] && c < KN) { s += y[u]; c++; } return s / c; }
+function splits(scheme, R) { // list of {train mask, validation indices}
+  if (scheme === "random") { const f = new Array(T); R.shuffle(L.range(T)).forEach((i, r) => (f[i] = r % 5)); return L.range(5).map((k) => ({ mask: f.map((v) => v !== k), val: L.range(T).filter((i) => f[i] === k) })); }
+  if (scheme === "blocked") return L.range(10).map((k) => { const lo = k * 24, hi = lo + 24; return { mask: L.range(T).map((i) => i < lo - GAP || i >= hi + GAP), val: L.range(24).map((i) => lo + i) }; });
+  return L.range(5).map((k) => { const o = 140 + 20 * k; return { mask: L.range(T).map((i) => i < o), val: L.range(H).map((i) => o + i) }; });
+}
+function timeSeries() {
+  const phi = ui.v.phi, R = L.Random(21), err = { random: [], blocked: [], forward: [], future: [] }; let first = null;
+  for (let s = 0; s < NSER; s++) {
+    let lv = R.n(); const y = L.range(T + H).map(() => (lv = phi * lv + Math.sqrt(1 - phi * phi) * R.n()) + 0.4 * R.n());
+    for (const sc in SCH) { let e = 0, c = 0; splits(sc, R).forEach((sp) => sp.val.forEach((t) => { e += (y[t] - knn(y, sp.mask, t)) ** 2; c++; })); err[sc].push(e / c); }
+    const all = new Array(T).fill(true); err.future.push(L.mean(L.range(H).map((i) => (y[T + i] - knn(y, all, T + i)) ** 2)));
+    if (!s) first = y;
+  }
+  TS = { y: first, m: Object.fromEntries(Object.keys(err).map((k) => [k, L.mean(err[k])])) };
+}
+const ui = L.controls("#ctl", {
+  n: { label: "sample size n (top)", min: 30, max: 150, step: 10, value: 60 },
+  sig: { label: "signal in feature 1 (top; 0 = pure noise)", min: 0, max: 1.5, step: 0.1, value: 0 },
+  phi: { label: "autocorrelation of the series (bottom)", min: 0, max: 0.99, step: 0.01, value: 0.95 },
+  sch: { type: "select", label: "split shown (middle)", options: SCH, value: "random" },
+  btns: { type: "buttons", items: [{ label: "Next fold", onClick: () => { fold = (fold + 1) % NF[ui.v.sch]; draw(); } }] },
+}, (k) => { if (k === "n" || k === "sig") selection(); if (k === "phi") timeSeries(); if (k === "sch") fold = 0; draw(); });
+const P1 = new L.Plot("#c", { height: 210, xlim: [-0.1, Math.log10(200) + 0.1], ylim: [0.4, 1], pad: { l: 44, b: 28 } });
+const P2 = new L.Plot("#c2", { height: 170, xlim: [0, T + H], ylim: [-3, 3], pad: { l: 44, b: 28 } });
+const P3 = new L.Plot("#c3", { height: 150, xlim: [-0.6, 3.6], ylim: [0, 1], pad: { l: 44, b: 22 } });
+P1.ondraw = P2.ondraw = P3.ondraw = draw;
+function draw() {
+  const xs = MS.map(Math.log10);
+  P1.clear().axes({ xlabel: "configurations tried M (log scale)", ylabel: "accuracy", xticks: xs, xfmt: (v) => L.fmt(10 ** v, 0) });
+  P1.band(xs, NC.non.lo, NC.non.hi, { color: L.col("s8"), alpha: 0.15 }); P1.band(xs, NC.nest.lo, NC.nest.hi, { color: L.col("s1"), alpha: 0.15 });
+  P1.line(xs, NC.tru.m, { color: L.col("ink"), width: 2, dash: [6, 4] });
+  P1.line(xs, NC.non.m, { color: L.col("s8"), width: 2.5 }); P1.line(xs, NC.nest.m, { color: L.col("s1"), width: 2.5 });
+  P1.text("selection bias: reported vs real", P1.pl + 8, P1.pt + 10, { px: true, size: 12, weight: 600 });
+  L.legend("#leg", [{ label: "non-nested: best CV score (what gets reported)", color: L.col("s8"), kind: "line" }, { label: "nested CV estimate", color: L.col("s1"), kind: "line" }, { label: "true accuracy of the selected model", color: L.col("ink"), kind: "dash" }]);
+  const sp = splits(ui.v.sch, L.Random(5))[fold], y = TS.y, vset = new Set(sp.val);
+  P2.clear().axes({ xlabel: "time t", ylabel: "y" });
+  P2.rect(T, -3, T + H, 3, { color: L.col("neutral"), alpha: 0.25 }); P2.text("future", T + H / 2, 2.6, { align: "center", size: 11, color: L.col("ink2") });
+  P2.line(L.range(T + H), y, { color: L.col("neutral"), width: 1 });
+  const role = (t) => (t >= T ? "neutral" : vset.has(t) ? "s2" : sp.mask[t] ? "s1" : "neutral");
+  P2.points(L.range(T + H).map((t) => [t, y[t]]), { colors: L.range(T + H).map((t) => L.col(role(t))), r: 2.6, ring: false });
+  P2.points(sp.val.map((t) => [t, knn(y, sp.mask, t)]), { color: L.col("ink"), r: 2, ring: false });
+  L.legend("#leg2", [{ label: "training", color: L.col("s1"), kind: "dot" }, { label: `validation (fold ${fold + 1} of ${NF[ui.v.sch]})`, color: L.col("s2"), kind: "dot" }, { label: "unused (gap / future)", color: L.col("neutral"), kind: "dot" }, { label: "kNN-on-time prediction", color: L.col("ink"), kind: "dot" }]);
+  const keys = ["random", "blocked", "forward", "future"], names = ["random 5-fold", "blocked + gap", "forward chaining", "true future error"], cols = ["s8", "s4", "s1", "neutral"], vals = keys.map((k) => TS.m[k]);
+  P3.setLimits(null, [0, Math.max(...vals) * 1.25]); P3.clear().axes({ ylabel: "MSE", x: false, grid: true });
+  P3.bars([0, 1, 2, 3], vals, 0.7, { colors: cols.map(L.col) });
+  vals.forEach((v, i) => { P3.text(L.fmt(v, 2), i, v, { align: "center", dy: -9, size: 11, weight: 600 }); P3.text(names[i], i, 0, { align: "center", dy: 10, size: 11, color: L.col("ink2") }); });
+  P3.hline(TS.m.future, { color: L.col("ink"), dash: [4, 4], width: 1 });
+  L.readout("#ro", { "non-nested @200": L.fmt(NC.non.m[7], 3), "nested @200": L.fmt(NC.nest.m[7], 3), "true @200": L.fmt(NC.tru.m[7], 3), "TS: random k-fold": L.fmt(TS.m.random, 3), "blocked + gap": L.fmt(TS.m.blocked, 3), "forward chaining": L.fmt(TS.m.forward, 3), "true future": L.fmt(TS.m.future, 3) });
+}
+selection(); timeSeries(); draw();
+</script>
+</body></html>

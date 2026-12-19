@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pruning and the lottery ticket hypothesis</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="pruning">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Trained networks are wildly over-parameterised: you can usually delete 80–90% of the weights and keep almost the same accuracy. <b>Pruning</b> removes the least important connections, most simply the ones with the smallest magnitude, then optionally fine-tunes the survivors to recover. The surprising <b>lottery ticket hypothesis</b> says a big random network contains a small sub-network (a "winning ticket") that, trained <i>from its original initial values</i>, does as well as the whole thing. Big networks may train easily partly because they hold so many lottery tickets.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Train the dense network.</li>
+      <li>Rank weights by $|w|$ and zero out the smallest fraction $s$ (the sparsity) with a mask.</li>
+      <li>Fine-tune the remaining weights, keeping pruned ones at zero. Repeat in rounds for high sparsity (iterative magnitude pruning).</li>
+      <li>Lottery ticket: instead of fine-tuning, <i>rewind</i> the survivors to their initial values and retrain the sparse network from there.</li>
+    </ol>
+  </div>
+  <h2>LeCun et al. (1990) → Han et al. (2015) → Frankle & Carbin (2019)</h2>
+  <p>"Optimal Brain Damage" (LeCun, Denker & Solla, 1990) pruned by second-order saliency. Han et al. (2015) showed magnitude pruning plus retraining shrinks AlexNet/VGG by 9–13×. Frankle & Carbin proposed the lottery ticket hypothesis. For LLMs, one-shot methods prune without retraining: SparseGPT (2023) and Wanda (2023, |w| × input-activation norm) reach 50% sparsity on 100B+ models. NVIDIA GPUs accelerate 2:4 semi-structured sparsity, and structured pruning plus distillation produced Minitron models (2024).</p>
+  $$\mathbf m_{ij}=\mathbb 1\big[|w_{ij}|\ge q_s(|W|)\big],\qquad W_{\text{pruned}}=\mathbf m\odot W$$
+  <span class="fx"><b>In words:</b> Keep a weight only if its magnitude is at or above the s-th quantile of all magnitudes. The mask zeroes the rest.<span class="sym">$q_s$ — the s-quantile (sparsity level); $\mathbf m$ — binary mask</span></span>
+  $$\delta\mathcal L\approx\tfrac12\,H_{ii}\,w_i^2$$
+  <span class="fx"><b>In words:</b> Optimal Brain Damage's saliency: near a minimum, deleting weight $w_i$ raises the loss by about half its squared value times the loss curvature in that direction. Magnitude pruning is the special case that treats all curvatures as equal.<span class="sym">$H_{ii}$ — diagonal of the loss Hessian</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train the dense net (the sweep curve appears when it finishes), then slide sparsity to 80% with no fine-tuning. Accuracy barely moves. By 95–98% it breaks.</li>
+      <li>At 95%, press "Fine-tune survivors": most of the accuracy comes back.</li>
+      <li>Compare "random" vs "magnitude" pruning at the same sparsity. Random hurts much more, so magnitude carries real information.</li>
+      <li>"Lottery ticket test" at 90% sparsity: retrain the sparse net from its <i>original</i> initial values vs from fresh random ones, with the same mask. After 150 steps the rewound ticket is slightly ahead (99–100% against 91–99%); after 1500 steps both reach about 100%. On a problem this small the gap is modest. At 95% only 1–3 of the 40 output weights survive, and either version can get stuck at 50%: without a working path from input to output there is no gradient. Liu et al. (2019) found random re-init often matches in practice, and for large networks Frankle et al. (2020) needed to rewind to an <i>early-training</i> checkpoint rather than step 0.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. LeCun, J. Denker & S. Solla, "Optimal brain damage", NeurIPS (1990); S. Han, J. Pool, J. Tran & W. Dally, "Learning both weights and connections for efficient neural networks" (2015); J. Frankle & M. Carbin, "The lottery ticket hypothesis", ICLR (2019); E. Frantar & D. Alistarh, "SparseGPT" (2023); M. Sun et al., "Wanda: a simple and effective pruning approach for LLMs" (2023); Z. Liu et al., "Rethinking the value of network pruning", ICLR (2019); J. Frankle et al., "Linear mode connectivity and the lottery ticket hypothesis" (2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div class="cap">Left: decision regions of the (pruned) network. Right: the 40×40 hidden-to-hidden weight matrix (darker = larger |w|, background colour = pruned).</div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H = 40;
+let X = [], Y = [], Xte = [], Yte = [], net = null, init0 = null, mask = null, step = 0, curve = null, lot = null, maskSeed = 77;
+const ui = L.controls("#ctl", {
+  s: { label: "sparsity (fraction pruned)", min: 0, max: 0.99, step: 0.01, value: 0 },
+  how: { type: "select", label: "criterion", value: "mag", options: { mag: "magnitude |w|", rnd: "random" } },
+  btns: { type: "buttons", items: [{ label: "▶ Train dense", primary: true, id: "play", onClick: () => {} }, { label: "Fine-tune survivors", onClick: () => { for (let i = 0; i < 400; i++) train(); draw(); } }, { label: "Lottery ticket test", onClick: () => { lottery(); draw(); } }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { applyMask(); draw(); });
+function gen() { const D = L.data.spiral(300, L.Random(2), 0.05); X = D.X; Y = D.y; const E = L.data.spiral(300, L.Random(3), 0.05); Xte = E.X; Yte = E.y; }
+function init() { const R = L.Random(6); net = { W1: L.range(H).map(() => [R.n(0, 2), R.n(0, 2)]), b1: L.range(H).map(() => R.n(0, 1)), W2: L.range(H).map(() => L.range(H).map(() => R.n(0, Math.sqrt(2 / H)))), b2: new Array(H).fill(0), w3: L.range(H).map(() => R.n(0, 0.3)), b3: 0, st: new Map(), t: 0 }; init0 = JSON.parse(JSON.stringify({ W1: net.W1, b1: net.b1, W2: net.W2, w3: net.w3 })); mask = null; step = 0; curve = null; lot = null; }
+const keys = ["W1", "W2", "w3"];
+function applyMask(restore) {
+  if (!net.dense) net.dense = JSON.parse(JSON.stringify({ W1: net.W1, W2: net.W2, w3: net.w3, b1: net.b1, b2: net.b2, b3: net.b3 }));
+  const src = net.dense, all = []; keys.forEach((k) => src[k].flat().forEach((v) => all.push(Math.abs(v))));
+  const s = ui.v.s, R = L.Random(maskSeed);
+  let thr = -1; if (s > 0) { const so = all.slice().sort((a, b) => a - b); thr = so[Math.min(so.length - 1, Math.floor(s * so.length))]; }
+  mask = {}; keys.forEach((k) => { mask[k] = src[k].map((r) => (Array.isArray(r) ? r.map((v) => (ui.v.how === "rnd" ? R.u() >= s : Math.abs(v) >= thr || s === 0)) : ui.v.how === "rnd" ? R.u() >= s : Math.abs(r) >= thr || s === 0)); });
+  keys.forEach((k) => { net[k] = src[k].map((r, i) => (Array.isArray(r) ? r.map((v, j) => (mask[k][i][j] ? v : 0)) : mask[k][i] ? r : 0)); });
+  net.b1 = src.b1.slice(); net.b2 = src.b2.slice(); net.b3 = src.b3; // undo fine-tuning of the biases too
+  net.st = new Map(); net.t = 0;
+}
+function fwd(x) { const z1 = net.W1.map((w, j) => w[0] * x[0] + w[1] * x[1] + net.b1[j]), h1 = z1.map((v) => Math.max(0, v)), z2 = net.W2.map((w, j) => L.dot(w, h1) + net.b2[j]), h2 = z2.map((v) => Math.max(0, v)); return { z1, h1, z2, h2, o: L.dot(net.w3, h2) + net.b3 }; }
+function train() {
+  const g = { W1: net.W1.map(() => [0, 0]), b1: new Array(H).fill(0), W2: net.W2.map(() => new Array(H).fill(0)), b2: new Array(H).fill(0), w3: new Array(H).fill(0), b3: [0] }, B = 32;
+  for (let t = 0; t < B; t++) { const i = L.R.int(X.length), x = X[i], f = fwd(x), d = (L.sigmoid(f.o) - Y[i]) / B; g.b3[0] += d; const d2 = new Array(H); for (let j = 0; j < H; j++) { g.w3[j] += d * f.h2[j]; d2[j] = f.z2[j] > 0 ? d * net.w3[j] : 0; g.b2[j] += d2[j]; for (let k = 0; k < H; k++) g.W2[j][k] += d2[j] * f.h1[k]; } for (let k = 0; k < H; k++) { if (f.z1[k] <= 0) continue; let s = 0; for (let j = 0; j < H; j++) s += d2[j] * net.W2[j][k]; g.b1[k] += s; g.W1[k][0] += s * x[0]; g.W1[k][1] += s * x[1]; } }
+  net.t++; const tt = net.t, lr = 0.01; let key = 0;
+  const upd = (P, G, M) => { for (let i = 0; i < P.length; i++) { if (Array.isArray(P[i])) { upd(P[i], G[i], M ? M[i] : null); continue; } const k = key++; if (M && !M[i]) { P[i] = 0; continue; } const s = net.st.get(k) || [0, 0]; s[0] = 0.9 * s[0] + 0.1 * G[i]; s[1] = 0.999 * s[1] + 0.001 * G[i] * G[i]; net.st.set(k, s); P[i] -= (lr * s[0] / (1 - 0.9 ** tt)) / (Math.sqrt(s[1] / (1 - 0.999 ** tt)) + 1e-8); } };
+  upd(net.W1, g.W1, mask && mask.W1); upd(net.b1, g.b1); upd(net.W2, g.W2, mask && mask.W2); upd(net.b2, g.b2); upd(net.w3, g.w3, mask && mask.w3); const b = [net.b3]; upd(b, g.b3); net.b3 = b[0];
+}
+const acc = () => L.mean(Xte.map((x, i) => +((fwd(x).o > 0 ? 1 : 0) === Yte[i])));
+function sweep() { const save = ui.v.s, sv = JSON.parse(JSON.stringify({ W1: net.W1, W2: net.W2, w3: net.w3 })), sm = mask; const out = { mag: [], rnd: [] }, how = ui.v.how; for (const h of ["mag", "rnd"]) { ui.v.how = h; for (const s of [0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.98]) { ui.v.s = s; const n = h === "rnd" ? 10 : 1; let a = 0; for (let q = 0; q < n; q++) { if (h === "rnd") maskSeed = q + 1; applyMask(); a += acc() / n; } out[h].push([s, a]); } } maskSeed = 77; ui.v.s = save; ui.v.how = how; keys.forEach((k) => (net[k] = sv[k])); mask = sm; return out; }
+function lottery() {
+  if (!net.dense) return; const s = Math.max(0.8, Math.min(0.95, ui.v.s)); ui.set("s", s, false); applyMask(); const m = mask, R = L.Random(31), res = {};
+  const sd = { W1: 2, W2: Math.sqrt(2 / H), w3: 0.3 }; // the same distribution as in init()
+  for (const mode of ["rewind", "reinit"]) {
+    const start = (k, v) => (mode === "rewind" ? v : R.n(0, sd[k]));
+    keys.forEach((k) => { net[k] = init0[k].map((r, i) => (Array.isArray(r) ? r.map((v, j) => (m[k][i][j] ? start(k, v) : 0)) : m[k][i] ? start(k, r) : 0)); });
+    net.b1 = init0.b1.map((v) => (mode === "rewind" ? v : R.n(0, 1))); net.b2 = new Array(H).fill(0); net.b3 = 0; net.st = new Map(); net.t = 0; for (let i = 0; i < 150; i++) train(); res[mode + "Early"] = acc(); for (let i = 0; i < 1350; i++) train(); res[mode] = acc();
+  }
+  lot = { s, ...res }; applyMask();
+}
+const loop = L.loop(() => { if (mask) { mask = null; if (net.dense) { keys.concat("b1", "b2", "b3").forEach((k) => (net[k] = net.dense[k])); } } for (let k = 0; k < 20; k++) { train(); step++; } net.dense = null; draw(); if (step >= 2500) { net.dense = null; applyMask(); curve = sweep(); draw(); return false; } });
+L.playButton(ui.els.play, loop, ["▶ Train dense", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 250, xlim: [0, 2.15], ylim: [0, 1], pad: { l: 8, r: 8, t: 8, b: 8 } });
+const Pc = new L.Plot("#c", { height: 170, xlim: [0, 1], ylim: [0.4, 1], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  const c0 = L.hex2rgb(L.col("s1")), c1 = L.hex2rgb(L.col("s2")), bg = L.hex2rgb(L.col("surface"));
+  P.clear(); const G = 40, M = L.range(G).map((r) => L.range(G).map((c) => L.sigmoid(fwd([-1.2 + (2.4 * (c + 0.5)) / G, 1.2 - (2.4 * (r + 0.5)) / G]).o)));
+  P.matrix(M, (p) => L.mix(bg, p > 0.5 ? c1 : c0, Math.min(0.55, Math.abs(p - 0.5) * 1.4)), [0, 0, 1, 1], { smooth: true });
+  P.points(Xte.map((p) => [(p[0] + 1.2) / 2.4, (p[1] + 1.2) / 2.4]), { colors: Yte.map((y) => L.col(y ? "s2" : "s1")), r: 1.8 });
+  const mx = Math.max(...net.W2.flat().map(Math.abs)) || 1, ink = L.hex2rgb(L.col("ink"));
+  P.matrix(net.W2, (v) => (v === 0 ? bg : L.mix(bg, ink, 0.15 + 0.85 * Math.min(1, Math.abs(v) / mx))), [1.15, 0, 2.15, 1]);
+  P.rect(1.15, 0, 2.15, 1, { fill: false, stroke: L.col("border"), width: 1 });
+  Pc.clear().axes({ xlabel: "sparsity", ylabel: "test accuracy", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0) });
+  if (curve) { Pc.line(curve.mag.map((p) => p[0]), curve.mag.map((p) => p[1]), { color: L.col("s1"), width: 2.2 }); Pc.line(curve.rnd.map((p) => p[0]), curve.rnd.map((p) => p[1]), { color: L.col("s4"), width: 2.2, dash: [6, 4] }); Pc.points(curve.mag.map((p) => p), { color: L.col("s1"), r: 3 }); }
+  Pc.vline(ui.v.s, { color: L.col("ink2"), width: 1.2, dash: [3, 3] });
+  L.legend("#leg", [{ label: "magnitude pruning, no fine-tune", color: L.col("s1"), kind: "line" }, { label: "random pruning (mean of 10 masks)", color: L.col("s4"), kind: "dash" }]);
+  const nz = keys.reduce((a, k) => a + net[k].flat().filter((v) => v !== 0).length, 0), tot = keys.reduce((a, k) => a + net[k].flat().length, 0);
+  L.readout("#ro", Object.assign({ "dense training step": step, "test accuracy (current net)": L.pct(acc(), 1), "non-zero weights": `${nz} / ${tot}` }, lot ? { [`ticket @${L.pct(lot.s, 0)}, rewound: 150 / 1500 steps`]: `${L.pct(lot.rewindEarly, 0)} / ${L.pct(lot.rewind, 0)}`, "same mask, random re-init": `${L.pct(lot.reinitEarly, 0)} / ${L.pct(lot.reinit, 0)}` } : {}));
+}
+gen(); init(); draw();
+L.preview(ui.els.play, () => { train(); step++; if (step < 2500) return true; net.dense = null; applyMask(); curve = sweep(); return false; }, init, { draw });
+</script>
+</body></html>

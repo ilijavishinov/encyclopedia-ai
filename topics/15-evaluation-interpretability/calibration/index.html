@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Probability calibration</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="calibration">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>When a weather forecaster says "70% chance of rain", it should rain on about 70% of such days. That's calibration. Many models rank examples well but output probabilities that are badly off. Modern deep networks are typically <b>over-confident</b>: they say 99% when they're right 85% of the time. A <b>reliability diagram</b> groups predictions by confidence and compares each group's stated confidence with its actual accuracy. A cheap post-hoc fix fitted on held-out data (temperature, Platt or isotonic scaling) bends the probabilities back onto the diagonal without changing how the cases are ranked.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Collect predicted probabilities and true outcomes on a <i>held-out</i> calibration set.</li>
+      <li>Bin predictions by confidence (0–10%, 10–20%, …) and compute the actual positive rate in each bin.</li>
+      <li>Plot actual vs predicted. Perfect calibration is the diagonal; the weighted gap is the ECE.</li>
+      <li>Fit a monotone map from raw score to calibrated probability and apply it at test time.</li>
+    </ol>
+  </div>
+  <h2>From weather forecasting to deep learning</h2>
+  <p>Brier (1950) introduced the probability score for forecasts. Platt (1999) calibrated SVMs with a logistic fit, Zadrozny and Elkan (2002) used isotonic regression, and Guo et al. (2017) showed modern deep networks are miscalibrated and that a single temperature parameter fixes most of it.</p>
+  $$\text{ECE}=\sum_{b=1}^{B}\frac{|B_b|}{n}\,\big|\text{acc}(B_b)-\text{conf}(B_b)\big|$$
+  <span class="fx"><b>In words:</b> Expected calibration error is the average gap between confidence and accuracy across bins, weighted by how many predictions fall in each bin.<span class="sym">$B_b$ — predictions in bin $b$; acc — fraction actually positive; conf — mean predicted probability</span></span>
+  $$\hat p=\sigma\!\Big(\frac{z}{T}\Big)\ \ \text{(temperature)},\qquad \hat p=\sigma(a\,z+b)\ \ \text{(Platt)}$$
+  <span class="fx"><b>In words:</b> Temperature scaling divides the logit by one learned number $T$: $T&gt;1$ softens over-confident outputs. Platt scaling also learns a shift. Both are fitted by minimising log-loss on the calibration set and keep the ranking unchanged. Temperature also keeps the accuracy; Platt's shift can move cases across 0.5.<span class="sym">$z$ — the model's logit (raw score); $\sigma$ — logistic sigmoid; $T,a,b$ — fitted parameters</span></span>
+  $$\text{Brier}=\frac1n\sum_i(\hat p_i-y_i)^2$$
+  <span class="fx"><b>In words:</b> The Brier score is the mean squared error of probabilities. It rewards both calibration and sharpness (confident, correct predictions), and it is a <i>proper</i> scoring rule: you minimise it by reporting your true beliefs.<span class="sym">$y_i\in\{0,1\}$ — outcome; $\hat p_i$ — predicted probability</span></span>
+  <h3>Isotonic regression</h3>
+  <p>Isotonic regression fits the best <i>non-decreasing step function</i> (pool-adjacent-violators algorithm). It is more flexible than Platt and handles any monotone distortion, but needs more data and can overfit small calibration sets.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set the distortion to "over-confident". The reliability curve is S-shaped and below the diagonal at high confidence.</li>
+      <li>Switch the fix to temperature scaling. The fitted T &gt; 1 straightens it and ECE drops.</li>
+      <li>Choose "shifted" distortion. Temperature alone can't fix a bias, but Platt and isotonic can.</li>
+    </ul>
+  </div>
+  <div class="refs">References: G. Brier, "Verification of forecasts expressed in terms of probability" (1950); J. Platt, "Probabilistic outputs for support vector machines" (1999); B. Zadrozny & C. Elkan (2002); A. Niculescu-Mizil & R. Caruana, "Predicting good probabilities with supervised learning", ICML (2005); C. Guo et al., "On calibration of modern neural networks", ICML (2017).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div class="cap">How many predictions fall in each confidence bin (raw = grey, calibrated = colour)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let cal = [], test = [];
+const ui = L.controls("#ctl", {
+  dist: { type: "select", label: "model's miscalibration", value: "over", options: { over: "over-confident (logits × 3)", under: "under-confident (logits × 0.4)", shift: "shifted (logits + 1.2)", none: "already calibrated" } },
+  fix: { type: "select", label: "calibration method", value: "none", options: { none: "none (raw)", temp: "temperature scaling", platt: "Platt scaling", iso: "isotonic regression" } },
+  ncal: { label: "calibration set size", min: 50, max: 3000, step: 50, value: 800 },
+  bins: { label: "bins", min: 5, max: 20, value: 10 },
+  btns: { type: "buttons", items: [{ label: "New data", primary: true, onClick: () => { gen(); draw(); } }] },
+}, (k) => { if (k === "dist" || k === "ncal") gen(); draw(); });
+function sample(n) { return L.range(n).map(() => { const zt = L.R.n(0, 1.6), y = +(L.R.u() < L.sigmoid(zt)); const d = ui.v.dist, z = d === "over" ? 3 * zt : d === "under" ? 0.4 * zt : d === "shift" ? zt + 1.2 : zt; return [z, y]; }); }
+function gen() { cal = sample(ui.v.ncal); test = sample(4000); }
+const nll = (fn, D) => -L.mean(D.map(([z, y]) => { const p = L.clamp(fn(z), 1e-9, 1 - 1e-9); return y ? Math.log(p) : Math.log(1 - p); }));
+function fitMap() {
+  const m = ui.v.fix;
+  if (m === "none") return { fn: (z) => L.sigmoid(z), info: "—" };
+  if (m === "temp") { let best = 1, bl = Infinity; for (let lt = -2; lt <= 2; lt += 0.01) { const T = Math.exp(lt), l = nll((z) => L.sigmoid(z / T), cal); if (l < bl) { bl = l; best = T; } } return { fn: (z) => L.sigmoid(z / best), info: `T = ${best.toFixed(2)}` }; }
+  if (m === "platt") { // Newton with step halving: full steps diverge when the logits are large
+    let a = 0, b = 0, cur = nll((z) => L.sigmoid(a * z + b), cal); for (let it = 0; it < 50; it++) { let ga = 0, gb = 0, haa = 0, hab = 0, hbb = 0; cal.forEach(([z, y]) => { const p = L.sigmoid(a * z + b), w = p * (1 - p); ga += (p - y) * z; gb += p - y; haa += w * z * z; hab += w * z; hbb += w; }); const det = haa * hbb - hab * hab + 1e-12; let da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det, next = Infinity; for (let h = 0; h < 40; h++) { next = nll((z) => L.sigmoid((a - da) * z + b - db), cal); if (next <= cur) break; da /= 2; db /= 2; } if (!(next < cur - 1e-12)) break; a -= da; b -= db; cur = next; } return { fn: (z) => L.sigmoid(a * z + b), info: `a = ${a.toFixed(2)}, b = ${b.toFixed(2)}` }; }
+  // isotonic via PAV on sorted z
+  const s = cal.slice().sort((p, q) => p[0] - q[0]), blocks = [];
+  s.forEach(([z, y]) => { blocks.push({ lo: z, hi: z, sum: y, n: 1 }); while (blocks.length > 1 && blocks[blocks.length - 2].sum / blocks[blocks.length - 2].n >= blocks[blocks.length - 1].sum / blocks[blocks.length - 1].n) { const b2 = blocks.pop(), b1 = blocks[blocks.length - 1]; b1.hi = b2.hi; b1.sum += b2.sum; b1.n += b2.n; } });
+  return { fn: (z) => { let lo = 0, hi = blocks.length - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (blocks[mid].lo <= z) lo = mid; else hi = mid - 1; } return L.clamp(blocks[lo].sum / blocks[lo].n, 1e-4, 1 - 1e-4); }, info: `${blocks.length} steps` };
+}
+function rel(probs, ys, B) { const bins = L.range(B).map(() => ({ c: 0, a: 0, n: 0 })); probs.forEach((p, i) => { const b = Math.min(B - 1, Math.floor(p * B)); bins[b].c += p; bins[b].a += ys[i]; bins[b].n++; }); const ece = L.sum(bins.map((b) => (b.n ? (b.n / probs.length) * Math.abs(b.a / b.n - b.c / b.n) : 0))); return { bins, ece }; }
+const P = new L.Plot("#p", { height: 320, xlim: [0, 1], ylim: [0, 1], equal: true, pad: { l: 40, b: 30 } });
+const Ph = new L.Plot("#h", { height: 130, xlim: [0, 1], ylim: [0, 1], pad: { l: 40, b: 24 } });
+P.ondraw = Ph.ondraw = draw;
+function draw() {
+  const M = fitMap(), B = ui.v.bins, ys = test.map((t) => t[1]);
+  const raw = test.map(([z]) => L.sigmoid(z)), cp = test.map(([z]) => M.fn(z));
+  const R0 = rel(raw, ys, B), R1 = rel(cp, ys, B);
+  P.clear().axes({ xlabel: "predicted probability (confidence)", ylabel: "actual frequency" });
+  P.line([0, 1], [0, 1], { color: L.col("neutral"), dash: [5, 4], width: 1.4 });
+  const pts = (R) => R.bins.filter((b) => b.n > 5).map((b) => [b.c / b.n, b.a / b.n]);
+  R1.bins.forEach((b, i) => { if (b.n > 5) P.rect(i / B + 0.004, 0, (i + 1) / B - 0.004, b.a / b.n, { color: L.col("s1"), alpha: 0.22 }); });
+  if (ui.v.fix !== "none") { P.polyline(pts(R0), { color: L.col("neutral"), width: 1.6 }); P.points(pts(R0), { color: L.col("neutral"), r: 3.5 }); }
+  P.polyline(pts(R1), { color: L.col("s1"), width: 2.4 }); P.points(pts(R1), { color: L.col("s1"), r: 5 });
+  const zs = L.linspace(-8, 8, 200); P.line(zs.map((z) => L.sigmoid(z)), zs.map((z) => M.fn(z)), { color: L.col("s2"), width: 1.6, dash: [2, 3] });
+  L.legend("#leg", [{ label: ui.v.fix === "none" ? "reliability curve" : "after calibration", color: L.col("s1"), kind: "line" }].concat(ui.v.fix !== "none" ? [{ label: "before (raw)", color: L.col("neutral"), kind: "line" }] : []).concat([{ label: "perfect calibration", color: L.col("neutral"), kind: "dash" }, { label: "learned map raw → calibrated", color: L.col("s2"), kind: "dash" }]));
+  const h0 = R0.bins.map((b) => b.n / test.length), h1 = R1.bins.map((b) => b.n / test.length), ctr = L.range(B).map((i) => (i + 0.5) / B);
+  Ph.setLimits(null, [0, Math.max(...h0, ...h1) * 1.1]); Ph.clear().axes({ yfmt: (v) => L.pct(v, 0) });
+  Ph.bars(ctr.map((c) => c - 0.22 / B), h0, 0.42 / B, { color: L.col("neutral") }); Ph.bars(ctr.map((c) => c + 0.22 / B), h1, 0.42 / B, { color: L.col("s1") });
+  const acc = (ps) => L.pct(L.mean(ps.map((p, i) => +((p > 0.5) === !!ys[i]))), 1);
+  const brier = (ps) => L.mean(ps.map((p, i) => (p - ys[i]) ** 2));
+  L.readout("#ro", { "ECE raw → calibrated": `${L.fmt(R0.ece, 3)} → ${L.fmt(R1.ece, 3)}`, "Brier raw → calibrated": `${L.fmt(brier(raw), 4)} → ${L.fmt(brier(cp), 4)}`, "accuracy raw → calibrated": `${acc(raw)} → ${acc(cp)}`, "fitted": M.info });
+}
+gen(); draw();
+</script>
+</body></html>

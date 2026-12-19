@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixture of Experts</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="moe">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Instead of one huge feed-forward block that every token passes through, keep many smaller "expert" blocks and a router that sends each token to only a couple of them. You get the knowledge capacity of a huge model at the compute cost of a small one — as long as the router spreads the work evenly.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Router scores the token against every expert (softmax).</li>
+      <li>Pick the top-$k$ experts.</li>
+      <li>Run only those experts and mix their outputs with the renormalized router weights.</li>
+      <li>An auxiliary loss (or bias adjustment) discourages overloading popular experts.</li>
+    </ol>
+  </div>
+  <h2>Many specialists, few active at once</h2>
+  <p>In a dense model, every parameter takes part in every token. A <b>Mixture of Experts</b> layer holds $E$ expert networks but routes each token to only $k$ of them, which gives <b>conditional computation</b>. Total parameters grow while the FLOPs per token stay fixed. Mixtral 8×7B has 47B parameters but uses only about 13B per token. DeepSeek-V3 has 671B parameters with 37B active.</p>
+  <h3>The router</h3>
+  <p>A small linear <b>gate</b> scores each expert for the current token. The layer keeps the top $k$ scores, renormalizes them, and mixes those experts' outputs:</p>
+  $$\mathbf g=\operatorname{softmax}(W_g\mathbf x),\qquad \mathcal T=\operatorname{TopK}(\mathbf g,k)$$
+  <span class="fx"><b>In words:</b> The router produces a probability for each expert, and the top-$k$ are selected.<span class="sym">$W_g$ — router weights; $\mathcal T$ — the chosen experts</span></span>
+  $$\mathbf y=\sum_{e\in\mathcal T}\frac{g_e}{\sum_{e'\in\mathcal T}g_{e'}}\,\text{Expert}_e(\mathbf x)$$
+  <span class="fx"><b>In words:</b> The layer output is the weighted sum of the chosen experts' outputs, weights renormalized to sum to 1.</span>
+  <p>The idea goes back to Jacobs, Jordan, Nowlan & Hinton (1991). Shazeer et al. (2017) scaled it with sparse top-k gating. Switch Transformer (2021) used $k=1$. With one expert the renormalized weight would always be 1 and the router would learn nothing from the error, so Switch multiplies the chosen expert's output by $g_e$ itself. The lab does the same when $k=1$.</p>
+  <h3>Load balancing</h3>
+  <p>Left alone, the router tends to collapse: a few experts get all the tokens, improve faster, and then attract even more tokens. A common fix is an <b>auxiliary loss</b> (Switch Transformer):</p>
+  $$\mathcal L_{\text{aux}}=\lambda\,E\sum_{e=1}^E f_e\,P_e$$
+  <span class="fx"><b>In words:</b> Load-balancing loss: smallest when token fractions and router probabilities are spread evenly over experts.<span class="sym">$f_e$ — fraction of tokens routed to expert $e$; $P_e$ — average router probability; $E$ — number of experts</span></span>
+  <p>Here $f_e$ is the fraction of tokens routed to expert $e$ and $P_e$ is its average router probability. The loss is smallest when the load is uniform. In hardware, each expert has a <b>capacity</b>, and tokens beyond it are dropped or overflow to another expert. DeepSeek-V3 replaces the aux loss with a learned per-expert bias.</p>
+  <h3>The lab</h3>
+  <p>1-D regression with a wiggly target. Each expert is a tiny linear model $a_ex+b_e$, and the router is a softmax over linear scores in $x$. The experts learn to <b>specialize</b> on different regions of input space, and the router learns to send each $x$ to the right one, producing a nearly piecewise-linear fit.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train with E = 6, k = 1. Coloured bands show which expert owns each input region. The black curve is the expert's line times its router probability, so it bends a little.</li>
+      <li>Set λ = 0, re-initialize and train. The router collapses: usually only 2 of the 6 experts still get tokens (see the load bars). With λ = 0.01 (the value Switch used) usually 5 or 6 of them stay in use. A much larger λ does not help more: the loss already reads 1 when the <i>average probabilities</i> are equal, even if the top-1 choices are not.</li>
+      <li>Compare k = 1 with k = 2. With k = 2 the output blends two lines, so it no longer jumps where the most likely expert changes, only where the second-best one is replaced.</li>
+    </ul>
+  </div>
+  <div class="refs">References: R. Jacobs et al., "Adaptive Mixtures of Local Experts", <i>Neural Computation</i> 3 (1991); N. Shazeer et al., "Outrageously Large Neural Networks" (2017); W. Fedus, B. Zoph & N. Shazeer, Switch Transformer (2021); A. Jiang et al., Mixtral (2024); DeepSeek-AI, DeepSeek-V3 (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="f"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="g"></canvas><div class="cap">Router probabilities gₑ(x) (stacked) — top-k of these are used</div></div>
+  <div class="viz"><canvas id="load"></canvas><div class="cap">Expert load: fraction of tokens routed to each expert (dashed = uniform)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const target = (x) => Math.sin(3 * x) + 0.5 * Math.sin(9 * x) * (x > 0 ? 1 : 0.4) + 0.3 * x;
+let data = [], Wg, ex, step = 0, hist = [];
+const ui = L.controls("#ctl", {
+  E: { label: "experts E", min: 2, max: 8, value: 6 },
+  k: { label: "top-k", min: 1, max: 3, value: 1 },
+  lam: { label: "load-balance weight λ", min: 0, max: 0.5, step: 0.01, value: 0.01 },
+  lr: { label: "learning rate", min: 0.005, max: 0.1, step: 0.005, value: 0.03 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Re-initialize", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "E") init(); draw(); });
+data = L.range(300).map(() => { const x = L.R.u() * 2 - 1; return [x, target(x) + L.R.n(0, 0.05)]; });
+function init(seed) {
+  const R = L.Random(seed || Math.floor(L.R.u() * 1e6)), E = ui.v.E;
+  Wg = L.range(E).map(() => [R.n(0, 0.3), R.n(0, 0.1)]);
+  ex = L.range(E).map(() => [R.n(0, 0.5), R.n(0, 0.5)]);
+  step = 0; hist = [];
+}
+const cols = () => ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"].map(L.col);
+function route(x) {
+  const E = Wg.length, k = Math.min(ui.v.k, E), g = L.softmax(Wg.map((w) => w[0] * 4 * x + w[1]));
+  const top = L.range(E).sort((a, b) => g[b] - g[a]).slice(0, k), s = L.sum(top.map((e) => g[e]));
+  // k = 1: keep the weight g_e (Switch Transformer). Renormalized it would always be 1 and the router would get no gradient from the error
+  return { g, top, w: k === 1 ? [g[top[0]]] : top.map((e) => g[e] / s) };
+}
+function predict(x) { const r = route(x); return L.sum(r.top.map((e, i) => r.w[i] * (ex[e][0] * x + ex[e][1]))); }
+function trainStep() {
+  const E = Wg.length, B = 64, lr = ui.v.lr;
+  const gW = Wg.map(() => [0, 0]), gE = ex.map(() => [0, 0]), f = new Array(E).fill(0), P = new Array(E).fill(0);
+  const batch = L.range(B).map(() => data[L.R.int(data.length)]);
+  const routes = batch.map(([x]) => route(x));
+  routes.forEach((r) => { f[r.top[0]] += 1 / B; r.g.forEach((v, e) => (P[e] += v / B)); });
+  let mse = 0;
+  batch.forEach(([x, y], n) => {
+    const r = routes[n], outs = r.top.map((e) => ex[e][0] * x + ex[e][1]), yh = L.sum(outs.map((o, i) => r.w[i] * o)), err = yh - y;
+    mse += err * err / B;
+    r.top.forEach((e, i) => { gE[e][0] += (err * r.w[i] * x) / B; gE[e][1] += (err * r.w[i]) / B; });
+    // gradient wrt renormalized weights -> wrt g (within top set) -> wrt logits
+    const s = L.sum(r.top.map((e) => r.g[e]));
+    const dg = new Array(E).fill(0);
+    r.top.forEach((e, i) => { r.top.forEach((e2, j) => { const dwj = r.top.length === 1 ? 1 : ((e === e2 ? 1 : 0) - r.w[j]) / s; dg[e] += err * outs[j] * dwj; }); });
+    // aux loss: lam * E * sum f_e P_e; gradient through P only
+    for (let e = 0; e < E; e++) dg[e] += ui.v.lam * E * f[e]; // d/dg_e of λ·E·Σ f·P (P = batch mean of g; the 1/B is applied below)
+    const dot = L.sum(dg.map((v, e) => v * r.g[e]));
+    for (let e = 0; e < E; e++) { const dl = r.g[e] * (dg[e] - dot); gW[e][0] += (dl * 4 * x) / B; gW[e][1] += dl / B; }
+  });
+  for (let e = 0; e < E; e++) { Wg[e][0] -= lr * 3 * gW[e][0]; Wg[e][1] -= lr * 3 * gW[e][1]; ex[e][0] -= lr * 10 * gE[e][0]; ex[e][1] -= lr * 10 * gE[e][1]; }
+  step++; return mse;
+}
+const loop = L.loop(() => { let m = 0; for (let k = 0; k < 20; k++) m += trainStep(); hist.push(m / 20); draw(); if (step > 40000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pf = new L.Plot("#f", { height: 230, xlim: [-1, 1], ylim: [-2, 2], pad: { l: 34, b: 22 } });
+const Pg = new L.Plot("#g", { height: 100, xlim: [-1, 1], ylim: [0, 1], pad: { l: 34, b: 22 } });
+const Pd = new L.Plot("#load", { height: 110, pad: { l: 34, b: 22 } });
+Pf.ondraw = Pg.ondraw = Pd.ondraw = draw;
+function draw() {
+  const C = cols(), E = Wg.length, xs = L.linspace(-1, 1, 300);
+  Pf.clear();
+  xs.forEach((x, i) => { if (i === xs.length - 1) return; const e = route(x).top[0]; Pf.rect(x, -2, xs[i + 1], 2, { color: C[e], alpha: 0.13 }); });
+  Pf.axes();
+  Pf.points(data, { color: L.col("ink2"), r: 1.8, ring: false, alpha: 0.5 });
+  if (ui.v.k > 1) for (let e = 0; e < E; e++) { const seg = xs.filter((x) => route(x).top.includes(e)); if (seg.length) Pf.line(seg, seg.map((x) => ex[e][0] * x + ex[e][1]), { color: C[e], width: 1.4, dash: [3, 3] }); }
+  Pf.line(xs, xs.map(predict), { color: L.col("ink"), width: 2.4 });
+  L.legend("#leg", [{ label: "MoE output", color: L.col("ink"), kind: "line" }, ...(ui.v.k > 1 ? [{ label: "each expert's own line where it is selected", color: C[0], kind: "dash" }] : []), { label: "band colour = top-1 expert", color: L.col("neutral") }]);
+  Pg.clear();
+  const G = xs.map((x) => route(x).g);
+  let base = xs.map(() => 0);
+  for (let e = 0; e < E; e++) { const top = base.map((b, i) => b + G[i][e]); Pg.band(xs, base, top, { color: C[e], alpha: 0.75 }); base = top; }
+  Pg.axes({ yticks: [0, 1] });
+  const load = new Array(E).fill(0); data.forEach(([x]) => route(x).top.forEach((e) => (load[e] += 1 / (data.length * Math.min(ui.v.k, E)))));
+  Pd.setLimits([-0.6, E - 0.4], [0, Math.max(0.5, ...load) * 1.1]);
+  Pd.clear().axes({ xticks: L.range(E), xfmt: (v) => "E" + (v + 1), yfmt: (v) => L.pct(v, 0) });
+  Pd.bars(L.range(E), load, 0.7, { colors: L.range(E).map((e) => C[e]) });
+  Pd.hline(1 / E, { color: L.col("ink2"), dash: [4, 3], width: 1.2 });
+  const mse = L.mean(data.map(([x, y]) => (predict(x) - y) ** 2));
+  const fr = load, aux = E * L.sum(fr.map((f, e) => f * L.mean(data.map(([x]) => route(x).g[e]))));
+  L.readout("#ro", { steps: step, MSE: mse.toFixed(4), "aux loss E·Σfₑ·Pₑ (1 = balanced)": aux.toFixed(2), "unused experts": load.filter((l) => l < 0.005).length });
+}
+init(4); draw();
+L.preview(ui.els.play, () => { let m = 0; for (let k = 0; k < 20; k++) m += trainStep(); hist.push(m / 20); return step < 8000; }, () => init(4), { draw, text: "The charts show an example run of 8,000 training steps. ▶ starts from the beginning and goes on to 40,000." });
+</script>
+</body></html>

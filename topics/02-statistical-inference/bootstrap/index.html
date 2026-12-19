@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bootstrap</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="bootstrap">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To know how much an estimate would vary across new datasets, you'd need new datasets. The bootstrap fakes them: treat your sample as the population and redraw from it with replacement. The spread of the statistic across these resamples approximates its real sampling uncertainty.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Draw $n$ points from your $n$ data points <i>with replacement</i> (some repeat, some are left out).</li>
+      <li>Compute the statistic (mean, median, correlation…) on this resample.</li>
+      <li>Repeat $B$ times (e.g. 1000) to get a histogram of statistics.</li>
+      <li>Its standard deviation is the standard error; its 2.5% and 97.5% quantiles give a 95% interval.</li>
+    </ol>
+  </div>
+  <h2>Pulling yourself up by your bootstraps</h2>
+  <p>You computed a statistic from one sample, such as a median, a correlation or a model's AUC. How uncertain is it? Ideally you would draw many fresh samples from the population and see how much the statistic varies. You only have one sample.</p>
+  <p>Efron's 1979 idea was to treat the sample as if it were the population. Draw $n$ points <b>with replacement</b> from your $n$ data points, recompute the statistic, and repeat $B$ times:</p>
+  $$x^{*b} = (x^{*b}_1,\dots,x^{*b}_n),\quad x^{*b}_i \overset{\text{iid}}{\sim} \hat F_n,\qquad \hat\theta^{*b}=s(x^{*b}),\quad b=1,\dots,B$$
+  <span class="fx"><b>In words:</b> Each bootstrap dataset is $n$ draws, with replacement, from the empirical distribution of the data; the statistic is recomputed on each.<span class="sym">$\hat F_n$ — empirical distribution (each observed point gets probability $1/n$)</span><span class="sym">$s(\cdot)$ — the statistic; $B$ — number of bootstrap resamples</span></span>
+  <p>The spread of the $\hat\theta^{*b}$ approximates the sampling distribution of $\hat\theta$:</p>
+  $$\widehat{\text{SE}}_{\text{boot}} = \sqrt{\tfrac{1}{B-1}\textstyle\sum_b(\hat\theta^{*b}-\bar\theta^*)^2},\qquad \text{95% CI} \approx [\hat\theta^*_{(2.5\%)},\ \hat\theta^*_{(97.5\%)}]$$
+  <span class="fx"><b>In words:</b> The bootstrap standard error is the spread of the resampled statistics; the percentile interval takes their middle 95%.<span class="sym">$\hat\theta^{*b}$ — statistic on resample $b$; $\bar\theta^*$ — their average</span></span>
+  <p>The second formula is the <b>percentile interval</b>. Refinements such as BCa correct for bias and skew.</p>
+  <h3>Why resampling with replacement?</h3>
+  <p>Each bootstrap sample leaves out about $(1-1/n)^n\approx e^{-1}\approx 36.8\%$ of the original points and repeats others. That variation stands in for the variation between fresh samples. The data points that are left out are the <b>out-of-bag</b> points, which random forests use for free validation.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Watch the top plot. Point sizes show how many times each data point was drawn in the current resample.</li>
+      <li>Compare the bootstrap histogram with the <i>true</i> sampling distribution (dashed), which is obtained by sampling the real population. They usually agree well.</li>
+      <li>Use the median or the 90th percentile, statistics with no simple SE formula. The bootstrap handles them the same way.</li>
+      <li>With n = 5 the bootstrap becomes unreliable, because it cannot invent information that the sample does not contain.</li>
+    </ul>
+  </div>
+  <div class="refs">References: B. Efron, <i>Ann. Statist.</i> 7 (1979); Efron & Tibshirani, <i>An Introduction to the Bootstrap</i> (1993).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="data"></canvas><div class="cap">Original sample (circles); filled size = times picked in the latest resample</div></div>
+  <div class="viz"><canvas id="boot"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let X = [], boots = [], lastCounts = null, truthDist = [];
+const pop = () => Math.exp(L.R.n(0.5, 0.6)); // log-normal population (skewed)
+const stats = {
+  mean: { name: "mean", f: (a) => L.mean(a) },
+  median: { name: "median", f: (a) => L.quantile(a.slice().sort((u, v) => u - v), 0.5) },
+  sd: { name: "standard deviation", f: (a) => L.std(a, 1) },
+  p90: { name: "90th percentile", f: (a) => L.quantile(a.slice().sort((u, v) => u - v), 0.9) },
+};
+const ui = L.controls("#ctl", {
+  stat: { type: "select", label: "statistic s(x)", value: "median", options: Object.fromEntries(Object.entries(stats).map(([k, s]) => [k, s.name])) },
+  n: { label: "sample size n", min: 5, max: 150, value: 30 },
+  btns: { type: "buttons", items: [
+    { label: "▶ Resample", primary: true, id: "play", onClick: () => {} },
+    { label: "+1000 resamples", onClick: () => { addBoot(1000); draw(); } },
+    { label: "New original sample", onClick: () => { gen(); draw(); } },
+  ] },
+  truth: { type: "check", label: "show true sampling distribution", value: true },
+}, (k) => { if (k === "n") gen(); else if (k === "stat") { boots = []; computeTruth(); } draw(); });
+function gen() { X = L.range(ui.v.n).map(pop).sort((a, b) => a - b); boots = []; lastCounts = null; computeTruth(); }
+function computeTruth() { const s = stats[ui.v.stat].f; truthDist = L.range(3000).map(() => s(L.range(ui.v.n).map(pop))); }
+function addBoot(k) {
+  const s = stats[ui.v.stat].f, n = X.length;
+  for (let b = 0; b < k; b++) {
+    const counts = new Array(n).fill(0), xs = [];
+    for (let i = 0; i < n; i++) { const j = L.R.int(n); counts[j]++; xs.push(X[j]); }
+    boots.push(s(xs)); lastCounts = counts;
+  }
+}
+const loop = L.loop(() => { addBoot(3); draw(); if (boots.length > 5000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Resample", "⏸ Pause"]);
+const Pd = new L.Plot("#data", { height: 120, pad: { t: 10, b: 26, l: 20 } });
+const Pb = new L.Plot("#boot", { height: 270 });
+Pd.ondraw = Pb.ondraw = draw;
+function draw() {
+  const xmax = Math.max(8, ...X) * 1.05, sf = stats[ui.v.stat].f, theta = sf(X);
+  Pd.setLimits([0, xmax], [0, 1]);
+  Pd.clear().axes({ y: false, grid: false });
+  X.forEach((x, i) => {
+    const y = 0.5 + 0.35 * Math.sin(i * 2.399); // jitter
+    Pd.marker(x, y, { color: L.col("ink2"), r: 4, width: 1 });
+    if (lastCounts && lastCounts[i]) Pd.dot(x, y, { color: L.col("s1"), r: 2.5 + 2.5 * lastCounts[i], alpha: 0.8 });
+  });
+  Pd.vline(theta, { color: L.col("s2"), width: 2 });
+  if (lastCounts) Pd.text(`left out: ${lastCounts.filter((c) => !c).length}/${X.length}`, Pd.W - 18, 14, { px: true, align: "right", size: 11, color: L.col("ink2") });
+
+  const all = boots.concat(ui.v.truth ? truthDist : []);
+  const sorted = all.slice().sort((a, b) => a - b);
+  const lo = sorted.length ? L.quantile(sorted, 0.002) : 0, hi = sorted.length ? L.quantile(sorted, 0.998) : 1;
+  const pad = (hi - lo) * 0.1 || 1;
+  const h = L.histogram(boots, lo - pad, hi + pad, 40), dens = h.counts.map((c) => (boots.length ? c / boots.length / h.width : 0));
+  const ht = L.histogram(truthDist, lo - pad, hi + pad, 40), denst = ht.counts.map((c) => c / truthDist.length / ht.width);
+  Pb.setLimits([lo - pad, hi + pad], [0, Math.max(...dens, ...(ui.v.truth ? denst : [0]), 1e-9) * 1.15]);
+  Pb.clear().axes({ xlabel: `bootstrap ${stats[ui.v.stat].name}  θ̂*`, ylabel: "density" });
+  let ci = null;
+  if (boots.length > 20) {
+    const bs = boots.slice().sort((a, b) => a - b); ci = [L.quantile(bs, 0.025), L.quantile(bs, 0.975)];
+    Pb.rect(ci[0], 0, ci[1], Pb.ylim[1], { color: L.col("s3"), alpha: 0.12 });
+  }
+  Pb.bars(h.centers, dens, h.width, { color: L.col("s1"), alpha: 0.85 });
+  if (ui.v.truth) Pb.line(ht.centers, denst, { color: L.col("ink"), width: 2, dash: [6, 4] });
+  Pb.vline(theta, { color: L.col("s2"), width: 2 });
+  L.legend("#leg", [{ label: `bootstrap distribution (B = ${boots.length})`, color: L.col("s1") }, { label: "θ̂ on original sample", color: L.col("s2"), kind: "line" }, { label: "95% percentile CI", color: L.rgba(L.col("s3"), .3) }].concat(ui.v.truth ? [{ label: "true sampling distribution", color: L.col("ink"), kind: "dash" }] : []));
+  L.readout("#ro", {
+    "θ̂": L.fmt(theta, 3), "bootstrap SE": boots.length > 2 ? L.fmt(L.std(boots, 1), 3) : "–", "true SE": L.fmt(L.std(truthDist, 1), 3),
+    "95% CI": ci ? `[${L.fmt(ci[0], 2)}, ${L.fmt(ci[1], 2)}]` : "–",
+  });
+}
+gen(); addBoot(1); draw();
+L.preview(ui.els.play, () => { addBoot(10); return boots.length < 2000; }, () => { boots = []; }, { draw });
+</script>
+</body></html>

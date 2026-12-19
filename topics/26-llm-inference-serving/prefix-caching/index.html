@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prefix caching &amp; prompt caching</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="prefix-caching" data-noterms="label, tree, leaf, root, node, block, blocks, leaves">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Most prompts are mostly repetition. Every message to a chatbot carries the same instructions and the whole conversation so far. Ten questions about one contract send the contract ten times. Without caching, the model reads all of it from scratch each time. <b>Prefix caching</b> keeps the model's notes, the KV cache, after a request is finished. If the next prompt <i>starts with exactly the same text</i>, the notes are reused and reading begins where the texts part ways. It is like a bookmark: you can continue from page 300 only if the first 300 pages are still the same book. Change one word on page 1 and the bookmark is worthless, because everything the model noted afterwards depended on it.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>After a request, keep its keys and values instead of deleting them. Label them with the tokens they came from.</li>
+      <li>Store all cached texts in a tree: common beginnings are stored once, and the tree branches where texts differ.</li>
+      <li>For a new prompt, walk down the tree as far as the tokens match. That part is free.</li>
+      <li>Run prefill only on the rest, then add the new branch to the tree.</li>
+      <li>When memory is full, delete the branch ends that have not been used for the longest time.</li>
+    </ol>
+  </div>
+  <h2>RadixAttention (2023) → prompt caching in every API (2024)</h2>
+  <p>Lianmin Zheng, Ying Sheng and colleagues built <b>SGLang</b> (2023) for programs that call a language model many times, and kept the KV cache of all calls in a radix tree, a tree whose branches carry whole pieces of text. They called it RadixAttention. vLLM reaches the same goal with hashed blocks. In 2024 the idea became a price tag: DeepSeek, Anthropic, Google and OpenAI all introduced cheaper input tokens for repeated prompt beginnings, known as <b>prompt caching</b> or context caching. For agents, which resend a growing history at every step, it is often the largest saving available.</p>
+  $$(\mathbf k_i,\mathbf v_i)=f(x_1,x_2,\dots,x_i)$$
+  <span class="fx"><b>In words:</b> Why it is exact. In a decoder-only model a token sees only what comes before it. So the key and value at position $i$ depend on tokens 1 to $i$ and on nothing later. Same beginning, same numbers: reuse does not change the output. It also explains the limits: a different token at position 5 changes everything from position 5 on.<span class="sym">$x_i$ — token at position $i$; $\mathbf k_i,\mathbf v_i$ — its key and value vectors in some layer</span></span>
+  $$h_j=\text{hash}\big(h_{j-1},\ \text{tokens of block } j\big)$$
+  <span class="fx"><b>In words:</b> How servers find matches quickly. The prompt is cut into blocks of, say, 16 tokens. Each block's name includes the name of the block before it, so a name stands for the whole text up to that point. Looking up names from the first block on gives the longest match. Only full blocks can be shared.<span class="sym">$h_j$ — name of block $j$; $h_0$ — a fixed start value</span></span>
+  $$\text{cost}(n)=S\,\big(w+(n-1)\,r\big)\;\lt\; n\,S\quad\Longleftrightarrow\quad n\gt\frac{w-r}{1-r}$$
+  <span class="fx"><b>In words:</b> When it pays with an API. The first request writes the prefix into the cache, sometimes for a surcharge. All later ones read it at a discount. With $w=1.25$ and $r=0.1$ (Anthropic's multipliers for a 5-minute cache) the bound is 1.28, so the second use already saves money.<span class="sym">$S$ — tokens in the shared prefix; $n$ — number of requests using it; $w$ — price factor for writing; $r$ — price factor for reading; 1 is the normal input price</span></span>
+  <h2>How to write cacheable prompts</h2>
+  <p><b>Stable things first:</b> tool definitions, then instructions, then documents, then the conversation, then the new question. Never put a date, a user name or a random ID at the top. Append to the history, do not edit it. Keep the order of tools and JSON keys fixed. Check the hit rate that the API reports: a broken cache gives no error, only a bill. Two more things to know: caches expire after minutes to hours, and a shared cache can leak through response times whether someone else sent the same text, so providers separate customers.</p>
+  <p><b>About the data.</b> The 60 requests in the lab are simulated. Text is represented only by its length and an ID, and the typical sizes (instructions, documents, turns) were chosen by us. Prefill time uses 0.032 ms per token, the estimate for an 8B model from the page on <a href="../../26-llm-inference-serving/prefill-decode/index.html">prefill vs decode</a>.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with the chat workload. The tree grows: one common trunk (the instructions), one branch per user, longer with every turn. At the end about 96% of all prompt tokens were reused.</li>
+      <li>Tick "time stamp at the top". The hit rate drops to 0%. Twenty harmless tokens cost you the whole cache, because no two prompts begin alike any more. With the surcharge for writing you even pay 25% more than without caching.</li>
+      <li>Reduce the cache to 4,096 tokens. Branches are deleted before their user comes back, and the hit rate over all 60 requests falls to a bit under 60%. The lowest plot shows how much memory this workload needs.</li>
+      <li>Compare the two RAG workloads. The same documents in a fixed order share far longer beginnings than "best match first": the hit rate over all 60 requests rises from about 30% to about 63%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: L. Zheng et al., "SGLang: efficient execution of structured language model programs" (2023; NeurIPS 2024); W. Kwon et al., "Efficient memory management for large language model serving with PagedAttention" (SOSP, 2023); R. Qin et al., "Mooncake: trading more storage for less computation, a KVCache-centric architecture for serving LLM chatbot" (FAST, 2025); Anthropic, "Prompt caching" (documentation, 2024). See also <a href="../../24-transformer-architectures/kv-cache/index.html">KV cache</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="tree"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="bars"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="size"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NR = 60, MS = 2 * 8e9 / (0.5 * 989e12) * 1e3, WRITE = 1.25, READ = 0.1;
+const ui = L.controls("#ctl", {
+  w: { type: "select", label: "workload", options: { chat: "chat: 6 users, several turns each", doc: "many questions about one document", rag: "RAG: 4 documents, best match first", ragS: "RAG: 4 documents, fixed order" }, value: "chat" },
+  cap: { label: "cache size (tokens)", min: 11, max: 17, step: 0.5, value: 15, fmt: (v) => Math.round(2 ** v).toLocaleString("en") },
+  n: { label: "requests so far", min: 1, max: NR, value: 30 },
+  stamp: { type: "check", label: "time stamp at the top of every prompt", value: false },
+  btns: { type: "buttons", items: [{ label: "▶ Send requests", primary: true, id: "play", onClick: () => {} }, { label: "New random requests", onClick: () => { seed++; build(); draw(); } }] },
+}, (k) => { if (k !== "n") build(); draw(); });
+let seed = 1, reqs = [], run = null, sizes = [];
+// A prompt is a list of pieces [name, length, kind]. Equal names mean equal text.
+function workload() {
+  const R = L.Random(40 + seed), w = ui.v.w, out = [], hist = L.range(6).map(() => []); let id = 0; const piece = (kind, lo, hi) => [kind + id++, lo + R.int(hi - lo + 1), kind];
+  const sys = ["sys", w === "chat" ? 1500 : 600, "sys"], docs = L.range(12).map((i) => ["doc" + i, 500 + R.int(700), "doc"]), pop = docs.map((_, i) => 1 / (i + 1));
+  for (let i = 0; i < NR; i++) {
+    let p = [sys], reply = null;
+    if (w === "chat") { const h = hist[R.int(6)]; h.push(piece("user", 40, 160)); p = [sys, ...h]; reply = piece("reply", 100, 400); h.push(reply); }
+    else if (w === "doc") { p = [sys, ["doc", 8000, "doc"], piece("user", 20, 80)]; reply = piece("reply", 50, 250); }
+    else { const q = pop.slice(), pick = []; for (let k = 0; k < 4; k++) { const s = L.sum(q), d = R.categorical(q.map((v) => v / s)); q[d] = 0; pick.push(d); } if (w === "ragS") pick.sort((a, b) => a - b); p = [sys, ...pick.map((d) => docs[d]), piece("user", 20, 80)]; reply = piece("reply", 50, 250); }
+    if (ui.v.stamp) p = [["time" + i, 20, "time"], ...p];
+    out.push({ p, reply });
+  }
+  return out;
+}
+function serve(cap, upto = NR) { // radix tree with "least recently used leaf first" eviction
+  const root = { kids: new Map(), len: 0, t: 0, up: null }, stat = []; let size = 0, path = null;
+  for (let i = 0; i < upto; i++) {
+    let nd = root, k = 0; const all = [...reqs[i].p, reqs[i].reply], P = L.sum(reqs[i].p.map((s) => s[1])); let hit = 0; path = new Map([[root, "hit"]]);
+    while (k < all.length && nd.kids.has(all[k][0])) { nd = nd.kids.get(all[k][0]); nd.t = i + 1; hit += nd.len; path.set(nd, "hit"); k++; }
+    for (; k < all.length; k++) { const c = { name: all[k][0], len: all[k][1], kind: all[k][2], kids: new Map(), up: nd, t: i + 1 }; nd.kids.set(c.name, c); size += c.len; nd = c; path.set(c, "new"); }
+    while (size > cap) { let v = null; (function go(x) { x.kids.forEach(go); if (x !== root && !x.kids.size && (!v || x.t < v.t)) v = x; })(root); if (!v) break; v.up.kids.delete(v.name); size -= v.len; } // an oversized prompt loses its own end too
+    stat.push({ P, hit: Math.min(hit, P) });
+  }
+  return { root, stat, size, path };
+}
+const rate = (st) => L.sum(st.map((s) => s.hit)) / L.sum(st.map((s) => s.P));
+function build() { reqs = workload(); run = serve(2 ** ui.v.cap); sizes = L.range(25).map((i) => 11 + i / 4).map((c) => [c, rate(serve(2 ** c).stat)]); }
+let frame = 0; const loop = L.loop(() => { if (frame++ % 6) return; if (ui.v.n >= NR) ui.set("n", 0); ui.set("n", ui.v.n + 1); draw(); if (ui.v.n >= NR) return false; });
+L.playButton(ui.els.play, loop, ["▶ Send requests", "⏸ Pause"]);
+const Pt = new L.Plot("#tree", { height: 270, xlim: [0, 10000], ylim: [1, 0], pad: { l: 8, r: 8, t: 6, b: 30 } });
+const Pb = new L.Plot("#bars", { height: 160, xlim: [0.3, NR + 0.7], ylim: [0, 8000], pad: { l: 52, b: 30 } });
+const Ps = new L.Plot("#size", { height: 150, xlim: [11, 17], ylim: [0, 1], pad: { l: 52, b: 30 } });
+Pt.ondraw = Pb.ondraw = Ps.ondraw = draw;
+Pb.interact({ click: (x) => { ui.set("n", L.clamp(Math.round(x), 1, NR)); draw(); } });
+const NAMES = { sys: "instructions", doc: "document", user: "question", reply: "answer", time: "time stamp" };
+function draw() {
+  const n = ui.v.n, S = serve(2 ** ui.v.cap, n), st = run.stat.slice(0, n), leaves = (x) => (x.kids.size ? L.sum([...x.kids.values()].map(leaves)) : 1), total = leaves(S.root);
+  const depth = (x, d) => Math.max(d + x.len, ...[...x.kids.values()].map((c) => depth(c, d + x.len))), xm = Math.max(depth(S.root, 0), 2500);
+  Pt.setLimits([0, xm * 1.01], [total, 0]); Pt.clear().axes({ xlabel: "position in the text (tokens)", yticks: [], grid: false });
+  (function go(x, d, y) {
+    let yy = y; x.kids.forEach((c) => { const h = leaves(c), how = S.path.get(c), col = how === "hit" ? L.col("s3") : how === "new" ? L.col("s2") : L.col("s1"), pxY = Math.abs(Pt.Y(1) - Pt.Y(0)), gap = Math.min(0.12 * h, 1.2 / pxY), on = !!how;
+      Pt.rect(d, yy + gap, d + c.len, yy + h - gap, { color: col, alpha: on ? 0.85 : c.kind === "reply" ? 0.22 : 0.4, stroke: L.col("surface"), width: 1 });
+      if (Pt.sx(c.len) > 64 && pxY * h > 13) Pt.text(NAMES[c.kind] + (c.kind === "doc" && c.name !== "doc" ? " " + (+c.name.slice(3) + 1) : ""), d + c.len / 2, yy + h / 2, { align: "center", baseline: "middle", size: 10.5, halo: false, color: on ? "#fff" : L.col("ink"), weight: on ? 600 : 400 });
+      go(c, d + c.len, yy); yy += h; });
+  })(S.root, 0, 0);
+  L.legend("#leg1", [{ label: "request " + n + ": found in the cache", color: L.col("s3") }, { label: "request " + n + ": new", color: L.col("s2") }, { label: "other cached text", color: L.col("s1") }]);
+  const all = run.stat; Pb.setLimits([0.3, NR + 0.7], [0, Math.max(...all.map((s) => s.P)) * 1.06]); Pb.clear().axes({ xlabel: "request", ylabel: "prompt tokens" });
+  all.forEach((s, i) => { const a = i < n ? 1 : 0.22; Pb.rect(i + 0.6, 0, i + 1.4, s.hit, { color: L.col("s3"), alpha: a }); Pb.rect(i + 0.6, s.hit, i + 1.4, s.P, { color: L.col("s2"), alpha: a }); });
+  L.legend("#leg2", [{ label: "reused from the cache", color: L.col("s3") }, { label: "computed", color: L.col("s2") }]);
+  Ps.clear().axes({ xlabel: "cache size (tokens)", ylabel: "hit rate", xticks: L.range(11, 18), xfmt: (v) => 2 ** (v - 10) + "k", yfmt: (v) => L.pct(v, 0) });
+  Ps.vline(ui.v.cap, { color: L.col("neutral"), width: 10, alpha: 0.5 }); Ps.line(sizes.map((s) => s[0]), sizes.map((s) => s[1]), { color: L.col("s3"), width: 2.5 }); Ps.dot(ui.v.cap, rate(all), { color: L.col("s3"), r: 5 });
+  L.legend("#leg3", [{ label: "share of prompt tokens reused, all 60 requests", color: L.col("s3"), kind: "line" }]);
+  const hit = rate(st), P = L.sum(st.map((s) => s.P)), H = L.sum(st.map((s) => s.hit)), last = st[n - 1];
+  L.readout("#ro", { "hit rate so far": L.pct(hit, 0), "this request: reused / total": `${last.hit.toLocaleString("en")} / ${last.P.toLocaleString("en")}`, "average prefill time (without cache)": `${L.fmt((P - H) / n * MS, 0)} ms (${L.fmt(P / n * MS, 0)} ms)`, "input price compared with no cache": L.pct((READ * H + WRITE * (P - H)) / P, 0), "cache filled": `${Math.round(S.size).toLocaleString("en")} tokens` });
+}
+build(); draw();
+</script>
+</body></html>

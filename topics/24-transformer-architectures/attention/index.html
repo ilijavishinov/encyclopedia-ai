@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="attention">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Every word in a sentence asks a question ("who is 'it' referring to?"), every word advertises what it contains, and each word gathers information from the words whose advertisement matches its question best. That's attention: a soft, learned lookup where every token can pull information from every other token in one step.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Project each token's embedding into a query (what I'm looking for), a key (what I contain) and a value (what I'll pass on).</li>
+      <li>Score every query against every key with a dot product; scale by $\sqrt{d_k}$.</li>
+      <li>Softmax each row of scores into weights that sum to 1 (mask the future for language models).</li>
+      <li>Output = weighted average of the values. Several heads run in parallel and are concatenated.</li>
+    </ol>
+  </div>
+  <h2>Every token looks at every other token</h2>
+  <p>RNNs pass information step by step, so distant words interact only through a long chain. <b>Attention</b> lets each position <i>directly</i> gather information from all positions, weighted by relevance. Bahdanau et al. (2014) introduced it for translation. "Attention Is All You Need" (Vaswani et al., 2017) then removed recurrence entirely.</p>
+  <h3>Scaled dot-product attention</h3>
+  <p>Each token embedding $\mathbf x_i$ is projected into a <b>query</b> (what am I looking for?), a <b>key</b> (what do I contain?) and a <b>value</b> (what do I pass on?):</p>
+  $$Q=XW_Q,\quad K=XW_K,\quad V=XW_V$$
+  <span class="fx"><b>In words:</b> Queries, keys and values are three different linear projections of the same token embeddings.<span class="sym">$X$ — token embeddings (one row per token); $W_Q, W_K, W_V$ — learned projection matrices</span></span>
+  $$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\!\Big(\frac{QK^\top}{\sqrt{d_k}}+M\Big)V$$
+  <span class="fx"><b>In words:</b> Scaled dot-product attention: similarity scores → softmax weights → weighted sum of values.<span class="sym">$QK^\top$ — all query–key dot products; $\sqrt{d_k}$ — keeps scores from growing with dimension</span><span class="sym">$M$ — mask (−∞ for forbidden, e.g. future, positions)</span></span>
+  <p>Row $i$ of the softmax is a probability distribution saying how much token $i$ attends to each token $j$. The output is a weighted average of the values. Dividing by $\sqrt{d_k}$ keeps dot products from growing with dimension, which would push the softmax into saturation and kill the gradients.</p>
+  <p>The <b>causal mask</b> $M$ sets $M_{ij}=-\infty$ for $j&gt;i$, so in a GPT-style decoder a token cannot see the future. That is what allows training on next-token prediction.</p>
+  <h3>Multi-head attention and the block</h3>
+  $$\operatorname{MHA}(X)=[\text{head}_1;\dots;\text{head}_h]\,W_O$$
+  <span class="fx"><b>In words:</b> Multi-head attention runs several attention heads with their own projections and mixes their concatenated outputs.<span class="sym">$h$ — number of heads; $W_O$ — output projection</span></span>
+  <p>Several heads with smaller $d_k$ run in parallel, each free to track a different relation such as syntax, coreference or position. A transformer block is then</p>
+  $$X\leftarrow X+\operatorname{MHA}(\operatorname{LN}(X)),\qquad X\leftarrow X+\operatorname{MLP}(\operatorname{LN}(X))$$
+  <span class="fx"><b>In words:</b> A (pre-norm) transformer block: attention then an MLP, each wrapped in layer normalization and a residual connection.<span class="sym">LN — layer normalization; $X\leftarrow X+\dots$ — residual (skip) connection</span></span>
+  <p>The residual connections and LayerNorm make deep stacks trainable. Cost is $O(n^2d)$ in sequence length $n$, the main thing that efficient-attention research and SSMs try to reduce.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Click a token in the sentence to make it the query. The arcs and the highlighted row show where it looks.</li>
+      <li>The weights here are hand-built so that heads behave interpretably. The <i>coreference</i> head makes "it" attend to the noun it refers to.</li>
+      <li>Raise the <i>temperature</i> (equivalent to dividing by a larger $\sqrt{d_k}$) and attention spreads out. Lower it and attention becomes nearly one-hot.</li>
+      <li>Toggle the causal mask and the upper triangle of the matrix goes dark.</li>
+    </ul>
+  </div>
+  <div class="refs">References: D. Bahdanau, K. Cho & Y. Bengio, ICLR (2015; arXiv 2014); A. Vaswani et al., "Attention Is All You Need", NeurIPS (2017); J. Alammar, "The Illustrated Transformer" (2018); Elhage et al., "A Mathematical Framework for Transformer Circuits" (2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="arc"></canvas></div>
+  <div class="viz"><canvas id="mat"></canvas><div class="cap">Attention matrix softmax(QKᵀ/√d + M): row = query token, column = key token</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const SENTS = {
+  animal: "The animal did not cross the street because it was too tired",
+  trophy: "The trophy did not fit in the suitcase because it was too big",
+  cat: "The cat sat on the mat and then it slept",
+};
+// tiny hand-built feature space: [noun, animate, det, verb, pron, pos, function-word, size-adj, place]
+const LEX = {
+  the: [0, 0, 1, 0, 0, 0, 1, 0, 0], animal: [1, 1, 0, 0, 0, 0, 0, 0, 0], did: [0, 0, 0, 1, 0, 0, 1, 0, 0], not: [0, 0, 0, 0, 0, 0, 1, 0, 0],
+  cross: [0, 0, 0, 1, 0, 0, 0, 0, 0], street: [1, 0, 0, 0, 0, 0, 0, 0, 1], because: [0, 0, 0, 0, 0, 0, 1, 0, 0], it: [0, 0, 0, 0, 1, 0, 0, 0, 0],
+  was: [0, 0, 0, 1, 0, 0, 1, 0, 0], too: [0, 0, 0, 0, 0, 0, 1, 0, 0], tired: [0, 1, 0, 0, 0, 0, 0, 0, 0], trophy: [1, 0, 0, 0, 0, 0, 0, 1, 0],
+  fit: [0, 0, 0, 1, 0, 0, 0, 0, 0], in: [0, 0, 0, 0, 0, 0, 1, 0, 1], suitcase: [1, 0, 0, 0, 0, 0, 0, 0, 1], big: [0, 0, 0, 0, 0, 0, 0, 1, 0],
+  cat: [1, 1, 0, 0, 0, 0, 0, 0, 0], sat: [0, 0, 0, 1, 0, 0, 0, 0, 0], on: [0, 0, 0, 0, 0, 0, 1, 0, 1], mat: [1, 0, 0, 0, 0, 0, 0, 0, 1],
+  and: [0, 0, 0, 0, 0, 0, 1, 0, 0], then: [0, 0, 0, 0, 0, 0, 1, 0, 0], slept: [0, 1, 0, 1, 0, 0, 0, 0, 0],
+};
+let toks = [], q = 0;
+const ui = L.controls("#ctl", {
+  sent: { type: "select", label: "sentence", value: "animal", options: { animal: "…the animal… it was too tired", trophy: "…the trophy… it was too big", cat: "the cat sat on the mat…" } },
+  head: { type: "select", label: "attention head", value: "coref", options: { coref: "coreference (pronoun → noun)", prev: "previous token (positional)", verb: "subject ↔ verb", uniform: "uniform / bag-of-words", random: "random weights" } },
+  temp: { label: "temperature (√dₖ scale)", min: 0.1, max: 4, step: 0.05, value: 1 },
+  causal: { type: "check", label: "causal mask (decoder)", value: true },
+}, (k) => { if (k === "sent") { setSent(); q = toks.indexOf("it") >= 0 ? toks.indexOf("it") : toks.length - 1; } draw(); });
+function setSent() { toks = SENTS[ui.v.sent].toLowerCase().split(" "); }
+function scores() {
+  const n = toks.length, h = ui.v.head, R = L.Random(9), S = L.zeros(n, n);
+  const f = toks.map((t) => LEX[t] || new Array(9).fill(0));
+  const ctxAdj = (i) => toks.slice(i + 1).find((t) => t === "tired" || t === "big" || t === "slept");
+  for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    let s = 0;
+    if (h === "coref") {
+      if (f[i][4]) { s = 4 * f[j][0]; const a = ctxAdj(i); if (a === "tired" || a === "slept") s += 3 * f[j][1]; if (a === "big") s += 3 * f[j][7]; s -= 0.5 * f[j][8]; }
+      else s = i === j ? 3 : 0;
+    } else if (h === "prev") s = j === i - 1 ? 5 : j === i ? 1.5 : -Math.abs(i - j) * 0.3;
+    else if (h === "verb") { s = f[i][3] ? 4 * f[j][0] * (j < i ? 1 : 0.2) + 2 * f[j][4] * (j < i ? 1 : 0) : f[i][0] || f[i][4] ? 4 * f[j][3] * (j > i ? 1 : 0.3) : i === j ? 2 : 0; }
+    else if (h === "uniform") s = 0;
+    else s = R.n(0, 2);
+    S[i][j] = s;
+  }
+  return S;
+}
+function attn() {
+  const S = scores(), n = toks.length;
+  return S.map((row, i) => L.softmax(row.map((v, j) => (ui.v.causal && j > i ? -Infinity : v)), ui.v.temp));
+}
+const Pa = new L.Plot("#arc", { height: 190, pad: { l: 10, r: 10, t: 6, b: 6 } });
+const Pm = new L.Plot("#mat", { height: 360, pad: { l: 74, r: 8, t: 8, b: 70 } });
+Pa.ondraw = Pm.ondraw = draw;
+Pa.interact({ click: (x) => { const i = Math.round(x); if (i >= 0 && i < toks.length) { q = i; draw(); } } });
+Pm.interact({ click: (x, y) => { const i = Math.floor(toks.length - y); if (i >= 0 && i < toks.length) { q = i; draw(); } } });
+function draw() {
+  const A = attn(), n = toks.length;
+  // arcs
+  Pa.setLimits([-0.6, n - 0.4], [0, 1]);
+  Pa.clear();
+  const c = Pa.ctx, yb = 0.2;
+  A[q].forEach((w, j) => {
+    if (w < 0.01) return;
+    const x0 = Pa.X(q), x1 = Pa.X(j), Y = Pa.Y(yb + 0.12), h = Math.min(Pa.H * 0.7, Math.abs(x1 - x0) * 0.6 + 18);
+    c.save(); c.strokeStyle = L.col("s1"); c.globalAlpha = Math.min(1, 0.15 + w * 1.2); c.lineWidth = 1 + 10 * w;
+    c.beginPath(); c.moveTo(x0, Y); c.bezierCurveTo(x0, Y - h, x1, Y - h, x1, Y); c.stroke(); c.restore();
+  });
+  toks.forEach((t, j) => {
+    const w = A[q][j];
+    Pa.text(t, j, yb, { align: "center", size: 12.5, weight: j === q ? 800 : 500, color: j === q ? L.col("s2") : L.col("ink") });
+    if (j !== q && w > 0.05) Pa.text(w.toFixed(2), j, yb - 0.12, { align: "center", size: 10, color: L.col("ink2") });
+  });
+  // matrix
+  Pm.setLimits([0, n], [0, n]);
+  Pm.clear();
+  const dark = L.isDark();
+  Pm.matrix(A, (v, r, cc) => (ui.v.causal && cc > r ? L.hex2rgb(L.col(dark ? "page" : "grid")) : L.seq(Math.sqrt(v) * 0.95)), [0, 0, n, n]);
+  Pm.rect(0, n - q - 1, n, n - q, { fill: false, stroke: L.col("s2"), width: 2.5 });
+  toks.forEach((t, i) => {
+    Pm.text(t, 0, n - i - 0.5, { dx: -6, align: "right", size: 11, weight: i === q ? 800 : 400 });
+    const X = Pm.X(i + 0.5), Y = Pm.Y(0) + 6; const cx = Pm.ctx; cx.save(); cx.translate(X, Y); cx.rotate(-Math.PI / 3); cx.fillStyle = L.col("ink"); cx.font = "11px sans-serif"; cx.textAlign = "right"; cx.textBaseline = "middle"; cx.fillText(t, 0, 0); cx.restore();
+  });
+  const top = A[q].map((w, j) => [toks[j], w]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const ent = -L.sum(A[q].map((p) => (p > 0 ? p * Math.log2(p) : 0)));
+  L.readout("#ro", { query: `"${toks[q]}" (#${q})`, "top keys": top.map(([t, w]) => `${t} ${w.toFixed(2)}`).join(" · "), "entropy (bits)": ent.toFixed(2) });
+}
+setSent(); q = toks.indexOf("it"); draw();
+</script>
+</body></html>

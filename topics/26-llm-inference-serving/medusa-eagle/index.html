@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Medusa, EAGLE &amp; lookahead decoding</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="medusa-eagle" data-noterms="tree, branch, node, nodes, root, depth, pool, chain, heads, green words">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Writing one token per pass wastes a GPU, because checking ten guesses costs almost the same as producing one token. <a href="../../26-llm-inference-serving/speculative-decoding/index.html">Speculative decoding</a> uses this: a small model guesses, the big model checks. But a second model has to be found, stored and kept in step. The methods on this page get their guesses from the big model itself. They also change the shape of the guess. Instead of betting on one continuation, they bet on a <b>tree</b>: "after <i>the cat</i> comes <i>sat</i> or <i>ran</i> or <i>slept</i>, and after <i>sat</i> comes <i>on</i>". Like a chess player who has prepared answers to several replies, you keep more moves if one of the branches turns out right.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Take the last confirmed token as the root and produce candidate continuations from a cheap source.</li>
+      <li>Join them into a tree and keep the $N$ most promising nodes.</li>
+      <li>Feed all nodes to the model in one pass. A special attention mask lets every node see only its own ancestors, so branches do not disturb each other.</li>
+      <li>Walk from the root: the model picks its own next token at each node. If the tree contains it, move there and continue for free.</li>
+      <li>At the first miss, keep the model's own token and start again from it. The output is what the model would have written anyway.</li>
+    </ol>
+  </div>
+  <h2>Three sources of guesses (2023–25)</h2>
+  <p><b>Medusa</b> (Tianle Cai et al., 2024) adds a few small heads to the last layer. Head 1 guesses the token after next, head 2 the one after that, and so on, all at once. That is very cheap, but the heads do not see each other's guesses, so they may combine parts that do not fit. <b>EAGLE</b> (Yuhui Li et al., 2024) adds a tiny autoregressive layer that reads the big model's internal features and its own previous guess. It runs once per level, and the guesses fit together. EAGLE-2 lets the tree adapt to the context, EAGLE-3 (2025) mixes features from several layers. <b>Lookahead decoding</b> (Yichao Fu et al., 2024) trains nothing at all: in the same pass the model also continues some unfinished side sequences (an idea from Jacobi iteration), and the word sequences that appear are collected in a pool and tried when their first word comes up.</p>
+  $$E[\text{tokens per pass}]=1+\sum_{v\,\in\,\text{tree}}\ \prod_{u\,\in\,\text{path}(v)}p(u\mid \text{parent}(u))$$
+  <span class="fx"><b>In words:</b> Each node of the tree earns its probability of being reached, which is the product of the model's probabilities along the way. Add these up over all nodes, plus the one token that every pass yields anyway. So the best tree with $N$ nodes is simple to describe: take the $N$ nodes with the highest path probability.<span class="sym">$v$ — a node (one guessed token); path$(v)$ — the nodes from the root to $v$; $p$ — probability under the big model</span></span>
+  $$\text{speed-up}=\frac{E[\text{tokens per pass}]}{1+c\,N+c_{\text{draft}}}$$
+  <span class="fx"><b>In words:</b> More guesses bring more tokens but make the pass longer. At first an extra node is nearly free, because the GPU was waiting for memory. With many users in the batch that slack is already used up, $c$ grows, and large trees slow the server down.<span class="sym">$N$ — guessed tokens per pass; $c$ — extra time per guess, as a share of a normal pass; $c_{\text{draft}}$ — time for producing the guesses</span></span>
+  $$M_{ij}=\begin{cases}1 & \text{if } j=i \text{ or } j \text{ is an ancestor of } i\\ 0 & \text{otherwise}\end{cases}$$
+  <span class="fx"><b>In words:</b> The tree attention mask. Normal decoding uses a triangle: each token sees everything before it. Here the nodes of all branches lie next to each other in one sequence, and the mask makes each node believe that only its own branch exists. One KV cache for the shared beginning serves them all.<span class="sym">$M_{ij}$ — 1 if node $i$ may look at node $j$</span></span>
+  <p><b>What to expect.</b> The papers report speed-ups of roughly 2 to 3 times for Medusa, up to 1.8 for lookahead on chat and up to 6.5 for EAGLE-3, measured with few parallel requests. Gains shrink with a busy server and with creative, high-temperature text, and they are largest for code and other predictable output. Medusa can also use "typical acceptance", which takes any plausible guess. That is faster, but then the output no longer follows the model's exact distribution.</p>
+  <p><b>About the data.</b> The "big model" in the lab is a 14-word language model written by hand, in which each word depends only on the previous one. The guessers are idealised: Medusa's heads know the exact distribution of each later word on its own, EAGLE's layer knows the next word given its previous guess, and both are blurred with 15% noise. Costs are our assumptions: 2% of a pass for all Medusa heads, 3% per level for EAGLE, and for lookahead 12 extra tokens per pass that fill the pool.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ and watch the green words: they came for free. Medusa with a tree of 12 guesses yields 3.0 tokens per pass on average. Switch the shape to "one line" and the same 12 guesses yield only 2.1, because the first wrong guess makes all later ones worthless.</li>
+      <li>Set 28 guesses and compare Medusa with EAGLE. Medusa's tree contains branches with 0% chance, such as "cat" followed by ".", since its heads do not know each other's guesses. EAGLE's branches fit together: 4.1 instead of 3.5 tokens per pass. After paying for its layer, the speed-up is 2.9 against 2.7.</li>
+      <li>Raise the extra time per guess to 10%, as on a busy server. The best Medusa tree now has only about 4 guesses, and a tree of 32 is slower than normal decoding (0.85×).</li>
+      <li>Go back to 1% and 12 guesses and change the temperature. At 0.2 the text is predictable and Medusa reaches 3.2×, at 2 only 2.0×.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Cai et al., "Medusa: simple LLM inference acceleration framework with multiple decoding heads" (ICML, 2024); Y. Li et al., "EAGLE: speculative sampling requires rethinking feature uncertainty" (ICML, 2024); Y. Li et al., "EAGLE-2: faster inference of language models with dynamic draft trees" (EMNLP, 2024); Y. Li et al., "EAGLE-3: scaling up inference acceleration of large language models via training-time test" (2025); Y. Fu et al., "Break the sequential dependency of LLM inference using lookahead decoding" (ICML, 2024). See also <a href="../../24-transformer-architectures/multi-token-prediction/index.html">multi-token prediction</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><div class="mono-out" id="txt" style="margin-top:0;min-height:44px"></div></div>
+  <div class="viz"><canvas id="tree"></canvas><div id="leg1"></div></div>
+  <div class="row2"><div class="viz"><canvas id="mask"></canvas><div class="cap">Attention mask: each row (a guess) sees only its own branch</div></div><div class="viz"><canvas id="sp"></canvas></div></div>
+  <div id="leg2"></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const FOLLOW = { the: { cat: 30, dog: 26, house: 26, mat: 18 }, a: { cat: 35, dog: 35, house: 20, mat: 10 }, cat: { sat: 42, ran: 24, slept: 24, and: 10 }, dog: { ran: 42, slept: 24, sat: 20, and: 14 }, mat: { ".": 60, and: 40 }, house: { ".": 55, and: 35, then: 10 }, sat: { on: 75, ".": 15, and: 10 }, ran: { to: 72, ".": 14, and: 14 }, slept: { on: 52, ".": 30, and: 18 }, on: { the: 72, a: 28 }, to: { the: 76, a: 24 }, and: { the: 42, then: 26, a: 14, ran: 7, slept: 7, sat: 4 }, then: { the: 48, a: 20, ran: 13, slept: 11, sat: 8 }, ".": { the: 50, a: 25, then: 25 } };
+const V = Object.keys(FOLLOW), NV = V.length, NOISE = 0.15, LEVELS = 8;
+const METHOD = { medusa: "Medusa: independent heads", eagle: "EAGLE: small autoregressive layer", look: "lookahead: pool of word sequences" };
+const ui = L.controls("#ctl", {
+  m: { type: "select", label: "where the guesses come from", options: METHOD, value: "medusa" },
+  shape: { type: "select", label: "shape of the guess", options: { tree: "tree", chain: "one line" }, value: "tree" },
+  N: { label: "guessed tokens per pass", min: 1, max: 32, value: 12 },
+  T: { label: "temperature of the text", min: 0.2, max: 2, step: 0.1, value: 0.7 },
+  c: { label: "extra time per guess (share of a pass)", min: 0, max: 0.1, step: 0.005, value: 0.01, fmt: (v) => L.pct(v, 1) },
+  btns: { type: "buttons", items: [{ label: "▶ Write", primary: true, id: "play", onClick: () => {} }, { label: "One pass", onClick: () => { pass(); draw(); } }, { label: "Start again", onClick: () => { reset(); draw(); } }] },
+}, (k) => { if (k === "T") model(); if (k !== "c") reset(); draw(); });
+let P, marg, stat, pool, R, text, cur, last, passes, curves = {};
+function model() {
+  P = V.map((v) => { const w = V.map((u) => ((FOLLOW[v][u] || 0.15) / 100) ** (1 / ui.v.T)), s = L.sum(w); return w.map((x) => x / s); });
+  const blur = (M) => M.map((r) => r.map((x) => (1 - NOISE) * x + NOISE / NV)); let Pj = P; marg = [null]; for (let j = 1; j <= LEVELS; j++) { marg.push(blur(Pj)); Pj = L.matmul(Pj, P); }
+  stat = V.map(() => 1 / NV); for (let i = 0; i < 200; i++) stat = L.matmul([stat], P)[0];
+  const r = L.Random(5); pool = V.map((_, x) => L.range(40).map(() => { let t = x; return L.range(3).map(() => (t = r.categorical(P[t]))); })); curves = {};
+}
+// The N most promising nodes below word x. Every node: word, parent index, level, true probability of being reached.
+function build(x, N, m = ui.v.m, shape = ui.v.shape) {
+  const nodes = [{ w: x, up: -1, lev: 0, p: 1, q: 1 }], kid = (i, w, q) => ({ w, up: i, lev: nodes[i].lev + 1, p: nodes[i].p * P[nodes[i].w][w], q });
+  if (m === "look") { // trie of the word sequences in the pool that start with x
+    for (const g of shape === "chain" ? pool[x].slice(0, 1) : pool[x]) { let i = 0; for (const w of g) { let k = nodes.findIndex((n) => n.up === i && n.w === w); if (k < 0) { if (nodes.length > N) return nodes; nodes.push(kid(i, w, 0)); k = nodes.length - 1; } i = k; } } return nodes;
+  }
+  const guess = (i) => (m === "medusa" ? marg[nodes[i].lev + 1][x] : marg[1][nodes[i].w]), heap = [], open = (i) => { if (nodes[i].lev < LEVELS) { const g = guess(i); V.forEach((_, w) => heap.push(kid(i, w, nodes[i].q * g[w]))); } };
+  open(0); while (nodes.length <= N && heap.length) { let b = 0; heap.forEach((h, i) => { if (h.q > heap[b].q) b = i; }); const h = heap.splice(b, 1)[0]; if (shape === "chain") heap.length = 0; nodes.push(h); open(nodes.length - 1); } return nodes;
+}
+const gain = (nodes) => L.sum(nodes.map((n) => n.p)); // 1 for the root plus the chance of reaching every guess
+const draftCost = (m, nodes, c) => (m === "medusa" ? 0.02 : m === "eagle" ? 0.03 * Math.max(...nodes.map((n) => n.lev)) : 12 * c);
+// Average over the words at which passes start (found by following the text from pass to pass until the shares settle).
+function average(N, m, shape) {
+  const key = m + shape + N; if (curves[key]) return curves[key];
+  const ts = V.map((_, x) => build(x, N, m, shape)), go = ts.map((t) => { const out = new Array(NV).fill(0); t.forEach((n, i) => { const own = P[n.w].slice(); t.forEach((k) => { if (k.up === i) own[k.w] = 0; }); own.forEach((p, w) => { out[w] += n.p * p; }); }); return out; });
+  let s = V.map(() => 1 / NV); for (let i = 0; i < 40; i++) s = L.matmul([s], go)[0];
+  return (curves[key] = { g: L.sum(ts.map((t, x) => s[x] * gain(t))), lev: L.sum(ts.map((t, x) => s[x] * Math.max(...t.map((n) => n.lev)))) });
+}
+function speed(N, m, shape) { const a = average(N, m, shape), c = ui.v.c; return a.g / (1 + c * N + (m === "medusa" ? 0.02 : m === "eagle" ? 0.03 * a.lev : 12 * c)); }
+function reset() { R = L.Random(8); cur = 0; text = [{ w: 0, kind: "own" }]; last = null; passes = 0; pass(); }
+function pass() { const t = build(cur, ui.v.N); let i = 0; const hit = new Set([0]); let w; for (;;) { w = R.categorical(P[t[i].w]); const k = t.findIndex((n) => n.up === i && n.w === w); if (k < 0) break; i = k; hit.add(k); text.push({ w, kind: "guess" }); } text.push({ w, kind: "own" }); last = { t, hit, w, from: cur }; cur = w; passes++; if (text.length > 400) text = text.slice(-200); }
+let wait = 0; const loop = L.loop(() => { if (wait++ % 35) return; pass(); draw(); if (passes >= 60) { passes = 0; return false; } });
+L.playButton(ui.els.play, loop, ["▶ Write", "⏸ Pause"]);
+const Pt = new L.Plot("#tree", { height: 290, xlim: [0, 5], ylim: [1, 0], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pm = new L.Plot("#mask", { height: 200, xlim: [0, 13], ylim: [13, 0], pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Ps = new L.Plot("#sp", { height: 225, xlim: [0, 32], ylim: [0, 3], pad: { l: 34, b: 30 } });
+Pt.ondraw = Pm.ondraw = Ps.ondraw = draw;
+function draw() {
+  const { t, hit } = last, kids = t.map(() => []); t.forEach((n, i) => { if (i) kids[n.up].push(i); });
+  document.getElementById("txt").innerHTML = text.slice(-34).map((x) => `<span style="background:${L.rgba(L.col(x.kind === "guess" ? "s3" : "ink2"), x.kind === "guess" ? 0.3 : 0.12)};border-radius:3px;padding:0 3px">${V[x.w]}</span>`).join(" ");
+  const leaves = t.map(() => 0); for (let i = t.length - 1; i >= 0; i--) leaves[i] = kids[i].length ? L.sum(kids[i].map((k) => leaves[k])) : 1; const y = []; (function place(i, a) { y[i] = a + leaves[i] / 2; let b = a; kids[i].sort((u, v) => t[v].p - t[u].p).forEach((k) => { place(k, b); b += leaves[k]; }); })(0, 0);
+  const lev = Math.max(4, ...t.map((n) => n.lev)); Pt.setLimits([-0.5, lev + 0.5], [Math.max(leaves[0], 4), 0]); Pt.clear(); const rowPx = Math.abs(Pt.Y(1) - Pt.Y(0)), off = leaves[0] < 4 ? (4 - leaves[0]) / 2 : 0, hw = Math.min(0.38, 36 / Pt.sx(1)), hh = Math.min(0.42, 10 / rowPx), fs = Math.min(11.5, Math.max(8, rowPx * 0.8));
+  t.forEach((n, i) => { if (!i) return; const on = hit.has(i); Pt.line([n.lev - 1 + hw, n.lev - hw], [y[n.up] + off, y[i] + off], { color: L.col(on ? "s3" : "ink2"), width: on ? 3.5 : 0.8 + 5 * n.p, alpha: on ? 1 : 0.4 }); });
+  t.forEach((n, i) => { const on = hit.has(i); Pt.rect(n.lev - hw, y[i] + off - hh, n.lev + hw, y[i] + off + hh, { color: i === 0 ? L.col("ink2") : on ? L.col("s3") : L.col("s1"), alpha: on ? 0.45 : 0.08 + 0.35 * n.p, stroke: on ? L.col(i ? "s3" : "ink2") : undefined, width: 1.5 }); Pt.text(V[n.w] + (i && rowPx > 11 ? "  " + L.pct(n.p, 0) : ""), n.lev, y[i] + off, { align: "center", baseline: "middle", size: fs, halo: false, weight: on ? 700 : 400 }); });
+  L.legend("#leg1", [{ label: "guess, with the chance that it is reached", color: L.col("s1") }, { label: "accepted in this pass", color: L.col("s3") }, { label: "last confirmed word, or the model's own word", color: L.col("ink2") }]);
+  const order = []; (function go(i) { order.push(i); kids[i].forEach(go); })(0); const n = order.length, M = order.map((i) => { const anc = new Set(); let k = i; while (k >= 0) { anc.add(k); k = t[k].up; } return order.map((j) => (anc.has(j) ? (hit.has(i) ? 2 : 1) : 0)); }), bg = L.mix(L.hex2rgb(L.col("surface")), L.hex2rgb(L.col("ink2")), 0.1), cs = [bg, L.hex2rgb(L.col("s1")), L.hex2rgb(L.col("s3"))];
+  Pm.setLimits([0, n], [n, 0]); Pm.clear(); Pm.matrix(M, (v) => cs[v], [0, 0, n, n]);
+  const Ns = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20, 24, 28, 32], S = {}, ms = { medusa: "s2", eagle: "s1", look: "s7" }; Object.keys(ms).forEach((m) => { S[m] = Ns.map((k) => speed(k, m, "tree")); }); const ch = Ns.map((k) => speed(k, ui.v.m, "chain")), now = speed(ui.v.N, ui.v.m, ui.v.shape), mx = Math.max(1.5, now, ...Object.values(S).flat(), ...ch) * 1.1;
+  Ps.setLimits([0, 33], [0, mx]); Ps.clear().axes({ xlabel: "guesses per pass", ylabel: "speed-up", xticks: [0, 5, 10, 15] }); Ps.hline(1, { color: L.col("ink2"), dash: [3, 3], width: 1 });
+  Object.entries(ms).forEach(([m, c]) => Ps.line(Ns, S[m], { color: L.col(c), width: m === ui.v.m ? 3 : 1.6 })); Ps.line(Ns, ch, { color: L.col(ms[ui.v.m]), width: 1.8, dash: [4, 4] }); Ps.dot(ui.v.N, now, { color: L.col(ms[ui.v.m]), r: 6 });
+  L.legend("#leg2", [{ label: "Medusa tree", color: L.col("s2"), kind: "line" }, { label: "EAGLE tree", color: L.col("s1"), kind: "line" }, { label: "lookahead", color: L.col("s7"), kind: "line" }, { label: "same source, one line of guesses", color: L.col(ms[ui.v.m]), kind: "dash" }, { label: "no speed-up", color: L.col("ink2"), kind: "dash" }]);
+  const a = average(ui.v.N, ui.v.m, ui.v.shape); L.readout("#ro", { "tokens per pass (average)": L.fmt(a.g, 2), "speed-up": L.fmt(now, 2) + "×", "this pass": `${hit.size - 1} guess${hit.size === 2 ? "" : "es"} accepted + 1`, "expected for this tree": L.fmt(gain(t), 2), "probability of the model's favourite word": L.pct(L.sum(P.map((r, i) => stat[i] * Math.max(...r))), 0) });
+}
+model(); reset(); draw();
+</script>
+</body></html>

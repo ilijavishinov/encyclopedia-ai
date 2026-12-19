@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow matching and rectified flow</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="flow-matching">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To generate data, imagine every noise sample walking to a data sample over "time" t from 0 to 1. <b>Flow matching</b> picks the simplest possible walk: a <i>straight line</i> from a random noise point $\mathbf x_0$ to a random data point $\mathbf x_1$, at constant speed $\mathbf x_1-\mathbf x_0$. We train a network $v_\theta(\mathbf x,t)$ to predict that velocity at points along such lines, which is plain regression with no simulation and no adversary. Many lines cross, so the network learns the <i>average</i> direction at each place and time. Following that averaged velocity field with an ODE solver turns noise into data. The learned paths are smoother than diffusion's, so far fewer steps are needed. <b>Rectified flow</b> re-pairs noise with the samples it actually produced and retrains, straightening the paths further, until even one step works.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Sample noise $\mathbf x_0\sim\mathcal N(0,I)$, data $\mathbf x_1$, and time $t\sim U[0,1]$.</li>
+      <li>Form the point $\mathbf x_t=(1-t)\mathbf x_0+t\mathbf x_1$ and the target velocity $\mathbf u=\mathbf x_1-\mathbf x_0$.</li>
+      <li>Regress: minimise $\|v_\theta(\mathbf x_t,t)-\mathbf u\|^2$.</li>
+      <li>Generate: start at noise and integrate $d\mathbf x/dt=v_\theta(\mathbf x,t)$ from 0 to 1 with N Euler steps.</li>
+    </ol>
+  </div>
+  <h2>Lipman et al., Liu et al., Albergo & Vanden-Eijnden (2022)</h2>
+  <p>Three groups independently arrived at the same idea: flow matching, rectified flow, and stochastic interpolants. It generalises diffusion: diffusion models are flow matching with a particular curved noise schedule. Stable Diffusion 3 (2024), Flux, Meta's Movie Gen, many text-to-speech systems and robot policies (π0) are trained with flow matching. Rectified flow + distillation powers few-step image generators.</p>
+  $$\mathcal L_{\text{CFM}}(\theta)=\mathbb E_{t,\mathbf x_0,\mathbf x_1}\big\|v_\theta\big((1-t)\mathbf x_0+t\mathbf x_1,\ t\big)-(\mathbf x_1-\mathbf x_0)\big\|^2$$
+  <span class="fx"><b>In words:</b> Conditional flow matching. Pick a random noise–data pair and a random time, look at the point on the straight line between them, and teach the network that line's velocity. The best possible $v_\theta$ is the average velocity of all lines passing through that point at that time, which is exactly the field that transports the whole noise distribution onto the data distribution.<span class="sym">$v_\theta$ — learned velocity network; $t$ — time in [0, 1]</span></span>
+  $$\mathbf x_{t+\Delta t}=\mathbf x_t+\Delta t\,v_\theta(\mathbf x_t,t),\qquad \Delta t=1/N$$
+  <span class="fx"><b>In words:</b> Euler integration. Take N small steps along the learned velocity. If the paths were perfectly straight, a single step would land exactly on the data.<span class="sym">$N$ — number of sampling steps</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train (▶), then sample with N = 20: the trajectories (thin lines) curve from the Gaussian onto the data.</li>
+      <li>Drop to N = 1 or 2. With curved paths, few-step samples land between the modes (blurry average).</li>
+      <li>Press "Reflow": retrain on (noise, generated sample) pairs. The paths straighten, and 1–2 step samples get much sharper.</li>
+      <li>Drag the t slider to see the learned velocity field (arrows) at that moment.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Lipman, R. Chen, H. Ben-Hamu, M. Nickel & M. Le, "Flow matching for generative modeling", ICLR (2023; arXiv 2022); X. Liu, C. Gong & Q. Liu, "Flow straight and fast: rectified flow" (2022); M. Albergo & E. Vanden-Eijnden, "Building normalizing flows with stochastic interpolants" (2022); P. Esser et al., "Scaling rectified flow transformers for high-resolution image synthesis" (SD3, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Training loss (flow-matching regression)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let data = [], net = null, step = 0, hist = [], pairs = null, reflows = 0, samples = null;
+const ui = L.controls("#ctl", {
+  ds: { type: "select", label: "data", value: "blobs", options: { blobs: "eight blobs (ring)", moons: "two moons", two: "two blobs" } },
+  N: { label: "sampling steps N", min: 1, max: 40, value: 20 },
+  t: { label: "show velocity field at t", min: 0, max: 1, step: 0.05, value: 0.5 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reflow (straighten)", onClick: () => { reflow(); draw(); } }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k === "ds") { gen(); init(); } samples = null; draw(); });
+function gen() { const R = L.Random(2), n = 800;
+  if (ui.v.ds === "blobs") data = L.range(n).map((i) => { const a = (2 * Math.PI * (i % 8)) / 8; return [2.2 * Math.cos(a) + R.n(0, 0.18), 2.2 * Math.sin(a) + R.n(0, 0.18)]; });
+  else if (ui.v.ds === "moons") data = L.data.moons(n, R, 0.05).X.map((p) => [p[0] * 2.4, p[1] * 2.8]);
+  else data = L.range(n).map((i) => [(i % 2 ? 2 : -2) + R.n(0, 0.3), R.n(0, 0.3)]); }
+function init() { net = new NN.Net([3, 64, 64, 2], ["tanh", "tanh", "linear"], L.Random(4)); step = 0; hist = []; pairs = null; reflows = 0; samples = null; }
+const v = (x, t) => net.forward([x[0], x[1], t]);
+function trainStep() { const B = 64; let loss = 0;
+  for (let i = 0; i < B; i++) { let x0, x1; if (pairs) { const p = pairs[L.R.int(pairs.length)]; x0 = p[0]; x1 = p[1]; } else { x0 = [L.R.n(), L.R.n()]; x1 = data[L.R.int(data.length)]; }
+    const t = L.R.u(), xt = [(1 - t) * x0[0] + t * x1[0], (1 - t) * x0[1] + t * x1[1]], u = [x1[0] - x0[0], x1[1] - x0[1]], o = net.forward([xt[0], xt[1], t]), e = [o[0] - u[0], o[1] - u[1]]; loss += (e[0] ** 2 + e[1] ** 2) / B; net.backward([2 * e[0], 2 * e[1]]); }
+  net.step(0.003); step++; return loss; }
+function integrate(x0, N, keep) { let x = x0.slice(); const path = [x.slice()]; for (let k = 0; k < N; k++) { const t = k / N, d = v(x, t); x = [x[0] + d[0] / N, x[1] + d[1] / N]; if (keep) path.push(x.slice()); } return keep ? path : x; }
+function reflow() { const R = L.Random(100 + reflows); pairs = L.range(1500).map(() => { const z = [R.n(), R.n()]; return [z, integrate(z, 30, false)]; }); reflows++; for (let i = 0; i < 1500; i++) { const l = trainStep(); if (i % 30 === 0) hist.push([step, l]); } samples = null; }
+let sm = 0;
+const loop = L.loop(() => { for (let i = 0; i < 8; i++) { const l = trainStep(); sm = sm ? 0.97 * sm + 0.03 * l : l; } if (step % 16 === 0) hist.push([step, sm]); samples = null; draw(); if (step >= 4000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 380, xlim: [-3.5, 3.5], ylim: [-3.5, 3.5], equal: true, pad: { l: 30, b: 24 } });
+const Pc = new L.Plot("#c", { height: 130, xlim: [0, 100], ylim: [0, 6], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  P.clear().axes({ grid: false });
+  P.points(data.slice(0, 300), { color: L.col("neutral"), r: 1.5, alpha: 0.5 });
+  const t = ui.v.t; for (let gx = -3; gx <= 3; gx += 0.6) for (let gy = -3; gy <= 3; gy += 0.6) { const d = v([gx, gy], t), s = 0.12; P.arrow(gx, gy, gx + d[0] * s, gy + d[1] * s, { color: L.col("s3"), width: 1.1, head: 4, alpha: 0.7 }); }
+  if (!samples) { const R = L.Random(7); const all = L.range(300).map(() => integrate([R.n(), R.n()], ui.v.N, true)); samples = { pts: all.map((p) => p[p.length - 1]), paths: all.slice(0, 24), all }; }
+  samples.paths.forEach((p) => { P.polyline(p, { color: L.col("s1"), width: 1, alpha: 0.6 }); P.dot(p[0][0], p[0][1], { color: L.col("s1"), r: 2.5 }); });
+  P.points(samples.pts, { color: L.col("s2"), r: 2.2 });
+  L.legend("#leg", [{ label: "data", color: L.col("neutral"), kind: "dot" }, { label: `samples after ${ui.v.N} Euler step${ui.v.N > 1 ? "s" : ""}`, color: L.col("s2"), kind: "dot" }, { label: "sample trajectories from noise", color: L.col("s1"), kind: "line" }, { label: `velocity field v(x, t = ${t.toFixed(2)})`, color: L.col("s3"), kind: "line" }]);
+  Pc.setLimits([0, Math.max(100, step)], [0, Math.max(1, ...hist.map((h) => h[1])) * 1.05]); Pc.clear().axes({ xlabel: "step" }); if (hist.length > 1) Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2 });
+  // how much longer all 300 paths together are than straight lines between their ends
+  let len = 0, chord = 0; for (const p of samples.all) { const e = p[p.length - 1]; for (let i = 1; i < p.length; i++) len += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]); chord += Math.hypot(e[0] - p[0][0], e[1] - p[0][1]); }
+  const st = len / chord - 1;
+  const dist = L.mean(samples.pts.map((s) => Math.sqrt(Math.min(...data.slice(0, 400).map((d) => (d[0] - s[0]) ** 2 + (d[1] - s[1]) ** 2)))));
+  L.readout("#ro", { step, "reflow rounds": reflows, "path curvature (extra length)": L.pct(st, 1), "mean distance sample → nearest data": L.fmt(dist, 3) });
+}
+gen(); init(); draw();
+L.preview(ui.els.play, () => { const l = trainStep(); sm = sm ? 0.97 * sm + 0.03 * l : l; samples = null; if (step % 16 === 0) hist.push([step, sm]); return step < 2500; }, () => { init(); sm = 0; }, { draw, text: "The charts show an example run of 2,500 training steps. ▶ starts from the beginning and goes on to 4,000." });
+</script>
+</body></html>

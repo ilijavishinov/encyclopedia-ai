@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoregressive image models (PixelCNN → image GPT → VAR)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="autoregressive-image-models" data-noterms="mask, rank, MAR">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A language model writes text by guessing the next word from the words so far. An <b>autoregressive image model</b> paints the same way: start in the top-left corner, guess the next pixel from all the pixels already painted, roll a die according to that guess, and move on. No forger-versus-detective game and no noise to remove, only a long chain of small predictions. That makes training simple and stable, and the model can tell you exactly how probable any image is. The price is speed (one step per pixel or token) and a blind spot: the model can only use what it can <i>see</i>. If its window onto the past is too small, it will draw a left eye and never know that a matching right eye is due ten pixels later.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Fix an order for the pixels (or image tokens), usually row by row from the top left.</li>
+      <li>Train one network to output $p(x_i\mid x_1,\dots,x_{i-1})$ for every position at once. A mask hides the current and all later pixels, so the network cannot peek at the answer.</li>
+      <li>The loss is ordinary cross-entropy: how surprised was the model by the true next pixel?</li>
+      <li>To generate, sample $x_1$, feed it back, sample $x_2$, and so on to the end.</li>
+      <li>To complete a picture, fix the first rows and sample only the rest, exactly like continuing a prompt.</li>
+    </ol>
+  </div>
+  <h2>NADE (2011) → PixelRNN and PixelCNN (2016) → image GPT (2020) → VAR and MAR (2024)</h2>
+  <p>Hugo Larochelle and Iain Murray's NADE (2011) showed that a network predicting one binary pixel after another models digits well. In 2016 Aäron van den Oord, Nal Kalchbrenner and Koray Kavukcuoglu scaled the idea to natural images with <b>PixelRNN</b> and the faster <b>PixelCNN</b>, whose convolution filters are masked so they only see pixels above and to the left. Early versions had a blind spot in that window; the gated PixelCNN of the same year fixed it with separate vertical and horizontal stacks. Transformers then removed the window altogether: the Image Transformer (2018) and OpenAI's <b>image GPT</b> (2020), a GPT trained on raw pixels that completes half-finished pictures.</p>
+  <p>One step per pixel does not scale: a 1024×1024 image has about 3 million colour values. So DALL·E (2021), VQ-GAN and Parti (2022) first compress the image into a few hundred or thousand discrete tokens with a VQ-VAE style tokenizer and run the language model on those. Two ideas from 2024 changed the recipe again. <b>VAR</b> (Keyu Tian and colleagues) predicts the next <i>scale</i> instead of the next token: a 1×1 map, then 2×2, up to the full token map, a whole map per step. <b>MAR</b> (Tianhong Li and colleagues) drops the discrete vocabulary: a small diffusion head samples each continuous token. OpenAI described the image generator built into GPT-4o (2025) as an autoregressive model.</p>
+  $$p(\mathbf x)=\prod_{i=1}^{D}p(x_i\mid x_1,\dots,x_{i-1})$$
+  <span class="fx"><b>In words:</b> The chain rule of probability. Any joint distribution over $D$ pixels can be written as a product of "next pixel given the previous ones", with no approximation. The only modelling error comes from how well the network learns each factor.<span class="sym">$\mathbf x$ — the whole image; $x_i$ — pixel (or token) number $i$ in the chosen order; $D$ — number of pixels</span></span>
+  $$p(x_i=1\mid x_{&lt;i})=\sigma\Big(b_i+\sum_{j\in N(i)}W_{ij}\,x_j\Big),\qquad N(i)\subseteq\{1,\dots,i-1\}$$
+  <span class="fx"><b>In words:</b> The simplest such model, and the one in the lab: for every pixel, one logistic regression on the pixels it can see. $N(i)$ is the receptive field: it must contain only earlier pixels. PixelCNN shares the weights across positions and stacks many masked layers; a transformer uses a causal attention mask for the same purpose.<span class="sym">$\sigma$ — logistic function; $b_i$ — how often this pixel is on anyway; $W_{ij}$ — influence of earlier pixel $j$ on pixel $i$; $N(i)$ — visible earlier pixels</span></span>
+  $$\text{bits per pixel}=-\frac1D\sum_{i=1}^{D}\log_2 p(x_i\mid x_{&lt;i})$$
+  <span class="fx"><b>In words:</b> The test score: the average surprise per pixel in bits. It is also the size, per pixel, of the file you would get by using the model as a compressor. A coin-flip model needs 1 bit per black-and-white pixel; a model that understands the picture needs far less. GANs and diffusion samplers do not give you this number directly.<span class="sym">$\log_2$ — logarithm to base 2, so surprise is measured in bits</span></span>
+  <h2>Strengths and weaknesses</h2>
+  <p>Exact likelihoods, stable training and a design shared with text models make this family attractive when one model should read and write both words and pictures. The weaknesses follow from the order. Early mistakes are never revised, sampling takes one network call per token (caching helps, and so do speculative and masked parallel decoding), and reading a picture row by row is not natural: the top-left pixel must be drawn before the model has any idea what the picture will be. Predicting coarse maps first (VAR) or tokens in random order (masked generative models) attacks exactly that.</p>
+  <p><b>About the data.</b> The 12×12 "creatures" are generated in your browser: a smooth random blob for the left half, copied to the right half as a mirror image, with 1% of pixels flipped. The mirror symmetry was built in on purpose: it is a dependency that a small window cannot see. Natural images have softer long-range structure, so a small window costs less there in bits, but the samples lose global coherence in the same way.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set the receptive field to "1 pixel around it". The blobs stay smooth, but the two halves stop matching: mirror symmetry of the samples falls from 98% to about 68% (independent pixels reach 58% by luck) and the cost rises from 0.42 to 0.62 bits per pixel. Two pixels hardly help (0.61), four help a little (0.57). Only a window that reaches the twin pixel solves the problem.</li>
+      <li>Go back to "every earlier pixel" and click pixels in the right half of the small creature. One red weight dominates every time: the pixel's mirror twin. This holds for all 72 pixels of the right half. Nobody told the model about symmetry; predicting the next pixel was enough to discover it.</li>
+      <li>Look at the surprise map. The left half costs about 0.70 bits per pixel because it is new information; the right half costs only about 0.15 because it can be copied. Likelihood shows you <i>where</i> an image is predictable.</li>
+      <li>Give 6 rows as a prompt (orange) and press ▶: every column continues a different real creature, and "New samples" gives other endings. Then lower the temperature to 0.3: the creatures shrink, with about 11% of pixels on instead of 42%, because always taking the likeliest pixel drifts towards the likeliest picture, which is mostly empty.</li>
+    </ul>
+  </div>
+  <div class="refs">References: H. Larochelle & I. Murray, "The neural autoregressive distribution estimator", AISTATS (2011); A. van den Oord, N. Kalchbrenner & K. Kavukcuoglu, "Pixel recurrent neural networks", ICML (2016); A. van den Oord et al., "Conditional image generation with PixelCNN decoders", NeurIPS (2016); N. Parmar et al., "Image transformer", ICML (2018); M. Chen et al., "Generative pretraining from pixels", ICML (2020); A. Ramesh et al., "Zero-shot text-to-image generation" (DALL·E, 2021); J. Yu et al., "Scaling autoregressive models for content-rich text-to-image generation" (Parti, 2022); K. Tian et al., "Visual autoregressive modeling: scalable image generation via next-scale prediction", NeurIPS (2024); T. Li et al., "Autoregressive image generation without vector quantization" (MAR), NeurIPS (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="m"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="b"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 12, D = S * S, NTR = 1500, NTE = 400, FIELDS = [0, 1, 2, 4, 11];
+// ---- data: smooth random blob on the left half, mirrored to the right, 1% of pixels flipped ----
+function creature(R) {
+  const n = L.range(S + 2).map(() => L.range(S / 2 + 2).map(() => R.n())), x = new Int8Array(D);
+  for (let r = 0; r < S; r++) for (let c = 0; c < S / 2; c++) {
+    let v = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) v += n[r + i][c + j] * (i === 1 && j === 1 ? 0.7 : 0.38);
+    v += 1.5 - 0.42 * Math.hypot((r - 5.5) * 0.9, c - 5.5);          // bodies are dense in the middle, empty at the edge
+    x[r * S + c] = x[r * S + S - 1 - c] = v > 0 ? 1 : -1;
+  }
+  for (let i = 0; i < D; i++) if (R.u() < 0.01) x[i] = -x[i];
+  return x;
+}
+const R0 = L.Random(11), train = L.range(NTR).map(() => creature(R0)), test = L.range(NTE).map(() => creature(R0));
+// ---- model: one logistic regression per pixel on the earlier pixels inside its window ----
+const fieldOf = (i, rad) => { const r = Math.floor(i / S), c = i % S, N = []; for (let j = 0; j < i; j++) if (rad && r - Math.floor(j / S) <= rad && Math.abs((j % S) - c) <= rad) N.push(j); return Int16Array.from(N); };
+const models = {};
+function fit(rad) {
+  if (models[rad]) return models[rad];
+  const W = new Float32Array(D * D), b = new Float32Array(D), N = L.range(D).map((i) => fieldOf(i, rad)), EP = 8;
+  for (let e = 0; e < EP; e++) { const lr = 0.03 * (1 - e / EP) + 0.002;
+    for (const x of train) for (let i = 0; i < D; i++) {
+      const Ni = N[i], o = i * D; let z = b[i]; for (let k = 0; k < Ni.length; k++) z += W[o + Ni[k]] * x[Ni[k]];
+      const g = lr * ((x[i] > 0 ? 1 : 0) - 1 / (1 + Math.exp(-z))); b[i] += g; for (let k = 0; k < Ni.length; k++) W[o + Ni[k]] += g * x[Ni[k]];
+    } }
+  const m = { W, b, N, bits: new Float64Array(D) };                  // bits: average surprise of every pixel on the test set
+  for (const x of test) for (let i = 0; i < D; i++) m.bits[i] += Math.log2(1 + Math.exp(-x[i] * logit(m, x, i))) / NTE;
+  m.bpp = L.mean(Array.from(m.bits)); return (models[rad] = m);
+}
+function logit(m, x, i) { const Ni = m.N[i], o = i * D; let z = m.b[i]; for (let k = 0; k < Ni.length; k++) z += m.W[o + Ni[k]] * x[Ni[k]]; return z; }
+const ui = L.controls("#ctl", {
+  rad: { type: "select", label: "receptive field (what each pixel can see)", value: "11", options: { 0: "nothing: independent pixels", 1: "1 pixel around it", 2: "2 pixels around it", 4: "4 pixels around it", 11: "every earlier pixel" } },
+  given: { label: "rows given as a prompt", min: 0, max: 10, value: 0 },
+  T: { label: "temperature", min: 0.3, max: 1.5, step: 0.1, value: 1, fmt: (v) => v.toFixed(1) },
+  btns: { type: "buttons", items: [{ label: "▶ Paint pixel by pixel", primary: true, id: "play", onClick: () => {} }, { label: "New samples", onClick: () => { seed++; start(); finish(); draw(); } }] },
+}, (k) => { if (k !== "rad") { start(); finish(); } else { start(); finish(); } draw(); });
+let seed = 1, imgs = [], pos = 0, RS = null, sel = 6 * S + 9;
+const model = () => fit(+ui.v.rad);
+function start() { RS = L.Random(100 + seed); pos = ui.v.given * S; imgs = L.range(12).map((k) => { const x = new Int8Array(D); for (let i = 0; i < pos; i++) x[i] = test[k + 12 * (seed % 30)][i]; return x; }); }
+function paint(x, i, m, R) { x[i] = R.u() < L.sigmoid(logit(m, x, i) / ui.v.T) ? 1 : -1; }
+function step() { const m = model(); imgs.forEach((x) => paint(x, pos, m, RS)); pos++; }
+function finish() { while (pos < D) step(); }
+// share of pixels that equal their mirror twin, over 200 fresh unprompted samples
+const symCache = {};
+function symmetry() { const key = ui.v.rad + "|" + ui.v.T; if (!symCache[key]) { const R = L.Random(5), m = model(); let s = 0, n = 0; for (let k = 0; k < 200; k++) { const x = new Int8Array(D); for (let i = 0; i < D; i++) paint(x, i, m, R); for (let r = 0; r < S; r++) for (let c = 0; c < S / 2; c++) { s += x[r * S + c] === x[r * S + S - 1 - c]; n++; } } symCache[key] = s / n; } return symCache[key]; }
+const loop = L.loop(() => { if (pos >= D) start(); step(); draw(); if (pos >= D) return false; });
+L.playButton(ui.els.play, loop, ["▶ Paint pixel by pixel", "⏸ Pause"]);
+const Pg = new L.Plot("#g", { height: 232, xlim: [-0.5, 78.5], ylim: [-1, 27], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pm = new L.Plot("#m", { height: 212, xlim: [0, 42], ylim: [-1, 14.4], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pb = new L.Plot("#b", { height: 150, xlim: [-0.5, 4.5], ylim: [0, 1], pad: { l: 48, b: 24 } });
+Pg.ondraw = Pm.ondraw = Pb.ondraw = draw;
+Pm.interact({ click: (x, y) => { const c = Math.floor(x - 0.5), r = Math.floor(12.5 - y); if (c >= 0 && c < S && r >= 0 && r < S) { sel = r * S + c; draw(); } } });
+const asM = (a) => L.range(S).map((r) => L.range(S).map((c) => a[r * S + c]));
+function draw() {
+  const m = model(), on = L.hex2rgb(L.col("s1")), given = L.hex2rgb(L.col("s2")), off = L.hex2rgb(L.col("surface")), grey = L.hex2rgb(L.col("neutral")), ink2 = L.hex2rgb(L.col("ink2")), amber = L.hex2rgb(L.col("s4"));
+  Pg.clear();
+  imgs.forEach((x, k) => { const x0 = (k % 6) * 13.2, y0 = k < 6 ? 14 : 0.4; Pg.matrix(asM(x), (v, r, c) => (v === 0 ? grey : v < 0 ? off : r < ui.v.given ? given : on), [x0, y0, x0 + 12, y0 + 12]); Pg.rect(x0, y0, x0 + 12, y0 + 12, { alpha: 0, stroke: L.col("axis"), width: 1 }); });
+  L.legend("#leg1", [{ label: "pixel painted by the model", color: L.col("s1") }, { label: "pixel given (real test image)", color: L.col("s2") }, { label: "not painted yet", color: L.col("neutral") }]);
+  // middle: example image, learned weights of the selected pixel, where the bits go
+  Pm.clear(); const ex = test[1], N = new Set(m.N[sel]), sr = Math.floor(sel / S), sc = sel % S;
+  const box = (x0) => [x0, 0.5, x0 + 12, 12.5], ttl = (s, x0) => Pm.text(s, x0 + 6, 13.5, { align: "center", size: 12, color: L.col("ink") });
+  Pm.matrix(asM(ex), (v, r, c) => { const base = v > 0 ? ink2 : off; return N.has(r * S + c) ? L.mix(base, amber, 0.45) : base; }, box(0.5));
+  Pm.rect(0.5, 0.5, 12.5, 12.5, { alpha: 0, stroke: L.col("axis"), width: 1 }); ttl("click a pixel", 0.5);
+  const mark = (x0) => Pm.rect(x0 + sc, 12.5 - sr - 1, x0 + sc + 1, 12.5 - sr, { alpha: 0, stroke: L.col("ink"), width: 2 });
+  mark(0.5);
+  const w = L.range(D).map((j) => m.W[sel * D + j]), wm = Math.max(0.3, ...w.map(Math.abs));
+  Pm.matrix(asM(w), (v, r, c) => (N.has(r * S + c) ? L.div(v / wm) : off), box(15)); Pm.rect(15, 0.5, 27, 12.5, { alpha: 0, stroke: L.col("axis"), width: 1 }); mark(15); ttl("its learned weights", 15);
+  Pm.matrix(asM(m.bits), (v) => L.seq(Math.min(1, v)), box(29.5)); Pm.rect(29.5, 0.5, 41.5, 12.5, { alpha: 0, stroke: L.col("axis"), width: 1 }); ttl("surprise (bits)", 29.5);
+  L.legend("#leg2", [{ label: "pixels it can see", color: L.rgbStr(L.mix(off, amber, 0.45)) }, { label: "weight > 0 (copies)", color: L.rgbStr(L.div(0.8)) }, { label: "weight < 0", color: L.rgbStr(L.div(-0.8)) }, { label: "dark = expensive pixel, up to 1 bit", color: L.rgbStr(L.seq(0.9)) }]);
+  const names = ["sees nothing", "1 px around", "2 px around", "4 px around", "all earlier"];
+  Pb.clear().axes({ ylabel: "bits per pixel (test)", xticks: L.range(5), xfmt: (v) => names[v] ?? "", yticks: [0, 0.25, 0.5, 0.75, 1] });
+  FIELDS.forEach((f, i) => { const q = models[f]; if (!q) return; Pb.bars([i], [q.bpp], 0.6, { color: f === +ui.v.rad ? L.col("s1") : L.rgba(L.col("ink2"), 0.35) }); Pb.text(q.bpp.toFixed(3), i, q.bpp, { align: "center", dy: -8, size: 12 }); });
+  const half = (f) => L.mean(L.range(D).filter((i) => f(i % S)).map((i) => m.bits[i]));
+  L.readout("#ro", { "bits per pixel (test)": L.fmt(m.bpp, 3), "left half / right half": `${L.fmt(half((c) => c < 6), 2)} / ${L.fmt(half((c) => c >= 6), 2)}`, "mirror symmetry of samples": L.pct(symmetry(), 1), "…of real creatures": L.pct(SYMDATA, 1), "weights used": L.fmt(L.sum(m.N.map((n) => n.length)), 0) });
+}
+const SYMDATA = (() => { let s = 0; test.forEach((x) => { for (let r = 0; r < S; r++) for (let c = 0; c < S / 2; c++) s += x[r * S + c] === x[r * S + S - 1 - c]; }); return s / (NTE * D / 2); })();
+start(); finish(); draw();
+[0, 1, 2, 4].forEach((f, i) => setTimeout(() => { fit(f); draw(); }, 30 + 30 * i));   // the other models, for the bar chart
+</script>
+</body></html>

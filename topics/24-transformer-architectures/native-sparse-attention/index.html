@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Native sparse attention: NSA &amp; DeepSeek sparse attention</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="native-sparse-attention" data-noterms="shortcut, shortcuts, precision, feature, features, distribution, key, keys, query, queries, block, blocks, window, gate, mass, score, scores, budget">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>You are looking for an answer in a 500-page report. You do not read every line for every question. You keep the last page in mind, skim the summaries of all sections, and open the few that look promising. <b>Native sparse attention</b> (NSA) works exactly like this, in every layer and for every token: a <b>sliding window</b> for the recent text, short <b>summaries</b> of all blocks, and <b>full reading</b> of the best blocks. Its successor, <b>DeepSeek sparse attention</b> (DSA), replaces the summaries by a very fast index which gives every single earlier token a rough score. Only the best tokens are then read properly. "Native" means that the model is trained this way; the shortcuts are not added afterwards.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Full attention compares the query with all earlier keys. But most of the weight usually falls on a few of them.</li>
+      <li><b>NSA, compress:</b> a small network turns each stretch of 32 tokens into one summary key and value. The query is compared with all the summaries.</li>
+      <li><b>NSA, select:</b> these scores also show which blocks are important. The best blocks are read token by token.</li>
+      <li><b>NSA, window:</b> the latest tokens are always read. Gates blend the three results.</li>
+      <li><b>DSA:</b> a tiny "lightning indexer" scores every earlier token instead. Exact attention then covers only the top $k$.</li>
+    </ol>
+  </div>
+  <h2>Fixed patterns (2019–2020) → NSA (February 2025) → DSA (2025)</h2>
+  <p>Early sparse attention used fixed patterns: windows, stripes, a few global tokens (see the page on sparse and sliding-window attention). They save work, but they decide where to look before knowing the question. Later methods selected tokens by content, yet mostly in finished models, and only during generation. Jingyang Yuan and colleagues published <b>NSA</b> in February 2025, with blocks so that the chosen tokens lie next to each other in memory, which graphics processors like, and with a selection that is used during training as well. They report up to 11.6 times faster generation at 64,000 tokens. In the same month, Moonshot AI presented the related <b>MoBA</b> (mixture of block attention). In the autumn DeepSeek put <b>DSA</b> into DeepSeek-V3.2, where each query reads its 2,048 best tokens, however long the text is.</p>
+  $$o_t=\sum_{c\in\{\text{summary},\,\text{selected},\,\text{window}\}}g_t^{\,c}\;\mathrm{Attn}\big(q_t,K_t^{\,c},V_t^{\,c}\big)$$
+  <span class="fx"><b>In words:</b> NSA performs three small attentions instead of one big one and adds the results. Each gets its own weight between 0 and 1, calculated from the current token.<span class="sym">$q_t$ — query of token $t$; $K_t^c,V_t^c$ — keys and values in branch $c$; $g_t^c$ — gate of branch $c$</span></span>
+  $$a_t=\operatorname{softmax}\big(q_t^{\top}\tilde K\big),\qquad \tilde k_i=\varphi\big(k_{is+1},\dots,k_{is+\ell}\big)$$
+  <span class="fx"><b>In words:</b> The block scores come for free from the summary branch. One summary covers $\ell$ tokens, and a new one starts every $s$ tokens, so that neighbours overlap. The blocks with the highest scores are read in full.<span class="sym">$\varphi$ — small learned network that makes the summary; $\ell$ — summary length (32 in the paper); $s$ — stride (16); $a_t$ — scores, from which the best 16 blocks of 64 tokens are chosen</span></span>
+  $$I_{t,i}=\sum_{j=1}^{H}w_{t,j}\,\mathrm{ReLU}\big(q_{t,j}^{\top}k_{i,j}\big),\qquad \text{read the top }k\text{ tokens by }I_{t,i}$$
+  <span class="fx"><b>In words:</b> The index of DSA. A few very small attention heads, calculated with low precision, give every earlier token a number. This still touches every pair, but so cheaply that it hardly matters. The expensive exact attention is needed only for $k$ tokens.<span class="sym">$I_{t,i}$ — index score of earlier token $i$ for query $t$; $H$ — number of small heads; $q_{t,j},k_{i,j}$ — short queries and keys of head $j$; $w_{t,j}$ — weight of head $j$</span></span>
+  <div class="callout"><b>How is the indexer trained?</b> Choosing the top $k$ has no useful gradient. DeepSeek therefore first trains only the indexer, with normal full attention running beside it: its scores should resemble the true attention distribution. After that the whole model is trained with the selection switched on.</div>
+  <p><b>About the data.</b> Keys and queries are simulated, not taken from a model. The text consists of paragraphs with a shared topic. In it we hide 16 tokens that match the query, either scattered or side by side; you decide. In the lab, summaries are plain averages or keep the strongest token per feature, as stand-ins for the learned network $\varphi$, and the indexer sees only part of each key plus some noise. The curves average 40 such texts. Trained models can do better than these stand-ins. The last plot uses the settings of the papers; that one index comparison of DSA costs a fortieth of a full one is our own rough assumption.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With NSA and 192 tokens read closely, only about a third of the attention weight is captured when the important tokens are scattered. One matching token drowns in the average of 32. Switch to DSA: with the same amount of reading it captures about 97%.</li>
+      <li>Now let the important tokens stand side by side. NSA jumps to about 96%, practically the same as DSA. Real information often comes in passages, and whole blocks are faster to fetch from memory.</li>
+      <li>Go back to scattered tokens and change the block length. Blocks of 8 tokens capture about twice as much as blocks of 32, but there are four times as many summaries to compare. Taking the strongest values as summary also helps.</li>
+      <li>Choose DSA and shrink the index keys to 2 of 24 numbers. The rough scores become unreliable and the captured weight falls to about 70%. With more reading the method forgives a bad index.</li>
+      <li>Choose "window only". Without looking at the content, 192 tokens capture about 15%. Picking 192 tokens blindly would do no worse (19%).</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Yuan et al., "Native sparse attention: hardware-aligned and natively trainable sparse attention" (arXiv 2502.11089, 2025; ACL 2025); E. Lu et al., "MoBA: mixture of block attention for long-context LLMs" (arXiv 2502.13189, 2025); DeepSeek-AI, "DeepSeek-V3.2: pushing the frontier of open large language models" (arXiv 2512.02556, 2025); R. Child et al., "Generating long sequences with sparse transformers" (2019).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg"></div></div>
+  <div class="viz" style="margin-top:8px"><canvas id="b"></canvas></div>
+  <div class="row2" style="margin-top:8px"><div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div><div class="viz"><canvas id="d"></canvas><div id="leg3"></div></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 1024, D = 24, NEED = 16, WIN = 64, RUNS = 40, BUD = [32, 64, 96, 128, 192, 256, 384, 512, 768];
+const ui = L.controls("#ctl", {
+  how: { type: "select", label: "method", options: { nsa: "NSA: blocks", dsa: "DSA: single tokens", win: "window only" }, value: "nsa" },
+  spread: { type: "select", label: "the 16 important tokens are", options: { 1: "scattered one by one", 4: "in groups of 4", 16: "all side by side" }, value: "1" },
+  bud: { label: "tokens read closely", min: 0, max: BUD.length - 1, step: 1, value: 4, fmt: (v) => BUD[v] + " of 1,024" },
+  block: { label: "NSA: block length", min: 3, max: 7, step: 1, value: 5, fmt: (v) => 2 ** v + " tokens" },
+  sum: { type: "select", label: "NSA: summary of a block", options: { mean: "average", max: "strongest values" }, value: "mean" },
+  idx: { label: "DSA: size of the index keys", min: 2, max: D, step: 2, value: 8, fmt: (v) => `${v} of ${D} numbers` },
+  btns: { type: "buttons", items: [{ label: "▶ Other texts", primary: true, id: "play", onClick: () => {} }] },
+}, (k) => { if (k === "spread") makeAll(); else curves = null; draw(); });
+let seed = 1, texts = [], shown = 0, curves = null;
+function makeText(R, g) { // keys: paragraph topic + noise; NEED tokens agree with the query; the query also likes recent tokens a little
+  const K = new Float64Array(N * D), q = L.range(D).map(() => R.n()), n0 = L.norm(q); for (let d = 0; d < D; d++) q[d] /= n0; let i = 0; while (i < N) { const len = 30 + R.int(90), mu = L.range(D).map(() => R.n(0, 0.45)); for (const e = Math.min(N, i + len); i < e; i++) for (let d = 0; d < D; d++) K[i * D + d] = mu[d] + R.n(0, 0.8); }
+  const hit = new Uint8Array(N); for (let c = 0; c < NEED / g; c++) { let p; do p = R.int(N - WIN - g); while (L.range(-2, g + 2).some((e) => hit[p + e])); for (let e = 0; e < g; e++) { hit[p + e] = 1; for (let d = 0; d < D; d++) K[(p + e) * D + d] += 5.2 * q[d]; } }
+  const s = new Float64Array(N), P = new Float64Array(N); let mx = -1e9, z = 0; for (let i = 0; i < N; i++) { for (let d = 0; d < D; d++) s[i] += K[i * D + d] * q[d]; P[i] = 1.6 * s[i] + 2.5 * Math.exp(-(N - 1 - i) / 25); mx = Math.max(mx, P[i]); } for (let i = 0; i < N; i++) z += P[i] = Math.exp(P[i] - mx); for (let i = 0; i < N; i++) P[i] /= z; const e = L.range(N * 2).map(() => R.n()); return { K, q, hit, P, e };
+}
+function makeAll() { const R = L.Random(1000 * seed + 7); texts = L.range(RUNS).map(() => makeText(R, +ui.v.spread)); curves = null; }
+function blockScores(x, B) { const n = N / B, key = new Float64Array(D), out = []; for (let b = 0; b < n; b++) { if (ui.v.sum === "mean") { key.fill(0); for (let i = b * B; i < (b + 1) * B; i++) for (let d = 0; d < D; d++) key[d] += x.K[i * D + d] / B; } else { key.fill(0); for (let i = b * B; i < (b + 1) * B; i++) for (let d = 0; d < D; d++) { const v = x.K[i * D + d]; if (Math.abs(v) > Math.abs(key[d])) key[d] = v; } } let s = 0; for (let d = 0; d < D; d++) s += key[d] * x.q[d]; out.push(s); } return out; }
+function indexScores(x, m) { const s = new Float64Array(N), sc = D / m; for (let i = 0; i < N; i++) { let v = 0; for (let d = 0; d < m; d++) v += x.K[i * D + d] * x.q[d]; s[i] = Math.max(0, v * sc + 0.25 * x.e[i]); } return s; }
+function order(x, how) { // reading order of the tokens: whatever comes first is read first
+  const B = 2 ** ui.v.block; if (how === "win") return L.range(N).map((i) => N - 1 - i); if (how === "nsa") { const s = blockScores(x, B), w = L.range(N - WIN, N), o = L.range(s.length).sort((a, b) => s[b] - s[a]); const out = []; for (const b of o) for (let i = b * B; i < (b + 1) * B; i++) if (i < N - WIN) out.push(i); return { s, w, out, o }; } const s = indexScores(x, ui.v.idx); return { s, out: L.range(N).sort((a, b) => s[b] - s[a]) }; }
+function readSet(x, how, budget) { const r = order(x, how); if (how === "win") return { set: r.slice(0, budget) }; if (how === "dsa") return { set: r.out.slice(0, budget), s: r.s }; const w = Math.min(WIN, budget / 2); return { set: [...L.range(N - w, N), ...r.out.slice(0, budget - w)], s: r.s }; }
+const caught = (x, set) => { let m = 0; for (const i of set) m += x.P[i]; return m; };
+function compute() { curves = {}; for (const how of ["win", "nsa", "dsa"]) { const sums = new Float64Array(BUD.length); for (const x of texts) { const r = order(x, how); const list = how === "win" ? r : r.out, c = [0]; list.forEach((i) => c.push(c.at(-1) + x.P[i])); let wc = [0]; for (let i = N - 1; i >= N - WIN; i--) wc.push(wc.at(-1) + x.P[i]); BUD.forEach((b, j) => { if (how === "nsa") { const w = Math.min(WIN, b / 2); sums[j] += wc[w] + c[Math.min(c.length - 1, b - w)]; } else sums[j] += c[b]; }); } curves[how] = Array.from(sums, (v) => v / RUNS); } }
+const loop = L.loop(() => { shown++; if (shown >= RUNS) { shown = 0; seed++; makeAll(); } draw(); }, 2);
+L.playButton(ui.els.play, loop, ["▶ Other texts", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 190, xlim: [0, N], pad: { l: 44, r: 8, t: 22, b: 8 } }), Pb = new L.Plot("#b", { height: 150, xlim: [0, N], pad: { l: 44, r: 8, t: 22, b: 28 } }), Pc = new L.Plot("#c", { height: 195, xlim: [5, 9.6], ylim: [0, 1.04], pad: { l: 44, r: 8, t: 22, b: 28 } }), Pd = new L.Plot("#d", { height: 195, xlim: [3, 6], ylim: [0.8, 6.4], pad: { l: 60, r: 8, t: 22, b: 28 } });
+[Pa, Pb, Pc, Pd].forEach((p) => (p.ondraw = draw));
+const CO = { win: "s2", nsa: "s1", dsa: "s3" };
+function draw() {
+  if (!curves) compute(); const x = texts[shown], how = ui.v.how, budget = BUD[ui.v.bud], { set, s } = readSet(x, how, budget), on = new Uint8Array(N); set.forEach((i) => (on[i] = 1)); const c = L.col(CO[how]), ink = L.col("ink2"), T0 = (p, t) => p.text(t, 6, 10, { px: true, size: 12, weight: 600 }), B = 2 ** ui.v.block;
+  const top = Math.max(...x.P); Pa.setLimits([0, N], [-0.16 * top, top * 1.08]); Pa.clear().axes({ x: false, yfmt: (v) => (v < 0 ? "" : L.pct(v, 0)) }); T0(Pa, "True attention weight of every earlier token, and what is read");
+  const w0 = how === "nsa" ? N - Math.min(WIN, budget / 2) : N, wc = L.col("s2"); let run = -1; for (let i = 0; i <= N; i++) { if (i < N && on[i] && i !== w0) { if (run < 0) run = i; } else if (run >= 0) { const q = run >= w0 ? wc : c; Pa.rect(run, -0.14 * top, Math.max(i, run + 1.6), -0.03 * top, { fill: q, alpha: 1 }); if (i - run > 2) Pa.rect(run, 0, i, top * 1.08, { fill: q, alpha: 0.12 }); run = i === w0 && i < N ? i : -1; } else if (i === w0 && i < N) run = i; }
+  for (let i = 0; i < N; i++) if (x.P[i] > top * 0.004) Pa.line([i + 0.5, i + 0.5], [0, x.P[i]], { color: on[i] ? c : L.col("s8"), width: x.hit[i] ? 2.4 : 1.2 });
+  L.legend("#leg", [{ label: how === "nsa" ? "selected blocks" : "read closely", color: c, kind: "box" }, ...(how === "nsa" ? [{ label: "window of recent tokens", color: wc, kind: "box" }] : []), { label: "weight that is missed", color: L.col("s8"), kind: "line" }]);
+  if (how === "win") { Pb.setLimits([0, N], [0, 1]); Pb.clear().axes({ xlabel: "position in the text", yticks: [] }); T0(Pb, "The window needs no scores: it always takes the latest tokens"); Pb.rect(N - budget, 0, N, 0.8, { fill: c, alpha: 0.5 }); }
+  else { const v = Array.from(s), lo = Math.min(0, ...v), hi = Math.max(...v), w = how === "nsa" ? B : 1, pick = L.range(v.length).filter((b) => on[b * w] && b * w < w0); Pb.setLimits([0, N], [lo * 1.05, hi * 1.1]); Pb.clear().axes({ xlabel: "position in the text" }); T0(Pb, how === "nsa" ? `Cheap preview: score of each block of ${B} tokens` : "Cheap preview: index score of each token"); const ps = new Set(pick); v.forEach((y, b) => { if (how === "nsa") Pb.rect(b * w + w * 0.06, 0, (b + 1) * w - w * 0.06, y, { fill: ps.has(b) ? c : L.col("axis"), alpha: ps.has(b) ? 0.95 : 0.55 }); else if (y > 0) Pb.line([b + 0.5, b + 0.5], [0, y], { color: ps.has(b) ? c : L.col("axis"), width: 1, alpha: ps.has(b) ? 1 : 0.55 }); }); for (let i = 0; i < N; i++) if (x.hit[i]) Pb.dot(i + 0.5, hi * 1.04, { color: L.col("s4"), r: 3 }); }
+  Pc.clear().axes({ xlabel: "tokens read closely", xticks: [5, 6, 7, 8, 9], xfmt: (v) => 2 ** v, yfmt: (v) => (v > 1.001 ? "" : L.pct(v, 0)) }); T0(Pc, "Attention weight captured (40 texts)"); for (const k of ["win", "nsa", "dsa"]) Pc.line(BUD.map(Math.log2), curves[k], { color: L.col(CO[k]), width: k === how ? 3 : 1.8, dash: k === "win" ? [6, 4] : undefined }); Pc.dot(Math.log2(budget), curves[how][ui.v.bud], { color: c, r: 6 });
+  L.legend("#leg2", [["nsa", "NSA"], ["dsa", "DSA"], ["win", "window"]].map(([k, l]) => ({ label: l, color: L.col(CO[k]), kind: k === "win" ? "dash" : "line" })));
+  // work per new token in units of one full key comparison: NSA 512 window + 16 x 64 selected + n/16 summaries; DSA 2048 + n/40 index
+  const ns = L.linspace(3, 6, 70), cost = { full: (n) => n, nsa: (n) => Math.min(n, 512) + Math.min(n, 1024) + n / 16, dsa: (n) => Math.min(n, 2048) + n / 40 }; Pd.clear().axes({ xlabel: "length of the text", xticks: [3, 4, 5, 6], xfmt: (v) => ({ 3: "1,000", 4: "10,000", 5: "100,000", 6: "1 million" })[v], yticks: [1, 2, 3, 4, 5, 6], yfmt: (v) => ({ 2: "100", 4: "10,000", 6: "1 million" })[v] || "" }); T0(Pd, "Work per new token (key comparisons)"); [["full", "s8"], ["nsa", "s1"], ["dsa", "s3"]].forEach(([k, co]) => Pd.line(ns, ns.map((n) => Math.log10(cost[k](10 ** n))), { color: L.col(co), width: 2.4, dash: k === "full" ? [6, 4] : undefined }));
+  L.legend("#leg3", [{ label: "full attention", color: L.col("s8"), kind: "dash" }, { label: "NSA (paper settings)", color: L.col("s1"), kind: "line" }, { label: "DSA, k = 2,048", color: L.col("s3"), kind: "line" }]);
+  const found = L.sum(Array.from(x.hit, (h, i) => h * on[i])); L.readout("#ro", { "important tokens found": `${found} of ${NEED}`, "weight captured in this text": L.pct(caught(x, set), 0), "average of 40 texts": L.pct(curves[how][ui.v.bud], 0), "share of the text read closely": L.pct(budget / N, 0), "cheap comparisons": how === "nsa" ? `${N / B} summaries` : how === "dsa" ? `${N} × ${ui.v.idx}/${D} size` : "none" });
+}
+makeAll(); draw();
+</script>
+</body></html>

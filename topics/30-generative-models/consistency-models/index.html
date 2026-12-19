@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Consistency models &amp; diffusion distillation</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="consistency-models" data-noterms="self-consistency">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A diffusion model is like a driver who only knows which way to turn at the next corner. To reach the destination you must ask at every corner. A <b>consistency model</b> learns something more useful: for every place on the map, the <i>final address</i> of the road that passes through it. Ask once, jump there, done. How can it learn the final address without driving all the roads to the end? With one simple rule: <b>two neighbouring points on the same road must give the same answer</b>. At the very end of the road the answer is known, because you are already there. From there the correct answer spreads backwards, point by point, up to pure noise.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>The deterministic diffusion ODE gives every noise point a path that ends in one clean sample.</li>
+      <li>Define $f(\mathbf x,\sigma)$ as the end of the path through $\mathbf x$ at noise level $\sigma$. At the lowest level it must return its input: $f(\mathbf x,\sigma_{\min})=\mathbf x$.</li>
+      <li>Take a noisy point, move one small step along its path, and ask the network for both. Train the noisier answer to match the cleaner one (whose weights are held fixed).</li>
+      <li>One-step generation: draw noise, evaluate $f$ once.</li>
+      <li>Optional extra steps: add some noise back to the result and jump again, which repairs mistakes.</li>
+    </ol>
+  </div>
+  <h2>Progressive distillation (2022) → consistency models (2023) → few-step image generators</h2>
+  <p>Tim Salimans and Jonathan Ho (2022) trained a student diffusion model to do two teacher steps in one, then repeated the halving, from samplers with up to 8192 steps down to 4. Yang Song, Prafulla Dhariwal, Mark Chen and Ilya Sutskever at OpenAI replaced the ladder of students by the self-consistency rule in 2023. Their model can be distilled from a trained diffusion model (<b>consistency distillation</b>) or trained from data alone (<b>consistency training</b>). Latent consistency models (Simian Luo and colleagues, 2023) brought it to Stable Diffusion with 2 to 4 steps. Two other routes compete: <b>adversarial distillation</b> (SDXL Turbo, Axel Sauer and colleagues, 2023), where a discriminator keeps one-step images sharp, and <b>distribution matching distillation</b> (Tianwei Yin and colleagues, 2023), which compares the scores of real and generated images. Cheng Lu and Yang Song made the continuous-time version stable in 2024 (sCM), and MeanFlow (Zhengyang Geng and colleagues, 2025) learns the <i>average</i> velocity of a flow, which allows one-step models without any teacher.</p>
+  $$f(\mathbf x_\sigma,\sigma)=f(\mathbf x_{\sigma'},\sigma')\quad\text{on the same path},\qquad f(\mathbf x,\sigma_{\min})=\mathbf x$$
+  <span class="fx"><b>In words:</b> Self-consistency plus an anchor. The first equation alone would be satisfied by a network that always says "grey"; the anchor at the lowest noise level rules that out. In practice the anchor is built into the architecture: the network's output is multiplied by a factor that vanishes at $\sigma_{\min}$.<span class="sym">$\mathbf x_\sigma$ — point at noise level $\sigma$; $\sigma_{\min}$ — smallest noise level; $f$ — the consistency function</span></span>
+  $$\mathcal L=\mathbb E\Big[\,d\big(f_\theta(\mathbf x_{\sigma_{n+1}},\sigma_{n+1}),\ f_{\theta^-}(\hat{\mathbf x}_{\sigma_n},\sigma_n)\big)\Big]$$
+  <span class="fx"><b>In words:</b> The training loss. The answer at the noisier level is pulled towards the answer one level lower; the lower one is treated as a fixed target. In distillation the neighbour $\hat{\mathbf x}_{\sigma_n}$ comes from one ODE step of the teacher. In consistency training it is the same clean image with the same noise, only less of it.<span class="sym">$\theta^-$ — copy of the weights without gradient; $d$ — a distance; $\sigma_{n+1}&gt;\sigma_n$ — neighbouring noise levels; $\hat{\mathbf x}$ — estimated neighbour</span></span>
+  $$\mathbf x\leftarrow f(\mathbf x+\tau\boldsymbol\epsilon,\ \tau)$$
+  <span class="fx"><b>In words:</b> Multistep sampling: put back noise of size $\tau$ and jump to the end again, with smaller and smaller $\tau$. Each round keeps the coarse structure and redraws the details with an easier jump.<span class="sym">$\tau$ — a chosen noise level below $\sigma_{\max}$; $\boldsymbol\epsilon$ — fresh Gaussian noise</span></span>
+  <h2>What makes it hard</h2>
+  <p>The map from noise to data is steep: two almost equal noise points can belong to different images, so $f$ has cliffs. Smooth networks round the cliffs, which shows up as blends between images. Errors also travel: level $n+1$ learns from level $n$, so every small mistake near the data is inherited by all noisier levels. Few levels mean large steps and a biased target; many levels mean a long chain and slow learning. Practical recipes start with few levels and increase their number during training.</p>
+  <p><b>About the data.</b> The data are 1-D points from three Gaussians that I chose, so the exact paths are known. The "network" is a table with one free value for every position and noise level; it has no rounding of cliffs to speak of, and shows the effect of the training rule alone.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Look at the middle plot. From pure noise, the diffusion model's first step can only answer with the average of all data (orange dashes; W₁ 0.81). The consistency model jumps directly to the end of each path (blue on grey; W₁ 0.04, about the chance level for 3000 points).</li>
+      <li>Press "▶ Train from scratch". Only the left edge knows the answer at first. The correct colours creep from the data side to the noise side, one level after the other, and the histogram stays wrong until they arrive at the right edge. When training is finished, every black path runs through a single colour: that is self-consistency.</li>
+      <li>Reduce the number of noise levels. With 5 levels the steps between neighbours are too coarse (W₁ about 0.26). With 1 level nothing is gained: the target is the plain average and you are back at the one-step diffusion model. With 80 levels W₁ is about 0.03.</li>
+      <li>Switch to consistency training with 40 levels. Without a teacher the neighbour is only right on average, so the cliffs in the middle plot soften and about 7% of the samples fall between the peaks (1% with a teacher; W₁ 0.13). Now use 4 sampling steps: putting noise back and jumping again brings W₁ down to about 0.05.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Salimans & J. Ho, "Progressive distillation for fast sampling of diffusion models", ICLR (2022); Y. Song, P. Dhariwal, M. Chen & I. Sutskever, "Consistency models", ICML (2023); Y. Song & P. Dhariwal, "Improved techniques for training consistency models" (2023); S. Luo et al., "Latent consistency models" (2023); A. Sauer et al., "Adversarial diffusion distillation" (2023); T. Yin et al., "One-step diffusion with distribution matching distillation", CVPR (2024); C. Lu & Y. Song, "Simplifying, stabilizing and scaling continuous-time consistency models" (2024); Z. Geng et al., "Mean flows for one-step generative modeling", NeurIPS (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="f"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- data: three Gaussians with mean 0 and variance 1; noise is added without shrinking: x = data + σ·noise ----
+const MIX = (() => { const w = [0.3, 0.45, 0.25], m = [-1.6, 0.2, 1.7], s = [0.22, 0.3, 0.16], mu = L.sum(w.map((v, i) => v * m[i])), sd = Math.sqrt(L.sum(w.map((v, i) => v * (s[i] ** 2 + (m[i] - mu) ** 2)))); return { w, m: m.map((v) => (v - mu) / sd), s: s.map((v) => v / sd) }; })();
+const SMIN = 0.01, SMAX = 40, J = 481, U = L.linspace(-4, 4, J);                 // positions are stored in units u = x / sqrt(1 + σ²)
+const levels = (n) => L.range(n + 1).map((i) => (SMIN ** (1 / 7) + (i / n) * (SMAX ** (1 / 7) - SMIN ** (1 / 7))) ** 7);
+const unit = (s) => Math.sqrt(1 + s * s), post = [0, 0, 0];
+function shares(x, s) { let z = 0, b = -1e300; for (let k = 0; k < 3; k++) { const v = MIX.s[k] ** 2 + s * s; post[k] = Math.log(MIX.w[k]) - 0.5 * Math.log(v) - (x - MIX.m[k]) ** 2 / (2 * v); if (post[k] > b) b = post[k]; } for (let k = 0; k < 3; k++) z += post[k] = Math.exp(post[k] - b); for (let k = 0; k < 3; k++) post[k] /= z; }
+const condMean = (x, s, k) => MIX.m[k] + (MIX.s[k] ** 2 / (MIX.s[k] ** 2 + s * s)) * (x - MIX.m[k]);
+function denoise(x, s) { shares(x, s); let g = 0; for (let k = 0; k < 3; k++) g += post[k] * condMean(x, s, k); return g; }   // exact teacher
+function look(F, s, x) { const q = L.clamp((x / unit(s) + 4) / 8, 0, 1) * (J - 1), i = Math.min(J - 2, Math.floor(q)), r = q - i; return F[i] * (1 - r) + F[i + 1] * r; }
+const GH = [[-2.857, 0.01126], [-1.3556, 0.2221], [0, 0.5333], [1.3556, 0.2221], [2.857, 0.01126]];   // 5-point Gauss–Hermite rule
+// target for the table at level n+1, position x: what the (frozen) table says one level lower
+function target(kind, x, s1, s0, F0) {
+  if (kind === "cd") { const g = denoise(x, s1); return look(F0, s0, g + (s0 / s1) * (x - g)); }           // neighbour from one DDIM step of the teacher
+  shares(x, s1); let t = 0; const p = post.slice(); for (let k = 0; k < 3; k++) { if (p[k] < 1e-6) continue; const m = condMean(x, s1, k), sd = Math.sqrt(MIX.s[k] ** 2 * s1 * s1 / (MIX.s[k] ** 2 + s1 * s1)); for (const [z, w] of GH) { const x0 = m + sd * z; t += p[k] * w * look(F0, s0, x0 + (s0 / s1) * (x - x0)); } } return t;   // same clean point, same noise, less of it
+}
+const ui = L.controls("#ctl", {
+  kind: { type: "select", label: "training", value: "cd", options: { cd: "distillation (teacher gives the neighbour)", ct: "from data alone (consistency training)" } },
+  n: { label: "number of noise levels", min: 1, max: 80, value: 40 },
+  k: { label: "sampling steps", min: 1, max: 4, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Train from scratch", primary: true, id: "play", onClick: () => {} }, { label: "Train to the end", onClick: () => { solve(); draw(); } }] },
+}, (key) => { if (key !== "k") solve(); draw(); });
+let sig = [], F = [], sweeps = 0, trained = true;
+const boundary = () => Float64Array.from(U, (u) => u * unit(SMIN));
+function solve() { sig = levels(ui.v.n); F = [boundary()]; for (let n = 1; n <= ui.v.n; n++) F.push(Float64Array.from(U, (u) => target(ui.v.kind, u * unit(sig[n]), sig[n], sig[n - 1], F[n - 1]))); trained = true; }
+function scratch() { sig = levels(ui.v.n); F = sig.map((s, n) => (n ? Float64Array.from(U, (u) => u * 0.3) : boundary())); sweeps = 0; trained = false; }
+function sweep(rate) { const G = F.map((f, n) => (n ? f.map((v, j) => v + rate * (target(ui.v.kind, U[j] * unit(sig[n]), sig[n], sig[n - 1], F[n - 1]) - v)) : f)); let ch = 0; G.forEach((g, n) => { if (n) for (let j = 0; j < J; j += 8) ch = Math.max(ch, Math.abs(g[j] - F[n][j])); }); F = G; sweeps++; return ch; }
+const loop = L.loop(() => { if (trained) scratch(); const r = Math.max(1, Math.round(ui.v.n / 30)); let ch = 1; for (let i = 0; i < r; i++) ch = sweep(0.35); draw(); if (ch < 2e-3) { trained = true; return false; } });
+L.playButton(ui.els.play, loop, ["▶ Train from scratch", "⏸ Pause"]);
+// ---- exact paths (fine DDIM) for comparison ----
+const FINE = levels(400).reverse(), pathFrom = (x) => { const p = [[SMAX, x]]; for (let i = 0; i + 1 < FINE.length; i++) { const g = denoise(x, FINE[i]); x = g + (FINE[i + 1] / FINE[i]) * (x - g); p.push([FINE[i + 1], x]); } return p; };
+const PATHS = L.linspace(-2.1, 2.1, 22).map((u) => pathFrom(u * unit(SMAX))), EX = L.linspace(-3, 3, 121).map((u) => [u, pathFrom(u * unit(SMAX)).pop()[1]]);
+const M = 3000, REF = (() => { const R = L.Random(77); return L.range(30000).map(() => { const k = R.categorical(MIX.w); return R.n(MIX.m[k], MIX.s[k]); }).sort((a, b) => a - b); })();
+const w1 = (x) => { const s = Float64Array.from(x).sort(); let d = 0; for (let i = 0; i < M; i++) d += Math.abs(s[i] - REF[Math.floor((i + 0.5) * REF.length / M)]); return d / M; };
+const TAU = { 1: [], 2: [0.8], 3: [1.5, 0.5], 4: [3, 1, 0.4] };
+function generate() { const R = L.Random(5), x = L.range(M).map(() => look(F[ui.v.n], SMAX, R.n(0, unit(SMAX)))); TAU[ui.v.k].forEach((t) => { const n = L.argmin(sig.map((s) => Math.abs(Math.log(s / t)))); if (n) for (let i = 0; i < M; i++) x[i] = look(F[n], sig[n], x[i] + sig[n] * R.n()); }); return x; }
+const ddim = {}; function ddimSamples(k) { return (ddim[k] ??= (() => { const R = L.Random(5), s = [...levels(Math.max(1, k - 1)).reverse().slice(0, k), 0]; return L.range(M).map(() => { let x = R.n(0, unit(SMAX)); for (let i = 0; i < k; i++) { const g = denoise(x, s[i]); x = g + (s[i + 1] / s[i]) * (x - g); } return x; }); })()); }
+const Pp = new L.Plot("#p", { height: 270, xlim: [-2, 1.6], ylim: [-3, 3], pad: { l: 44, b: 34 } });
+const Pf = new L.Plot("#f", { height: 190, xlim: [-3, 3], ylim: [-2.2, 2.2], pad: { l: 44, b: 34 } });
+const Ph = new L.Plot("#h", { height: 170, xlim: [-2.5, 2.5], ylim: [0, 1.2], pad: { l: 44, b: 34 } });
+Pp.ondraw = Pf.ondraw = Ph.ondraw = draw;
+const colour = (v) => L.rgbStr(L.div(L.clamp(v / 1.5, -1, 1)));
+function draw() {
+  const N = ui.v.n, lo = Math.log10(SMIN), hi = Math.log10(SMAX), rowsN = 120, ls = L.linspace(lo, hi, 90), logs = sig.map(Math.log10);
+  const cells = ls.map((l) => L.argmin(logs.map((v) => Math.abs(v - l))));
+  Pp.setLimits([lo, hi], [-3, 3]); Pp.clear(); Pp.matrix(L.range(rowsN).map((r) => ls.map((l, c) => look(F[cells[c]], 0, 3 - (6 * (r + 0.5)) / rowsN))), (v) => L.mix(L.hex2rgb(L.col("surface")), L.div(L.clamp(v / 1.5, -1, 1)), 0.75), [lo, -3, hi, 3]);
+  Pp.axes({ grid: false, xlabel: "noise level σ", ylabel: "x / √(1+σ²)", xticks: [-2, -1, 0, 1], xfmt: (v) => L.fmt(10 ** v, 2) });
+  Pp.clip(true); PATHS.forEach((p) => Pp.line(p.map((q) => Math.log10(q[0])), p.map((q) => q[1] / unit(q[0])), { color: L.col("ink"), width: 1, alpha: 0.65 })); Pp.clip(false);
+  L.legend("#leg1", [{ label: "answer f(x, σ): low end (−1.5)", color: colour(-1.5) }, { label: "middle (0)", color: colour(0) }, { label: "high end (+1.5)", color: colour(1.5) }, { label: "exact paths from noise (right) to data (left)", color: L.col("ink"), kind: "line" }]);
+  Pf.clear().axes({ xlabel: "starting noise (right edge of the map above)", ylabel: "answer" }); Pf.clip(true); Pf.line(EX.map((e) => e[0]), EX.map((e) => e[1]), { color: L.col("ink2"), width: 5, alpha: 0.35 });
+  Pf.line(U, F[N], { color: L.col("s1"), width: 2.2 }); Pf.line(U, Array.from(U, (u) => denoise(u * unit(SMAX), SMAX)), { color: L.col("s2"), width: 2, dash: [5, 4] }); Pf.clip(false);
+  L.legend("#leg2", [{ label: "exact end of the path", color: L.col("ink2"), kind: "line" }, { label: "consistency model, one jump", color: L.col("s1"), kind: "line" }, { label: "diffusion model, one step (average of all data)", color: L.col("s2"), kind: "dash" }]);
+  const x = generate(), y = ddimSamples(ui.v.k), H = L.histogram(x, -2.5, 2.5, 80), ds = Array.from(H.counts, (c) => c / M / H.width), xs = L.linspace(-2.5, 2.5, 300), px = xs.map((v) => L.sum(MIX.w.map((w, k) => w * L.normPdf(v, MIX.m[k], MIX.s[k]))));
+  Ph.setLimits([-2.5, 2.5], [0, Math.min(2, 1.1 * Math.max(...px, ...ds))]); Ph.clear().axes({ xlabel: `generated x (${ui.v.k} step${ui.v.k > 1 ? "s" : ""})`, ylabel: "density" }); Ph.clip(true); Ph.bars(H.centers, ds, H.width * 0.92, { color: L.col("s1") }); Ph.clip(false); Ph.line(xs, px, { color: L.col("s2"), width: 2.2 });
+  L.legend("#leg3", [{ label: "samples of the consistency model", color: L.col("s1") }, { label: "data density", color: L.col("s2"), kind: "line" }]);
+  const between = (a) => L.mean(a.map((v) => (Math.min(...MIX.m.map((m, k) => Math.abs(v - m) / MIX.s[k])) > 3 ? 1 : 0)));
+  L.readout("#ro", { "distance to the data (W₁)": L.fmt(w1(x), 3), [`diffusion (DDIM), ${ui.v.k} step${ui.v.k > 1 ? "s" : ""}`]: L.fmt(w1(y), 3), "samples between the peaks": L.pct(between(x), 1), "training": trained ? "converged" : `sweep ${sweeps}` });
+}
+solve(); draw();
+</script>
+</body></html>

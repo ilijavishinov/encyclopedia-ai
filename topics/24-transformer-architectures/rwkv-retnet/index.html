@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RWKV &amp; RetNet: attention that folds into a recurrence</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rwkv-retnet" data-noterms="moment, independent, exponential, channel, channels, chunk, chunks, head, heads, state, fade, loud, key">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>You want to know the average of everything a speaker has said, with older words counting less. One way: write down all words, and at every moment recompute the weighted average over the whole list. That is what attention does, and the list keeps growing. The other way: keep one running total. With each new word, fade the total a little and add the word. Both give <b>exactly the same number</b>, but the second needs no list. The trick works because the fade is the same for everything: old words never change their <i>relative</i> importance. Softmax attention does not allow it, because every new question reshuffles the weights of all old words. <b>RetNet</b> and <b>RWKV</b> give up that freedom and gain the running total. Train them as one big matrix product on a GPU, then run them like a small recurrent network.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Give each token a key and a value (RetNet also a query), like in attention.</li>
+      <li>The weight of an old token is its key score times a fade factor for every token that has passed since.</li>
+      <li><b>Parallel form</b>: build the whole weight table at once. Good for training, when all tokens are known.</li>
+      <li><b>Recurrent form</b>: fade the state, add the new token, read off the answer. Good for generating text.</li>
+      <li><b>Chunkwise form</b> (RetNet): parallel inside a chunk, recurrent between chunks. Good for long inputs.</li>
+      <li>Different heads or channels fade at different speeds, so some remember a few words and others whole pages.</li>
+    </ol>
+  </div>
+  <h2>Attention-free transformer (2021) → RWKV (2021–23) → RetNet (2023) → RWKV-7 (2025)</h2>
+  <p>Shuangfei Zhai and colleagues at Apple proposed an attention-free transformer in 2021, with position weights instead of query–key scores. Bo Peng, an independent developer, turned the position weights into a simple decay per channel and noticed that the layer then becomes an RNN. He built <b>RWKV</b> (named after its four parameters R, W, K, V) with an open community and trained it up to 14 billion parameters; the paper followed in 2023. The same year Yutao Sun and colleagues at Microsoft Research and Tsinghua published the <b>Retentive Network</b> with the three equivalent forms.</p>
+  <p>Plain decay turned out to be too rigid: the fade speed cannot react to the content, and stored facts cannot be overwritten. The successors fixed this step by step. RWKV-5 and RWKV-6 (2024) use matrix-valued states and a decay that depends on the input. RWKV-7 "Goose" (2025) adds a generalized delta rule that can replace old values. Gated linear attention, Mamba-2 and Gated DeltaNet belong to the same family.</p>
+  $$\text{RetNet: }\;\operatorname{Ret}(X)=\big(QK^{\top}\odot D\big)V,\qquad D_{nm}=\begin{cases}\gamma^{\,n-m}&n\ge m\\0&n\lt m\end{cases}$$
+  <span class="fx"><b>In words:</b> The parallel form. It looks like attention with the softmax removed and a fade table $D$ multiplied in. $D$ does two jobs at once: zeros hide the future, and powers of $\gamma$ fade the past.<span class="sym">$Q,K,V$ — queries, keys, values, one row per token; $\odot$ — multiply entry by entry; $\gamma$ — fade factor of this head, slightly below 1</span></span>
+  $$S_n=\gamma\,S_{n-1}+k_n^{\top}v_n,\qquad \operatorname{Ret}(x_n)=q_n S_n$$
+  <span class="fx"><b>In words:</b> The recurrent form of the same layer. The state $S$ is one matrix. Fade it, add the new key–value pair, multiply by the query. Write the sum out and you get row $n$ of the parallel form. Nothing is approximated.<span class="sym">$S_n$ — state after token $n$, a square matrix that never grows; $q_n,k_n,v_n$ — row vectors of token $n$</span></span>
+  $$\text{RWKV-4: }\;wkv_t=\frac{\sum_{i\lt t}e^{-(t-1-i)w+k_i}\,v_i+e^{u+k_t}v_t}{\sum_{i\lt t}e^{-(t-1-i)w+k_i}+e^{u+k_t}}$$
+  <span class="fx"><b>In words:</b> RWKV keeps the exponential and the normalization of softmax, but the score has no query in it. It is a weighted average of past values, per channel. A token counts more if its key $k_i$ is large and less the older it is. Numerator and denominator are two running totals, so this folds into a recurrence too. A separate gate (the R) decides how much of the average is used.<span class="sym">$w$ — fade speed, learned per channel; $k_i,v_i$ — key and value of token $i$; $u$ — extra weight for the current token</span></span>
+  $$\gamma_h=1-2^{-5-h},\quad h=0,1,2,\dots$$
+  <span class="fx"><b>In words:</b> RetNet's fade factors: 0.969, 0.984, 0.992 and so on. The half-life doubles from head to head: about 22, 44 and 88 tokens.<span class="sym">$h$ — index of the head</span></span>
+  <h2>What is given up</h2>
+  <p>A softmax head can wait thousands of tokens and then look at exactly one of them with full strength. A fading head cannot: whatever is old has faded, whether the new token needs it or not. And all stored pairs share one fixed-size state, so they blur when there are many. This is why many 2025 models mix such layers with a few real attention layers.</p>
+  <p><b>About the data.</b> The word vectors and the projection matrices are random, not trained. The lab demonstrates the algebra (three computations, one result), not language understanding.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ and watch the two middle pictures. Left, the row of the table that belongs to the current word. Right, the state, which changes its content but not its size. The bars below show both outputs: they coincide, and the readout gives a difference at the level of rounding errors.</li>
+      <li>Switch to softmax attention. Now the memory on the right grows by one row per word. It has to keep every key and value, because the next query may weigh them differently.</li>
+      <li>Shorten the half-life to 1 token: the table keeps only a narrow band along the diagonal. Set it to 20: every word is still heard at the end.</li>
+      <li>Click a word near the beginning to make it loud (★). In RWKV it dominates the average for a while, until it has faded. That is how a token can ask to be remembered.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Zhai et al., "An attention free transformer" (2021); B. Peng et al., "RWKV: reinventing RNNs for the transformer era", Findings of EMNLP (2023); Y. Sun et al., "Retentive network: a successor to transformer for large language models" (2023); B. Peng et al., "Eagle and Finch: RWKV with matrix-valued states and dynamic recurrence" (2024); B. Peng et al., "RWKV-7 Goose with expressive dynamic state evolution" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="w"></canvas></div>
+  <div class="row2" style="margin-top:8px">
+    <div class="viz"><canvas id="p"></canvas></div>
+    <div class="viz"><canvas id="s"></canvas></div>
+  </div>
+  <div class="viz" style="margin-top:8px"><canvas id="o"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const WORDS = "the spy hid the code in a red book near the old mill".split(" "), N = WORDS.length, D = 6;
+const loud = new Set(); let t = N - 1;
+const ui = L.controls("#ctl", {
+  model: { type: "select", label: "layer", options: { ret: "RetNet (retention)", rwkv: "RWKV-4 (one channel group)", soft: "softmax attention" }, value: "ret" },
+  hl: { label: "half-life of a memory", min: 0, max: 5, step: 0.1, value: 2, fmt: (v) => L.fmt(2 ** v, 1) + " tokens" },
+  t: { label: "current word", min: 1, max: N, step: 1, value: N, fmt: (v) => `${v}: ${WORDS[v - 1]}` },
+  chunk: { label: "chunk size (RetNet)", min: 1, max: N, step: 1, value: 4 },
+  btns: { type: "buttons", items: [{ label: "▶ Read the sentence", primary: true, id: "play", onClick: () => {} }, { label: "No loud words", onClick: () => { loud.clear(); draw(); } }] },
+}, (k, v) => { if (k === "t") t = v - 1; draw(); });
+const R = L.Random(11), rm = () => L.range(D).map(() => L.range(D).map(() => R.n(0, D ** -0.5))), EMB = {}; WORDS.forEach((w) => (EMB[w] = EMB[w] || L.range(D).map(() => R.n())));
+const X = WORDS.map((w) => EMB[w]), WQ = rm(), WK = rm(), WV = rm(), Q = L.matmul(X, WQ), K0 = L.matmul(X, WK), V = L.matmul(X, WV);
+function compute() { // every model in its parallel form (weight table) and its recurrent form (state)
+  const f = 0.5 ** (1 / 2 ** ui.v.hl), m = ui.v.model, A = L.zeros(N, N), boost = (i) => (loud.has(i) ? 1 : 0); let rec = [], states = [], chunked = null;
+  const K = K0.map((k, i) => k.map((v) => v * (m === "ret" && boost(i) ? 3 : 1))), sc = K0.map((k, i) => k[0] + 2.5 * boost(i));
+  if (m === "ret") {
+    for (let i = 0; i < N; i++) for (let j = 0; j <= i; j++) A[i][j] = L.dot(Q[i], K[j]) * f ** (i - j);
+    let S = L.zeros(D, D); for (let i = 0; i < N; i++) { S = S.map((r, a) => r.map((v, b) => f * v + K[i][a] * V[i][b])); states.push(S); rec.push(L.range(D).map((b) => L.sum(Q[i].map((q, a) => q * S[a][b])))); }
+    const C = ui.v.chunk; chunked = []; let T = L.zeros(D, D);
+    for (let s = 0; s < N; s += C) { const e = Math.min(N, s + C); for (let i = s; i < e; i++) chunked.push(L.range(D).map((b) => { let o = L.sum(Q[i].map((q, a) => q * T[a][b])) * f ** (i - s + 1); for (let j = s; j <= i; j++) o += L.dot(Q[i], K[j]) * f ** (i - j) * V[j][b]; return o; })); T = T.map((r, a) => r.map((v, b) => { let o = v * f ** (e - s); for (let j = s; j < e; j++) o += f ** (e - 1 - j) * K[j][a] * V[j][b]; return o; })); }
+  } else if (m === "rwkv") {
+    for (let i = 0; i < N; i++) { for (let j = 0; j <= i; j++) A[i][j] = Math.exp(sc[j]) * f ** Math.max(0, i - j - 1); const z = L.sum(A[i]); A[i] = A[i].map((v) => v / z); }
+    let top = new Array(D).fill(0), bot = 0; for (let i = 0; i < N; i++) { const e = Math.exp(sc[i]); rec.push(top.map((a, b) => (a + e * V[i][b]) / (bot + e))); top = top.map((a, b) => f * a + e * V[i][b]); bot = f * bot + e; states.push([top.slice(), [bot]]); }
+  } else {
+    for (let i = 0; i < N; i++) { const p = L.softmax(L.range(i + 1).map((j) => L.dot(Q[i], K0[j]) / Math.sqrt(D) * 2 + 2.5 * boost(j))); p.forEach((v, j) => (A[i][j] = v)); states.push(L.range(i + 1).map((j) => K0[j].concat(V[j]))); }
+    rec = L.matmul(A, V);
+  }
+  return { A, par: L.matmul(A, V), rec, chunked, states, f };
+}
+const loop = L.loop((dt) => { clock += dt; if (clock > 0.55) { clock = 0; if (t >= N - 1) return false; t++; ui.set("t", t + 1, false); draw(); } }); let clock = 0;
+L.playButton(ui.els.play, loop, ["▶ Read the sentence", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (loop.running && t >= N - 1) { t = 0; clock = 0; ui.set("t", 1, false); draw(); } });
+const Pw = new L.Plot("#w", { height: 150, xlim: [-0.5, N - 0.5], ylim: [-1, 1], pad: { l: 8, r: 8, t: 22, b: 24 } }), Pp = new L.Plot("#p", { height: 270, xlim: [0, N], ylim: [0, N], pad: { l: 40, r: 6, t: 24, b: 8 } }), Ps = new L.Plot("#s", { height: 270, xlim: [0, 12], ylim: [0, N], pad: { l: 12, r: 12, t: 24, b: 8 } }), Po = new L.Plot("#o", { height: 150, xlim: [-0.6, D - 0.4], ylim: [-1, 1], pad: { l: 44, r: 8, t: 22, b: 24 } });
+[Pw, Pp, Ps, Po].forEach((p) => (p.ondraw = draw));
+Pw.interact({ click: (x) => { const i = Math.round(x); if (i < 0 || i >= N) return; loud.has(i) ? loud.delete(i) : loud.add(i); draw(); } });
+function draw() {
+  const m = ui.v.model, c = compute(), ink = L.col("ink2"), wt = c.A[t], mx = Math.max(...wt.map(Math.abs)), big = Math.max(...c.A.flat().map(Math.abs)), sg = m === "ret", shade = (v, s) => (sg || s ? L.div(L.clamp(v, -1, 1)) : L.seq(0.95 * Math.sqrt(Math.max(0, v))));
+  const lo = Math.min(0, ...wt) < -1e-9 ? -1.25 * mx : -0.25 * mx; Pw.setLimits([-0.5, N - 0.5], [lo, 1.25 * mx]); Pw.clear(); Pw.text(`Weight of every word so far in the output at “${WORDS[t]}”. Click a word to make it loud.`, 8, 10, { px: true, size: 12, weight: 600 });
+  Pw.hline(0, { color: L.col("axis"), width: 1 }); Pw.bars(L.range(t + 1), wt.slice(0, t + 1), 0.7, { colors: L.range(t + 1).map((i) => (loud.has(i) ? L.col("s4") : L.col("s1"))) });
+  WORDS.forEach((w, i) => Pw.text((loud.has(i) ? "★" : "") + w, i, lo, { dy: 12, align: "center", baseline: "middle", size: 12, weight: i === t ? 800 : 400, color: i > t ? L.rgba(ink, 0.5) : i === t ? L.col("s2") : L.col("ink") }));
+  Pp.clear(); Pp.text("Parallel form: one big table", 4, 11, { px: true, size: 12, weight: 600 }); Pp.matrix(c.A.map((r, i) => r.map((v, j) => (j > i ? null : v / big))), (v, i) => (v === null ? L.hex2rgb(L.col("surface")) : L.mix(shade(v), L.hex2rgb(L.col("surface")), i === t ? 0 : 0.35)), [0, 0, N, N]);
+  WORDS.forEach((w, i) => Pp.text(w, 0, N - i - 0.5, { dx: -5, align: "right", baseline: "middle", size: 11, weight: i === t ? 800 : 400, color: i === t ? L.col("s2") : L.col("ink") })); Pp.rect(0, N - t - 1, N, N - t, { fill: false, stroke: L.col("s2"), width: 2.2 }); Pp.rect(0, 0, N, N, { fill: false, stroke: L.col("axis") });
+  const S = c.states[t], sm = Math.max(...S.flat().map(Math.abs)) || 1; Ps.clear(); Ps.text(m === "soft" ? "Memory: every key and value" : "Recurrent form: the state", 4, 11, { px: true, size: 12, weight: 600 }); let size = S.flat().length;
+  if (m === "ret") Ps.matrix(S, (v) => L.div(L.clamp(v / sm, -1, 1)), [2, 2.5, 10, 10.5]), Ps.rect(2, 2.5, 10, 10.5, { fill: false, stroke: L.col("axis") }), Ps.text("6 × 6 numbers, always", 6, 1.5, { align: "center", size: 12, color: ink });
+  else if (m === "rwkv") { Ps.matrix([S[0]], (v) => L.div(L.clamp(v / sm, -1, 1)), [1, 7, 11, 8.6]); Ps.rect(1, 7, 11, 8.6, { fill: false, stroke: L.col("axis") }); Ps.matrix([S[1]], (v) => L.div(L.clamp(v / sm, -1, 1)), [1, 4, 2.67, 5.6]); Ps.rect(1, 4, 2.67, 5.6, { fill: false, stroke: L.col("axis") }); Ps.text("running sum of values (numerator)", 1, 9, { size: 11.5, color: ink }); Ps.text("running sum of weights (denominator)", 1, 6, { size: 11.5, color: ink }); Ps.text("7 numbers, always", 1, 2.6, { size: 12, color: ink }); }
+  else { Ps.matrix(S, (v) => L.div(L.clamp(v / sm, -1, 1)), [0, N - t - 1, 12, N]); Ps.rect(0, N - t - 1, 12, N, { fill: false, stroke: L.col("axis") }); if (t < N - 1) Ps.text(`${t + 1} rows and growing`, 6, N - t - 1, { dy: 16, align: "center", size: 12, color: ink }); }
+  const a = c.par[t], b = c.rec[t], om = 1.15 * Math.max(0.2, ...a.map(Math.abs)); Po.setLimits([-0.6, D - 0.4], [-om, om]); Po.clear().axes({ xlabel: "coordinate", xticks: L.range(0, D - 1), xfmt: (v) => v + 1 }); Po.text(`Output at “${WORDS[t]}”, computed separately`, 6, 10, { px: true, size: 12, weight: 600 });
+  const forms = m === "ret" ? [a, b, c.chunked[t]] : m === "rwkv" ? [a, b] : [a], cols = ["s1", "s3", "s4"], w = 0.8 / forms.length; forms.forEach((f, i) => Po.bars(L.range(D).map((x) => x + (i - (forms.length - 1) / 2) * w), f, w * 0.95, { color: L.col(cols[i]) })); Po.hline(0, { color: L.col("axis"), width: 1 });
+  L.legend("#leg", ["parallel form", "recurrent form", "chunkwise form"].slice(0, forms.length).map((l, i) => ({ label: l, color: L.col(cols[i]) })));
+  const diff = Math.max(...forms.slice(1).flatMap((f, i) => c.par.flatMap((r, n) => r.map((v, d) => Math.abs(v - [c.rec, c.chunked][i][n][d]))))), C = ui.v.chunk;
+  L.readout("#ro", { "largest difference between the forms": forms.length > 1 ? (diff === 0 ? "0" : diff.toExponential(0)) : "no recurrent form", "numbers kept in memory now": size, "fade per token": m === "soft" ? "–" : L.fmt(c.f, 3), "sequential steps to train on this text": m === "ret" ? `1 parallel, ${Math.ceil(N / C)} chunkwise, ${N} recurrent` : m === "rwkv" ? `1 parallel, ${N} recurrent` : "1 parallel" });
+}
+draw();
+</script>
+</body></html>

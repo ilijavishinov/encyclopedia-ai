@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ControlNet &amp; conditioning a diffusion model</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="controlnet" data-noterms="moment, sketch, sketches, pose, outlines, outline">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Words are a poor way to say "put the hand exactly here". A pencil outline says it at once. <b>ControlNet</b> teaches a finished image generator to obey such outlines without damaging what it already knows. Think of an experienced painter (the big model) who gets an assistant. The painter's habits are frozen: nothing the assistant does can make him forget how to paint. The assistant looks at the outline and whispers corrections while he works. On the first day the assistant is told to say nothing at all, so the paintings are exactly as good as before. Then he learns, from examples, when a whisper helps. Because the starting point is perfect silence rather than random noise, training can never begin by wrecking the paintings.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Take a trained diffusion model and lock its weights.</li>
+      <li>Copy its encoder half. The copy is trainable and receives an extra input: an edge map, pose skeleton, depth map, segmentation map or scribble.</li>
+      <li>Connect the copy back through <b>zero convolutions</b>, 1×1 layers whose weights and biases start at exactly 0. At step 0 the combined model equals the original.</li>
+      <li>Train on pairs (image, hint extracted from that image) with the ordinary denoising loss.</li>
+      <li>When generating, multiply the copy's output by a control strength: 0 ignores the hint, 1 follows it.</li>
+    </ol>
+  </div>
+  <h2>Concatenation and cross-attention → ControlNet (2023) → T2I-Adapter and IP-Adapter (2023)</h2>
+  <p>There are three standard ways to feed a condition into a diffusion model: add it to the time embedding (class labels), let the network read it by cross-attention (text), or stack it onto the input channels (super-resolution, inpainting). The third way needs the whole model to be retrained. In February 2023 Lvmin Zhang, Anyi Rao and Maneesh Agrawala at Stanford showed that Stable Diffusion could learn new spatial conditions from as few as tens of thousands of pairs, some of them on a single consumer GPU, by training only a copy with zero-initialised connections. Their paper received a best paper award (Marr Prize) at ICCV 2023. <b>T2I-Adapter</b> (Chong Mou and colleagues, 2023) does a similar job with a much smaller side network, and <b>IP-Adapter</b> (Hu Ye and colleagues, 2023) adds an image as a prompt through separate cross-attention layers. Transformer generators such as FLUX and Stable Diffusion 3 have ControlNets too, and recent models are often trained from the start to accept reference images.</p>
+  $$\mathbf y_c=\mathcal F(\mathbf x;\Theta)+\mathcal Z\big(\mathcal F(\mathbf x+\mathcal Z(\mathbf c;\Theta_{z1});\,\Theta_c);\,\Theta_{z2}\big)$$
+  <span class="fx"><b>In words:</b> One block with control. The first term is the untouched original block. The second is the trainable copy, which sees the features plus the hint and whose output passes a zero convolution before it is added. With all zero-convolution weights at 0 the second term vanishes.<span class="sym">$\mathcal F$ — network block; $\Theta$ — frozen weights; $\Theta_c$ — trainable copy; $\mathcal Z$ — zero convolution; $\mathbf c$ — hint</span></span>
+  $$y=w\,h+b,\qquad\frac{\partial y}{\partial w}=h\neq0,\quad\frac{\partial y}{\partial h}=w=0$$
+  <span class="fx"><b>In words:</b> Why a layer of zeros can learn. The gradient for its own weight is the incoming feature $h$, which is not zero, so the very first step makes $w$ non-zero. Only the gradient passed further back is zero, and only at that first moment. All-zero initialisation is fatal in the middle of a network but fine for a last, added connection.<span class="sym">$h$ — feature from the trainable copy; $w,b$ — weight and bias of the zero convolution; $y$ — what is added to the frozen model</span></span>
+  $$\mathcal L=\mathbb E_{\mathbf x_0,t,c_{\text{text}},\mathbf c,\boldsymbol\epsilon}\big\|\boldsymbol\epsilon-\boldsymbol\epsilon_\theta(\mathbf x_t,t,c_{\text{text}},\mathbf c)\big\|^2$$
+  <span class="fx"><b>In words:</b> The loss is the plain diffusion loss with the hint as one more input. No term says "follow the outline". The model follows it because an outline makes the clean image easier to guess. During training half of the text prompts are blanked so that the copy learns to read the meaning from the hint alone.<span class="sym">$c_{\text{text}}$ — text prompt; $\mathbf c$ — hint image; $\boldsymbol\epsilon_\theta$ — frozen model plus control branch</span></span>
+  <h2>The toy</h2>
+  <p>An "image" here is a smooth curve of 32 points. The frozen base model is the exact denoiser for such curves. The hint is a strip that says for each position "above zero", "below zero" or nothing, much like a segmentation map. The control branch is a small convolutional network (window of 11 positions, 32 hidden channels, about 800 weights) that sees the hint and the base model's current guess; its output layer is the zero convolution. It is trained in your browser, once with a zero and once with a random output layer.</p>
+  <p><b>About the data.</b> Training curves are random draws from a Gaussian process with a correlation length of about 3 positions; hints are computed from the curves, with random gaps. Nothing else was tuned to make control work. Because the base model is exact here, it cannot be improved by training; the effect of damaging it is visible in the loss of the random start only.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Click or drag on the strip below the curves: each click switches a position between "above", "below" and "no wish". The green curves follow the new hint at once, with the same smoothness as the grey ones. The frozen model supplies the style, the branch supplies the wish.</li>
+      <li>Press "Back to step 0". With the zero start, the green curves lie exactly on the grey ones and about half of the points obey by luck; the loss equals that of the frozen model. Press ▶: after 20 steps about 90% obey, after 100 steps about 98%.</li>
+      <li>Compare the two loss curves. The random start begins at more than twice the frozen model's loss (about 1.1 against 0.45), because random corrections are injected into a model that was already good. Here it recovers within some 50 steps. In a real model with billions of weights the damage reaches deep features and costs far more.</li>
+      <li>Train to the end, then vary the control strength: at 0.5 about 87% of the points obey, at 1 nearly all. At 2 all obey, but the curves are exaggerated: the average height in the wished direction grows from 0.9 to 1.3. Too much control spoils the style, as in image generators.</li>
+    </ul>
+  </div>
+  <div class="refs">References: L. Zhang, A. Rao & M. Agrawala, "Adding conditional control to text-to-image diffusion models", ICCV (2023); C. Mou et al., "T2I-Adapter: learning adapters to dig out more controllable ability for text-to-image diffusion models" (2023); H. Ye et al., "IP-Adapter: text compatible image prompt adapter for text-to-image diffusion models" (2023); R. Rombach et al., "High-resolution image synthesis with latent diffusion models", CVPR (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 32, W = 5, NIN = 2 * (2 * W + 1) + 1, H = 32, TOTAL = 1500;
+// ---- frozen base model: exact denoiser of smooth random curves (Gaussian process), D = K (K + σ²)⁻¹ x ----
+const E = L.eigSym(L.range(N).map((i) => L.range(N).map((j) => Math.exp(-((i - j) ** 2) / (2 * 3.2 ** 2)) + (i === j ? 1e-4 : 0)))), lam = E.values.map((v) => Math.max(v, 1e-6)), Q = E.vectors;
+function base(x, s) { const o = new Float64Array(N); for (let k = 0; k < N; k++) { let a = 0; for (let i = 0; i < N; i++) a += Q[i][k] * x[i]; a *= lam[k] / (lam[k] + s * s); for (let i = 0; i < N; i++) o[i] += a * Q[i][k]; } return o; }
+const curve = (R) => { const o = new Float64Array(N); for (let k = 0; k < N; k++) { const a = R.n() * Math.sqrt(lam[k]); for (let i = 0; i < N; i++) o[i] += a * Q[i][k]; } return o; };
+const hintOf = (x, R) => { const c = Float64Array.from(x, Math.sign); for (let g = R.int(3); g > 0; g--) { const a = R.int(N), n = 3 + R.int(12); for (let i = a; i < Math.min(N, a + n); i++) c[i] = 0; } return c; };
+// ---- control branch: window of hint + window of base guess -> 32 tanh channels -> output layer (zero convolution) ----
+class Control {
+  constructor(zero, seed) { const R = L.Random(seed); this.A = Float64Array.from({ length: H * (NIN + 1) }, () => R.n(0, 1 / Math.sqrt(NIN))); this.B = Float64Array.from({ length: H + 1 }, () => (zero ? 0 : R.n(0, 0.35))); this.gA = new Float64Array(this.A.length); this.gB = new Float64Array(H + 1); this.m = [new Float64Array(this.A.length), new Float64Array(H + 1)]; this.v = [new Float64Array(this.A.length), new Float64Array(H + 1)]; this.t = 0; this.x = new Float64Array(NIN + 1); this.h = new Float64Array(H + 1); this.hist = []; this.run = null; }
+  load(c, d, i, s) { const x = this.x; for (let k = -W, j = 0; k <= W; k++, j++) { const p = i + k, ok = p >= 0 && p < N; x[j] = ok ? c[p] : 0; x[2 * W + 1 + j] = ok ? d[p] : 0; } x[NIN - 1] = Math.log(s) / 2; x[NIN] = 1; }
+  at(c, d, i, s) { this.load(c, d, i, s); const { x, h, A, B } = this; let y = B[H]; for (let k = 0; k < H; k++) { let z = 0; const o = k * (NIN + 1); for (let j = 0; j <= NIN; j++) z += A[o + j] * x[j]; h[k] = Math.tanh(z); y += B[k] * h[k]; } return y; }
+  back(g) { const { x, h, A, B, gA, gB } = this; gB[H] += g; for (let k = 0; k < H; k++) { gB[k] += g * h[k]; const q = g * B[k] * (1 - h[k] * h[k]), o = k * (NIN + 1); for (let j = 0; j <= NIN; j++) gA[o + j] += q * x[j]; } }
+  adam(lr) { this.t++; const a = lr * Math.sqrt(1 - 0.999 ** this.t) / (1 - 0.9 ** this.t); [[this.A, this.gA], [this.B, this.gB]].forEach(([p, g], i) => { const m = this.m[i], v = this.v[i]; for (let j = 0; j < p.length; j++) { m[j] += 0.1 * (g[j] - m[j]); v[j] += 0.001 * (g[j] * g[j] - v[j]); p[j] -= a * m[j] / (Math.sqrt(v[j]) + 1e-8); g[j] = 0; } }); }
+}
+const cout = (s) => s / Math.sqrt(1 + s * s);
+let nets, RT, step, baseLoss;
+function init() { nets = { zero: new Control(true, 1), rand: new Control(false, 1) }; RT = L.Random(2); step = 0; baseLoss = null; trainStep(false); }   // the last call only measures the loss at step 0
+function trainStep(learn = true) { // one batch of 12 curves, the same for both networks; loss = squared error of the clean curve / cout²
+  const lr = 0.004 * Math.min(1, (TOTAL - step) / 700 + 0.05), l = { zero: 0, rand: 0 }; let lb = 0; const BS = 12;
+  for (let b = 0; b < BS; b++) { const x0 = curve(RT), c = hintOf(x0, RT), s = Math.exp(RT.n(-0.2, 1)), x = x0.map((v) => v + s * RT.n()), d = base(x, s), co = cout(s);
+    for (let i = 0; i < N; i++) { const r = (x0[i] - d[i]) / co; lb += r * r / N / BS; for (const k of ["zero", "rand"]) { const n = nets[k], e = n.at(c, d, i, s) - r; l[k] += e * e / N / BS; if (learn) n.back(2 * e / N / BS); } } }
+  if (learn) { nets.zero.adam(lr); nets.rand.adam(lr); step++; }
+  const sm = (o, v) => (o === null ? v : step < 30 ? L.lerp(o, v, 0.25) : 0.97 * o + 0.03 * v); baseLoss = sm(baseLoss, lb); ["zero", "rand"].forEach((k) => { nets[k].run = sm(nets[k].run, l[k]); if (step < 20 || step % 10 === 0) nets[k].hist.push([step, nets[k].run]); });
+}
+const ui = L.controls("#ctl", {
+  net: { type: "select", label: "control branch used for the curves", value: "zero", options: { zero: "output layer started at zero", rand: "output layer started at random" } },
+  str: { label: "control strength", min: 0, max: 2, step: 0.1, value: 1, fmt: (v) => v.toFixed(1) },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Back to step 0", onClick: () => { loop.stop(); init(); draw(); } }, { label: "New noise", onClick: () => { seed++; draw(); } }, { label: "Clear hint", onClick: () => { hint.fill(0); draw(); } }] },
+}, () => draw());
+let seed = 1; const hint = Float64Array.from({ length: N }, (_, i) => (i >= 2 && i < 9 ? 1 : i >= 12 && i < 20 ? -1 : i >= 24 && i < 30 ? 1 : 0));
+const SIG = [...L.range(20).map((i) => (20 ** (1 / 5) + (i / 19) * (0.03 ** (1 / 5) - 20 ** (1 / 5))) ** 5), 0];
+function generate(n, R, strength) { const net = nets[ui.v.net]; return L.range(n).map(() => { let x = Float64Array.from({ length: N }, () => R.n() * SIG[0]); for (let k = 0; k < 20; k++) { const s = SIG[k], d = base(x, s), g = Float64Array.from(d); if (strength) { const co = cout(s) * strength; for (let i = 0; i < N; i++) g[i] += co * net.at(hint, d, i, s); } x = g.map((v, i) => v + (SIG[k + 1] / s) * (x[i] - v)); } return x; }); }
+const obey = (xs) => { let ok = 0, n = 0; xs.forEach((x) => hint.forEach((c, i) => { if (c) { n++; ok += Math.sign(x[i]) === c; } })); return n ? ok / n : NaN; };
+const loop = L.loop(() => { const t = performance.now(); if (step >= TOTAL) init(); for (let i = 0; i < 25 && performance.now() - t < 30; i++) trainStep(); draw(); if (step >= TOTAL) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pp = new L.Plot("#p", { height: 330, xlim: [-0.5, N - 0.5], ylim: [-4.2, 3.2], pad: { l: 44, b: 30 } });
+const Pc = new L.Plot("#c", { height: 210, xlim: [0, 100], ylim: [0, 1.5], pad: { l: 50, b: 34 } });
+Pp.ondraw = Pc.ondraw = draw;
+let brush = null; const cell = (x) => L.clamp(Math.round(x), 0, N - 1);
+Pp.interact({ down: (x, y) => { if (y > -3) return false; const i = cell(x); brush = hint[i] === 1 ? -1 : hint[i] === -1 ? 0 : 1; hint[i] = brush; draw(); return true; }, drag: (x) => { if (brush === null) return; hint[cell(x)] = brush; draw(); }, up: () => { brush = null; } });
+function draw() {
+  const R = L.Random(100 + seed), xs = generate(8, R, ui.v.str), ys = generate(8, L.Random(100 + seed), 0), ix = L.range(N);
+  Pp.clear().axes({ xlabel: "position", ylabel: "curve value", yticks: [-2, 0, 2], grid: false }); Pp.hline(0, { color: L.col("ink2"), width: 1, alpha: 0.6 });
+  hint.forEach((c, i) => { if (c) Pp.rect(i - 0.5, 0, i + 0.5, 3 * c, { color: L.col(c > 0 ? "s1" : "s2"), alpha: 0.13 }); Pp.rect(i - 0.46, -4.1, i + 0.46, -3.2, { color: c ? L.col(c > 0 ? "s1" : "s2") : L.col("neutral"), alpha: 1 }); });
+  Pp.clip(true); ys.forEach((y) => Pp.line(ix, y, { color: L.col("ink2"), width: 1, alpha: 0.35 })); xs.forEach((x) => Pp.line(ix, x, { color: L.col("s3"), width: 2, alpha: 0.85 })); Pp.clip(false);
+  L.legend("#leg1", [{ label: "hint strip: above zero", color: L.col("s1") }, { label: "below zero", color: L.col("s2") }, { label: "no wish (click or drag on the strip)", color: L.col("neutral") }, { label: "frozen model alone", color: L.col("ink2"), kind: "line" }, { label: "same noise, with control", color: L.col("s3"), kind: "line" }]);
+  const hs = [["rand", "s5"], ["zero", "s3"]], top = Math.max(1, ...nets.rand.hist.slice(0, 20).map((h) => h[1]), 0.5); Pc.setLimits([0, Math.max(200, step)], [0, Math.min(3, 1.08 * top)]); Pc.clear().axes({ xlabel: "training step", ylabel: "denoising loss" });
+  if (baseLoss) Pc.hline(baseLoss, { color: L.col("ink2"), dash: [5, 4], width: 1.5 }); hs.forEach(([k, c]) => { if (nets[k].hist.length < 4) Pc.points(nets[k].hist, { color: L.col(c), r: 4 }); if (nets[k].hist.length > 1) Pc.line(nets[k].hist.map((h) => h[0]), nets[k].hist.map((h) => h[1]), { color: L.col(c), width: 2.2 }); });
+  L.legend("#leg2", [{ label: "frozen model alone", color: L.col("ink2"), kind: "dash" }, { label: "with control, zero start", color: L.col("s3"), kind: "line" }, { label: "with control, random start", color: L.col("s5"), kind: "line" }]);
+  const many = generate(40, L.Random(9), ui.v.str), o = obey(many), hh = []; many.forEach((x) => hint.forEach((c, i) => { if (c) hh.push(c * x[i]); }));
+  L.readout("#ro", { "training step": step, "points that obey the hint": isNaN(o) ? "no hint" : L.pct(o, 0), "average height in the wished direction": hh.length ? L.fmt(L.mean(hh), 2) : "–", "largest weight of the output layer": L.fmt(Math.max(...Array.from(nets[ui.v.net].B, Math.abs)), 3), "loss: frozen / with control": nets.zero.run === null ? "–" : `${L.fmt(baseLoss, 2)} / ${L.fmt(nets[ui.v.net].run, 2)}` });
+}
+init(); for (let i = 0; i < 100; i++) trainStep(); draw();
+</script>
+</body></html>

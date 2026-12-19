@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dropout and weight decay (regularising neural nets)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="dropout">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A big network can memorise its training set: wiggly curves through every noisy point. <b>Dropout</b> randomly switches off a fraction of hidden units on every training step. No unit can rely on a particular partner being present, so the network is forced to spread knowledge redundantly and learn simpler, more robust features. It is like training a huge ensemble of thinned networks that share weights. At test time all units are on (scaled appropriately), which averages the ensemble. <b>Weight decay</b> is the other classic brake: it pulls every weight slightly toward zero each step, which favours smooth functions.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>For each training example, sample a mask $m_j\sim\text{Bernoulli}(1-p)$ for each hidden unit.</li>
+      <li>Multiply the activations by the mask and by $1/(1-p)$ ("inverted dropout") so the expected activation is unchanged.</li>
+      <li>Backprop only through the surviving units.</li>
+      <li>At test time use the full network with no mask. Or keep dropout on and average many passes (MC dropout) to get uncertainty.</li>
+    </ol>
+  </div>
+  <h2>Srivastava, Hinton et al. (2012/2014)</h2>
+  <p>Dropout was a key ingredient of AlexNet (2012) and of most networks for the next five years. Gal & Ghahramani (2016) showed it approximates Bayesian inference, so MC-dropout gives cheap uncertainty estimates. In modern LLM pre-training on huge datasets that are seen once, overfitting is rare and dropout is usually <i>off</i>; decoupled weight decay (AdamW) and data scale do the regularising. Dropout remains common in fine-tuning and small-data settings.</p>
+  $$\tilde{\mathbf h}=\frac{\mathbf m\odot\mathbf h}{1-p},\qquad m_j\sim\text{Bernoulli}(1-p)$$
+  <span class="fx"><b>In words:</b> Each hidden activation is kept with probability $1-p$ and zeroed otherwise. Survivors are scaled up so the layer's expected output equals the no-dropout output.<span class="sym">$p$ — drop rate; $\mathbf m$ — random 0/1 mask; $\odot$ — elementwise product</span></span>
+  $$\theta\leftarrow\theta-\eta\big(\nabla\mathcal L(\theta)+\lambda\theta\big)$$
+  <span class="fx"><b>In words:</b> Weight decay adds a pull toward zero proportional to each weight. For plain SGD it equals an L2 penalty $\frac\lambda2\|\theta\|^2$. AdamW applies it directly to the weights, "decoupled" from Adam's adaptive scaling.<span class="sym">$\eta$ — learning rate; $\lambda$ — decay strength</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Dropout 0, decay 0: press ▶. The training loss keeps falling, the fit wiggles through the noise, and the test loss turns up (overfitting).</li>
+      <li>Set dropout 0.3 and train again. The final test MSE is much lower (≈ 0.15 vs ≈ 0.38) and the fit is smoother. "New data" draws other points: over 100 draws, the middle half of the results was 0.24–0.60 without and 0.12–0.17 with dropout. The thin grey curves are single dropout masks; the thick curve is the full network.</li>
+      <li>Look at the MC-dropout band (±2 standard deviations over 30 random masks). It shows how much the answer depends on single units, about ±0.4 here. It is hardly wider at the edges, where the data end: a tanh network goes flat there, so in this lab the band does not warn you that you have left the data.</li>
+    </ul>
+  </div>
+  <div class="refs">References: G. Hinton et al., "Improving neural networks by preventing co-adaptation of feature detectors" (2012); N. Srivastava et al., "Dropout: a simple way to prevent neural networks from overfitting", JMLR (2014); Y. Gal & Z. Ghahramani, "Dropout as a Bayesian approximation" (2016); I. Loshchilov & F. Hutter, "Decoupled weight decay regularization (AdamW)" (2019).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const H = 100, NTR = 20;
+let Xtr = [], Ytr = [], Xte = [], Yte = [], net = null, step = 0, hist = [], dseed = 23;
+const truth = (x) => Math.sin(2.5 * x) * 0.8 + 0.3 * x;
+const ui = L.controls("#ctl", {
+  p: { label: "dropout rate p", min: 0, max: 0.7, step: 0.05, value: 0 },
+  wd: { label: "log₁₀ weight decay λ (−4 = off)", min: -4, max: 1, step: 0.1, value: -4 },
+  mc: { type: "check", label: "show MC-dropout band (30 masks)", value: true },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }, { label: "New data", onClick: () => { dseed++; data(); init(); draw(); } }] },
+}, (k) => { if (k !== "mc") init(); draw(); });
+function data() { const R = L.Random(dseed); Xtr = L.range(NTR).map(() => R.u() * 3.6 - 1.8); Ytr = Xtr.map((x) => truth(x) + R.n(0, 0.3)); Xte = L.linspace(-1.8, 1.8, 120); Yte = Xte.map((x) => truth(x) + R.n(0, 0.3)); }
+function init() { const R = L.Random(3); net = { W1: L.range(H).map(() => R.n(0, 2.5)), b1: L.range(H).map(() => R.n(0, 2)), W2: L.range(H).map(() => R.n(0, 1 / Math.sqrt(H))), b2: 0, st: new Map(), t: 0 }; step = 0; hist = []; }
+function fwd(x, mask) { let o = net.b2; const hs = new Array(H); for (let j = 0; j < H; j++) { const h = Math.tanh(net.W1[j] * x + net.b1[j]); hs[j] = mask ? h * mask[j] : h; o += net.W2[j] * hs[j]; } return { o, hs }; }
+const mk = (R) => { const p = ui.v.p; return L.range(H).map(() => (R.u() < p ? 0 : 1 / (1 - p))); };
+function train() {
+  const g = { W1: new Array(H).fill(0), b1: new Array(H).fill(0), W2: new Array(H).fill(0), b2: [0] };
+  let loss = 0;
+  Xtr.forEach((x, i) => { const m = ui.v.p > 0 ? mk(L.R) : null, f = fwd(x, m), e = f.o - Ytr[i]; loss += e * e / NTR; const d = (2 * e) / NTR; g.b2[0] += d;
+    for (let j = 0; j < H; j++) { if (m && !m[j]) continue; g.W2[j] += d * f.hs[j]; const hr = f.hs[j] / (m ? m[j] : 1), dz = d * net.W2[j] * (m ? m[j] : 1) * (1 - hr * hr); g.W1[j] += dz * x; g.b1[j] += dz; } });
+  net.t++; const t = net.t, lr = 0.01, wd = ui.v.wd <= -3.95 ? 0 : 10 ** ui.v.wd; let key = 0;
+  const upd = (P, G, decay) => { for (let i = 0; i < P.length; i++) { const k = key++, s = net.st.get(k) || [0, 0]; s[0] = 0.9 * s[0] + 0.1 * G[i]; s[1] = 0.999 * s[1] + 0.001 * G[i] * G[i]; net.st.set(k, s); P[i] -= (lr * s[0] / (1 - 0.9 ** t)) / (Math.sqrt(s[1] / (1 - 0.999 ** t)) + 1e-8) + (decay ? lr * wd * P[i] : 0); } };
+  upd(net.W1, g.W1, true); upd(net.b1, g.b1, false); upd(net.W2, g.W2, true); const b = [net.b2]; upd(b, g.b2, false); net.b2 = b[0];
+  return loss;
+}
+const testLoss = () => L.mean(Xte.map((x, i) => (fwd(x).o - Yte[i]) ** 2)), trainLoss = () => L.mean(Xtr.map((x, i) => (fwd(x).o - Ytr[i]) ** 2));
+const loop = L.loop(() => { for (let k = 0; k < 20; k++) { train(); step++; if (step % 20 === 0) hist.push([step, trainLoss(), testLoss()]); } draw(); if (step >= 6000) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 280, xlim: [-2, 2], ylim: [-2, 2], pad: { l: 36, b: 26 } });
+const Pc = new L.Plot("#c", { height: 170, xlim: [0, 100], ylim: [0, 0.5], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+function draw() {
+  const xs = L.linspace(-2, 2, 160);
+  P.clear().axes({ xlabel: "x", ylabel: "y" });
+  if (ui.v.mc && ui.v.p > 0) { const R = L.Random(99), curves = L.range(30).map(() => { const m = mk(R); return xs.map((x) => fwd(x, m).o); }); curves.slice(0, 6).forEach((c) => P.line(xs, c, { color: L.col("neutral"), width: 1, alpha: 0.6 })); const mu = xs.map((_, i) => L.mean(curves.map((c) => c[i]))), sd = xs.map((_, i) => L.std(curves.map((c) => c[i]))); P.band(xs, mu.map((m, i) => m - 2 * sd[i]), mu.map((m, i) => m + 2 * sd[i]), { color: L.col("s3"), alpha: 0.18 }); }
+  P.fn(truth, { color: L.col("ink2"), width: 1.5, dash: [5, 4] });
+  P.line(xs, xs.map((x) => fwd(x).o), { color: L.col("s1"), width: 2.6 });
+  P.points(Xtr.map((x, i) => [x, Ytr[i]]), { color: L.col("s2"), r: 4.5 });
+  L.legend("#leg", [{ label: "network (all units)", color: L.col("s1"), kind: "line" }, { label: "true function", color: L.col("ink2"), kind: "dash" }, { label: "training points", color: L.col("s2"), kind: "dot" }].concat(ui.v.p > 0 && ui.v.mc ? [{ label: "single dropout masks / ±2σ band", color: L.col("s3"), kind: "box" }] : []));
+  const T = Math.max(100, step), ys = hist.flatMap((h) => [h[1], h[2]]); Pc.setLimits([0, T], [0, Math.max(0.3, Math.min(1.5, ...(ys.length ? [Math.max(...ys)] : [0.3])))]); Pc.clear().axes({ xlabel: "step", ylabel: "MSE" });
+  Pc.hline(0.09, { color: L.col("ink2"), dash: [4, 4], width: 1 });
+  if (hist.length > 1) { Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2 }); Pc.line(hist.map((h) => h[0]), hist.map((h) => h[2]), { color: L.col("s4"), width: 2 }); }
+  L.legend("#leg2", [{ label: "train MSE", color: L.col("s1"), kind: "line" }, { label: "test MSE", color: L.col("s4"), kind: "line" }, { label: "noise floor (0.09)", color: L.col("ink2"), kind: "dash" }]);
+  const best = hist.length ? Math.min(...hist.map((h) => h[2])) : NaN;
+  L.readout("#ro", { step, "train MSE": L.fmt(trainLoss(), 3), "test MSE": L.fmt(testLoss(), 3), "best test MSE so far": hist.length ? L.fmt(best, 3) : "—", "‖W‖": L.fmt(Math.sqrt(L.sum(net.W2.map((w) => w * w)) + L.sum(net.W1.map((w) => w * w))), 1) });
+}
+data(); init(); draw();
+L.preview(ui.els.play, () => { train(); step++; if (step % 20 === 0) hist.push([step, trainLoss(), testLoss()]); return step < 6000; }, init, { draw });
+</script>
+</body></html>

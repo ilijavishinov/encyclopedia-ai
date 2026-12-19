@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conformal prediction</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="conformal-prediction">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>You have any black-box model, say a neural net, a boosted tree or an LLM, and want honest error bars, without trusting its own confidence. Set aside some data the model never trained on and look at how wrong it was on each of those points. If 90% of its calibration errors were smaller than 1.3, then a new point's error will also be below 1.3 with 90% probability. So the interval prediction ± 1.3 covers the truth 90% of the time. This is <b>guaranteed</b> for any model and any data distribution, assuming only that new data look like the calibration data (exchangeability).</p>
+    <div class="how-title">How it works, step by step (split conformal)</div>
+    <ol class="how">
+      <li>Split the data: a training set to fit the model and a calibration set of size $n$.</li>
+      <li>On calibration points compute <b>nonconformity scores</b>, e.g. $s_i=|y_i-\hat f(x_i)|$.</li>
+      <li>Take the $\lceil(n+1)(1-\alpha)\rceil$-th smallest score as $\hat q$.</li>
+      <li>For a new $x$, predict the interval $[\hat f(x)-\hat q,\ \hat f(x)+\hat q]$. It covers the truth with probability ≥ $1-\alpha$.</li>
+    </ol>
+  </div>
+  <h2>Vovk, Gammerman & Shafer (2005)</h2>
+  <p>Conformal prediction grew out of Vovk and Gammerman's work in the late 1990s; split (inductive) conformal (Papadopoulos et al., 2002; Lei et al., 2018) made it cheap. Conformalized quantile regression (Romano, Patterson & Candès, 2019) gives adaptive widths. It is now used to wrap deep nets, time-series forecasts and even LLM outputs (sets of acceptable answers).</p>
+  $$\hat q=\text{Quantile}\Big(s_1,\dots,s_n;\ \frac{\lceil(n+1)(1-\alpha)\rceil}{n}\Big)$$
+  <span class="fx"><b>In words:</b> The threshold is the empirical $(1-\alpha)$ quantile of calibration scores, nudged up slightly by the $(n+1)$ to account for the new test point being one more exchangeable draw.<span class="sym">$s_i$ — nonconformity score of calibration point $i$; $\alpha$ — allowed miscoverage (e.g. 0.1)</span></span>
+  $$1-\alpha\ \le\ P\big(y_{\text{new}}\in C(x_{\text{new}})\big)\ \le\ 1-\alpha+\frac1{n+1}$$
+  <span class="fx"><b>In words:</b> The coverage guarantee is finite-sample and distribution-free: it holds for any $n$, any model, and any data distribution. It is <i>marginal</i>, averaged over $x$, so some regions may be over-covered and others under-covered.<span class="sym">$C(x)$ — the prediction interval/set</span></span>
+  $$s_i=\frac{|y_i-\hat f(x_i)|}{\hat\sigma(x_i)}\quad\Rightarrow\quad C(x)=\hat f(x)\pm\hat q\,\hat\sigma(x)$$
+  <span class="fx"><b>In words:</b> Normalised scores divide by an estimate of local difficulty. The resulting intervals are narrow where the data are quiet and wide where they are noisy, and the guarantee still holds.<span class="sym">$\hat\sigma(x)$ — a fitted model of the error size at $x$</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With absolute-residual scores the band has constant width. It over-covers the quiet left side and under-covers the noisy right (check the per-region readouts).</li>
+      <li>Switch to normalised scores. The band adapts and coverage is balanced.</li>
+      <li>Shrink the calibration set to 20 and press "New data" many times. Coverage still averages ≥ 1−α, but it fluctuates more.</li>
+      <li>Try a terrible model (degree 1). The intervals widen to compensate, and coverage is still guaranteed.</li>
+    </ul>
+  </div>
+  <div class="refs">References: V. Vovk, A. Gammerman & G. Shafer, <i>Algorithmic Learning in a Random World</i> (2005); J. Lei et al., "Distribution-free predictive inference for regression", <i>JASA</i> (2018); Y. Romano, E. Patterson & E. Candès, "Conformalized quantile regression", NeurIPS (2019); A. Angelopoulos & S. Bates, "A gentle introduction to conformal prediction" (2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div class="cap">Calibration scores; the red line is the conformal quantile q̂</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const f = (x) => Math.sin(3 * x) + 0.5 * x, sd = (x) => 0.08 + 0.35 * (x / 3) ** 2;
+let tr = [], ca = [], te = [], runs = [];
+const ui = L.controls("#ctl", {
+  alpha: { label: "miscoverage α", min: 0.02, max: 0.4, step: 0.01, value: 0.1 },
+  ncal: { label: "calibration points", min: 10, max: 500, step: 5, value: 100 },
+  score: { type: "select", label: "nonconformity score", value: "abs", options: { abs: "absolute residual |y − ŷ|", norm: "normalised |y − ŷ| / σ̂(x)" } },
+  deg: { label: "model: polynomial degree", min: 1, max: 9, value: 5 },
+  btns: { type: "buttons", items: [{ label: "New data", primary: true, onClick: () => { gen(); draw(); } }, { label: "Repeat 200×", onClick: () => { repeat(); draw(); } }] },
+}, (k) => { if (k === "ncal") gen(); runs = []; draw(); });
+const samp = (n) => L.range(n).map(() => { const x = 3 * L.R.u(); return [x, f(x) + L.R.n(0, sd(x))]; });
+function gen() { tr = samp(150); ca = samp(ui.v.ncal); te = samp(2000); }
+function fitPoly(P, d) { const z = (x) => x / 1.5 - 1, M = d + 1, A = L.zeros(M, M), b = new Array(M).fill(0); P.forEach(([x, y]) => { const p = L.range(M).map((k) => z(x) ** k); for (let a = 0; a < M; a++) { b[a] += p[a] * y; for (let c = 0; c < M; c++) A[a][c] += p[a] * p[c]; } }); for (let a = 0; a < M; a++) A[a][a] += 1e-8; const w = L.solve(A, b); return (x) => L.sum(w.map((wk, k) => wk * z(x) ** k)); }
+function model() {
+  const g = fitPoly(tr, ui.v.deg), res = tr.map(([x, y]) => [x, Math.log(Math.abs(y - g(x)) + 1e-3)]), sg0 = fitPoly(res, 2), sg = (x) => Math.exp(sg0(x));
+  const norm = ui.v.score === "norm", s = ca.map(([x, y]) => Math.abs(y - g(x)) / (norm ? sg(x) : 1)).sort((a, b) => a - b);
+  const n = s.length, k = Math.ceil((n + 1) * (1 - ui.v.alpha)), q = k > n ? Infinity : s[k - 1];
+  const w = (x) => q * (norm ? sg(x) : 1);
+  return { g, w, s, q };
+}
+const cover = (M, D) => L.mean(D.map(([x, y]) => +(Math.abs(y - M.g(x)) <= M.w(x))));
+function repeat() { runs = []; for (let r = 0; r < 200; r++) { ca = samp(ui.v.ncal); te = samp(300); runs.push(cover(model(), te)); } gen(); }
+const P = new L.Plot("#p", { height: 320, xlim: [0, 3], ylim: [-2.5, 4], pad: { l: 36, b: 26 } });
+const Ph = new L.Plot("#h", { height: 140, xlim: [0, 1], ylim: [0, 1], pad: { l: 36, b: 26 } });
+P.ondraw = Ph.ondraw = draw;
+function draw() {
+  const M = model(), xs = L.linspace(0, 3, 150);
+  P.clear().axes({ xlabel: "x" });
+  if (isFinite(M.q)) P.band(xs, xs.map((x) => M.g(x) - M.w(x)), xs.map((x) => M.g(x) + M.w(x)), { color: L.col("s1"), alpha: 0.2 });
+  P.points(te.slice(0, 400), { color: L.col("neutral"), r: 2, ring: false, alpha: 0.6 });
+  P.points(ca, { color: L.col("s2"), r: 3.5 });
+  P.line(xs, xs.map(M.g), { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg", [{ label: "model prediction ŷ(x)", color: L.col("s1"), kind: "line" }, { label: `${Math.round((1 - ui.v.alpha) * 100)}% conformal band`, color: L.col("s1") }, { label: "calibration points", color: L.col("s2"), kind: "dot" }, { label: "test points", color: L.col("neutral"), kind: "dot" }]);
+  const smax = Math.max(...M.s) * 1.05, hg = L.histogram(M.s, 0, smax, 30);
+  Ph.setLimits([0, smax], [0, Math.max(...hg.counts) * 1.15]); Ph.clear().axes({ xlabel: ui.v.score === "abs" ? "|y − ŷ|" : "|y − ŷ| / σ̂(x)" });
+  Ph.bars(hg.centers, hg.counts, hg.width, { color: L.col("s2") }); if (isFinite(M.q)) Ph.vline(M.q, { color: L.col("bad"), width: 2 });
+  const left = te.filter(([x]) => x < 1.5), right = te.filter(([x]) => x >= 1.5);
+  L.readout("#ro", { "target coverage": L.pct(1 - ui.v.alpha, 0), "test coverage": L.pct(cover(M, te), 1), "coverage: quiet half / noisy half": `${L.pct(cover(M, left), 0)} / ${L.pct(cover(M, right), 0)}`, "q̂": isFinite(M.q) ? L.fmt(M.q, 3) : "∞ (too few points)", "mean over 200 repeats": runs.length ? L.pct(L.mean(runs), 1) + ` (sd ${L.pct(L.std(runs), 1)})` : "press Repeat" });
+}
+gen(); draw();
+</script>
+</body></html>

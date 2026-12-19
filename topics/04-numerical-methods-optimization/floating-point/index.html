@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Floating point & numerical precision</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.bits{font:600 13px/1.6 ui-monospace,monospace;display:flex;flex-wrap:wrap;gap:2px;margin:6px 0 2px}.bits span{padding:1px 4px;border-radius:3px}</style>
+</head>
+<body data-topic="floating-point">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A computer stores a real number like scientific notation with a fixed number of digits: a few bits for the <b>exponent</b> (how big) and a few for the <b>mantissa</b> (which digits). So representable numbers are <i>not</i> evenly spaced: they are dense near zero and sparse far away, with a roughly constant <i>relative</i> gap. Every arithmetic result is rounded to the nearest representable number, which costs at most half that gap. Usually harmless, the rounding bites in three places: <b>overflow</b> (too big), <b>cancellation</b> (subtracting two nearly equal numbers leaves mostly rounding noise) and <b>accumulation</b> (adding many small numbers to a big running total, where they get rounded away). Deep learning lives on this edge: models train in 16-bit and even run in 8- or 4-bit formats.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Write $x=\pm 1.f\times 2^{E}$: one sign bit, an exponent $E$ stored with a bias, and the fraction bits $f$ (mantissa).</li>
+      <li>The number of mantissa bits $m$ sets the precision: neighbours differ by a factor of about $1+2^{-m}$.</li>
+      <li>The number of exponent bits sets the range: from about $2^{-\text{bias}}$ to $2^{\text{bias}+1}$.</li>
+      <li>Every operation rounds its exact result to the nearest representable value (ties to even).</li>
+      <li>Algorithms are rearranged to avoid amplifying those small errors: subtract the max before softmax, sum with compensation, use stable formulas.</li>
+    </ol>
+  </div>
+  <h2>Zuse (1941) → IEEE 754 (1985) → bfloat16 and FP8 (2018–2022)</h2>
+  <p>Konrad Zuse's Z3 already used binary floating point. Every vendor had its own incompatible format until William Kahan led the <b>IEEE 754</b> standard (1985), which fixed the formats, round-to-nearest-even and the special values (±∞, NaN and gradual underflow via <b>subnormal</b> numbers). Deep learning then drove new, smaller formats. Google's <b>bfloat16</b> (2018) keeps FP32's 8-bit exponent (same range) but only 7 mantissa bits, so it rarely overflows and needs no loss scaling. NVIDIA, Arm and Intel proposed <b>FP8</b> E4M3 and E5M2 in 2022; DeepSeek-V3 (2024) trained largely in FP8, and 2025 GPUs added 4-bit floating point (E2M1 with shared scales, as in MXFP4/NVFP4).</p>
+  $$x=(-1)^{s}\times\Big(1+\sum_{i=1}^{m} f_i\,2^{-i}\Big)\times 2^{\,e-\text{bias}}$$
+  <span class="fx"><b>In words:</b> The stored bits are a sign, an exponent field $e$ and $m$ fraction bits. The leading 1 is implicit, so it costs no bit. The exponent shifts the binary point, and the bias lets the field represent negative powers. When $e=0$ the leading 1 becomes 0: those are the subnormal numbers that fill the gap down to zero.<span class="sym">$s$ — sign bit; $f_i$ — mantissa bits; $e$ — stored exponent field; bias — $2^{(\text{exponent bits})-1}-1$</span></span>
+  $$\mathrm{fl}(a\circ b)=(a\circ b)(1+\delta),\qquad |\delta|\le u=2^{-(m+1)}$$
+  <span class="fx"><b>In words:</b> The model of floating point arithmetic: each operation's exact result is perturbed by a <i>relative</i> error of at most the unit roundoff $u$, half the machine epsilon $\varepsilon=2^{-m}$. FP32 has $u\approx6\times10^{-8}$ (about 7 decimal digits); bfloat16 has $u\approx0.004$ (2–3 digits).<span class="sym">$\mathrm{fl}$ — "the floating point result of"; $\circ$ — any of $+,-,\times,\div$; $u$ — unit roundoff</span></span>
+  $$\frac{|\hat a-\hat b-(a-b)|}{|a-b|}\;\lesssim\;u\,\frac{|a|+|b|}{|a-b|}$$
+  <span class="fx"><b>In words:</b> Catastrophic cancellation. If $a$ and $b$ each carry a tiny relative error, their difference carries that error multiplied by how much they cancel. Subtract two numbers that agree in 6 of 7 digits and only one meaningful digit is left.<span class="sym">$\hat a,\hat b$ — rounded versions of $a,b$</span></span>
+  $$|\hat S_{\text{naive}}-S|\lesssim (n-1)\,u\sum|x_i|,\qquad |\hat S_{\text{Kahan}}-S|\lesssim 2u\sum|x_i|$$
+  <span class="fx"><b>In words:</b> Adding $n$ numbers one at a time can accumulate an error that grows with $n$. Kahan's compensated summation keeps a second variable holding the "lost low bits" of each addition and feeds them back in, so the error bound no longer depends on $n$. Pairwise (tree) summation, used by NumPy and GPU reductions, gets $\log_2 n$ instead of $n$.<span class="sym">$S$ — exact sum; $\hat S$ — computed sum; $n$ — number of terms</span></span>
+  <h2>Why ML cares</h2>
+  <p><b>Mixed precision</b> training stores and multiplies weights in 16 bits but accumulates sums and keeps a "master" copy of the weights in FP32, since an update of $10^{-4}$ added to a weight of 1 vanishes in bfloat16 (its relative gap is about $4\times10^{-3}$). FP16 has a small range (max 65,504, smallest normal $6\times10^{-5}$), so gradients are multiplied by a <b>loss scale</b> to keep them from underflowing to zero. Softmax subtracts the maximum logit before exponentiating (the <i>log-sum-exp trick</i>) because $e^{89}$ already overflows FP32. FP8 training uses per-tensor or per-block scale factors to fit each tensor into E4M3's narrow range of about $2^{-9}$ to 448.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Switch formats and watch the top plot. The relative gap is a sawtooth between $\varepsilon/2$ and $\varepsilon$, flat across the normal range. It rises at the left end (subnormals lose precision gradually) and the range ends where the format overflows. bfloat16 has FP32's range with FP16-like precision, actually coarser.</li>
+      <li>Set the value to 0.1 and switch formats: 0.1 has no exact binary representation, and the readout shows each format's rounding error.</li>
+      <li>Summation experiment, FP16: the naive running sum of uniform(0,1) numbers <b>stalls</b> near 2048, because there the gap between FP16 numbers is 2 and adding a number below 1 rounds to nothing. Kahan and pairwise summation stay accurate.</li>
+      <li>Cancellation experiment: the naive $(1-\cos x)/x^2$ loses accuracy as $x\to0$ (error ~ $u/x^2$) and finally returns 0. The algebraically identical $2\sin^2(x/2)/x^2$ stays accurate. Same math, different numerics.</li>
+    </ul>
+  </div>
+  <div class="refs">References: IEEE 754-1985 / 754-2019, "Standard for Floating-Point Arithmetic"; D. Goldberg, "What every computer scientist should know about floating-point arithmetic" (1991); W. Kahan, "Further remarks on reducing truncation errors" (1965); N. Higham, <i>Accuracy and Stability of Numerical Algorithms</i> (2002); P. Micikevicius et al., "Mixed precision training" (2018); P. Micikevicius et al., "FP8 formats for deep learning" (2022); DeepSeek-AI, "DeepSeek-V3 technical report" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div><div class="bits" id="bits"></div><div class="cap" id="cap" style="font-size:12.5px;color:var(--ink2)"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// e: exponent bits, m: mantissa bits, emax: largest unbiased exponent, max: largest finite value, inf: has infinities
+const F = {
+  fp32: { name: "FP32", e: 8, m: 23, emax: 127, max: (2 - 2 ** -23) * 2 ** 127, inf: true },
+  bf16: { name: "bfloat16", e: 8, m: 7, emax: 127, max: (2 - 2 ** -7) * 2 ** 127, inf: true },
+  fp16: { name: "FP16", e: 5, m: 10, emax: 15, max: 65504, inf: true },
+  e5m2: { name: "FP8 E5M2", e: 5, m: 2, emax: 15, max: 57344, inf: true },
+  e4m3: { name: "FP8 E4M3", e: 4, m: 3, emax: 8, max: 448, inf: false },
+  e2m1: { name: "FP4 E2M1", e: 2, m: 1, emax: 2, max: 6, inf: false },
+};
+const bias = (f) => 2 ** (f.e - 1) - 1, emin = (f) => 1 - bias(f);
+function rne(v) { const fl = Math.floor(v), d = v - fl; return d > 0.5 ? fl + 1 : d < 0.5 ? fl : (fl % 2 === 0 ? fl : fl + 1); }
+function rnd(x, f) { // round to nearest representable (ties to even); overflow -> ±Infinity (or NaN-free saturating formats report Infinity too)
+  if (!isFinite(x)) return x; if (x === 0) return 0;
+  const a = Math.abs(x); let e = Math.floor(Math.log2(a)); if (e < emin(f)) e = emin(f);
+  const q = 2 ** (e - f.m); let r = rne(a / q) * q;
+  if (r > f.max) r = (f.inf && r >= f.max + 2 ** (f.emax - f.m - 1)) || !f.inf ? Infinity : f.max;
+  return Math.sign(x) * r;
+}
+const ulp = (x, f) => { let e = Math.floor(Math.log2(Math.abs(x))); if (e < emin(f)) e = emin(f); return 2 ** (e - f.m); };
+const ui = L.controls("#ctl", {
+  fmt: { type: "select", label: "number format", options: Object.fromEntries(Object.entries(F).map(([k, f]) => [k, `${f.name}  (1 + ${f.e} + ${f.m} bits)`])), value: "bf16" },
+  lx: { label: "value x = 10^…", min: -8, max: 6, step: 0.01, value: -1, fmt: (v) => L.fmt(10 ** v, 4) },
+  exp: { type: "select", label: "experiment (bottom plot)", options: { sum: "summation: naive vs Kahan vs pairwise", canc: "cancellation: (1−cos x)/x²" }, value: "sum" },
+}, () => draw());
+const Pa = new L.Plot("#a", { height: 200, xlim: [-3, 3], ylim: [-8, 0], pad: { l: 52, b: 28 } });
+const Pb = new L.Plot("#b", { height: 220, xlim: [1, 5], ylim: [-8, 0], pad: { l: 52, b: 28 } });
+Pa.ondraw = Pb.ondraw = draw;
+// summation data: shared random numbers
+const RV = (() => { const R = L.Random(7); return L.range(100000).map(() => R.u()); })();
+const cache = {};
+function sumCurves(f) {
+  if (cache[f.name]) return cache[f.name];
+  const xs = RV.map((v) => rnd(v, f)), cps = L.range(41).map((i) => Math.round(10 ** (1 + i * 4 / 40)));
+  const out = { n: [], naive: [], kahan: [], pair: [] };
+  let s = 0, ks = 0, c = 0, exact = 0, k = 0;
+  const pair = (lo, hi) => (hi - lo <= 8 ? xs.slice(lo, hi).reduce((a, b) => rnd(a + b, f), 0) : rnd(pair(lo, (lo + hi) >> 1) + pair((lo + hi) >> 1, hi), f));
+  for (let i = 0; i < xs.length; i++) {
+    s = rnd(s + xs[i], f); exact += xs[i];
+    const y = rnd(xs[i] - c, f), t = rnd(ks + y, f); c = rnd(rnd(t - ks, f) - y, f); ks = t;
+    if (i + 1 === cps[k]) { const rel = (v) => Math.log10(Math.max(1e-9, Math.abs(v - exact) / exact)); out.n.push(Math.log10(i + 1)); out.naive.push(rel(s)); out.kahan.push(rel(ks)); out.pair.push(rel(pair(0, i + 1))); k++; }
+  }
+  return (cache[f.name] = out);
+}
+function bitsHtml(r, f) {
+  const B = bias(f); let sgn = r < 0 || Object.is(r, -0) ? 1 : 0, ef, mf; const a = Math.abs(r);
+  if (!isFinite(a)) { ef = 2 ** f.e - 1; mf = 0; } else if (a === 0) { ef = 0; mf = 0; } else { let e = Math.floor(Math.log2(a)); if (e < emin(f)) { ef = 0; mf = Math.round(a / 2 ** (emin(f) - f.m)); } else { ef = e + B; mf = Math.round((a / 2 ** e - 1) * 2 ** f.m); } }
+  const bin = (v, n) => v.toString(2).padStart(n, "0"), mb = bin(mf, f.m), shown = f.m > 23 ? mb : mb;
+  const box = (s, c, t) => `<span title="${t}" style="background:${L.rgba(c, 0.22)};color:var(--ink)">${s}</span>`;
+  return box(sgn, L.col("s3"), "sign") + box(bin(ef, f.e), L.col("s2"), "exponent field") + box(shown, L.col("s1"), "mantissa (fraction) bits");
+}
+function draw() {
+  const f = F[ui.v.fmt], minSub = 2 ** (emin(f) - f.m), x = 10 ** ui.v.lx, r = rnd(x, f), eps = 2 ** -f.m;
+  // top: relative spacing vs magnitude
+  const lo = Math.log10(minSub) - 0.3, hi = Math.log10(f.max) + 0.6;
+  Pa.setLimits([lo, hi], [Math.log10(eps) - 1.5, 0.3]);
+  Pa.clear().axes({ xlabel: "log₁₀ |x|", ylabel: "log₁₀ gap / |x|", yfmt: (v) => L.fmt(v, 0), xfmt: (v) => L.fmt(v, 0) });
+  const xs = L.linspace(lo, Math.log10(f.max), 900), ys = xs.map((l) => Math.log10(ulp(10 ** l, f) / 10 ** l));
+  Pa.rect(Math.log10(f.max), Pa.ylim[0], hi, Pa.ylim[1], { color: L.col("s4"), alpha: 0.18 });
+  Pa.text("overflow", (Math.log10(f.max) + hi) / 2, Pa.ylim[1] - 0.25, { align: "center", size: 11, color: L.col("ink2") });
+  Pa.rect(lo, Pa.ylim[0], Math.log10(2 ** emin(f)), Pa.ylim[1], { color: L.col("neutral"), alpha: 0.18 });
+  Pa.text("subnormal", Math.log10(2 ** emin(f)) - 0.05, Pa.ylim[0] + 0.3, { align: "right", size: 11, color: L.col("ink2") });
+  Pa.hline(Math.log10(eps), { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Pa.line(xs, ys, { color: L.col("s1"), width: 2 });
+  if (ui.v.lx > lo && ui.v.lx < hi) Pa.vline(ui.v.lx, { color: L.col("ink"), width: 1.2, dash: [2, 3] });
+  L.legend("#leg1", [{ label: `${f.name}: gap to next number ÷ |x|`, color: L.col("s1"), kind: "line" }, { label: `machine ε = 2^−${f.m}`, color: L.col("neutral"), kind: "dash" }, { label: "your x", color: L.col("ink"), kind: "dash" }]);
+  document.getElementById("bits").innerHTML = bitsHtml(r, f);
+  document.getElementById("cap").innerHTML = `x = ${x.toPrecision(8)} is stored as <b>${isFinite(r) ? r.toPrecision(Math.min(17, Math.ceil(f.m * 0.301) + 3)) : "overflow (∞)"}</b>` + (x < minSub / 2 ? " (underflows to 0)" : "");
+  // bottom
+  if (ui.v.exp === "sum") {
+    const C = sumCurves(f);
+    Pb.setLimits([1, 5], [-8.5, 0.5]); Pb.clear().axes({ xlabel: "number of terms n (log₁₀)", ylabel: "log₁₀ relative error", yfmt: (v) => L.fmt(v, 0), xfmt: (v) => "10^" + L.fmt(v, 0) });
+    Pb.hline(Math.log10(eps / 2), { color: L.col("neutral"), dash: [4, 4], width: 1 });
+    [["naive", "s4"], ["pair", "s3"], ["kahan", "s1"]].forEach(([k, c]) => Pb.line(C.n, C[k].map((v) => Math.max(-8.4, v)), { color: L.col(c), width: 2.2 }));
+    L.legend("#leg2", [{ label: "naive running sum", color: L.col("s4"), kind: "line" }, { label: "pairwise (tree)", color: L.col("s3"), kind: "line" }, { label: "Kahan compensated", color: L.col("s1"), kind: "line" }, { label: "unit roundoff u", color: L.col("neutral"), kind: "dash" }]);
+    const L1 = C.naive.length - 1;
+    L.readout("#ro", { format: f.name, "machine ε": eps.toExponential(2), "decimal digits": L.fmt(f.m * Math.log10(2) + 0.3, 1), "largest": f.max.toPrecision(4), "smallest normal": (2 ** emin(f)).toExponential(2), "stored x rel. error": isFinite(r) ? (Math.abs(r - x) / x).toExponential(2) : "∞", "sum of 10⁵ terms: naive / Kahan rel. err": `${(10 ** C.naive[L1]).toExponential(1)} / ${(10 ** C.kahan[L1]).toExponential(1)}` });
+  } else {
+    const g = (t) => { const cx = rnd(Math.cos(t), f), num = rnd(1 - cx, f), den = rnd(rnd(t, f) * rnd(t, f), f); return rnd(num / den, f); };
+    const h = (t) => { const s = rnd(Math.sin(rnd(t / 2, f)), f), s2 = rnd(s * s, f), den = rnd(rnd(t, f) * rnd(t, f), f); return rnd(rnd(2 * s2, f) / den, f); };
+    const ex = (t) => (t < 1e-4 ? 0.5 - t * t / 24 : (1 - Math.cos(t)) / (t * t));
+    const ts = L.linspace(-4, 0, 400), err = (fn) => ts.map((l) => { const t = 10 ** l, v = fn(t); return isFinite(v) ? Math.max(-8.4, Math.min(1, Math.log10(Math.abs(v - ex(t)) / ex(t) + 1e-12))) : 1; });
+    Pb.setLimits([-4, 0], [-8.5, 1.2]); Pb.clear().axes({ xlabel: "x (log₁₀)", ylabel: "log₁₀ relative error", yfmt: (v) => L.fmt(v, 0), xfmt: (v) => "10^" + L.fmt(v, 0) });
+    Pb.hline(0, { color: L.col("s4"), dash: [2, 3], width: 1 }); Pb.text("100% error", -3.95, 0.25, { size: 11, color: L.col("ink2") });
+    Pb.hline(Math.log10(eps / 2), { color: L.col("neutral"), dash: [4, 4], width: 1 });
+    Pb.line(ts, err(g), { color: L.col("s4"), width: 2 }); Pb.line(ts, err(h), { color: L.col("s1"), width: 2.2 });
+    L.legend("#leg2", [{ label: "naive (1 − cos x) / x²", color: L.col("s4"), kind: "line" }, { label: "stable 2 sin²(x/2) / x²", color: L.col("s1"), kind: "line" }, { label: "unit roundoff u", color: L.col("neutral"), kind: "dash" }]);
+    const t0 = 10 ** -1.5;
+    L.readout("#ro", { format: f.name, "machine ε": eps.toExponential(2), "decimal digits": L.fmt(f.m * Math.log10(2) + 0.3, 1), "largest": f.max.toPrecision(4), "stored x rel. error": isFinite(r) ? (Math.abs(r - x) / x).toExponential(2) : "∞", "at x = 0.03: naive / stable (exact 0.49996)": `${L.fmt(g(t0), 5)} / ${L.fmt(h(t0), 5)}` });
+  }
+}
+draw();
+</script>
+</body></html>

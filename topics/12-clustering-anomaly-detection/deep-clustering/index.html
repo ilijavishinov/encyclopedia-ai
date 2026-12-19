@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deep clustering: DEC, DeepCluster &amp; SwAV</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="deep-clustering">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>k-means compares raw numbers. Shift a photo of a cat by ten pixels and, number by number, it is closer to a photo of a dog in the old position than to itself. Good clusters need a good <b>representation</b>, and a good representation would be easy to learn if we knew the clusters. <b>Deep clustering</b> breaks this circle by doing both at once: a neural network embeds the data, the current clusters serve as provisional labels, the network is trained to fit them, and the clusters are updated again. It is a teacher and a pupil who are the same person, so the method needs a safeguard against cheating: "put everything in one group" would be a perfect but useless agreement.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Map each item $x_i$ to a code $z_i=f_\theta(x_i)$ with a neural network.</li>
+      <li>Compute soft assignments of the codes to $K$ learnable cluster centres (prototypes).</li>
+      <li>Build better <b>targets</b> from them: sharper (DEC), or balanced over all clusters and taken from another view of the same item (SwAV).</li>
+      <li>Train the network and the centres to match the targets.</li>
+      <li>Repeat. Something must prevent collapse: a frequency penalty, balanced codes, or re-filling of empty clusters.</li>
+    </ol>
+  </div>
+  <h2>DEC (2016) → DeepCluster (2018) → SwAV (2020) → DINO (2021)</h2>
+  <p>Junyuan Xie, Ross Girshick and Ali Farhadi pre-trained an <b>autoencoder</b> and then refined its code with a self-sharpening loss: Deep Embedded Clustering. Mathilde Caron and colleagues at Facebook AI scaled the idea to ImageNet in 2018 by alternating k-means on the features with training on the cluster numbers (<b>DeepCluster</b>). Asano and colleagues (2020) replaced k-means by balanced optimal transport, and <b>SwAV</b> did it online, inside each batch, by asking two differently cropped views of an image to predict each other's cluster. Its features reached 75.3% ImageNet accuracy with a linear classifier, close to a supervised network. DINO and DINOv2 continue this line with thousands of prototypes.</p>
+  $$q_{ij}=\frac{(1+\|z_i-\mu_j\|^2)^{-1}}{\sum_{l}(1+\|z_i-\mu_l\|^2)^{-1}},\qquad p_{ij}=\frac{q_{ij}^2/f_j}{\sum_l q_{il}^2/f_l},\quad f_j=\sum_i q_{ij}$$
+  <span class="fx"><b>In words:</b> DEC's two distributions. $q$ is how strongly point $i$ belongs to centre $j$ now, measured with a heavy-tailed kernel as in t-SNE. $p$ is the target: squaring makes confident assignments more confident, and dividing by the cluster size $f_j$ stops large clusters from swallowing the rest.<span class="sym">$z_i$ — code of item $i$; $\mu_j$ — cluster centre; $f_j$ — soft size of cluster $j$</span></span>
+  $$\mathcal L_{\text{DEC}}=\mathrm{KL}(P\,\|\,Q)=\sum_i\sum_j p_{ij}\log\frac{p_{ij}}{q_{ij}}$$
+  <span class="fx"><b>In words:</b> Move the network and the centres so that the current assignments $q$ look like the sharpened ones $p$. In effect confident points pull the others along and the clusters tighten.<span class="sym">KL — Kullback–Leibler divergence; $P,Q$ — tables of all $p_{ij}$, $q_{ij}$</span></span>
+  $$\mathcal L_{\text{SwAV}}=-\sum_j q^{(2)}_{j}\log p^{(1)}_{j}-\sum_j q^{(1)}_{j}\log p^{(2)}_{j},\qquad p^{(v)}_{j}=\operatorname{softmax}_j\big(z^{(v)\top}c_j/\tau\big)$$
+  <span class="fx"><b>In words:</b> The swapped prediction. Make two distorted copies of the same item. The cluster code of copy 2 is the label for copy 1 and the other way round. The only way to do well is to ignore whatever the distortion changes and to keep what it leaves alone.<span class="sym">$z^{(v)}$ — unit-length code of view $v$; $c_j$ — prototype; $\tau$ — temperature; $q^{(v)}$ — balanced code from the next formula</span></span>
+  $$Q^*=\arg\max_{Q\in\mathcal Q}\ \operatorname{tr}(Q^\top C^\top Z)+\varepsilon H(Q),\qquad \mathcal Q=\{Q\ge0:\ \text{each prototype gets }1/K,\ \text{each item }1/B\}$$
+  <span class="fx"><b>In words:</b> The balanced code: assign the $B$ items of a batch to prototypes as similar as possible, under the rule that all prototypes get the same share. It is solved by three rounds of the <b>Sinkhorn</b> algorithm: normalise the rows, normalise the columns, repeat. The equal shares make collapse impossible.<span class="sym">$Z$ — codes of the batch; $C$ — prototypes; $H$ — entropy, which keeps the codes soft; $\varepsilon$ — its strength</span></span>
+  <h3>The augmentation defines the clusters</h3>
+  <p>An autoencoder must remember everything needed to rebuild its input, including position, lighting and other nuisances, so DEC can only sharpen groups that are already visible in the code. SwAV is told by the augmentations what does <i>not</i> matter. That is why later methods moved from reconstruction to views. It is also a warning: choose the wrong augmentations and you erase the very difference you care about. Evaluating is hard too: without labels, test the stability over several random seeds.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The signals carry one of three patterns at a random position. With positions varying by ±2, k-means on the raw signals gets 83% right; DEC ends at 89%. Press ▶ to see both phases: the autoencoder spreads the codes out, then the sharpening loss pulls them towards the centres.</li>
+      <li>Set the position range to ±8 (anywhere). Raw k-means falls to 42% (33% is guessing) and DEC does no better (46%): its code must store the position to rebuild the signal, so position dominates the clusters.</li>
+      <li>Keep ±8 and choose "SwAV-style". The two views are the same signal at two random positions, so the network can only agree with itself by ignoring the position. Accuracy: 99%, without a single label.</li>
+      <li>Choose "two views without balancing". The loss drops to almost zero, and all signals are in one cluster: perfect agreement, no information. This is the collapse. Then return to SwAV and raise the noise to 1 at ±2: it drops to 36% while plain k-means still reaches 78%. Deep clustering is powerful, not magic.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Xie, R. Girshick & A. Farhadi, "Unsupervised deep embedding for clustering analysis" (ICML, 2016); M. Caron et al., "Deep clustering for unsupervised learning of visual features" (ECCV, 2018); Y. Asano, C. Rupprecht & A. Vedaldi, "Self-labelling via simultaneous clustering and representation learning" (ICLR, 2020); M. Caron et al., "Unsupervised learning of visual features by contrasting cluster assignments" (NeurIPS, 2020); M. Caron et al., "Emerging properties in self-supervised vision transformers" (DINO, 2021); M. Cuturi, "Sinkhorn distances" (2013).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div class="cap" id="capa"></div><div id="leg"></div></div>
+  <div class="viz"><canvas id="z"></canvas><div class="cap" id="capz"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const D = 16, K = 3, N = 180, CL = ["s1", "s2", "s3"];
+const ui = L.controls("#ctl", {
+  how: { type: "select", label: "method", options: { dec: "DEC: autoencoder + sharpening", swav: "SwAV-style: two views, balanced codes", coll: "two views without balancing" }, value: "dec" },
+  shift: { label: "random position of the pattern (±)", min: 0, max: 8, value: 2 },
+  noise: { label: "noise", min: 0.1, max: 1, step: 0.1, value: 0.4 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "New random start", onClick: () => { seed++; init(); finish(); draw(); } }] },
+}, () => { gen(); init(); finish(); draw(); });
+const bump = (c, w) => L.range(D).map((x) => { const d = ((x - c + D * 1.5) % D) - D / 2; return Math.exp((-d * d) / (2 * w * w)); });
+const PAT = [bump(8, 2.6), bump(4, 1).map((v, i) => v + bump(12, 1)[i]), bump(6, 1.2).map((v, i) => v - bump(10, 1.2)[i])].map((p) => { const m = L.mean(p), q = p.map((v) => v - m), s = Math.sqrt(L.mean(q.map((v) => v * v))); return q.map((v) => v / s); });
+const roll = (x, s) => x.map((_, i) => x[(i - s + 4 * D) % D]);
+let X, y, seed = 1, rawZ, rawAcc, aeAcc, enc, dec, C, Cm, Cv, ct, step, hist, R, MAX;
+function gen() { const G = L.Random(5); y = L.range(N).map((i) => i % K); X = y.map((c) => { const s = Math.round(-ui.v.shift + 2 * ui.v.shift * G.u()), a = 0.8 + 0.4 * G.u(); return roll(PAT[c], s).map((v) => a * v + G.n(0, ui.v.noise)); }); const k = kmeans(X); rawZ = k.z; rawAcc = acc(rawZ); }
+const dist2 = (p, q) => { let s = 0; for (let i = 0; i < p.length; i++) s += (p[i] - q[i]) ** 2; return s; };
+function kmeans(P) { const G = L.Random(3); let best = null; for (let s = 0; s < 10; s++) { let M = [P[G.int(N)]], z, c; while (M.length < K) { const w = P.map((p) => Math.min(...M.map((m) => dist2(p, m)))), t = L.sum(w); M.push(P[G.categorical(w.map((v) => v / t))]); } for (let it = 0; it < 30; it++) { z = P.map((p) => L.argmin(M.map((m) => dist2(p, m)))); c = L.sum(P.map((p, i) => dist2(p, M[z[i]]))); M = M.map((m, j) => { const g = P.filter((_, i) => z[i] === j); return g.length ? m.map((_, a) => L.mean(g.map((p) => p[a]))) : m; }); } if (!best || c < best.c) best = { c, z, M }; } return best; }
+const PERM = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]], acc = (z) => Math.max(...PERM.map((p) => L.mean(z.map((c, i) => +(p[c] === y[i]))))); // best matching of cluster numbers to patterns
+const adamC = (G, lr) => { ct++; C = C.map((c, j) => c.map((v, a) => { const g = G[j][a]; Cm[j][a] = 0.9 * Cm[j][a] + 0.1 * g; Cv[j][a] = 0.999 * Cv[j][a] + 0.001 * g * g; return v - (lr * Cm[j][a] / (1 - 0.9 ** ct)) / (Math.sqrt(Cv[j][a] / (1 - 0.999 ** ct)) + 1e-8); })); };
+function init() {
+  R = L.Random(seed * 11); step = 0; hist = []; ct = 0; aeAcc = null;
+  if (ui.v.how === "dec") { enc = new NN.Net([D, 24, 2], ["tanh", "linear"], R); dec = new NN.Net([2, 24, D], ["tanh", "linear"], R); C = null; MAX = 220; }
+  else { enc = new NN.Net([D, 24, 8], ["relu", "linear"], R); C = L.range(K).map(() => L.range(8).map(() => R.n())); MAX = 400; }
+  if (C) { Cm = C.map((c) => c.map(() => 0)); Cv = C.map((c) => c.map(() => 0)); } record(NaN);
+}
+// ---- DEC: epochs 0-120 train the autoencoder, then full-batch KL(P || Q) steps ----
+const PRE = 120;
+function studentQ(Z) { return Z.map((z) => { const w = C.map((m) => 1 / (1 + dist2(z, m))), s = L.sum(w); return { w, q: w.map((v) => v / s) }; }); }
+function decStep() {
+  if (step < PRE) { let l = 0; const ord = R.shuffle(L.range(N)); for (let b = 0; b < N; b += 20) { for (const i of ord.slice(b, b + 20)) { const o = dec.forward(enc.forward(X[i])), e = o.map((v, a) => v - X[i][a]); l += L.sum(e.map((v) => v * v)) / D; enc.backward(dec.backward(e.map((v) => (2 * v) / D * 4))); } enc.step(0.008); dec.step(0.008); } if (step === PRE - 1) { const Z = X.map((x) => enc.forward(x).slice()), k = kmeans(Z); C = k.M.map((m) => m.slice()); Cm = C.map((c) => c.map(() => 0)); Cv = C.map((c) => c.map(() => 0)); aeAcc = acc(k.z); } return l / N; }
+  const Z = X.map((x) => enc.forward(x).slice()), Q = studentQ(Z), f = L.range(K).map((j) => L.sum(Q.map((r) => r.q[j]))), G = C.map((c) => c.map(() => 0)); let l = 0;
+  Q.forEach((r, i) => { const p = r.q.map((v, j) => (v * v) / f[j]), s = L.sum(p), gz = [0, 0]; p.forEach((v, j) => { const t = v / s; l += t * Math.log((t + 1e-12) / (r.q[j] + 1e-12)); for (let a = 0; a < 2; a++) { const g = 2 * (t - r.q[j]) * r.w[j] * (Z[i][a] - C[j][a]); gz[a] += g; G[j][a] -= g / N; } }); enc.forward(X[i]); enc.backward(gz); }); enc.step(0.004); adamC(G, 0.02); return l / N;
+}
+// ---- SwAV-style: two shifted views must predict each other's (balanced) code ----
+const TAU = 0.2, EPS = 0.1, unit = (v) => { const n = Math.sqrt(L.sum(v.map((x) => x * x))) + 1e-9; return { u: v.map((x) => x / n), n }; };
+function sinkhorn(S) { const mx = Math.max(...S.flat()); let Q = S.map((r) => r.map((v) => Math.exp((v - mx) / EPS))); for (let t = 0; t < 3; t++) { const c = L.range(K).map((j) => L.sum(Q.map((r) => r[j]))); Q = Q.map((r) => r.map((v, j) => v / c[j])).map((r) => { const s = L.sum(r); return r.map((v) => v / s); }); } return Q; }
+function swavStep() {
+  const B = 48, idx = L.range(B).map(() => R.int(N)), view = () => idx.map((i) => roll(X[i], R.int(D)).map((v) => v + R.n(0, 0.2))), V = [view(), view()], cu = C.map(unit), G = C.map((c) => c.map(() => 0)); let l = 0;
+  const F = V.map((b) => b.map((x) => { const { u, n } = unit(enc.forward(x)); return { u, n, s: cu.map((c) => L.dot(u, c.u)) }; })), T = F.map((b) => (ui.v.how === "swav" ? sinkhorn(b.map((f) => f.s)) : b.map((f) => L.softmax(f.s, EPS))));
+  for (let v = 0; v < 2; v++) for (let i = 0; i < B; i++) { const f = F[v][i], q = T[1 - v][i], p = L.softmax(f.s, TAU), ds = p.map((a, j) => (a - q[j]) / TAU / 2); l -= L.sum(q.map((a, j) => a * Math.log(p[j] + 1e-9))) / B / 2; const gu = f.u.map((_, a) => L.sum(ds.map((d, j) => d * cu[j].u[a]))), r = L.dot(gu, f.u); ds.forEach((d, j) => { const r2 = f.s[j]; f.u.forEach((a, k) => (G[j][k] += (d * (a - cu[j].u[k] * r2)) / cu[j].n / B)); }); enc.forward(V[v][i]); enc.backward(gu.map((g, a) => (g - f.u[a] * r) / f.n)); }
+  const c2 = enc.count; enc.count = B; enc.step(0.01); adamC(G, 0.01); return l;
+}
+function assign() { if (ui.v.how === "dec") { const Z = X.map((x) => enc.forward(x).slice()); if (!C) return { Z, z: null }; const Q = studentQ(Z); return { Z, z: Q.map((r) => L.argmax(r.q)) }; } const cu = C.map(unit), P = X.map((x) => { const { u } = unit(enc.forward(x)); return L.softmax(cu.map((c) => L.dot(u, c.u)), TAU); }); return { Z: P, z: P.map((p) => L.argmax(p)) }; }
+function record(l) { const a = assign(); hist.push({ step, l, acc: a.z ? acc(a.z) : NaN }); }
+function train(k) { for (let i = 0; i < k && step < MAX; i++) { const l = ui.v.how === "dec" ? decStep() : swavStep(); step++; if (step % 10 === 0 || step === PRE) record(l); } }
+function finish() { train(MAX); }
+const loop = L.loop(() => { if (step >= MAX) init(); train(3); draw(); if (step >= MAX) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 170, xlim: [0, 3], ylim: [-3, 3], pad: { l: 8, r: 8, t: 20, b: 8 } }), Pz = new L.Plot("#z", { height: 270, xlim: [-1, 1], ylim: [-1, 1], equal: true, pad: { l: 30, b: 22 } }), Ph = new L.Plot("#h", { height: 150, xlim: [0, 100], ylim: [0, 1], pad: { l: 60, b: 26 } });
+Pa.ondraw = Pz.ondraw = Ph.ondraw = draw;
+function draw() {
+  const st = assign(), z = st.z || rawZ, share = Math.max(...L.range(K).map((j) => z.filter((v) => v === j).length)) / N; Pa.clear();
+  L.range(K).forEach((j) => { const g = L.range(N).filter((i) => z[i] === j); g.slice(0, 22).forEach((i) => Pa.line(L.range(D).map((x) => j + 0.05 + (0.9 * x) / (D - 1)), X[i], { color: L.col(CL[y[i]]), width: 1.2, alpha: 0.45 })); Pa.text(`cluster ${j + 1}: ${g.length} signals`, j + 0.5, 3, { size: 12, align: "center", baseline: "bottom", dy: -3, weight: 700 }); if (j) Pa.vline(j, { color: L.col("axis"), width: 1 }); });
+  document.getElementById("capa").textContent = st.z ? "Members of each cluster found by the network. One colour per box = success." : "Members of each k-means cluster on the raw signals (the network is still in pre-training).";
+  L.legend("#leg", ["true pattern: one hump", "two peaks", "peak and dip"].map((s, i) => ({ label: s, color: L.col(CL[i]), kind: "line" })));
+  if (ui.v.how === "dec") { const xs = st.Z.map((p) => p[0]), ys = st.Z.map((p) => p[1]), mx = Math.max(...xs), mn = Math.min(...xs), m2 = Math.max(...ys), n2 = Math.min(...ys), p = 0.1 * Math.max(mx - mn, m2 - n2, 0.1); Pz.setLimits([mn - p, mx + p], [n2 - p, m2 + p]); Pz.clear().axes({ grid: false }); Pz.points(st.Z, { colors: y.map((c) => L.col(CL[c])), r: 4, alpha: 0.8 }); if (C) C.forEach((c, j) => { Pz.dot(c[0], c[1], { r: 9, color: L.col("ink") }); Pz.text(j + 1, c[0], c[1], { size: 11, align: "center", baseline: "middle", color: L.col("surface"), weight: 700, halo: false }); }); document.getElementById("capz").textContent = "The network's 2-number code of every signal. Black = cluster centres."; }
+  else { const T = [[0, 1], [-0.95, -0.7], [0.95, -0.7]], at = (p) => [L.sum(p.map((v, j) => v * T[j][0])), L.sum(p.map((v, j) => v * T[j][1]))], J = L.Random(1); Pz.setLimits([-1.2, 1.2], [-0.95, 1.15]); Pz.clear(); Pz.polyline([...T, T[0]], { color: L.col("ink2"), width: 1.2 }); Pz.points(st.Z.map((p) => { const q = at(p); return [q[0] + J.n(0, 0.025), q[1] + J.n(0, 0.025)]; }), { colors: y.map((c) => L.col(CL[c])), r: 4, alpha: 0.7 }); T.forEach((t, j) => Pz.text("cluster " + (j + 1), t[0], t[1], { size: 12, weight: 700, align: "center", dy: j ? 18 : -14 })); document.getElementById("capz").textContent = "Soft assignment of every signal: a corner means 100% one cluster, the middle means undecided."; }
+  const hh = hist.filter((h) => isFinite(h.acc)); Ph.setLimits([0, MAX], [0.2, 1.03]); Ph.clear().axes({ xlabel: "training step", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0) }); if (ui.v.how === "dec") { Ph.rect(0, 0.2, PRE, 1.03, { color: L.col("neutral"), alpha: 0.25 }); Ph.text("autoencoder pre-training", PRE / 2, 0.93, { size: 11, align: "center", color: L.col("ink2") }); }
+  Ph.hline(rawAcc, { color: L.col("ink2"), dash: [5, 4], width: 1.6 }); Ph.line(hh.map((h) => h.step), hh.map((h) => h.acc), { color: L.col("s7"), width: 2.4 }); L.legend("#leg2", [{ label: "clusters of the network vs true patterns", color: L.col("s7"), kind: "line" }, { label: "k-means on the raw signals", color: L.col("ink2"), kind: "dash" }]);
+  const last = hist[hist.length - 1]; L.readout("#ro", { "raw k-means": L.pct(rawAcc, 0), ...(ui.v.how === "dec" ? { "autoencoder + k-means": aeAcc === null ? "…" : L.pct(aeAcc, 0) } : {}), "deep clustering": isFinite(last.acc) ? L.pct(last.acc, 0) : "…", "largest cluster": L.pct(share, 0), loss: L.fmt(last.l, 3), step });
+}
+gen(); init(); finish(); draw();
+</script>
+</body></html>

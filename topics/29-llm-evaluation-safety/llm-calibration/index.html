@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calibration of LLMs: knowing what they know</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="llm-calibration">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A useful assistant should know when it does not know. <b>Calibration</b> means its confidence matches its hit rate: among all answers given with 80% confidence, about 80% should be right. For an LLM there are several ways to read a confidence. The <b>token probability</b> of its answer (for a multiple-choice letter, the softmax over the options) is free and, for pretrained models, often well calibrated. <b>Sample agreement</b> asks the same question several times and uses the share of samples that agree with the model's main (greedy) answer. <b>Verbalized confidence</b> simply asks "how sure are you, in percent?"; it is easy to use with closed models but tends to be coarse and overconfident, clustering at 80–100%. Post-training (instruction tuning, RLHF) usually <i>sharpens</i> the token probabilities, so the model sounds surer than it is. Two remedies: <b>recalibrate</b> on a held-out labelled set, and <b>abstain</b> when confidence is low, trading coverage for accuracy. Calibration only helps abstention if the confidence also <i>ranks</i> questions well, which a separate metric (AUROC) measures.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Pick a confidence source: answer-token probability, agreement among $N$ samples, or a stated percentage.</li>
+    <li>On labelled questions, bin answers by confidence and compare each bin's average confidence with its accuracy (reliability diagram, ECE).</li>
+    <li>Recalibrate on a held-out split: temperature scaling of the logits, or Platt scaling of the confidence.</li>
+    <li>Sort answers by confidence and plot accuracy against coverage; choose the abstention threshold that meets your accuracy target.</li>
+  </ol>
+</div>
+<h2>Brier (1950) → Guo et al. (2017) → Kadavath et al. (2022) → verbalized confidence (2023–2024)</h2>
+<p>Glenn Brier (1950) scored weather forecasts by the squared error of their probabilities, and meteorologists drew the first reliability diagrams. Chuan Guo and colleagues (2017) showed that modern deep networks are overconfident and that a single <b>temperature</b> fitted on held-out data fixes much of it. For language models, Saurav Kadavath and colleagues at Anthropic (2022) found that large pretrained models are well calibrated on multiple-choice questions when the options are formatted clearly, and that they can be trained to predict whether they know the answer, P(IK). The GPT-4 technical report (2023) showed the pretrained model's answers were well calibrated and the post-trained model's much less so. Stephanie Lin, Jacob Hilton and Owain Evans (2022) taught models to state calibrated uncertainty in words; Tian et al. (2023) found verbalized confidence can beat token probabilities for RLHF models, and Xiong et al. (2024) found it generally overconfident and recommended combining sampling consistency with verbal estimates.</p>
+$$\mathrm{ECE}=\sum_{b=1}^{B}\frac{|S_b|}{n}\,\Big|\,\mathrm{acc}(S_b)-\mathrm{conf}(S_b)\,\Big|$$
+<span class="fx"><b>In words:</b> Expected calibration error: bin the answers by confidence, measure in each bin how far the actual accuracy is from the average stated confidence, and average these gaps weighted by bin size. 0 means perfectly calibrated. It depends on the binning and says nothing about whether confidence separates right from wrong answers.<span class="sym">$S_b$ — answers in confidence bin $b$; $n$ — all answers; $B$ — number of bins (10 here)</span></span>
+$$\mathrm{Brier}=\frac1n\sum_{i=1}^{n}\big(c_i-y_i\big)^2$$
+<span class="fx"><b>In words:</b> The squared error between confidence and outcome. A proper scoring rule: it is minimized by reporting true probabilities, and it rewards both calibration and sharpness (confidently separating right from wrong).<span class="sym">$c_i$ — confidence of answer $i$; $y_i$ — 1 if the answer was right</span></span>
+$$q_T(\text{option }j)=\frac{e^{z_j/T}}{\sum_k e^{z_k/T}},\qquad c'=\sigma\big(a\cdot\operatorname{logit}(c)+b\big)$$
+<span class="fx"><b>In words:</b> Post-training acts roughly like dividing the logits by a temperature $T&lt;1$: probabilities get sharper, the chosen answer stays the same, and confidence outruns accuracy. Temperature scaling undoes it with one parameter fitted on held-out data; Platt scaling (the lab's fix) fits a slope and offset on the log-odds of any confidence score, including verbalized ones.<span class="sym">$z_j$ — logit of option $j$; $T$ — temperature; $a,b$ — fitted recalibration parameters</span></span>
+$$\text{selective accuracy}(\tau)=\frac{\sum_i y_i\,\mathbb 1[c_i\ge\tau]}{\sum_i \mathbb 1[c_i\ge\tau]},\qquad \text{coverage}(\tau)=\frac1n\sum_i\mathbb 1[c_i\ge\tau]$$
+<span class="fx"><b>In words:</b> Answer only when confidence is at least $\tau$. Raising $\tau$ lowers coverage and, if confidence ranks questions well, raises accuracy on the answered ones. Recalibration changes which $\tau$ gives a stated accuracy, not the ranking itself; for that you need a better confidence source.<span class="sym">$\tau$ — abstention threshold; $y_i$ — 1 if answer $i$ is right</span></span>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Set T = 1 (the pretrained model): its probabilities are calibrated by construction, and the bars hug the diagonal (ECE 0.03; with only 500 answers even a perfectly calibrated model gets 0.03–0.05 by chance). Back at T = 0.5 (post-trained): accuracy is unchanged at 58%, but mean confidence rises to 73% and ECE to 0.155. Try T = 1.5 for the opposite: an underconfident model (mean confidence 50%). With other questions (“New questions”) the accuracy is usually 58–61% and the ECE at T = 0.5 is 0.13–0.16 (middle half of 200 draws).</li>
+    <li>At T = 0.5, tick recalibrate. Platt scaling learned on the other 500 questions brings ECE down to about 0.04, but AUROC stays at 0.75: a monotone remapping changes what the numbers mean, not which answers rank higher.</li>
+    <li>Choose verbalized confidence: the model says 80–100% for almost everything (mean 93% vs 58% accuracy, ECE 0.35) and its AUROC is lower (0.68). Recalibrating fixes the ECE (0.05), not the ranking. Agreement among N samples ranks worse with N = 5 (AUROC 0.66) and nearly catches up with N = 20 (0.72), at 20× the cost.</li>
+    <li>Abstention: at T = 0.5 with τ = 90%, the model answers 31% of the questions but is right on only 84% of them. Recalibrate and the same τ means what it says: 9% answered, at 98% accuracy. The orange curve shows the whole trade-off: the more confident the answers kept, the higher their accuracy.</li>
+  </ul>
+</div>
+<div class="refs">References: G. Brier, "Verification of forecasts expressed in terms of probability" (Monthly Weather Review, 1950); C. Guo, G. Pleiss, Y. Sun &amp; K. Weinberger, "On calibration of modern neural networks" (ICML 2017); S. Kadavath et al., "Language models (mostly) know what they know" (2022); S. Lin, J. Hilton &amp; O. Evans, "Teaching models to express their uncertainty in words" (TMLR 2022); OpenAI, "GPT-4 technical report" (2023); K. Tian et al., "Just ask for calibration" (EMNLP 2023); M. Xiong et al., "Can LLMs express their uncertainty? An empirical evaluation of confidence elicitation in LLMs" (ICLR 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// 1000 four-option questions. The pretrained model's probabilities p are calibrated by construction (the true answer is drawn from p).
+const NQ = 1000, questions = (seed) => { const R = L.Random(seed); return L.range(NQ).map(() => { const sc = 0.3 + 2.4 * R.u(), z = L.range(4).map(() => R.n(0, sc)), p = L.softmax(z); return { z, y: R.categorical(p), us: L.range(20).map(() => R.u()), vn: R.n() }; }); };
+let seed = 67, QS = questions(seed);
+const ui = L.controls("#ctl", {
+  T: { label: "post-training sharpening: logits ÷ T (1 = pretrained)", min: 0.3, max: 1.5, step: 0.05, value: 0.5 },
+  src: { type: "select", label: "confidence source", options: { tok: "answer-token probability", cons: "agreement among N samples", verb: "verbalized (“I'm 90% sure”)" }, value: "tok" },
+  N: { label: "samples N (for agreement)", min: 2, max: 20, step: 1, value: 5 },
+  fix: { type: "check", label: "recalibrate (Platt scaling fitted on a held-out half)", value: false },
+  tau: { label: "abstain below confidence τ", min: 0.25, max: 1, step: 0.01, value: 0.7 },
+  btns: { type: "buttons", items: [{ label: "New questions", onClick: () => { QS = questions(++seed); draw(); } }] },
+}, () => draw());
+function answers() { // [answer, confidence] per question
+  return QS.map((q) => {
+    const p = L.softmax(q.z.map((v) => v / ui.v.T)), a = L.argmax(p);
+    if (ui.v.src === "tok") return [a, p[a]];
+    if (ui.v.src === "verb") return [a, L.clamp(Math.round(20 * (0.55 + 0.45 * Math.sqrt(p[a]) + 0.04 * q.vn)) / 20, 0.5, 1)];
+    let agree = 0; for (let s = 0; s < ui.v.N; s++) { let u = q.us[s], j = 0; while (j < 3 && (u -= p[j]) > 0) j++; if (j === a) agree++; }
+    return [a, agree / ui.v.N]; // share of N sampled answers that agree with the greedy answer
+  });
+}
+const lg = (c) => { c = L.clamp(c, 1e-4, 1 - 1e-4); return Math.log(c / (1 - c)); };
+function platt(xs, ys) { // logistic regression of y on logit(confidence): Newton with backtracking
+  const ll = (a, b) => L.sum(xs.map((x, i) => { const z = a * x + b; return ys[i] * z - Math.log1p(Math.exp(-Math.abs(z))) - Math.max(z, 0); }));
+  let a = 1, b = 0, cur = ll(a, b);
+  for (let it = 0; it < 40; it++) {
+    let ga = 0, gb = 0, haa = 1e-6, hab = 0, hbb = 1e-6;
+    xs.forEach((x, i) => { const p = L.sigmoid(a * x + b), r = ys[i] - p, w = p * (1 - p); ga += r * x; gb += r; haa += w * x * x; hab += w * x; hbb += w; });
+    const det = haa * hbb - hab * hab, da = (hbb * ga - hab * gb) / det, db = (haa * gb - hab * ga) / det;
+    let t = 1; while (t > 1e-4 && ll(a + t * da, b + t * db) < cur) t /= 2;
+    a += t * da; b += t * db; cur = ll(a, b);
+  }
+  return (c) => L.sigmoid(a * lg(c) + b);
+}
+function evaluate() {
+  const A = answers(), half = NQ / 2, Y = A.map(([a], i) => (a === QS[i].y ? 1 : 0)), cal = L.range(half), te = L.range(half).map((i) => i + half);
+  const f = ui.v.fix ? platt(cal.map((i) => lg(A[i][1])), cal.map((i) => Y[i])) : (c) => c;
+  const c = te.map((i) => f(A[i][1])), y = te.map((i) => Y[i]), n = te.length, bins = L.range(10).map(() => ({ n: 0, c: 0, y: 0 }));
+  c.forEach((v, i) => { const b = Math.min(9, Math.floor(v * 10)); bins[b].n++; bins[b].c += v; bins[b].y += y[i]; });
+  const ece = L.sum(bins.map((b) => (b.n ? (b.n / n) * Math.abs(b.y / b.n - b.c / b.n) : 0))), brier = L.mean(c.map((v, i) => (v - y[i]) ** 2));
+  let conc = 0, pairs = 0; const P = c.filter((_, i) => y[i]), Nn = c.filter((_, i) => !y[i]); P.forEach((p) => Nn.forEach((q) => { pairs++; conc += p > q ? 1 : p === q ? 0.5 : 0; }));
+  const ord = L.range(n).sort((i, j) => c[j] - c[i]); let hit = 0; const cov = ord.map((i, r) => { hit += y[i]; return [(r + 1) / n, hit / (r + 1)]; });
+  const sel = L.range(n).filter((i) => c[i] >= ui.v.tau);
+  return { c, y, bins, ece, brier, auroc: pairs ? conc / pairs : NaN, acc: L.mean(y), cov, selAcc: sel.length ? L.mean(sel.map((i) => y[i])) : NaN, selCov: sel.length / n, meanC: L.mean(c) };
+}
+const Pr = new L.Plot("#c", { height: 250, xlim: [0, 1], ylim: [0, 1], pad: { l: 58, b: 28 } }), Pa = new L.Plot("#s", { height: 200, xlim: [0, 1], ylim: [0.3, 1], pad: { l: 58, b: 28 } });
+Pr.ondraw = Pa.ondraw = draw;
+function draw() {
+  const E = evaluate();
+  Pr.clear().axes({ xlabel: "confidence", ylabel: "accuracy", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0) });
+  E.bins.forEach((b, i) => { if (b.n < 5) return; const acc = b.y / b.n, mc = b.c / b.n; Pr.rect(i / 10 + 0.015, 0, (i + 1) / 10 - 0.015, acc, { color: L.col("s1"), alpha: 0.75 }); Pr.rect(i / 10 + 0.015, Math.min(acc, mc), (i + 1) / 10 - 0.015, Math.max(acc, mc), { color: L.col("s8"), alpha: 0.28 }); Pr.dot(mc, acc, { color: L.col("ink"), r: 3, ring: false }); Pr.text(String(b.n), i / 10 + 0.05, Math.max(acc, mc) + 0.012, { size: 10, color: L.col("ink2"), align: "center", baseline: "bottom" }); });
+  Pr.line([0, 1], [0, 1], { color: L.col("ink"), width: 1.3, dash: [5, 4] });
+  L.legend("#leg", [{ label: "accuracy in each confidence bin", color: L.col("s1") }, { label: "gap to perfect calibration", color: L.rgba(L.col("s8"), 0.4) }, { label: "perfect calibration", color: L.col("ink"), kind: "dash" }, { label: "bin average (confidence, accuracy); number = answers in the bin", color: L.col("ink"), kind: "dot" }]);
+  Pa.clear().axes({ xlabel: "coverage (share of questions answered)", ylabel: "accuracy on answered", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0) });
+  const nc = E.y.filter((v) => v).length, n = E.y.length;
+  Pa.line(E.cov.map((p) => p[0]), E.cov.map((p) => Math.min(1, nc / (p[0] * n))), { color: L.col("ink2"), width: 1.3, dash: [2, 3] });
+  Pa.hline(E.acc, { color: L.col("ink2"), width: 1.2, dash: [6, 4] });
+  Pa.line(E.cov.map((p) => p[0]), E.cov.map((p) => p[1]), { color: L.col("s2"), width: 2.4 });
+  if (E.selCov > 0) Pa.dot(E.selCov, E.selAcc, { color: L.col("s2"), r: 6 });
+  L.legend("#leg2", [{ label: "answer the most confident first", color: L.col("s2"), kind: "line" }, { label: `abstain below τ = ${L.pct(ui.v.tau, 0)}`, color: L.col("s2"), kind: "dot" }, { label: "random order", color: L.col("ink2"), kind: "dash" }, { label: "perfect ranking", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { accuracy: L.pct(E.acc, 1), "mean confidence": L.pct(E.meanC, 1), ECE: L.fmt(E.ece, 3), Brier: L.fmt(E.brier, 3), "AUROC (confidence ranks right above wrong)": L.fmt(E.auroc, 3), [`answered at τ / accuracy there`]: `${L.pct(E.selCov, 0)} / ${isFinite(E.selAcc) ? L.pct(E.selAcc, 1) : "–"}` });
+}
+draw();
+</script>
+</body></html>

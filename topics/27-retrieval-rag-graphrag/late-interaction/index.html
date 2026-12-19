@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Late interaction (ColBERT, ColPali)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="late-interaction" data-noterms="rank, density, residual, pooling">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A single embedding is a summary of a whole passage in one point. Ask a passage with ten facts about one of them, and that fact makes up only a tenth of the summary. It is like judging a fruit salad by its average colour: fine for "is this fruit?", useless for "is there a raspberry in it?".</p>
+    <p><b>Late interaction</b> keeps the fruit separate. Every word of the passage gets its own small vector, computed in context. At search time each word of the question walks along the passage, picks the word it matches best, and reports how good that match was. The sum of these reports is the score. Question and passage are still encoded separately, so everything slow can be done in advance; they only interact <i>late</i>, in one cheap step.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Encode the passage once and store a short vector (128 numbers in ColBERT) for <i>every token</i>.</li>
+      <li>At query time, encode the question into one vector per token.</li>
+      <li>For each question token, find its most similar passage token: the <b>MaxSim</b> operation.</li>
+      <li>Add up those maxima over the question tokens. That is the relevance score.</li>
+      <li>For speed, use a vector index to fetch passages that contain a close match for at least one question token, and compute the full score only for them.</li>
+    </ol>
+  </div>
+  <h2>ColBERT (2020) → ColBERTv2 and PLAID (2022) → ColPali (2024)</h2>
+  <p>Omar Khattab and Matei Zaharia (Stanford) placed ColBERT between two extremes: the bi-encoder, fast but coarse, and the cross-encoder, precise but far too slow for a whole collection. The price was storage, a vector for every token. ColBERTv2 (Santhanam et al., 2022) cut that by storing each vector as its nearest cluster centre plus a 1- or 2-bit residual, and the PLAID engine made the search fast. MUVERA (Dhulipala et al., 2024) packs a set of vectors into one long vector whose dot product approximates MaxSim, so that ordinary vector indexes can be used.</p>
+  <p><b>ColPali</b> (Faysse et al., 2024) applied the idea to pictures of pages. A vision-language model looks at a screenshot of a PDF page and outputs about a thousand vectors, one for each small image patch. Question words then match directly against charts, tables and layout, with no text extraction at all.</p>
+  $$s(q,d)=\sum_{i\in q}\ \max_{j\in d}\ \mathbf q_i\cdot\mathbf d_j$$
+  <span class="fx"><b>In words:</b> Each question token takes its best match in the passage, and the scores are added. The maximum means a passage is not punished for also talking about other things; the sum means every part of the question needs support.<span class="sym">$\mathbf q_i$ — vector of question token $i$; $\mathbf d_j$ — vector of passage token (or image patch) $j$, all of length 1</span></span>
+  $$\cos\big(\mathbf f_1,\ \mathbf f_1+\dots+\mathbf f_F\big)\approx\frac{1}{\sqrt F}$$
+  <span class="fx"><b>In words:</b> Why one vector is not enough. If a passage holds $F$ unrelated facts and its embedding is their average, its similarity to a question about one of them shrinks like one over the square root of $F$. Soon it drowns in the random similarity of the other passages.<span class="sym">$\mathbf f_k$ — direction of fact $k$, unrelated facts being roughly at right angles</span></span>
+  $$\text{storage}=n_{\text{vectors}}\times\dim\times\text{bytes per number}$$
+  <span class="fx"><b>In words:</b> A 100-token passage needs 100 × 128 × 2 = 25,600 bytes in 16-bit numbers, against 3,072 bytes for a single 768-number embedding in 32-bit. ColBERTv2's compression to 36 bytes per token brings it down to 3,600. ColPali's 1,030 vectors per page take about 257 KB before compression.<span class="sym">$n_{\text{vectors}}$ — tokens or patches kept per document; dim — numbers per vector</span></span>
+  <h2>When to use it</h2>
+  <p>Late interaction pays off for long questions with several conditions, for passages that mix topics, for rare names, and for pages whose meaning sits in the layout. It is also a good middle stage between a fast first search and a <a href="../../27-retrieval-rag-graphrag/rerankers/index.html">cross-encoder</a>. Two ways to shrink it: merge similar token vectors before storing (<b>token pooling</b>, Clavié et al., 2024), or use it only to re-rank a hundred candidates, so that no special index is needed.</p>
+  <p><b>About the data.</b> The word vectors in the upper lab are made by hand: words get directions for the ideas they express ("budget" and "cheap" share one), plus a little of their neighbours' meaning; a real model learns this. The lower experiment is simulated: 200 documents, each a bag of random, unrelated facts with two noisy tokens per fact. Unrelated facts are the worst case for a single vector; facts in real passages overlap.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Question 1 shares almost no words with passage 1, yet every row finds a partner: "cheap" finds "budget", "paris" finds "capital", "april" finds "spring". Move the passage slider to see why passage 3 scores less: "paris" and "april" have no good partner there.</li>
+      <li>Question 2 (aspirin): the single vector puts passage 4 first, side effects of a <i>vaccine</i>. Late interaction picks passage 1, because "aspirin" and "children" each insist on a match of their own ("painkiller", "kids"). Question 3 fools both: passage 2 contains "company", "founded" and "makes". Word matches add up even if the sentence is about something else. Catching that takes a <a href="../../27-retrieval-rag-graphrag/rerankers/index.html">reranker</a>.</li>
+      <li>Switch to the page image and click through the words. "asia" lights up one bar, "revenue" the whole chart, "2023" the title. Nothing was extracted as text; the match itself shows where the answer is. The word "in" finds no real partner.</li>
+      <li>Lower plot: with one fact per document all methods agree. With 4 facts one vector finds the right document for 30% of the questions, token vectors for all of them. Pooling to 16 vectors loses nothing even with 16 facts (32 tokens), since it merges tokens about the same fact; pooling to 4 drops to 50%.</li>
+    </ul>
+  </div>
+  <div class="refs">References: O. Khattab & M. Zaharia, "ColBERT: efficient and effective passage search via contextualized late interaction over BERT" (SIGIR, 2020); K. Santhanam et al., "ColBERTv2" (NAACL, 2022); K. Santhanam et al., "PLAID: an efficient engine for late interaction retrieval" (CIKM, 2022); M. Faysse et al., "ColPali: efficient document retrieval with vision language models" (arXiv 2407.01449, 2024; ICLR 2025); B. Clavié, A. Chaffin & G. Adams, "Reducing the footprint of multi-vector retrieval with minimal performance impact via token pooling" (2024); L. Dhulipala et al., "MUVERA: multi-vector retrieval via fixed dimensional encodings" (NeurIPS, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="f"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---------- hand-made word vectors: each word is a mix of ideas ----------
+const E = 160, idea = {}, RI = L.Random(31);
+const vec = (name) => idea[name] || (idea[name] = L.range(E).map(() => RI.n() / Math.sqrt(E)));
+const MEAN = { cheap: "low", budget: "low", flights: "fly", airfares: "fly", tickets: "fly:0.6 event:0.8", paris: "paris city:0.3", capital: "paris:0.8 city:0.6", french: "paris:0.6 nation:0.7", rome: "rome city:0.4", april: "april", spring: "april:0.85 season:0.5", winter: "season winter", fashion: "fashion", week: "time", museums: "art", old: "age", start: "begin", opens: "begin event:0.4", next: "time:0.5 begin:0.4",
+  side: "harm:0.8", effects: "harm", illness: "harm:0.75 sick:0.7", develop: "harm:0.4 begin:0.5", fever: "sick harm:0.4", mild: "small", rare: "small:0.5", liver: "organ", aspirin: "aspirin drug:0.5", painkiller: "aspirin:0.75 drug:0.65", vaccine: "drug vacc", children: "child", kids: "child", adults: "adult child:0.2", stroke: "sick stroke", risk: "harm:0.5 risk", lowers: "low:0.4 less", given: "give", sleep: "sleep", learn: "learn", faster: "speed", regular: "often", common: "often",
+  founded: "found", started: "found:0.85 begin:0.4", founder: "found", company: "firm", apple: "firm:0.6 iphone:0.6 fruit:0.5", makes: "make", iphones: "iphone", steve: "person jobs", jobs: "jobs person:0.4", who: "person ask", garage: "house", "1976": "year", "1998": "year", search: "search", software: "tech", sold: "sell", country: "nation", every: "func", farmer: "person:0.6 farm", orchard: "fruit farm:0.6", many: "func" };
+const word = (w) => { const v = new Array(E).fill(0), add = (n, a) => vec(n).forEach((x, i) => (v[i] += a * x)); if (MEAN[w]) MEAN[w].split(" ").forEach((p) => { const [n, a] = p.split(":"); add(n, a ? +a : 1); }); else { add("func", 0.8); add("w:" + w, 0.6); } return v; };
+const unit = (v) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); };
+const encode = (text) => { const w = text.split(" "), base = w.map((x) => unit(word(x))); return { w, v: base.map((b, i) => { const o = b.slice(); for (const k of [i - 1, i + 1]) if (base[k]) base[k].forEach((x, j) => (o[j] += 0.22 * x)); return unit(o); }) }; }; // each token picks up a little of its neighbours
+const EX = [
+  ["cheap flights to paris in april", ["budget airfares for the french capital start in spring", "paris fashion week opens in april with cheap tickets", "flights to rome are cheap in winter", "the french capital has many old museums"]],
+  ["side effects of aspirin for children", ["kids given this painkiller may develop a rare liver illness", "aspirin lowers the risk of stroke in adults", "children learn faster with regular sleep", "common side effects of the vaccine are mild fever"]],
+  ["who founded the company that makes iphones", ["steve jobs started apple in a garage in 1976", "the company founded in 1998 makes search software", "iphones are sold in every country", "a farmer founded the old apple orchard"]],
+].map(([q, d]) => ({ q: encode(q), d: d.map(encode) }));
+const single = (e) => unit(e.v.reduce((s, v) => s.map((x, i) => x + v[i]), new Array(E).fill(0)));
+const sims = (q, d) => q.v.map((a) => d.map((b) => L.dot(a, b)));
+// ---------- a "page screenshot": 24 x 12 patches, each with a mix of ideas ----------
+const PW = 24, PH = 12, REG = [["title", 1, 0, 8, 1, "report y2023"], ["logo", 20, 0, 22, 1, "brand"], ["text", 1, 3, 7, 10, "strategy growth:0.6"], ["bars: Europe", 10, 4, 11, 9, "europe revenue:0.55 chart:0.4"], ["bars: Asia", 13, 3, 14, 9, "asia revenue:0.55 chart:0.4"], ["bars: America", 16, 5, 17, 9, "america revenue:0.55 chart:0.4"], ["chart title", 9, 2, 17, 2, "revenue region chart:0.4"], ["table of staff", 19, 3, 22, 10, "staff table:0.6"], ["region labels", 9, 10, 17, 10, "region:0.8 europe:0.35 asia:0.35 america:0.35"]];
+const mixIdeas = (s) => { const v = new Array(E).fill(0); s.split(" ").forEach((p) => { const [n, a] = p.split(":"); vec(n).forEach((x, i) => (v[i] += (a ? +a : 1) * x)); }); return v; };
+const PAGE = (() => { const R = L.Random(3), o = []; for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) { const r = REG.find((g) => x >= g[1] && x <= g[3] && y >= g[2] && y <= g[4]), v = r ? unit(mixIdeas(r[5])) : unit(mixIdeas("blank")); o.push({ v: unit(v.map((c) => c + 0.35 * R.n() / Math.sqrt(E))), r: r ? r[0] : "empty" }); } return o; })();
+const PQ = { w: ["revenue", "in", "asia", "2023"], v: ["revenue", "func", "asia", "y2023"].map((n) => unit(vec(n))) };
+// ---------- experiment: many facts in one document ----------
+const FS = [1, 2, 4, 8, 16], ND = 200, NQ = 40, worlds = {};
+function world(D) {
+  if (worlds[D]) return worlds[D]; const R = L.Random(17), noise = 0.75 / Math.sqrt(D), rnd = () => unit(L.range(D).map(() => R.n())), tok = (f) => unit(f.map((x) => x + noise * R.n())), res = {};
+  const score = (q, set) => { let s = 0; for (const a of q) { let b = -9; for (const v of set) { let t = 0; for (let k = 0; k < D; k++) t += a[k] * v[k]; if (t > b) b = t; } s += b; } return s; };
+  for (const F of FS) {
+    const facts = L.range(ND).map(() => L.range(F).map(rnd)), docs = facts.map((f) => f.flatMap((x) => [tok(x), tok(x)])), qs = L.range(NQ).map(() => { const d = R.int(ND), f = facts[d][R.int(F)]; return { d, v: [tok(f), tok(f)] }; });
+    const keep = docs.map((d) => merge(d, D)), acc = (sets, pool) => L.mean(qs.map((q) => +(L.argmax(sets.map((s) => score(pool ? [unit(q.v[0].map((x, k) => x + q.v[1][k]))] : q.v, s))) === q.d)));
+    res[F] = { all: acc(docs), 1: acc(keep.map((k) => k[1]), true) }; [2, 4, 8, 16].forEach((m) => (res[F][m] = m < 2 * F ? acc(keep.map((k) => k[m])) : res[F].all));
+  }
+  return (worlds[D] = res);
+}
+function merge(tokens, D) { // token pooling: repeatedly average the two most similar vectors; remember the sets of size 16, 8, 4, 2, 1
+  let c = tokens.map((v) => ({ v, u: v })), out = {}; const S = c.map((a) => c.map((b) => L.dot(a.u, b.u))), live = L.range(c.length), save = () => { if ([16, 8, 4, 2, 1].includes(live.length)) out[live.length] = live.map((i) => c[i].u); }; save();
+  while (live.length > 1) { let bi = 0, bj = 1, b = -9; for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) { const s = S[live[i]][live[j]]; if (s > b) { b = s; bi = i; bj = j; } } const p = live[bi], q = live[bj]; c[p] = { v: c[p].v.map((x, k) => x + c[q].v[k]) }; c[p].u = unit(c[p].v); live.splice(bj, 1); live.forEach((i) => { if (i !== p) S[i][p] = S[p][i] = L.dot(c[i].u, c[p].u); }); save(); }
+  return out;
+}
+const ui = L.controls("#ctl", {
+  view: { type: "select", label: "document is", options: { text: "a text (ColBERT)", page: "a page image (ColPali)" }, value: "text" },
+  ex: { type: "select", label: "question (text view)", options: Object.fromEntries(EX.map((e, i) => [i, e.q.w.join(" ")])), value: "0" },
+  doc: { label: "passage shown (text view)", min: 1, max: 4, value: 1 },
+  m: { type: "select", label: "pool each document to", options: { 2: "2 vectors", 4: "4 vectors", 8: "8 vectors", 16: "16 vectors" }, value: "4" },
+  D: { type: "select", label: "numbers per vector", options: { 8: "8", 16: "16", 32: "32", 64: "64" }, value: "32" },
+}, () => draw());
+let pick = 0;
+const Pa = new L.Plot("#a", { height: 270, xlim: [0, 1], ylim: [0, 1], pad: { l: 80, r: 48, t: 26, b: 8 } });
+const Ps = new L.Plot("#s", { height: 150, xlim: [0, 1], ylim: [0, 4], pad: { l: 8, r: 8, t: 6, b: 6 } });
+const Pf = new L.Plot("#f", { height: 205, xlim: [0, 4], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Pa.ondraw = Ps.ondraw = Pf.ondraw = draw;
+Pa.interact({ click: (x, y) => { const n = ui.v.view === "page" ? 4 : EX[+ui.v.ex].q.w.length; pick = ui.v.view === "page" ? (pick + 1) % 4 : L.clamp(Math.floor((1 - y) * n), 0, n - 1); draw(); } });
+function drawText() {
+  const X = EX[+ui.v.ex], q = X.q, d = X.d[ui.v.doc - 1], M = sims(q, d.v), nq = q.w.length, nd = d.w.length; pick = Math.min(pick, nq - 1);
+  Pa.setLimits([0, nd], [0, nq]); Pa.clear(); Pa.matrix(M, (v) => L.seq(L.clamp(v, 0, 1)), [0, 0, nd, nq]);
+  q.w.forEach((w, i) => { const j = L.argmax(M[i]), y = nq - 1 - i; Pa.text(w, 0, y + 0.5, { align: "right", dx: -8, size: 12.5, weight: 600 }); Pa.rect(j + 0.03, y + 0.05, j + 0.97, y + 0.95, { alpha: 0, stroke: L.col("s2"), width: 3 }); Pa.text(L.fmt(M[i][j], 2), nd, y + 0.5, { align: "left", dx: 8, size: 12, weight: 700, color: L.col("s2") }); });
+  d.w.forEach((w, j) => Pa.text(w, j + 0.5, nq, { align: "center", dy: -10, size: nd > 9 ? 10.5 : 11.5 })); M.forEach((r, i) => r.forEach((v, j) => { if (v > 0.2) Pa.text(L.fmt(v, 1), j + 0.5, nq - 0.5 - i, { align: "center", size: 10.5, halo: false, color: (v > 0.45) !== L.isDark() ? "#fff" : L.col("ink") }); }));
+  const tot = L.sum(M.map((r) => Math.max(...r)));
+  document.getElementById("cap").textContent = `Every question word (row) keeps its best passage word (orange box). Score: ${M.map((r) => L.fmt(Math.max(...r), 2)).join(" + ")} = ${L.fmt(tot, 2)}.`;
+  L.legend("#leg1", [{ label: `similarity of two word vectors (${L.isDark() ? "bright" : "dark"} = high)`, color: L.rgbStr(L.seq(0.75)) }, { label: "best match of the row (MaxSim)", color: L.col("s2") }]);
+  const ms = X.d.map((e) => L.mean(sims(q, e.v).map((r) => Math.max(...r)))), sv = X.d.map((e) => L.dot(single(q), single(e))), bm = L.argmax(ms), bs = L.argmax(sv);
+  Ps.setLimits([0, 1], [0, 4]); Ps.clear();
+  X.d.forEach((e, k) => { const y = 3.5 - k; if (k === ui.v.doc - 1) Ps.rect(0, y - 0.48, 1, y + 0.48, { color: L.col("ink2"), alpha: 0.1 }); Ps.text(`${k + 1}. ${e.w.join(" ")}`, 0.008, y, { size: 11.5, weight: k ? 400 : 700 }); [[ms, 0.2, "s2", bm], [sv, -0.2, "s1", bs]].forEach(([v, o, c, b]) => { Ps.rect(0.62, y + o - 0.16, 0.62 + 0.3 * Math.max(0, v[k]), y + o + 0.16, { color: L.col(c), alpha: 1 }); Ps.text(L.fmt(v[k], 2) + (b === k ? " ◀ first" : ""), 0.63 + 0.3 * Math.max(0, v[k]), y + o, { size: 10.5, weight: b === k ? 700 : 400 }); }); });
+  L.legend("#leg2", [{ label: "late interaction (average of the maxima)", color: L.col("s2") }, { label: "one vector per text (average of its word vectors)", color: L.col("s1") }, { label: "passage 1 is the right answer", color: L.col("ink") }]);
+  return { "late interaction ranks first": `passage ${bm + 1}${bm ? " ✗" : " ✓"}`, "one vector ranks first": `passage ${bs + 1}${bs ? " ✗" : " ✓"}` };
+}
+function drawPage() {
+  const M = sims(PQ, PAGE.map((p) => p.v)), c = Pa.ctx, best = M.map(L.argmax); Pa.setLimits([0, PW], [0, PH]); Pa.clear(); Pa.rect(0, 0, PW, PH, { color: L.col("surface"), alpha: 1, stroke: L.col("ink2"), width: 1 });
+  const ink = L.col("ink2"), Y = (y) => PH - y, bar = (x, y, w) => Pa.rect(x, Y(10), x + w, Y(y), { color: ink, alpha: 0.35 }); Pa.text("Annual report 2023", 1.2, Y(1), { size: 17, weight: 700 }); Pa.rect(20, Y(1.8), 22.8, Y(0.3), { color: ink, alpha: 0.25 }); L.range(8).forEach((i) => Pa.line([1.2, i === 7 ? 5 : 7.7], [Y(3.5 + i), Y(3.5 + i)], { color: ink, width: 3, alpha: 0.35 })); Pa.text("Revenue by region", 13.5, Y(2.5), { align: "center", size: 13, weight: 600 });
+  bar(10, 4, 2); bar(13, 3, 2); bar(16, 5, 2); [["Europe", 11], ["Asia", 14], ["America", 17]].forEach(([t, x]) => Pa.text(t, x, Y(10.5), { align: "center", size: 11 })); Pa.text("Staff", 19.2, Y(3.2), { size: 12, weight: 600 }); L.range(7).forEach((i) => Pa.line([19.2, 22.8], [Y(4.2 + i), Y(4.2 + i)], { color: ink, width: 1, alpha: 0.5 })); Pa.line([21.5, 21.5], [Y(4.2), Y(10.2)], { color: ink, width: 1, alpha: 0.5 });
+  M[pick].forEach((v, k) => { if (v > 0.02) Pa.rect(k % PW, PH - Math.floor(k / PW) - 1, k % PW + 1, PH - Math.floor(k / PW), { color: L.col("s2"), alpha: 0.95 * L.clamp(v, 0, 1) ** 1.2 }); });
+  best.forEach((b, i) => { const x = b % PW, y = Math.floor(b / PW); Pa.rect(x, Y(y + 1), x + 1, Y(y), { alpha: 0, stroke: L.col(i === pick ? "ink" : "ink2"), width: i === pick ? 3 : 1.5 }); });
+  PQ.w.forEach((w, i) => Pa.text(w, 0, PH * (0.85 - 0.22 * i), { align: "right", dx: -10, size: 12.5, weight: i === pick ? 800 : 400, color: L.col(i === pick ? "s2" : "ink") }));
+  document.getElementById("cap").textContent = `Heat of "${PQ.w[pick]}" over the ${PW * PH} patches of the page; boxes mark the best patch of each question word. Click for the next word.`;
+  L.legend("#leg1", [{ label: `similarity of "${PQ.w[pick]}" to each patch`, color: L.col("s2") }, { label: "best patch", color: L.col("ink") }]);
+  Ps.setLimits([0, 1], [0, 4]); Ps.clear(); PQ.w.forEach((w, i) => { const y = 3.5 - i, v = Math.max(...M[i]); Ps.text(w, 0.14, y, { align: "right", size: 12.5, weight: i === pick ? 800 : 400 }); Ps.rect(0.16, y - 0.3, 0.16 + 0.5 * Math.max(0, v), y + 0.3, { color: L.col("s2"), alpha: i === pick ? 1 : 0.5 }); Ps.text(`${L.fmt(v, 2)}  in: ${PAGE[best[i]].r}`, 0.17 + 0.5 * Math.max(0, v), y, { size: 11.5 }); });
+  L.legend("#leg2", [{ label: "best similarity of each question word (these are added up)", color: L.col("s2") }]);
+  return { "page score": L.fmt(L.sum(M.map((r) => Math.max(...r))), 2), "real ColPali page": "1,030 vectors" };
+}
+function draw() {
+  const extra = ui.v.view === "text" ? drawText() : drawPage(), W = world(+ui.v.D), m = +ui.v.m;
+  Pf.clear().axes({ xlabel: "unrelated facts per document", ylabel: "right document 1st", yfmt: (v) => L.pct(v, 0), xticks: [0, 1, 2, 3, 4], xfmt: (v) => 2 ** v });
+  [["1", "s1"], [m, "s3"], ["all", "s2"]].forEach(([k, c]) => { const p = FS.map((F, i) => [i, W[F][k]]); Pf.polyline(p, { color: L.col(c), width: 2.4 }); Pf.points(p, { r: 3.5, color: L.col(c) }); });
+  L.legend("#leg3", [{ label: "one vector per document", color: L.col("s1"), kind: "line" }, { label: `pooled to ${m} vectors`, color: L.col("s3"), kind: "line" }, { label: "one vector per token", color: L.col("s2"), kind: "line" }]);
+  L.readout("#ro", { ...extra, "16 facts: 1 vector / pooled / all": [W[16][1], W[16][m], W[16].all].map((v) => L.pct(v, 0)).join(" / "), "numbers stored per document (16 facts)": `${ui.v.D} / ${m * ui.v.D} / ${32 * ui.v.D}` });
+}
+draw();
+</script>
+</body></html>

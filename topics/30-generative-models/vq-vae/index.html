@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VQ-VAE and discrete tokenizers (VQ, FSQ)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="vq-vae">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Language models work on discrete tokens. To generate images, audio or video with the same machinery, we need a way to turn continuous signals into a short sequence of tokens from a fixed vocabulary. A <b>VQ-VAE</b> learns that vocabulary (the <b>codebook</b>). An encoder maps each patch to a vector, the vector snaps to its nearest codebook entry, and only that entry's index is kept; a decoder reconstructs from the snapped vectors. Training moves the codebook entries toward the encoder outputs assigned to them, like online k-means. The classic failure is <b>codebook collapse</b>: entries that start far from the data never win, never update, and stay dead. Fixes include EMA updates, re-seeding dead codes, and FSQ, which skips the learned codebook entirely by rounding each dimension to a few fixed levels.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Encoder output $\mathbf z_e$ (here: 2-D points, so you can see the latent space).</li>
+      <li>Quantise: $k=\arg\min_j\|\mathbf z_e-\mathbf e_j\|$, $\mathbf z_q=\mathbf e_k$. The token is $k$.</li>
+      <li>Update the codebook: move $\mathbf e_k$ toward its assigned $\mathbf z_e$'s (gradient of $\|\text{sg}[\mathbf z_e]-\mathbf e_k\|^2$, or EMA averages).</li>
+      <li>Commitment loss $\beta\|\mathbf z_e-\text{sg}[\mathbf e_k]\|^2$ keeps the encoder near its code. The straight-through estimator passes decoder gradients through the non-differentiable snap.</li>
+    </ol>
+  </div>
+  <h2>van den Oord et al. (2017) → VQ-GAN (2021) → FSQ (2023) and today's tokenizers</h2>
+  <p>VQ-VAE and VQ-VAE-2 produced high-fidelity images and audio with autoregressive priors over the codes. VQ-GAN added adversarial and perceptual losses and powered early text-to-image (DALL·E 1 used a related dVAE; Parti and MUSE used VQ tokenizers). SoundStream and EnCodec use <b>residual VQ</b> (quantise, then quantise the remainder) for neural audio codecs. FSQ (Mentzer et al., 2023) and lookup-free quantization (MAGVIT-v2) avoid collapse and scale vocabularies to 2^18+. Discrete visual and audio tokenizers are how many 2025–26 omni-modal LLMs read and write images and speech.</p>
+  $$\mathcal L=\underbrace{\|\mathbf x-D(\mathbf z_q)\|^2}_{\text{reconstruction}}+\underbrace{\|\text{sg}[\mathbf z_e]-\mathbf e_k\|^2}_{\text{codebook}}+\beta\underbrace{\|\mathbf z_e-\text{sg}[\mathbf e_k]\|^2}_{\text{commitment}}$$
+  <span class="fx"><b>In words:</b> Reconstruct well; pull the chosen code toward the encoder output; and (weighted by β) pull the encoder output toward its code so it doesn't wander. Stop-gradient (sg) decides which side moves in each term.<span class="sym">$\mathbf e_k$ — chosen code vector; $\text{sg}$ — stop-gradient; $\beta\approx0.25$</span></span>
+  $$\text{perplexity}=\exp\Big(-\sum_jp_j\log p_j\Big)$$
+  <span class="fx"><b>In words:</b> The effective number of codes in use, from the usage frequencies $p_j$. If all K codes are used equally it equals K; with collapse it is far smaller.<span class="sym">$p_j$ — fraction of inputs assigned to code $j$</span></span>
+  $$\text{FSQ: }\hat z_i=\text{round}\big(\tfrac{L-1}{2}\tanh(z_i)\big)$$
+  <span class="fx"><b>In words:</b> Finite scalar quantization bounds each latent dimension and rounds it to one of L levels. (The formula is for odd L; for even L the rounding grid is shifted by half a step, so that L and not L − 1 levels are reachable.) The implicit codebook is the grid of all level combinations ($L^d$ codes), with no learned codebook and no collapse.<span class="sym">$L$ — levels per dimension; $d$ — latent dimensions</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Initialisation "far away" with no fixes: press ▶. Two of the 16 codes capture everything and the rest stay dead (×), so the perplexity stays at 2.</li>
+      <li>Tick "re-seed dead codes": dead entries jump onto random data points and perplexity climbs toward K, usually to 14–15 of 16.</li>
+      <li>Switch to FSQ: a fixed grid with nothing to learn and nothing that can collapse. But grid cells where there is no data simply go unused (13 of 16 codes are used, with a perplexity of 6), and the grid can't adapt its resolution to where data is dense. In a real model the <i>encoder</i> learns to spread its outputs over the grid.</li>
+    </ul>
+  </div>
+  <div class="refs">References: A. van den Oord, O. Vinyals & K. Kavukcuoglu, "Neural discrete representation learning" (VQ-VAE), NeurIPS (2017); A. Razavi et al., "VQ-VAE-2" (2019); P. Esser, R. Rombach & B. Ommer, "Taming transformers (VQ-GAN)" (2021); N. Zeghidour et al., "SoundStream" (2021); F. Mentzer et al., "Finite scalar quantization: VQ-VAE made simple" (2023); L. Yu et al., "MAGVIT-v2: language model beats diffusion — tokenizer is key" (2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let data = [], code = [], usage = [], ema = null, step = 0, hist = [], lastUse = [];
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "quantizer", value: "vq", options: { vq: "VQ (codebook loss, gradient)", ema: "VQ with EMA codebook updates", fsq: "FSQ (fixed grid)" } },
+  K: { label: "codebook size K (FSQ: levels² ≈ K)", min: 4, max: 64, value: 16 },
+  init: { type: "select", label: "codebook initialisation", value: "far", options: { far: "far away (bad)", data: "random data points" } },
+  reseed: { type: "check", label: "re-seed dead codes", value: false },
+  lr: { label: "codebook learning rate", min: 0.005, max: 0.3, step: 0.005, value: 0.05 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, (k) => { if (k !== "lr" && k !== "reseed") init(); draw(); });
+function gen() { const R = L.Random(3); data = L.range(900).map((i) => { const m = i % 3; if (m === 0) { const a = R.u() * 2 * Math.PI; return [1.3 * Math.cos(a) + R.n(0, 0.08), 1.3 * Math.sin(a) + R.n(0, 0.08)]; } if (m === 1) return [R.n(0.1, 0.25), R.n(0.1, 0.25)]; return [-1.9 + R.n(0, 0.15), 1.6 + R.n(0, 0.15)]; }); }
+function init() { const R = L.Random(9), K = ui.v.K; code = L.range(K).map(() => (ui.v.init === "far" ? [2.6 + R.n(0, 0.3), -2.4 + R.n(0, 0.3)] : data[R.int(data.length)].slice())); if (ui.v.init === "far") code[0] = [0.2, 0.2]; usage = new Array(K).fill(0); lastUse = new Array(K).fill(0); ema = { N: new Array(K).fill(1), M: code.map((c) => c.slice()) }; step = 0; hist = []; }
+const levels = () => Math.max(2, Math.round(Math.sqrt(ui.v.K)));
+function fsq(z) { const Lv = levels(), h = (Lv - 1) / 2, o = Lv % 2 ? 0 : 0.5; return z.map((v) => (Math.round(h * Math.tanh(v / 1.6) - o) + o) / h * 2.4); } // o: half a step for even L, otherwise only L - 1 levels are reachable
+const near = (z) => { let b = 0, bd = Infinity; code.forEach((c, j) => { const d = (c[0] - z[0]) ** 2 + (c[1] - z[1]) ** 2; if (d < bd) { bd = d; b = j; } }); return [b, bd]; };
+function trainStep() {
+  const B = 64, K = code.length, cnt = new Array(K).fill(0), sum = code.map(() => [0, 0]); let mse = 0;
+  if (ui.v.method === "fsq") { for (let i = 0; i < B; i++) { const z = data[L.R.int(data.length)], q = fsq(z); mse += ((z[0] - q[0]) ** 2 + (z[1] - q[1]) ** 2) / B; } step++; return { mse }; }
+  for (let i = 0; i < B; i++) { const z = data[L.R.int(data.length)], [k, d] = near(z); cnt[k]++; sum[k][0] += z[0]; sum[k][1] += z[1]; mse += d / B; }
+  if (ui.v.method === "ema") { const g = 0.95; for (let j = 0; j < K; j++) { ema.N[j] = g * ema.N[j] + (1 - g) * cnt[j]; ema.M[j] = [g * ema.M[j][0] + (1 - g) * sum[j][0], g * ema.M[j][1] + (1 - g) * sum[j][1]]; if (ema.N[j] > 1e-3) code[j] = [ema.M[j][0] / ema.N[j], ema.M[j][1] / ema.N[j]]; } }
+  else for (let j = 0; j < K; j++) if (cnt[j]) { const m = [sum[j][0] / cnt[j], sum[j][1] / cnt[j]]; code[j] = [code[j][0] + ui.v.lr * (m[0] - code[j][0]) * Math.min(1, cnt[j] / 4), code[j][1] + ui.v.lr * (m[1] - code[j][1]) * Math.min(1, cnt[j] / 4)]; }
+  for (let j = 0; j < K; j++) lastUse[j] = cnt[j] ? step : lastUse[j];
+  if (ui.v.reseed && step % 25 === 0) for (let j = 0; j < K; j++) if (step - lastUse[j] > 50) { code[j] = data[L.R.int(data.length)].map((v) => v + L.R.n(0, 0.02)); lastUse[j] = step; if (ema) { ema.N[j] = 1; ema.M[j] = code[j].slice(); } }
+  step++; return { mse };
+}
+function stats() { if (ui.v.method === "fsq") { const m = new Map(); data.forEach((z) => { const k = fsq(z).join(","); m.set(k, (m.get(k) || 0) + 1); }); const p = [...m.values()].map((c) => c / data.length); return { perp: Math.exp(-L.sum(p.map((v) => v * Math.log(v)))), used: m.size, total: levels() ** 2, dead: [] }; }
+  const c = new Array(code.length).fill(0); data.forEach((z) => c[near(z)[0]]++); const p = c.filter((v) => v > 0).map((v) => v / data.length); return { perp: Math.exp(-L.sum(p.map((v) => v * Math.log(v)))), used: p.length, total: code.length, dead: c.map((v, j) => (v === 0 ? j : -1)).filter((j) => j >= 0), counts: c }; }
+const loop = L.loop(() => { let m = 0; for (let i = 0; i < 5; i++) m = trainStep().mse; if (step % 10 === 0) { const s = stats(); hist.push([step, s.perp, m]); } draw(); if (step >= 1500) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 340, xlim: [-3.2, 3.4], ylim: [-3.2, 3.2], equal: true, pad: { l: 30, b: 24 } });
+const Pc = new L.Plot("#c", { height: 150, xlim: [0, 100], ylim: [0, 64], pad: { l: 44, b: 26 } });
+P.ondraw = Pc.ondraw = draw;
+const PAL = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"];
+function draw() {
+  const s = stats(), bg = L.hex2rgb(L.col("surface"));
+  P.clear();
+  if (ui.v.method === "fsq") P.field((x, y) => { const q = fsq([x, y]), id = Math.round((q[0] + 5) * 7 + (q[1] + 5) * 13); return L.mix(bg, L.hex2rgb(L.col(PAL[id % 8])), 0.25); }, { res: 4 });
+  else P.field((x, y) => L.mix(bg, L.hex2rgb(L.col(PAL[near([x, y])[0] % 8])), 0.22), { res: 4 });
+  P.axes({ grid: false });
+  P.points(data, { color: L.col("ink2"), r: 1.3, alpha: 0.45 });
+  if (ui.v.method === "fsq") { const Lv = levels(), h = (Lv - 1) / 2, pts = []; for (let a = -h; a <= h; a++) for (let b = -h; b <= h; b++) pts.push([(a / h) * 2.4, (b / h) * 2.4]); P.points(pts, { color: L.col("ink"), r: 4 }); }
+  else code.forEach((c, j) => { if (s.dead.includes(j)) P.cross(c[0], c[1], { size: 6, width: 2.2, color: L.col("bad") }); else P.dot(c[0], c[1], { color: L.col(PAL[j % 8]), r: 4 + 8 * Math.sqrt(s.counts[j] / data.length), stroke: L.col("ink"), ringWidth: 1.5 }); });
+  L.legend("#leg", ui.v.method === "fsq" ? [{ label: "data (encoder outputs)", color: L.col("ink2"), kind: "dot" }, { label: `fixed FSQ grid (${levels()}×${levels()})`, color: L.col("ink"), kind: "dot" }] : [{ label: "data (encoder outputs)", color: L.col("ink2"), kind: "dot" }, { label: "code vector (size ∝ usage), cells = Voronoi regions", color: L.col("s1"), kind: "dot" }, { label: "dead code", color: L.col("bad"), kind: "line" }]);
+  Pc.setLimits([0, Math.max(100, step)], [0, Math.max(s.total, 4) * 1.05]); Pc.clear().axes({ xlabel: "step", ylabel: "perplexity" });
+  Pc.hline(s.total, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  if (hist.length > 1) Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.2 });
+  L.legend("#leg2", [{ label: "codebook perplexity (effective codes used)", color: L.col("s1"), kind: "line" }, { label: "codebook size", color: L.col("neutral"), kind: "dash" }]);
+  const mse = L.mean(data.map((z) => (ui.v.method === "fsq" ? (() => { const q = fsq(z); return (z[0] - q[0]) ** 2 + (z[1] - q[1]) ** 2; })() : near(z)[1])));
+  L.readout("#ro", { step, "codes used": `${s.used} / ${s.total}`, "perplexity": L.fmt(s.perp, 1), "dead codes": ui.v.method === "fsq" ? "n/a" : s.dead.length, "quantization MSE": L.fmt(mse, 4) });
+}
+gen(); init(); draw();
+L.preview(ui.els.play, () => { const m = trainStep().mse; if (step % 10 === 0) { const s = stats(); hist.push([step, s.perp, m]); } return step < 1500; }, init, { draw });
+</script>
+</body></html>

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Latent diffusion &amp; Stable Diffusion</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="latent-diffusion" data-noterms="sketch">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Suppose you want to redesign a garden. You do not push real soil around a hundred times; you sketch on a small plan, revise the plan until it looks right, and then build the garden once. <b>Latent diffusion</b> does this for images. An autoencoder first learns to turn a picture into a small "plan" (the latent) and back, throwing away only detail your eye would not miss. The expensive part of diffusion, dozens of rounds of denoising by a huge network, then happens on the plan. When the plan is finished, the decoder builds the full-size picture in a single pass. The plan is about 48 times smaller than the picture in Stable Diffusion, which is why it could run on a home graphics card.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Train an autoencoder once: encoder $\mathcal E$ compresses an image $\mathbf x$ to a latent $\mathbf z$, decoder $\mathcal D$ rebuilds it. Perceptual and adversarial losses keep the result sharp.</li>
+      <li>Multiply the latents by one constant so that they have unit variance, the size the noise schedule expects.</li>
+      <li>Train a diffusion model on the latents. A text encoder turns the prompt into vectors, and the denoiser reads them through cross-attention.</li>
+      <li>To generate: start from small latent noise, denoise it step by step under the prompt.</li>
+      <li>Undo the constant and decode once into pixels.</li>
+    </ol>
+  </div>
+  <h2>VQ-GAN (2021) → latent diffusion (2022) → Stable Diffusion and its successors</h2>
+  <p>In 2021 the best diffusion models worked directly on pixels and needed hundreds of GPU-days to train. Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser and Björn Ommer in Munich and Heidelberg had just shown with VQ-GAN that a good autoencoder can carry most of the perceptual detail. Their latent diffusion paper (arXiv December 2021, CVPR 2022) put a diffusion model on top of such an autoencoder. In August 2022 the group, together with Stability AI, Runway and LAION, released <b>Stable Diffusion</b>: 512×512 images from 64×64×4 latents, a U-Net with about 860 million parameters and a frozen CLIP text encoder, with open weights. Nearly all later image and video generators work in a latent space: SDXL, Stable Diffusion 3 and FLUX (16 latent channels and a transformer instead of the U-Net) and the Sora-style video models.</p>
+  $$\mathbf z=s\,\mathcal E(\mathbf x),\qquad \hat{\mathbf x}=\mathcal D(\mathbf z/s),\qquad s=1/\mathrm{std}\big(\mathcal E(\mathbf x)\big)$$
+  <span class="fx"><b>In words:</b> Encode, rescale, and later undo the rescaling and decode. The scale factor $s$ looks like a detail but it decides at which noise level the structure of the picture appears. For the first Stable Diffusion autoencoder it is 0.18215, a number you will find in many code bases.<span class="sym">$\mathcal E,\mathcal D$ — encoder and decoder; $\mathbf z$ — latent; $s$ — scale factor</span></span>
+  $$\mathcal L=\mathbb E_{\mathbf x,y,\boldsymbol\epsilon,t}\Big\|\boldsymbol\epsilon-\boldsymbol\epsilon_\theta\big(a_t\mathbf z+\sigma_t\boldsymbol\epsilon,\ t,\ \tau(y)\big)\Big\|^2$$
+  <span class="fx"><b>In words:</b> The usual diffusion loss with two changes: the noise is added to the latent instead of to the pixels, and the denoiser also receives the encoded prompt. The autoencoder is frozen while this is trained, so one autoencoder can serve many models.<span class="sym">$y$ — prompt; $\tau$ — text encoder; $a_t,\sigma_t$ — signal and noise level at time $t$; $\boldsymbol\epsilon_\theta$ — denoising network</span></span>
+  $$\frac{512\times512\times3}{64\times64\times4}=\frac{786{,}432}{16{,}384}=48$$
+  <span class="fx"><b>In words:</b> How much smaller the problem gets. The encoder shrinks each side by 8 and keeps 4 channels per position. Since attention costs grow with the square of the number of positions, the saving in compute is even larger than 48.<span class="sym">$8$ — the downsampling factor; $4$ — latent channels</span></span>
+  <h2>How much should you compress?</h2>
+  <p>Too little compression leaves the diffusion model busy with imperceptible detail. Too much throws away what you care about: the autoencoder is a ceiling that no amount of denoising can break, which is why early Stable Diffusion versions garbled small faces and text even when the latent was perfect. Rombach and colleagues found a factor of 4 to 8 per side to be a good compromise. The choice is still debated: deep-compression autoencoders go to 32 and beyond, representation autoencoders (Boyang Zheng and colleagues, 2025) use frozen features such as DINO as the latent, and other work returns to pixels with large patches (Tianhong Li and Kaiming He, 2025).</p>
+  <p><b>About the data.</b> 600 small 16×16 "sunset" pictures are drawn by a random program (sun position and size, hill shape), plus pixel noise of size 0.05 that plays the role of imperceptible texture. The autoencoder is linear (PCA), and the denoiser is the exact optimum for these 600 pictures, so its samples reproduce training pictures; a trained network would invent new ones. The pipeline, the scale factor and the cost are as in the real system.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ and watch the two lower rows. The latents (coloured squares) start as noise and settle; the decoded pictures turn from a vague haze into a sunset, first the overall light, then the sun and the hill line. In a real system only the last latent is decoded.</li>
+      <li>Move the latent size. With 4 numbers the decoder cannot place the sun properly (rebuild error 0.098); 16 numbers give 0.060. From about 32 numbers the error is down to 0.051, the size of the texture noise: more latent numbers would only store noise. At 16 numbers each denoising step needs 9,600 multiplications instead of 153,600 in pixel space.</li>
+      <li>Choose the prompt "sun on the left". The blue cloud in the middle plot shrinks to the latents that fit the prompt, and the same starting noise now flows only to those. This is all that conditioning does; in Stable Diffusion the text reaches the denoiser through cross-attention.</li>
+      <li>Set the scale factor to × 0.1, as if you had forgotten to rescale. The schedule's noise now drowns the tiny latents until the very last steps, so the picture is decided too late: with 30 steps several results are blurry mixtures of training pictures (average distance to the nearest real picture 0.073 instead of 0.059). Too large a factor does no harm here because the lab's denoiser is exact; a real network would receive inputs far outside the range it can handle.</li>
+    </ul>
+  </div>
+  <div class="refs">References: P. Esser, R. Rombach & B. Ommer, "Taming transformers for high-resolution image synthesis" (VQ-GAN), CVPR (2021); A. Vahdat, K. Kreis & J. Kautz, "Score-based generative modeling in latent space", NeurIPS (2021); R. Rombach et al., "High-resolution image synthesis with latent diffusion models", CVPR (2022); D. Podell et al., "SDXL: improving latent diffusion models for high-resolution image synthesis" (2023); P. Esser et al., "Scaling rectified flow transformers for high-resolution image synthesis" (Stable Diffusion 3, 2024); B. Zheng et al., "Diffusion transformers with representation autoencoders" (2025); T. Li & K. He, "Back to basics: let denoising generative models denoise" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas></div>
+  <div class="viz"><canvas id="z"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="e"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 16, D = S * S, N = 600, KMAX = 48, KS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48], TEX = 0.05;
+// ---- data: little sunsets. A picture is a point in 256 dimensions, but only 6 numbers describe it ----
+const R0 = L.Random(4), sunset = (R) => { const p = { x: 2 + 11 * R.u(), y: 2 + 6 * R.u(), r: 1.5 + 1.3 * R.u(), h: 8.5 + 4 * R.u(), a: 2 * R.u(), f: 6.28 * R.u() }, v = new Float64Array(D);
+  for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) { const sun = 0.6 * L.sigmoid((p.r - Math.hypot(c - p.x, r - p.y)) / 0.5), ground = L.sigmoid((r - p.h - p.a * Math.sin((6.28 * c) / S + p.f)) / 0.5); v[r * S + c] = (1 - ground) * (0.3 + 0.02 * r + sun) + ground * 0.05 + R.n(0, TEX); }
+  return { v, p }; };
+const data = L.range(N).map(() => sunset(R0)), mean = new Float64Array(D); data.forEach((d) => d.v.forEach((v, i) => { mean[i] += v / N; }));
+const RULE = { any: () => true, left: (p) => p.x < 5.5, right: (p) => p.x > 9.5, high: (p) => p.h < 9.8 };
+// ---- linear autoencoder = PCA: top KMAX directions by subspace iteration ----
+const V = (() => { const X = data.map((d) => d.v.map((v, i) => v - mean[i])), C = new Float64Array(D * D); X.forEach((x) => { for (let i = 0; i < D; i++) { const xi = x[i] / N; for (let j = i; j < D; j++) C[i * D + j] += xi * x[j]; } }); for (let i = 0; i < D; i++) for (let j = 0; j < i; j++) C[i * D + j] = C[j * D + i];
+  const R = L.Random(1); let Q = L.range(KMAX).map(() => Float64Array.from({ length: D }, () => R.n()));
+  const ortho = () => Q.forEach((q, k) => { for (let m = 0; m < k; m++) { const p = Q[m]; let s = 0; for (let i = 0; i < D; i++) s += p[i] * q[i]; for (let i = 0; i < D; i++) q[i] -= s * p[i]; } let n = 0; for (let i = 0; i < D; i++) n += q[i] * q[i]; n = Math.sqrt(n); for (let i = 0; i < D; i++) q[i] /= n; });
+  ortho(); for (let it = 0; it < 12; it++) { Q = Q.map((q) => { const o = new Float64Array(D); for (let i = 0; i < D; i++) { let s = 0; for (let j = 0; j < D; j++) s += C[i * D + j] * q[j]; o[i] = s; } return o; }); ortho(); } return Q; })();
+const encode = (v) => Float64Array.from(V, (q) => { let s = 0; for (let i = 0; i < D; i++) s += q[i] * (v[i] - mean[i]); return s; });
+const decode = (z, k) => { const v = Float64Array.from(mean); for (let m = 0; m < k; m++) { const q = V[m], a = z[m]; for (let i = 0; i < D; i++) v[i] += a * q[i]; } return v; };
+data.forEach((d) => { d.z = encode(d.v); });
+const R1 = L.Random(99), test = L.range(150).map(() => sunset(R1).v), rms = (a, b) => { let s = 0; for (let i = 0; i < D; i++) s += (a[i] - b[i]) ** 2; return Math.sqrt(s / D); };
+const testZ = test.map(encode), ERR = KS.map((k) => L.mean(test.map((v, i) => rms(v, decode(testZ[i], k)))));
+// ---- diffusion in the latent space: DDPM schedule (β from 1e-4 to 0.02), exact denoiser, DDIM steps ----
+const ABAR = (() => { let a = 1; return L.range(1001).map((t) => (t ? (a *= 1 - (1e-4 + (0.02 - 1e-4) * (t - 1) / 999)) : 1)); })();
+const ui = L.controls("#ctl", {
+  k: { label: "latent size (numbers per picture)", min: 0, max: KS.length - 1, value: 7, fmt: (v) => KS[v] },
+  prompt: { type: "select", label: "prompt", value: "any", options: { any: "“a sunset” (anything)", left: "“sun on the left”", right: "“sun on the right”", high: "“high hills”" } },
+  sc: { label: "scale factor, relative to the right one", min: -1.5, max: 1.5, step: 0.1, value: 0, fmt: (v) => "× " + L.fmt(10 ** v, 2) },
+  steps: { label: "denoising steps", min: 2, max: 60, value: 30 },
+  btns: { type: "buttons", items: [{ label: "▶ Generate", primary: true, id: "play", onClick: () => {} }, { label: "New noise", onClick: () => { seed++; run(); draw(); } }] },
+}, () => { run(); draw(); });
+let seed = 1, traj = [], shown = 0, lat = [], s0 = 1, quality = 0;
+const k = () => KS[ui.v.k];
+function denoise(z, t, K) { // exact E[z0 | z_t]: average of the matching training latents, weighted by how well they explain z_t
+  const a = Math.sqrt(ABAR[t]), s2 = 1 - ABAR[t], w = new Float64Array(lat.length); let best = -1e300;
+  for (let j = 0; j < lat.length; j++) { const l = lat[j]; let d = 0; for (let m = 0; m < K; m++) d += (z[m] - a * l[m]) ** 2; w[j] = -d / (2 * s2); if (w[j] > best) best = w[j]; }
+  const o = new Float64Array(K); let sum = 0; for (let j = 0; j < lat.length; j++) { const q = Math.exp(w[j] - best); if (q < 1e-9) continue; sum += q; const l = lat[j]; for (let m = 0; m < K; m++) o[m] += q * l[m]; } return o.map((v) => v / sum);
+}
+function run(n = 6) {
+  const K = k(), rule = RULE[ui.v.prompt]; let sq = 0; data.forEach((d) => { for (let m = 0; m < K; m++) sq += d.z[m] ** 2; });
+  s0 = 10 ** ui.v.sc / Math.sqrt(sq / (N * K)); lat = data.filter((d) => rule(d.p)).map((d) => d.z.slice(0, K).map((v) => v * s0));
+  const R = L.Random(seed), T = L.range(ui.v.steps + 1).map((i) => Math.round(1000 * (1 - i / ui.v.steps)));
+  let z = L.range(n).map(() => Float64Array.from({ length: K }, () => R.n())); traj = [z];
+  for (let i = 0; i < ui.v.steps; i++) { const a = Math.sqrt(ABAR[T[i]]), s = Math.sqrt(1 - ABAR[T[i]]), a2 = Math.sqrt(ABAR[T[i + 1]]), s2 = Math.sqrt(1 - ABAR[T[i + 1]]);
+    z = z.map((x) => { const x0 = denoise(x, T[i], K); return x.map((v, m) => a2 * x0[m] + (s2 * (v - a * x0[m])) / s); }); traj.push(z); }
+  shown = ui.v.steps; quality = L.mean(z.map((x) => { const v = decode(x.map((q) => q / s0), K); let b = 9; data.forEach((d) => { b = Math.min(b, rms(d.v, v)); }); return b; }));
+}
+const loop = L.loop(() => { if (shown >= ui.v.steps) { seed++; run(); shown = 0; } else shown++; draw(); if (shown >= ui.v.steps) return false; });
+L.playButton(ui.els.play, loop, ["▶ Generate", "⏸ Pause"]);
+const Pg = new L.Plot("#g", { height: 384, xlim: [0, 118], ylim: [0, 70], equal: true, pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Pz = new L.Plot("#z", { height: 230, xlim: [-3, 3], ylim: [-3, 3], pad: { l: 44, b: 34 } });
+const Pe = new L.Plot("#e", { height: 170, xlim: [0, KS.length - 1], ylim: [0, 0.2], pad: { l: 50, b: 34 } });
+Pg.ondraw = Pz.ondraw = Pe.ondraw = draw;
+const SKY = [[18, 22, 58], [122, 62, 104], [222, 120, 84], [255, 214, 130], [255, 250, 225]], sky = (v) => { const t = L.clamp(v, 0, 0.999) * 4, i = Math.floor(t); return L.mix(SKY[i], SKY[i + 1], t - i); };
+const pic = (v) => L.range(S).map((r) => Array.from(v.slice(r * S, r * S + S)));
+function draw() {
+  const K = k(), z = traj[shown], cols = Math.ceil(Math.sqrt(K)), rows = Math.ceil(K / cols);
+  Pg.clear(); const X0 = 19, W = 16.4, rowY = [53.6, 36.6, 19.4, 0.6], lab = (s, y) => s.forEach((q, i) => Pg.text(q, 0, y + 9.6 - i * 3.1, { size: 12, color: L.col("ink2"), halo: false }));
+  lab(["training", "picture x"], rowY[0]); lab(["after encoder", "and decoder"], rowY[1]); lab(["latent z", `step ${shown}/${ui.v.steps}`], rowY[2]); lab(["decoded", "latent"], rowY[3]);
+  for (let i = 0; i < 6; i++) {
+    const x = X0 + i * W, d = data.filter((q) => RULE[ui.v.prompt](q.p))[i * 7];
+    Pg.matrix(pic(d.v), sky, [x, rowY[0], x + 15.6, rowY[0] + 15.6]); Pg.matrix(pic(decode(d.z, K)), sky, [x, rowY[1], x + 15.6, rowY[1] + 15.6]);
+    const u = Math.min(13 / cols, 13 / rows, 4), zw = u * cols, zh = u * rows, zx = x + 7.8 - zw / 2, zy = rowY[2] + 7.8 - zh / 2;
+    Pg.matrix(L.range(rows).map((r) => L.range(cols).map((c) => (r * cols + c < K ? z[i][r * cols + c] : NaN))), (v) => (isNaN(v) ? L.hex2rgb(L.col("surface")) : L.div(L.clamp(v / 2.5, -1, 1))), [zx, zy, zx + zw, zy + zh]);
+    Pg.matrix(pic(decode(z[i].map((v) => v / s0), K)), sky, [x, rowY[3], x + 15.6, rowY[3] + 15.6]);
+  }
+  const ax2 = K > 1 ? 1 : 0, lim = Math.max(3, 1.1 * Math.max(...lat.map((l) => Math.max(Math.abs(l[0]), Math.abs(l[ax2])))));
+  Pz.setLimits([-lim, lim], [-lim, lim]); Pz.clear().axes({ xlabel: "latent number 1", ylabel: "latent number 2" });
+  Pz.points(lat.map((l) => [l[0], l[ax2]]), { color: L.col("s1"), r: 2, ring: false, alpha: 0.45 });
+  for (let i = 0; i < 6; i++) { const p = traj.slice(0, shown + 1).map((q) => [q[i][0], q[i][ax2]]); Pz.polyline(p, { color: L.col("s2"), width: 1.3, alpha: 0.8 }); Pz.marker(p[0][0], p[0][1], { r: 3.5, color: L.col("s2") }); Pz.dot(p[shown][0], p[shown][1], { color: L.col("s2"), r: 4.5 }); }
+  L.legend("#leg1", [{ label: `latents of the ${lat.length} training pictures that fit the prompt`, color: L.col("s1"), kind: "dot" }, { label: "six latents being denoised (ring = starting noise)", color: L.col("s2"), kind: "line" }]);
+  Pe.setLimits([-0.2, KS.length - 0.8], [0, 1.1 * ERR[0]]); Pe.clear().axes({ xlabel: "latent size k", ylabel: "rebuild error (RMS)", xticks: L.range(KS.length - 1), xfmt: (v) => KS[v] ?? "" });
+  Pe.hline(TEX, { color: L.col("ink2"), dash: [4, 4], width: 1.2 }); Pe.line(L.range(KS.length), ERR, { color: L.col("s3"), width: 2.2 }); Pe.points(ERR.map((e, i) => [i, e]), { color: L.col("s3"), r: 3 }); Pe.dot(ui.v.k, ERR[ui.v.k], { color: L.col("s2"), r: 6 });
+  L.legend("#leg2", [{ label: "new pictures after encoding and decoding", color: L.col("s3"), kind: "line" }, { label: "size of the texture noise (0.05)", color: L.col("ink2"), kind: "dash" }, { label: "your choice", color: L.col("s2"), kind: "dot" }]);
+  L.readout("#ro", { "compression": `${D} → ${K} (${L.fmt(D / K, 0)}×)`, "rebuild error": L.fmt(ERR[ui.v.k], 3), "generated picture: distance to nearest real one": shown === ui.v.steps ? L.fmt(quality, 3) : "…", "multiplications per denoising step: pixels / latents": `${(N * D).toLocaleString("en")} / ${(N * K).toLocaleString("en")}` });
+}
+run(); draw();
+</script>
+</body></html>

@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Uncertainty for LLMs: semantic entropy</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="llm-uncertainty">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Ask a model the same question ten times with sampling turned on. If it really knows the answer, the ten answers <i>mean</i> the same thing, even if the wording changes: "Paris", "It's Paris.", "The capital is Paris". If it is guessing, it names a different city each time. So disagreement between samples is a cheap, black-box signal that an answer may be invented (a <b>confabulation</b>). The catch: counting distinct <i>strings</i> mixes up "many ways to say it" with "does not know". <b>Semantic entropy</b> first groups samples that mean the same thing, then measures how spread out the model is over <i>meanings</i>. High semantic entropy means "don't trust this answer".</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Sample $N$ answers (typically 5–10) to the same prompt at temperature about 1.</li>
+    <li>Cluster them: two answers go in the same cluster if each one entails the other (checked by an NLI model or an LLM).</li>
+    <li>Estimate each cluster's probability, by the share of samples in it or by summing the sequence probabilities.</li>
+    <li>Compute the entropy over clusters; flag, abstain or retrieve when it is above a threshold.</li>
+    <li>Judge the uncertainty score by how well it separates wrong from right answers (AUROC, or accuracy after abstaining on the most uncertain).</li>
+  </ol>
+</div>
+<h2>Gal (2016) → Kadavath et al. (2022) → Kuhn, Gal &amp; Farquhar (2023) → Nature (2024)</h2>
+<p>Bayesian deep learning split uncertainty into <b>aleatoric uncertainty</b> (the question itself is ambiguous) and <b>epistemic uncertainty</b> (the model lacks knowledge), estimated by sampling, e.g. MC dropout (Gal &amp; Ghahramani, 2016). Malinin &amp; Gales (2021) carried this to sequence models with the predictive entropy of sampled outputs. Kadavath et al. (Anthropic, 2022) showed that large models can judge whether their own answer is true fairly well. Kuhn, Gal &amp; Farquhar (ICLR 2023) pointed out that free-form answers have many paraphrases and introduced semantic entropy. Farquhar et al. (Nature, 2024) used it to detect confabulations in biographies and long answers by splitting them into individual claims. Semantic entropy probes (Kossen et al., 2024) predict it from hidden states in a single forward pass, avoiding the cost of 5–10 samples.</p>
+$$H(Y\mid x)=-\sum_{y}p(y\mid x)\log p(y\mid x),\qquad p(y\mid x)=\prod_{t}p(y_t\mid y_{&lt;t},x)$$
+<span class="fx"><b>In words:</b> Predictive entropy treats every distinct output sequence as a separate outcome. It cannot be summed over all sequences, so it is estimated from samples. Two answers that differ by one comma count as different, so the score grows with how many ways there are to <i>phrase</i> the answer, not only with how unsure the model is.<span class="sym">$x$ — the prompt; $y$ — a full answer; $y_t$ — its $t$-th token</span></span>
+$$y_i\sim y_j\iff \mathrm{entails}(x{+}y_i\Rightarrow x{+}y_j)\ \wedge\ \mathrm{entails}(x{+}y_j\Rightarrow x{+}y_i)$$
+<span class="fx"><b>In words:</b> Bidirectional entailment defines "same meaning": in the context of the question, each answer must imply the other. "Paris" and "The capital is Paris" pass. "Paris" and "Paris or Lyon" fail, because the second does not imply the first.<span class="sym">$\sim$ — "same meaning"; entails — verdict of an NLI classifier or an LLM</span></span>
+$$\mathrm{SE}(x)=-\sum_{c}p(c\mid x)\log p(c\mid x),\qquad \hat p(c\mid x)=\frac{n_c}{N}$$
+<span class="fx"><b>In words:</b> Semantic entropy is the entropy over meaning clusters. With black-box access (no token probabilities) the share of the $N$ samples landing in each cluster is used. This is the "discrete" variant the lab uses. Merging paraphrases can only lower the entropy, so SE ≤ string-level entropy, with equality when every meaning has a single wording.<span class="sym">$c$ — a meaning cluster; $n_c$ — samples in it; $N$ — number of samples</span></span>
+<p><b>What it can and cannot catch.</b> Semantic entropy detects <i>inconsistency</i>. A model that has learned a misconception gives the same wrong answer every time, with low entropy, and no sampling-based method will flag it. It also costs $N$ extra generations, needs a reliable entailment checker, and is ill-defined for open-ended tasks (creative writing) where many meanings are fine. Related signals: verbalised confidence ("I'm 90% sure"), which tends to be overconfident (Xiong et al., 2024); the model's probability that its own answer is true, $P(\text{True})$; and the calibration of the answer's token probabilities.</p>
+<p><b>About the data.</b> The lab simulates 300 questions with 5 possible meanings each; the model knows about 60% of the answers. Results depend on the draw: over 100 simulated datasets the semantic AUROC was usually 0.76–0.80 and the string-level AUROC 0.70–0.74 (middle half). Press "New data" to see the variation.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Default settings: semantic entropy detects wrong answers better than string-level entropy (AUROC about 0.79 vs 0.74). In the middle plot, every dot sits on or above the diagonal: merging paraphrases removes the "many wordings" noise. Set max phrasings to 8 and the string-level AUROC falls further (about 0.72) while semantic entropy does not move.</li>
+    <li>Set "max phrasings per meaning" to 1. Every meaning now has one wording, string entropy equals semantic entropy, and the two ROC curves coincide.</li>
+    <li>Raise "share of confident misconceptions" to 50%. Semantic AUROC drops to about 0.5, no better than chance, and the readout shows that about half of the wrong answers have semantic entropy 0: they are consistent, so no sampling method can flag them.</li>
+    <li>Vary the sample count N: with 2 samples the semantic AUROC is about 0.68, with 20 about 0.81. Lower the temperature to 0.1 instead: most samples become identical, about 70% of the wrong answers show zero entropy and the AUROC falls to about 0.63. Sampling-based uncertainty needs real sampling.</li>
+  </ul>
+</div>
+<div class="refs">References: L. Kuhn, Y. Gal &amp; S. Farquhar, "Semantic uncertainty: linguistic invariances for uncertainty estimation in natural language generation" (ICLR 2023); S. Farquhar, J. Kossen, L. Kuhn &amp; Y. Gal, "Detecting hallucinations in large language models using semantic entropy" (Nature, 2024); S. Kadavath et al., "Language models (mostly) know what they know" (2022); A. Malinin &amp; M. Gales, "Uncertainty estimation in autoregressive structured prediction" (ICLR 2021); J. Kossen et al., "Semantic entropy probes" (2024); M. Xiong et al., "Can LLMs express their uncertainty?" (ICLR 2024); Y. Gal &amp; Z. Ghahramani, "Dropout as a Bayesian approximation" (ICML 2016).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="q"></canvas><div class="cap" id="qcap"></div><div id="leg1"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// 300 simulated questions; the model knows the answer to about 60% of them (large logit for meaning A).
+// Each question has 5 possible meanings (A = correct, B–E wrong) and 1..V phrasings per meaning.
+const Q = 300, K = 5, NMAX = 20, MC = ["s3", "s2", "s4", "s5", "s7"], LET = "ABCDE";
+let data = [], res = [], sel = 0, seed = 3;
+const ui = L.controls("#ctl", {
+  N: { label: "samples per question N", min: 2, max: 20, value: 10 },
+  V: { label: "max phrasings per meaning", min: 1, max: 8, value: 5 },
+  T: { label: "sampling temperature", min: 0.1, max: 2, step: 0.05, value: 1 },
+  mis: { label: "share of confident misconceptions", min: 0, max: 0.5, step: 0.05, value: 0.1, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "New data", onClick: () => { seed++; init(); compute(); pickExample(); draw(); } }] },
+}, () => { compute(); draw(); });
+function init() {
+  const R = L.Random(seed);
+  data = L.range(Q).map(() => ({ a: R.u() < 0.6 ? R.n(4.5, 1) : R.n(0, 0.8), w: L.range(K - 1).map(() => R.n(0, 0.8)), um: R.u(), mw: R.int(K - 1), vq: R.u(), jx: R.u() - 0.5, jy: R.u() - 0.5,
+    U: L.range(NMAX).map(() => R.u()), Vu: L.range(NMAX).map(() => R.u()) }));
+}
+const ent = (cs, N) => -L.sum(cs.filter((c) => c > 0).map((c) => (c / N) * Math.log(c / N)));
+function compute() {
+  const { N, V, T, mis } = ui.v;
+  res = data.map((d) => {
+    const lg = [d.a, ...d.w];
+    if (d.um < mis) lg[1 + d.mw] = Math.max(...lg) + 3.5; // a learned misconception: one wrong meaning dominates
+    const p = L.softmax(lg.map((v) => v / T)), v = Math.min(V, 1 + Math.floor(d.vq * V)), zw = L.range(v).map((j) => 1 / Math.sqrt(j + 1)), zs = L.sum(zw);
+    const strs = new Map(), mc = new Array(K).fill(0);
+    for (let i = 0; i < N; i++) {
+      let m = 0, c = p[0]; while (d.U[i] > c && m < K - 1) c += p[++m];
+      let j = 0, cz = zw[0] / zs; while (d.Vu[i] > cz && j < v - 1) cz += zw[++j] / zs;
+      strs.set(m * 10 + j, (strs.get(m * 10 + j) || 0) + 1); mc[m]++;
+    }
+    return { v, strs, mc, hs: ent([...strs.values()], N), hm: ent(mc, N), wrong: L.argmax(lg) !== 0 };
+  });
+}
+function roc(key) { // ROC for "score predicts a wrong answer"; ties grouped, so AUC counts ties as 1/2
+  const s = res.map((r) => [r[key], r.wrong]).sort((a, b) => b[0] - a[0]), P = s.filter((x) => x[1]).length, Nn = s.length - P, pts = [[0, 0]];
+  let tp = 0, fp = 0;
+  for (let i = 0; i < s.length;) { let j = i; while (j < s.length && Math.abs(s[j][0] - s[i][0]) < 1e-9) { s[j][1] ? tp++ : fp++; j++; } pts.push([fp / Math.max(1, Nn), tp / Math.max(1, P)]); i = j; }
+  let auc = 0; for (let i = 1; i < pts.length; i++) auc += ((pts[i][0] - pts[i - 1][0]) * (pts[i][1] + pts[i - 1][1])) / 2;
+  return { pts, auc };
+}
+const Pq = new L.Plot("#q", { height: 110, xlim: [0, 1], ylim: [0, 2], pad: { l: 72, b: 6, t: 6, r: 10 } });
+const Ps = new L.Plot("#s", { height: 200, xlim: [0, 2.5], ylim: [0, 2.5], pad: { l: 48, b: 28 } });
+const Pc = new L.Plot("#c", { height: 190, xlim: [0, 1], ylim: [0, 1], pad: { l: 48, b: 28 } });
+Pq.ondraw = Ps.ondraw = Pc.ondraw = draw;
+const pos = (k) => [res[k].hm + data[k].jx * 0.07, res[k].hs + data[k].jy * 0.07];
+Ps.interact({ click: (x, y) => { const i = Ps.nearest(res.map((r, k) => pos(k)), x, y, 25); if (i >= 0) { sel = i; draw(); } } });
+function draw() {
+  const N = ui.v.N, r = res[sel], hmax = Math.log(N) + 0.15;
+  Pq.clear();
+  const row = (y, segs) => { let x = 0; segs.forEach(([cnt, m, lab]) => { const w = cnt / N; Pq.rect(x, y - 0.36, x + w, y + 0.36, { color: L.col(MC[m]), alpha: 1, stroke: L.col("surface"), width: 2 }); if (Pq.sx(w) > 20) Pq.text(lab, x + w / 2, y, { align: "center", size: 10.5, color: L.col("surface"), halo: false, weight: 600 }); x += w; }); };
+  row(1.5, [...r.strs.entries()].sort((a, b) => a[0] - b[0]).map(([key, c]) => [c, Math.floor(key / 10), LET[Math.floor(key / 10)] + ((key % 10) + 1)]));
+  row(0.5, r.mc.map((c, m) => [c, m, LET[m] + " ×" + c]).filter((s) => s[0] > 0));
+  Pq.text("strings", Pq.pl - 8, Pq.Y(1.5), { px: true, align: "right", size: 11.5, color: L.col("ink2") });
+  Pq.text("meanings", Pq.pl - 8, Pq.Y(0.5), { px: true, align: "right", size: 11.5, color: L.col("ink2") });
+  document.getElementById("qcap").innerHTML = `Question #${sel}: ${N} samples. Letter = meaning (A is the correct one), number = wording. Greedy answer is <b>${r.wrong ? "wrong" : "right"}</b>; string entropy ${L.fmt(r.hs, 2)} vs semantic entropy ${L.fmt(r.hm, 2)} nats. Click a dot below to inspect another question.`;
+  L.legend("#leg1", [{ label: "A: correct meaning", color: L.col("s3") }].concat(L.range(K - 1).map((m) => ({ label: LET[m + 1] + ": wrong", color: L.col(MC[m + 1]) }))));
+  Ps.setLimits([-0.08, hmax], [-0.08, hmax]); Ps.clear().axes({ xlabel: "semantic entropy (nats)", ylabel: "string-level entropy" });
+  Ps.line([0, hmax], [0, hmax], { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Ps.points(res.map((_, k) => pos(k)), { r: 3.2, colors: res.map((q) => L.col(q.wrong ? "s8" : "s3")), alpha: 0.75, ring: false });
+  Ps.marker(...pos(sel), { color: L.col("ink"), r: 7, width: 2 });
+  L.legend("#leg2", [{ label: "question answered right", color: L.col("s3"), kind: "dot" }, { label: "answered wrong", color: L.col("s8"), kind: "dot" }, { label: "selected", color: L.col("ink"), kind: "dot" }, { label: "y = x", color: L.col("neutral"), kind: "dash" }]);
+  const rs = roc("hs"), rm = roc("hm");
+  Pc.clear().axes({ xlabel: "false-alarm rate (right answers flagged)", ylabel: "wrong answers caught", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0) });
+  Pc.line([0, 1], [0, 1], { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Pc.polyline(rs.pts, { color: L.col("s2"), width: 2.2 }); Pc.polyline(rm.pts, { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg3", [{ label: `string-level entropy (AUROC ${L.fmt(rs.auc, 2)})`, color: L.col("s2"), kind: "line" }, { label: `semantic entropy (AUROC ${L.fmt(rm.auc, 2)})`, color: L.col("s1"), kind: "line" }, { label: "chance", color: L.col("neutral"), kind: "dash" }]);
+  const wr = res.filter((q) => q.wrong);
+  L.readout("#ro", { "greedy accuracy": L.pct(1 - wr.length / Q, 1), "AUROC string entropy": L.fmt(rs.auc, 3), "AUROC semantic entropy": L.fmt(rm.auc, 3), "wrong answers with SE = 0": L.pct(wr.filter((q) => q.hm < 1e-9).length / Math.max(1, wr.length), 0) });
+}
+// a question answered right, with many wordings of the same meaning
+function pickExample() { sel = Math.max(0, res.findIndex((q) => !q.wrong && q.v >= 4 && q.hs - q.hm > 0.8)); }
+init(); compute(); pickExample(); draw();
+</script>
+</body></html>

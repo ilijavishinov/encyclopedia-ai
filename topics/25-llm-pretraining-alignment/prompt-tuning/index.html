@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prefix tuning &amp; prompt tuning</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="prompt-tuning">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A good prompt steers a language model without changing it. But you can only write prompts with words, and words are a coarse tool: each one is a fixed point in the model's input space, and the ideal instruction may lie somewhere <i>between</i> all of them. <b>Prompt tuning</b> drops the restriction. It puts a few made-up "words" in front of the input and lets gradient descent slide them to wherever the model performs best. Think of a radio: prompting means choosing among preset stations, prompt tuning means turning the dial freely. <b>Prefix tuning</b> goes further and places such vectors inside every layer, so each layer gets its own steering. The radio itself, the model, stays exactly as it was. That is the charm and the limit: you can tune in to any station that is broadcast, but not create a new one.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Freeze all weights of the pretrained model.</li>
+      <li>Create $m$ trainable vectors. Starting from the embeddings of real words that describe the task works better than random values.</li>
+      <li><b>Prompt tuning:</b> put them in front of the input embeddings. <b>Prefix tuning:</b> put trainable keys and values in front of every attention layer's own.</li>
+      <li>Run the training examples through the frozen model and backpropagate to the $m$ vectors only.</li>
+      <li>Store the few thousand numbers per task. One copy of the model can serve many tasks in the same batch, each request with its own prefix.</li>
+    </ol>
+  </div>
+  <h2>Two papers in one year (2021)</h2>
+  <p>GPT-3 (2020) had made prompting popular and shown how fragile hand-written prompts are. At Stanford, Xiang Lisa Li and Percy Liang proposed <b>prefix tuning</b> in January 2021 for generation tasks such as table-to-text. They trained about 0.1% as many parameters as full fine-tuning and came close to it, sometimes ahead with few examples. Brian Lester, Rami Al-Rfou and Noah Constant at Google simplified this to <b>prompt tuning</b>: vectors at the input only. For small T5 models it lagged far behind full fine-tuning, but the gap closed as the model grew to 11 billion parameters. <b>P-tuning v2</b> (Liu et al., 2021) showed that prompts in every layer also work for small models. Today <a href="../../25-llm-pretraining-alignment/lora/index.html">LoRA</a> is the more common choice for strong adaptation, while soft prompts survive where one frozen model must serve very many light customisations.</p>
+  $$P^*=\arg\min_{P\in\mathbb R^{m\times d}}\ -\sum_{i}\log p_{\theta}\big(y_i\mid [P;\,E(x_i)]\big)\qquad(\theta\ \text{frozen})$$
+  <span class="fx"><b>In words:</b> Find the $m$ vectors that make the frozen model most likely to give the right answers when they stand in front of the input. It is ordinary training, except that the thing being trained is the prompt. A hand-written prompt is the special case in which every row of $P$ must be the embedding of an existing word.<span class="sym">$P$ — soft prompt, $m$ vectors of size $d$; $E(x_i)$ — embeddings of the input tokens; $[\,;\,]$ — placed one after the other; $\theta$ — frozen model weights</span></span>
+  $$\text{parameters:}\qquad \underbrace{m\,d}_{\text{prompt tuning}}\qquad \underbrace{2\,L\,m\,d}_{\text{prefix tuning}}$$
+  <span class="fx"><b>In words:</b> Prompt tuning trains one vector for each position. Prefix tuning trains a key and a value for each position in each of the $L$ layers. With $d=4096$, five soft prompt tokens are 20,480 numbers, which is less than the text of this page.<span class="sym">$m$ — prompt length; $d$ — embedding width; $L$ — number of layers; the 2 — keys and values</span></span>
+  $$\text{att}'(q)=\lambda\,\text{att}(q)+\sum_{j=1}^{m}\alpha_j v_j,\qquad \lambda=1-\sum_j\alpha_j$$
+  <span class="fx"><b>In words:</b> What a prefix does to one attention head. The softmax now also covers the prefix positions, so part of the attention goes there. The original result is scaled down by $\lambda$ and mixed with the prefix values. The weights <i>among</i> the real tokens keep their proportions, so a prefix cannot teach the layer a new way of relating words to one another (Petrov, Torr & Bibi, 2024). It can only push the result toward behaviour the model already has.<span class="sym">$q$ — query; $\text{att}(q)$ — output without prefix; $\alpha_j$ — attention paid to prefix position $j$; $v_j$ — its value vector</span></span>
+  <h2>Choosing between them</h2>
+  <p>Prompt tuning is the cheapest and the weakest. Longer prompts help up to a point, then take up context and make training slower. Both methods are sensitive to initialisation and learning rate (Lester and colleagues used unusually large learning rates). Soft prompts are also hard to interpret: the nearest real words to a trained vector often make no sense as an instruction. And a soft prompt belongs to one exact model, so it cannot be moved to the next version.</p>
+  <p><b>About the data.</b> The lab's "pretrained model" is hand-built, not trained: it has two frozen layers and an embedding space with only 2 dimensions, so that you can see it. Layer 1 mixes five built-in decision rules according to where the prompt sits, layer 2 decides whether the labels are normal or flipped. Layer 1 reads mostly the first soft tokens, layer 2 mostly the last ones. The 30 grey dots are its vocabulary. How much the soft prompt gains on the blend depends on luck: with another random vocabulary a word may already sit near the right spot. A real model has thousands of dimensions and far more skills, but the mechanism is the same.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li><b>Blend</b>, 1 token: the best single word reaches about 82% on new examples. The soft prompt slides from that word to a place between "ring" and "xor" where no word exists, and reaches about 92%. (The rest is out of reach: the frozen model is unsure near the edges of a blended rule.)</li>
+      <li><b>Ring, labels flipped</b>, 1 token: layer 1 wants the token near "ring" at the top left, layer 2 wants it near "flipped" at the bottom. One vector cannot be in both places, and accuracy stays below 60%. With 2 tokens each layer can read a different one, and the task is solved.</li>
+      <li>Same task, still 1 token, but switch to <b>prefix tuning</b>: every layer has its own vector, so one is enough.</li>
+      <li><b>Stripes</b>: the frozen model has no such rule. No prompt, whatever its length or method, gets above chance. This needs new weights (LoRA or full fine-tuning).</li>
+      <li>Drag a token in the left plot and watch the decision map follow.</li>
+    </ul>
+  </div>
+  <div class="refs">References: X. L. Li & P. Liang, "Prefix-tuning: optimizing continuous prompts for generation" (ACL 2021); B. Lester, R. Al-Rfou & N. Constant, "The power of scale for parameter-efficient prompt tuning" (EMNLP 2021); X. Liu et al., "P-tuning v2: prompt tuning can be comparable to fine-tuning universally across scales and tasks" (ACL 2022; arXiv 2021); A. Petrov, P. Torr & A. Bibi, "When do prompting and prefix-tuning work? A theory of capabilities and limitations" (ICLR 2024).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="e"></canvas><div class="cap">Embedding space. Shade: loss if token 1 were moved there (darker = lower)</div></div>
+    <div class="viz"><canvas id="x"></canvas><div class="cap">What the frozen model now answers (shade) and the training labels (dots)</div></div>
+  </div>
+  <div class="viz"><div id="leg"></div><canvas id="l"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- the frozen "pretrained model": layer 1 selects a decision rule, layer 2 decides normal / flipped labels
+const sq = (a, b) => Math.tanh(5 * (a * a + b * b - 0.45));
+const SKILL = [["ring", [-0.75, 0.55], (a, b) => -sq(a, b)], ["xor", [0.7, 0.65], (a, b) => Math.tanh(8 * a * b)], ["left/right", [-0.7, -0.55], (a) => Math.tanh(4 * a)], ["up/down", [0.05, -0.8], (a, b) => Math.tanh(4 * b)], ["diagonal", [0.75, -0.5], (a, b) => Math.tanh(3 * (a + b))]];
+const STYLE = [["normal", [0, 0.3]], ["flipped", [0, -0.3]]], T1 = 0.25, T2 = 0.35, LAYER_BIAS = 1.2;
+const soft = (h, keys, T) => L.softmax(keys.map((k) => -((h[0] - k[0]) ** 2 + (h[1] - k[1]) ** 2) / T));
+const KS = SKILL.map((s) => s[1]), KY = STYLE.map((s) => s[1]);
+const R0 = L.Random(11); const WORDS = L.range(30).map(() => [R0.u() * 2 - 1, R0.u() * 2 - 1]);
+const TASKS = { blend: (a, b) => SKILL[0][2](a, b) + SKILL[1][2](a, b) > 0, ring: (a, b) => SKILL[0][2](a, b) > 0, ringf: (a, b) => SKILL[0][2](a, b) < 0, stripes: (a) => Math.sin(8.5 * a) > 0 };
+const mkData = (task, n, seed) => { const R = L.Random(seed), X = L.range(n).map(() => [R.u() * 2 - 1, R.u() * 2 - 1]); return { X, y: X.map((x) => (TASKS[task](x[0], x[1]) ? 1 : 0)), G: X.map((x) => SKILL.map((s) => s[2](x[0], x[1]))) }; };
+// tokens are stored flat. Prompt tuning: m tokens read by both layers. Prefix tuning: m tokens for each layer.
+const read = (P, m, layer, own) => { let h0 = 0, h1 = 0, w = 0; const off = own ? layer * m : 0; for (let j = 0; j < m; j++) { const a = Math.exp((layer ? 1 : -1) * LAYER_BIAS * j); w += a; h0 += a * P[2 * (off + j)]; h1 += a * P[2 * (off + j) + 1]; } return [h0 / w, h1 / w]; };
+const model = (P, m, own) => { const s = soft(read(P, m, 0, own), KS, T1), t = soft(read(P, m, 1, own), KY, T2); return { s, sign: 4 * (t[0] - t[1]) }; };
+const lossOf = (M, D) => { let l = 0; for (let i = 0; i < D.y.length; i++) { let z = 0; for (let k = 0; k < 5; k++) z += M.s[k] * D.G[i][k]; z *= M.sign; l += Math.log(1 + Math.exp(D.y[i] ? -z : z)); } return l / D.y.length; };
+const accOf = (M, D) => L.mean(D.y.map((y, i) => ((M.sign * L.dot(M.s, D.G[i]) > 0 ? 1 : 0) === y ? 1 : 0)));
+let D, Dt, P, m, own, path, curve, hard, hardLoss, hardM, step;
+const STEPS = 200;
+const ui = L.controls("#ctl", {
+  task: { type: "select", label: "task to learn (80 examples)", options: { blend: "a blend of the rules “ring” and “xor”", ring: "ring (the model has exactly this rule)", ringf: "ring, labels flipped (needs two things at once)", stripes: "stripes (the model has no such rule)" }, value: "blend" },
+  meth: { type: "select", label: "method", options: { prompt: "prompt tuning (input only)", prefix: "prefix tuning (every layer)" }, value: "prompt" },
+  m: { label: "number of soft tokens m", min: 1, max: 4, step: 1, value: 1 },
+  b: { type: "buttons", items: [{ label: "▶ Train again", primary: true, id: "play", onClick: () => {} }, { label: "Back to the best words", onClick: () => { init(false); draw(); } }] },
+}, () => { init(true); draw(); });
+function init(full) {
+  D = mkData(ui.v.task, 80, 5); Dt = mkData(ui.v.task, 1000, 6); m = ui.v.m; own = ui.v.meth === "prefix";
+  // hard prompt: greedily choose the best word for each position (two sweeps); it also initialises the soft prompt
+  const idx = new Array(m).fill(0); const flat = (ix) => ix.flatMap((i) => WORDS[i]);
+  for (let sweep = 0; sweep < 2; sweep++) for (let j = 0; j < m; j++) { let b = 1e9, bi = 0; WORDS.forEach((_, i) => { if (sweep === 0) for (let q = j; q < m; q++) idx[q] = i; else idx[j] = i; const l = lossOf(model(flat(idx), m, false), D); if (l < b) { b = l; bi = i; } }); if (sweep === 0) for (let q = j; q < m; q++) idx[q] = bi; else idx[j] = bi; }
+  hard = idx; hardM = model(flat(idx), m, false); hardLoss = lossOf(hardM, D);
+  P = flat(idx); if (own) P = P.concat(P); path = [P.slice()]; curve = [hardLoss]; step = 0; am = P.map(() => 0); av = P.map(() => 0);
+  if (full) while (step < STEPS) train1();
+}
+let am, av;
+function train1() { // numerical gradient (a handful of parameters) + Adam
+  const e = 1e-4, g = P.map((v, i) => { P[i] = v + e; const a = lossOf(model(P, m, own), D); P[i] = v - e; const b = lossOf(model(P, m, own), D); P[i] = v; return (a - b) / (2 * e); }); step++;
+  P = P.map((v, i) => { am[i] = 0.9 * am[i] + 0.1 * g[i]; av[i] = 0.99 * av[i] + 0.01 * g[i] * g[i]; return L.clamp(v - (0.02 * am[i] / (1 - 0.9 ** step)) / (Math.sqrt(av[i] / (1 - 0.99 ** step)) + 1e-6), -1.25, 1.25); }); // soft tokens stay in the plotted box
+  path.push(P.slice()); curve.push(lossOf(model(P, m, own), D));
+}
+const loop = L.loop(() => { for (let k = 0; k < 2 && step < STEPS; k++) train1(); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train again", "⏸ Pause"]); ui.els.play.addEventListener("click", () => { if (step >= STEPS) init(false); });
+const Pe = new L.Plot("#e", { height: 300, xlim: [-1.38, 1.38], ylim: [-1.38, 1.38], pad: { l: 8, b: 8, r: 8, t: 8 }, equal: true }), Px = new L.Plot("#x", { height: 300, xlim: [-1, 1], ylim: [-1, 1], pad: { l: 8, b: 8, r: 8, t: 8 }, equal: true }), Pl = new L.Plot("#l", { height: 150, pad: { l: 48, b: 26 } });
+Pe.ondraw = Px.ondraw = Pl.ondraw = draw;
+let dragT = -1;
+Pe.interact({ down: (x, y) => { dragT = Pe.nearest(L.range(P.length / 2).map((j) => [P[2 * j], P[2 * j + 1]]), x, y, 24); return dragT >= 0; }, drag: (x, y) => { P[2 * dragT] = x; P[2 * dragT + 1] = y; draw(); }, up: () => { dragT = -1; } });
+const tokCol = (j) => (own && j >= m ? "s7" : "s2");
+function draw() {
+  const M = model(P, m, own), Q = P.slice(), lm = [];
+  Pe.clear(); const lo = Math.min(0.05, ...curve);
+  Pe.field((x, y) => { Q[0] = x; Q[1] = y; const l = lossOf(model(Q, m, own), D); return L.seq(L.clamp(0.75 - 0.75 * (l - lo) / 1.3, 0, 0.75)); }, { res: 12, smooth: true });
+  Pe.points(WORDS, { r: 2.2, color: L.col("ink2"), ring: false, alpha: 0.75 });
+  SKILL.forEach((s) => Pe.text(s[0], s[1][0], s[1][1], { align: "center", baseline: "middle", size: 11.5, weight: 600 })); STYLE.forEach((s) => Pe.text(s[0], s[1][0], s[1][1], { align: "center", baseline: "middle", size: 11.5, weight: 600, color: L.col("s7") }));
+  for (let j = 0; j < P.length / 2; j++) { const c = L.col(tokCol(j)); Pe.polyline(path.map((p) => [p[2 * j], p[2 * j + 1]]), { color: c, width: 2 }); Pe.marker(path[0][2 * j], path[0][2 * j + 1], { r: 5, color: c }); Pe.dot(P[2 * j], P[2 * j + 1], { r: 7, color: c }); if (P.length > 2) Pe.text(String((j % m) + 1), P[2 * j], P[2 * j + 1], { align: "center", baseline: "middle", size: 10, color: "#fff", halo: false }); }
+  Px.clear().field((x, y) => { let z = 0; SKILL.forEach((s, k) => { z += M.s[k] * s[2](x, y); }); const p = L.sigmoid(M.sign * z); return L.classTint([p, 1 - p], 0.45); }, { res: 6, smooth: true });
+  Px.points(D.X, { r: 4, colors: D.y.map((y) => L.col(y ? "s1" : "s2")) });
+  Pl.setLimits([0, STEPS], [0, Math.max(1, ...curve) * 1.05]); Pl.clear().axes({ xlabel: "training step", ylabel: "training loss" });
+  Pl.hline(Math.log(2), { color: L.col("ink2"), dash: [2, 4], width: 1.2 }); Pl.hline(hardLoss, { color: L.col("s3"), dash: [6, 4], width: 1.8 }); Pl.line(L.range(curve.length), curve, { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg", [{ label: "real words", color: L.col("ink2"), kind: "dot" }, { label: own ? "prefix of layer 1 (starts at the small ring)" : "soft tokens (start at the small ring)", color: L.col("s2"), kind: "dot" }].concat(own ? [{ label: "prefix of layer 2", color: L.col("s7"), kind: "dot" }] : []).concat([{ label: "right plot: class 1", color: L.col("s1"), kind: "dot" }, { label: "class 0", color: L.col("s2"), kind: "dot" }]));
+  L.legend("#leg2", [{ label: "trained prompt", color: L.col("s1"), kind: "line" }, { label: `best ${m === 1 ? "single word" : m + " words"}`, color: L.col("s3"), kind: "dash" }, { label: "guessing (ln 2)", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { "loss: words → trained": `${L.fmt(hardLoss, 2)} → ${L.fmt(lossOf(M, D), 2)}`, "test accuracy: words": L.pct(accOf(hardM, Dt)), "test accuracy: trained": L.pct(accOf(M, Dt)), "rule used by layer 1": `${SKILL[L.argmax(M.s)][0]} (${L.pct(Math.max(...M.s), 0)})`, "in a 32-layer, d = 4096 model": `${((own ? 64 : 1) * m * 4096).toLocaleString("en-US")} numbers` });
+}
+init(true); draw();
+</script>
+</body></html>

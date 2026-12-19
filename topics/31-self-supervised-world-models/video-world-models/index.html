@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video world models: Genie and playable generated worlds</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="video-world-models">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Watch enough footage of people playing a video game and you could learn to imagine the game: given the current screen and a button press, picture the next screen. A <b>video world model</b> is a generative model trained to do this frame by frame, and once trained it <i>is</i> the game: the user presses a button, the model draws the next frame, and so on, with no game engine behind it. Two problems make this hard. First, internet video comes without button presses; Genie's trick is to <b>discover the actions</b> itself, by asking which small, discrete "latent action" best explains how one frame turns into the next. Without such a variable the future is ambiguous (the character might go left or right) and a model trained with squared error predicts the blurry average of all futures. Second, the model feeds on its own output: small errors in each generated frame <b>compound</b> and the world slowly dissolves, unless training prepares it for its own mistakes.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Tokenise video frames (Genie: a spatio-temporal VQ-VAE; others work with continuous latents or pixels).</li>
+      <li>Latent action model: an encoder looks at frames $x_t$ and $x_{t+1}$ and must squeeze "what changed" through a tiny discrete codebook (8 codes in Genie); a decoder must rebuild $x_{t+1}$ from $x_t$ and that code.</li>
+      <li>Dynamics model: a large transformer (or diffusion model) learns to predict the next frame's tokens from past frames and the latent action.</li>
+      <li>At play time, the user picks latent actions; the model generates frames autoregressively, each conditioned on its own previous outputs.</li>
+      <li>Against drift: train on corrupted context frames (GameNGen's noise augmentation), keep long context or memory, and generate in a learned latent space.</li>
+    </ol>
+  </div>
+  <h2>Ha & Schmidhuber (2018) → Genie and GameNGen (2024) → Genie 3 (2025)</h2>
+  <p>Action-conditioned video prediction goes back to Oh et al.'s Atari frame predictor (2015); Ha and Schmidhuber's World Models (2018) and the Dreamer agents used small learned simulators to train policies. Scale changed the picture in 2024. OpenAI described its Sora video generator as a step towards "world simulators". Jake Bruce, Tim Rocktäschel and colleagues at Google DeepMind trained <b>Genie</b> (ICML 2024 best paper) on 200,000 hours of unlabelled 2-D platformer videos: an 11B-parameter model with a latent action model of just 8 codes that people could use as controls, in game worlds generated from a single image or sketch. Dani Valevski and colleagues' <b>GameNGen</b> (2024) ran DOOM entirely inside a diffusion model at 20 frames per second, using noise augmentation on past frames to stop drift. Genie 2 (December 2024) generated 3-D worlds, and <b>Genie 3</b> (August 2025) real-time navigable 720p worlds that stay consistent for minutes. Interactive world models are now explored for training embodied agents, robotics (NVIDIA Cosmos, 2025) and games; whether they learn physics or only plausible-looking pixels remains debated.</p>
+  $$\tilde a_t=\arg\min_{k\in\{1..K\}}\ \big\|x_{t+1}-D(x_t,\,e_k)\big\|^2$$
+  <span class="fx"><b>In words:</b> A latent action is whichever of $K$ codes lets the decoder best reconstruct the next frame from the current one. Because there are so few codes, they cannot memorise the frame; they can only encode the <i>kind</i> of change, which turns out to be the controls. Genie computes the code with an encoder and vector quantisation and trains encoder and decoder jointly; the lab does the equivalent by alternating "assign each transition to its best code" and "refit each code's predictor", like k-means.<span class="sym">$x_t$ — frame; $e_k$ — code $k$ of the latent action codebook; $D$ — decoder; $K$ — number of latent actions</span></span>
+  $$p(x_{1:T}\mid a_{1:T})=\prod_{t=1}^{T}p\big(x_{t+1}\mid x_{\le t},\,a_{\le t}\big)$$
+  <span class="fx"><b>In words:</b> A playable world is an autoregressive model of frames given actions: every new frame is sampled conditioned on all previous frames, which at play time are the model's own creations. Any error in $x_{t+1}$ becomes part of the condition for $x_{t+2}$, which is why errors accumulate with the number of generated frames.<span class="sym">$x_{1:T}$ — video frames; $a_{1:T}$ — actions (latent or real)</span></span>
+  $$\arg\min_{\hat x}\ \mathbb E\,\|x_{t+1}-\hat x\|^2=\mathbb E\big[x_{t+1}\mid x_t\big]=\sum_a p(a)\,x_{t+1}^{(a)}$$
+  <span class="fx"><b>In words:</b> Why a model without actions blurs. If the next frame depends on an unseen choice, the squared-error-optimal prediction is the probability-weighted average of all possible next frames: a ghostly superposition. Conditioning on a latent action (or sampling from a generative model such as a diffusion model) gives one sharp future instead.<span class="sym">$x^{(a)}_{t+1}$ — next frame if action $a$ is taken; $p(a)$ — how often each action occurs</span></span>
+  <h2>The toy</h2>
+  <p>The "game" is a 10×10 screen (wrapping around at the edges) with one sprite that a hidden player moves up, down, left, right or not at all; the training videos contain only frames, never the button presses. The world model is a set of $K$ next-frame predictors, one per latent action; each is a 3×3 filter applied everywhere on the screen (a one-layer convolutional network). They are learned by the alternating procedure above, started k-means++-style from single transitions (each ▶ frame is one round). The matrix shows which hidden button each discovered latent action corresponds to. Then play: each button applies one latent action to the dream and the matching real button to the true game, side by side. The bottom plot replays a fixed 30-step action sequence and measures the dream's pixel error at every step, both autoregressively and when each prediction starts from the true previous frame.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ with K = 5. After one or two rounds each latent action has taken over exactly one hidden button: the matrix becomes a permutation and purity reaches 100%. Nobody told the model what the buttons were.</li>
+      <li>Now play with the z buttons. The dream follows the real game but the sprite slowly blurs: after 10 steps its peak brightness has dropped from 0.80 (the real sprite) to about 0.6. The bottom plot shows why: the one-step error stays flat near 0.006, while the autoregressive error grows step by step to about 0.06 after 30 steps, ten times larger. That is compounding error.</li>
+      <li>Set K = 1 (no actions) and train: the single filter has to average all five moves, and the dream sprite spreads into a fading cross, its peak falling to about 0.12 within 10 steps. That is the blurry-average failure. K = 3 forces some codes to stand for two buttons (purity 60–70%).</li>
+      <li>Set K = 8: more codes than buttons. Several codes end up meaning the same button (often "stay"), purity is still 100% and the controls still work. Because each latent action here is only a 3×3 filter, even 150 unlabelled transitions are enough.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Oh et al., "Action-conditional video prediction using deep networks in Atari games" (NeurIPS 2015); D. Ha & J. Schmidhuber, "World models" (2018); OpenAI, "Video generation models as world simulators" (Sora technical report, 2024); J. Bruce et al., "Genie: generative interactive environments" (ICML 2024); D. Valevski, Y. Leviathan, M. Arar & S. Fruchter, "Diffusion models are real-time game engines" (GameNGen, 2024); Google DeepMind, "Genie 2" (2024) and "Genie 3: a new frontier for world models" (2025); NVIDIA, "Cosmos world foundation model platform for physical AI" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="a"></canvas></div>
+    <div class="viz"><canvas id="m"></canvas></div>
+  </div>
+  <div id="leg1"></div>
+  <div class="viz"><canvas id="e"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 10, NPX = S * S, ACTS = ["stay", "up", "down", "left", "right"], MOVE = [[0, 0], [0, 1], [0, -1], [-1, 0], [1, 0]], NS = [150, 300, 600, 1200], MAXIT = 20;
+let trans, assign, Ms, it, changed, mapTrue, realPos, dream, played, evalSeq;
+const zBtns = L.range(8).map((k) => ({ label: `z${k + 1}`, id: "z" + k, onClick: () => play(k) }));
+const ui = L.controls("#ctl", {
+  K: { label: "latent actions K (codebook size)", min: 1, max: 8, step: 1, value: 5 },
+  n: { label: "training transitions (unlabelled)", min: 0, max: NS.length - 1, step: 1, value: 2, fmt: (v) => NS[v] },
+  btns: { type: "buttons", items: [{ label: "▶ Learn latent actions", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }, { label: "Restart game", onClick: () => { resetGame(); draw(); } }] },
+  zb: { type: "buttons", items: zBtns },
+}, () => { init(); draw(); });
+function render(p, R) { // soft sprite at continuous position p on a 10x10 torus
+  const x = new Array(NPX);
+  for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) { const dx = ((c - p[0] + 15) % S) - 5, dy = ((r - p[1] + 15) % S) - 5; x[r * S + c] = Math.exp(-(dx * dx + dy * dy) / (2 * 0.75 * 0.75)) + (R ? R.n(0, 0.02) : 0); }
+  return x;
+}
+const movePos = (p, a) => [(p[0] + MOVE[a][0] + S) % S, (p[1] + MOVE[a][1] + S) % S];
+function init() {
+  const R = L.Random(4), N = NS[ui.v.n]; trans = [];
+  while (trans.length < N) { let p = [R.u() * S, R.u() * S], a = R.int(5), x = render(p, R); for (let t = 0; t < 15 && trans.length < N; t++) { if (R.u() < 0.3) a = R.int(5); const p2 = movePos(p, a), x2 = render(p2, R); trans.push({ x, y: x2, a }); p = p2; x = x2; } }
+  seed(L.Random(9)); it = 0; changed = N; confusion();
+  for (let k = 0; k < 8; k++) ui.els["z" + k].style.display = k < ui.v.K ? "" : "none";
+  const RE = L.Random(21); evalSeq = { p: [RE.u() * S, RE.u() * S], acts: L.range(30).map(() => RE.int(5)) };
+  resetGame();
+}
+const NB9 = [-1, 0, 1].flatMap((dr) => [-1, 0, 1].map((dc) => [dr, dc]));
+const feat = (x, r, c) => [...NB9.map(([dr, dc]) => x[((r + dr + S) % S) * S + ((c + dc + S) % S)]), 1];
+function fit(T) { // ridge regression of each next-frame pixel on the 3x3 neighbourhood of the current frame: one shared filter per latent action
+  const A = L.zeros(10, 10), bv = new Array(10).fill(0);
+  T.forEach((tr) => { for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) { const f = feat(tr.x, r, c), y = tr.y[r * S + c]; for (let i = 0; i < 10; i++) { bv[i] += f[i] * y; for (let j = 0; j < 10; j++) A[i][j] += f[i] * f[j]; } } });
+  for (let i = 0; i < 10; i++) A[i][i] += 0.5;
+  return L.solve(A, bv);
+}
+const predict = (w, x) => L.range(NPX).map((i) => L.dot(w, feat(x, Math.floor(i / S), i % S)));
+const sqerr = (a, b) => L.sum(a.map((v, i) => (v - b[i]) ** 2));
+function fitAll() { Ms = L.range(ui.v.K).map((k) => { const T = trans.filter((_, i) => assign[i] === k); return T.length ? fit(T) : Ms[k]; }); }
+function seed(R) { // k-means++-style start: each new code is fitted to one transition the existing codes explain badly; best of 4 tries
+  let bestM = null, bestE = Infinity;
+  for (let tries = 0; tries < 4; tries++) {
+    const sub = trans.slice(0, 400), M = [fit([sub[R.int(sub.length)]])], d = sub.map((tr) => sqerr(predict(M[0], tr.x), tr.y));
+    while (M.length < ui.v.K) { let u = R.u() * L.sum(d), i = 0; while (u > d[i] && i < d.length - 1) u -= d[i++]; const w = fit([sub[i]]); M.push(w); sub.forEach((tr, j) => (d[j] = Math.min(d[j], sqerr(predict(w, tr.x), tr.y)))); }
+    if (L.sum(d) < bestE) { bestE = L.sum(d); bestM = M; }
+  }
+  Ms = bestM; assign = trans.map((tr) => L.argmin(Ms.map((w) => sqerr(predict(w, tr.x), tr.y))));
+}
+function emStep() { // refit each code on its transitions, then re-assign every transition to the code that predicts it best
+  fitAll(); changed = 0;
+  trans.forEach((tr, i) => { const k = L.argmin(Ms.map((w) => sqerr(predict(w, tr.x), tr.y))); if (k !== assign[i]) { assign[i] = k; changed++; } });
+  it++; confusion();
+}
+let conf;
+function confusion() { conf = L.range(ui.v.K).map((k) => L.range(5).map((a) => trans.filter((tr, i) => assign[i] === k && tr.a === a).length)); mapTrue = conf.map((r) => L.argmax(r)); }
+const purity = () => L.sum(conf.map((r) => Math.max(...r))) / trans.length;
+function resetGame() { realPos = [4.3, 4.6]; dream = render(realPos); played = 0; }
+function play(k) { if (k >= ui.v.K) return; realPos = movePos(realPos, mapTrue[k]); dream = predict(Ms[k], dream); played++; draw(); }
+function rolloutErrors() { // replay a fixed action sequence: autoregressive vs one-step (teacher-forced) error
+  let p = evalSeq.p, ar = render(p); const out = { ar: [], tf: [] };
+  evalSeq.acts.forEach((a) => { const k = L.argmax(conf.map((r) => r[a] / (L.sum(r) || 1))), truePrev = render(p); p = movePos(p, a); const truth = render(p); ar = predict(Ms[k], ar); out.ar.push(Math.sqrt(sqerr(ar, truth) / NPX)); out.tf.push(Math.sqrt(sqerr(predict(Ms[k], truePrev), truth) / NPX)); });
+  return out;
+}
+const loop = L.loop(() => { emStep(); resetGame(); draw(); if (it >= MAXIT || changed === 0) return false; });
+L.playButton(ui.els.play, loop, ["▶ Learn latent actions", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 200, xlim: [0, 2 * S + 2], ylim: [-2, S + 0.3], equal: true, pad: { l: 4, r: 4, t: 4, b: 4 } });
+const Pm = new L.Plot("#m", { height: 200, xlim: [-2.2, 5], ylim: [0, 8], pad: { l: 4, r: 4, t: 36, b: 4 } });
+const Pe = new L.Plot("#e", { height: 150, xlim: [1, 30], ylim: [0, 0.3], pad: { l: 48, b: 28 } });
+Pa.ondraw = Pm.ondraw = Pe.ondraw = draw;
+function draw() {
+  const K = ui.v.K, col = (v) => L.seq(L.clamp(v, 0, 1)), toM = (x) => L.range(S).map((r) => L.range(S).map((c) => x[(S - 1 - r) * S + c]));
+  Pa.clear(); Pa.matrix(toM(render(realPos)), col, [0, 0, S, S]); Pa.matrix(toM(dream), col, [S + 2, 0, 2 * S + 2, S]);
+  Pa.text("real game", S / 2, -1, { align: "center", size: 11.5, color: L.col("ink2") }); Pa.text(`world model's dream (${played} steps)`, S + 2 + S / 2, -1, { align: "center", size: 11.5, color: L.col("ink2") });
+  Pm.setLimits([-2.2, 5], [0, K]); Pm.clear();
+  Pm.matrix(conf.map((r) => r.map((v) => v / (L.sum(r) || 1))), (v) => L.seq(v), [0, 0, 5, K]);
+  conf.forEach((r, k) => { Pm.text(`z${k + 1}`, -0.25, K - k - 0.5, { align: "right", size: 11, color: L.col("ink") }); const tot = L.sum(r) || 1; r.forEach((v, a) => { if (v) Pm.text(String(v), a + 0.5, K - k - 0.5, { align: "center", size: 9.5, color: v / tot > 0.55 ? L.col("surface") : L.col("ink"), halo: false }); }); });
+  ACTS.forEach((a, j) => Pm.text(a, Pm.X(j + 0.5), Pm.pt - 9, { px: true, align: "center", size: 10.5, color: L.col("ink2") }));
+  Pm.text("columns: hidden button; rows: latent action", Pm.pl + 4, 10, { px: true, size: 11, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "dark = bright pixel / many transitions", color: L.rgbStr(L.seq(1)) }, { label: "faint = empty", color: L.rgbStr(L.seq(0)) }]);
+  const er = rolloutErrors(), xs = L.range(30).map((i) => i + 1);
+  Pe.setLimits([1, 30], [0, Math.max(0.12, ...er.ar, ...er.tf) * 1.1]); Pe.clear().axes({ xlabel: "generated step", ylabel: "RMS pixel error" });
+  Pe.line(xs, er.ar, { color: L.col("s2"), width: 2.3 }); Pe.line(xs, er.tf, { color: L.col("s1"), width: 2, dash: [6, 3] });
+  L.legend("#leg2", [{ label: "autoregressive (feeds on its own frames)", color: L.col("s2"), kind: "line" }, { label: "one step from the true frame", color: L.col("s1"), kind: "dash" }]);
+  L.readout("#ro", { "learning round": `${it}${changed === 0 && it ? " (converged)" : ""}`, "purity (latent ↔ button)": L.pct(purity()), "sprite peak: real / dream": `${Math.max(...render(realPos)).toFixed(2)} / ${Math.max(...dream).toFixed(2)}`, "error after 30 steps": er.ar[29].toFixed(3), "z → button": mapTrue.map((a, k) => `z${k + 1}:${ACTS[a]}`).join(" ") });
+}
+init(); draw();
+L.preview(ui.els.play, () => { emStep(); resetGame(); return !(it >= MAXIT || changed === 0); }, init, { draw });
+</script>
+</body></html>

@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Implicit feedback &amp; weighted ALS</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="implicit-feedback-als" data-noterms="rank, negatives">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Hardly anyone gives stars. What a service really has is behaviour: plays, clicks, purchases. This <b>implicit feedback</b> is plentiful but one-sided. A song you played 12 times is one you like. A song you never played may be one you would hate, or one you have never heard of. If you train only on the plays, every example says "yes", and the model learns that everybody likes everything. If you treat every silence as a firm "no", you punish exactly the undiscovered items you want to recommend. <b>Weighted ALS</b> takes the middle road: count silence as a "no" that is <i>whispered</i>, count a play as a "yes", and speak louder the more often it was played.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split every count $r_{ui}$ into a <b>preference</b> $p_{ui}$ (played at all? 1 or 0) and a <b>confidence</b> $c_{ui}=1+\alpha r_{ui}$.</li>
+      <li>Give each user a short vector $\mathbf x_u$ and each item a vector $\mathbf y_i$. The score is their dot product.</li>
+      <li>Fix the items and solve a weighted ridge regression for each user over <i>all</i> items, empty cells included.</li>
+      <li>Fix the users and do the same for each item. Repeat about 10 times.</li>
+      <li>Recommend the highest-scoring items the user has not played yet.</li>
+    </ol>
+  </div>
+  <h2>Hu, Koren & Volinsky (2008) → BPR (2009) → still hard to beat (2022)</h2>
+  <p>The Netflix Prize was about stars, but when Yifan Hu, Yehuda Koren and Chris Volinsky built a recommender for a digital TV service, all they had was which programmes set-top boxes were tuned to. Their 2008 paper introduced the preference/confidence split and the algebraic trick that makes it affordable. Rong Pan and colleagues published the same weighting idea that year as "one-class collaborative filtering". Steffen Rendle and colleagues proposed <b>BPR</b> in 2009, which learns from pairs ("played ranks above not played") instead. Implicit ALS ships in Apache Spark and the <code>implicit</code> library, and Rendle et al. showed in 2022 that, properly tuned, it still competes with much newer neural models.</p>
+  $$p_{ui}=\begin{cases}1 & r_{ui}>0\\ 0 & r_{ui}=0\end{cases}\qquad\qquad c_{ui}=1+\alpha\,r_{ui}$$
+  <span class="fx"><b>In words:</b> Every cell of the table gets a target (did this user ever play it?) and a weight (how sure are we?). An empty cell has weight 1, a small but real vote for "not interested". A song played 10 times has weight $1+10\alpha$.<span class="sym">$r_{ui}$ — observed count (plays, clicks, minutes); $\alpha$ — how much more a play counts than a silence</span></span>
+  $$\min_{X,Y}\;\sum_{u}\sum_{i} c_{ui}\big(p_{ui}-\mathbf x_u^\top\mathbf y_i\big)^2+\lambda\Big(\sum_u\|\mathbf x_u\|^2+\sum_i\|\mathbf y_i\|^2\Big)$$
+  <span class="fx"><b>In words:</b> Matrix factorization with two changes: the sum runs over <i>every</i> user-item pair, not only the observed ones, and each squared error is weighted by its confidence. Getting a favourite wrong is expensive. Giving a positive score to a silent cell costs little, and that small cost is what allows recommendations.<span class="sym">$\mathbf x_u,\mathbf y_i$ — user and item vectors of length $k$; $\lambda$ — regularisation strength</span></span>
+  $$\mathbf x_u=\big(Y^\top Y+Y^\top(C^u-I)\,Y+\lambda I\big)^{-1}\,Y^\top C^u\,\mathbf p_u$$
+  <span class="fx"><b>In words:</b> The exact solution for one user with the items fixed. The trick is in the split: $Y^\top Y$ is the same for all users and is computed once. $C^u-I$ is zero except for the few items this user played. So although all cells take part, the cost per sweep grows with the number of <i>plays</i>, not with users × items.<span class="sym">$Y$ — all item vectors as rows; $C^u$ — diagonal matrix of user $u$'s confidences; $\mathbf p_u$ — user $u$'s preferences</span></span>
+  $$\max_{\Theta}\sum_{(u,i,j)}\ln\sigma\big(\hat x_{ui}-\hat x_{uj}\big)-\lambda\|\Theta\|^2\qquad(\text{BPR})$$
+  <span class="fx"><b>In words:</b> The pairwise alternative. For a user $u$, a played item $i$ and a random unplayed item $j$, push the score of $i$ above the score of $j$. It only cares about order, which is what a ranked list needs, and it is trained with SGD and sampled negatives.<span class="sym">$\hat x_{ui}$ — the model's score; $\sigma$ — logistic function; $\Theta$ — all parameters</span></span>
+  <h2>Practical notes</h2>
+  <p>Counts are noisy and skewed: use $\log(1+r/\epsilon)$ instead of $r$ when a few users play one song 500 times. Evaluate with ranking metrics on later interactions, never with RMSE on clicks. And remember that silence also depends on <b>exposure</b>: items that were never shown cannot be clicked, which feeds popularity bias. The best $\alpha$ depends on the data (the paper used 40 for TV viewing), so tune it.</p>
+  <p><b>About the data.</b> The listeners, songs and plays are simulated, so we know which songs each user would really like. With real play counts that truth is hidden, and quality has to be estimated from plays held back from training.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Set "empty cells" to <b>ignored</b>. Every example now says "yes", so most of the score table fills up with high scores (64% of the empty cells score above 0.8, up from 8%). Precision@5 falls from 57% to 29%, no better than recommending the most popular songs to everybody.</li>
+      <li>Go back to weighted and drag α. A tiny α (0.03) takes silence as seriously as a play: 42%. A huge α (100 or more) drowns out the silence, and the model says yes to almost everything again: 28% or less. The best values here are in between, around 1 to 3.</li>
+      <li>Press ▶ to watch ALS from a random start. Precision@5 climbs from 28% after one sweep to 56% after five, then levels off: each half-step is an exact solution, so ALS needs few sweeps.</li>
+      <li>Change k. The toy world has 3 genres. With k = 2 they do not fit (41%), and with k = 10 the extra dimensions memorise individual plays (also 41%). Click rows to see which users suffer.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Hu, Y. Koren & C. Volinsky, "Collaborative filtering for implicit feedback datasets" (ICDM, 2008); R. Pan et al., "One-class collaborative filtering" (ICDM, 2008); S. Rendle et al., "BPR: Bayesian personalized ranking from implicit feedback" (UAI, 2009); S. Rendle et al., "Revisiting the performance of iALS on item recommendation benchmarks" (RecSys, 2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg1"></div><div class="cap">80 users (rows) × 40 songs (columns, grouped by 3 hidden genres). Click a row to select a user.</div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NU = 80, NI = 40, G = 3, TOP = 5, SW = 10;
+let plays, like, pop, X, Y, it = 0, user = 5, seed = 8, cache = {};
+const ui = L.controls("#ctl", {
+  zero: { type: "select", label: "empty cells are", options: { w: "a weak “no” (weighted ALS)", o: "ignored (fit only the plays)" }, value: "w" },
+  la: { label: "confidence α of one play", min: -1.5, max: 2.5, step: 0.1, value: 0.3, fmt: (v) => L.fmt(10 ** v, 10 ** v < 1 ? 2 : 10 ** v < 10 ? 1 : 0) },
+  k: { label: "vector length k", min: 1, max: 10, value: 3 },
+  lam: { label: "regularisation λ", min: -1, max: 2, step: 0.1, value: 0, fmt: (v) => L.fmt(10 ** v, 10 ** v < 10 ? 1 : 0) },
+  btns: { type: "buttons", items: [{ label: "▶ Run ALS from scratch", primary: true, id: "play", onClick: () => {} }, { label: "+1 sweep", onClick: () => { sweep(); draw(); } }, { label: "New listeners", onClick: () => { seed++; gen(); run(); draw(); } }] },
+}, () => { loop.stop(); run(); draw(); });
+function gen() { // who would like what (hidden), what people were exposed to, and how often they played it
+  const R = L.Random(seed), taste = L.range(NU).map(() => L.range(G).map(() => R.n())), q = L.range(NI).map(() => R.n(0, 0.35));
+  const g = L.range(NI).map((i) => L.range(G).map((j) => (j === Math.floor(i * G / NI) ? 1 : 0) + R.n(0, 0.15))), expo = q.map((v) => L.sigmoid(-0.4 + 1.5 * v + R.n(0, 0.4)));
+  like = taste.map((t) => g.map((gi, i) => L.dot(t, gi) + q[i] + R.n(0, 0.3) > 0.6));
+  plays = like.map((r) => r.map((l, i) => (R.u() < expo[i] ? (l ? 1 + R.poisson(4) : R.u() < 0.15 ? 1 : 0) : 0)));
+  pop = L.range(NI).map((i) => plays.filter((r) => r[i] > 0).length); cache = {};
+}
+function solveAll(B, rowsOf, n, k, alpha, lam, only) { // one weighted ridge regression per row; B = the fixed side
+  const BB = L.zeros(k, k); if (!only) for (const b of B) for (let i = 0; i < k; i++) for (let j = 0; j < k; j++) BB[i][j] += b[i] * b[j];
+  return L.range(n).map((a) => { const A = BB.map((r, i) => r.map((v, j) => v + (i === j ? lam : 0))), rhs = new Array(k).fill(0);
+    for (let m = 0; m < B.length; m++) { const r = rowsOf(a, m); if (!r) continue; const c = only ? 1 : 1 + alpha * r, w = only ? 1 : c - 1, b = B[m]; for (let i = 0; i < k; i++) { rhs[i] += c * b[i]; for (let j = 0; j < k; j++) A[i][j] += w * b[i] * b[j]; } }
+    return L.solve(A, rhs); });
+}
+const start = (k) => { const R = L.Random(7), f = (n) => L.range(n).map(() => L.range(k).map(() => R.n(0, 0.1))); return [f(NU), f(NI).map((r) => r.map((v) => v + 0.1))]; };
+const oneSweep = (Y, k, a, lam, only) => { const X = solveAll(Y, (u, i) => plays[u][i], NU, k, a, lam, only); return [X, solveAll(X, (i, u) => plays[u][i], NI, k, a, lam, only)]; };
+function init() { [X, Y] = start(ui.v.k); it = 0; }
+function sweep() { [X, Y] = oneSweep(Y, ui.v.k, 10 ** ui.v.la, 10 ** ui.v.lam, ui.v.zero === "o"); it++; }
+function run() { init(); for (let i = 0; i < SW; i++) sweep(); }
+const ranked = (u, score) => L.range(NI).filter((i) => !plays[u][i]).sort((a, b) => score(b) - score(a));
+function precision(scoreOf) { let h = 0, n = 0; for (let u = 0; u < NU; u++) { if (!like[u].some((l, i) => l && !plays[u][i])) continue; h += ranked(u, scoreOf(u)).slice(0, TOP).filter((i) => like[u][i]).length; n += TOP; } return h / n; }
+const byModel = (X, Y) => (u) => { const s = Y.map((y) => L.dot(X[u], y)); return (i) => s[i]; };
+function sweepAlpha() { // precision@5 against α for the current k and λ (cached)
+  const key = ui.v.k + "|" + ui.v.lam; if (cache[key]) return cache[key];
+  const fit = (a, o) => { let [P, Q] = start(ui.v.k); for (let i = 0; i < SW; i++) [P, Q] = oneSweep(Q, ui.v.k, a, 10 ** ui.v.lam, o); return precision(byModel(P, Q)); };
+  const la = L.linspace(-1.5, 2.5, 17); let h = 0, n = 0; for (let u = 0; u < NU; u++) { const f = L.range(NI).filter((i) => !plays[u][i]), l = f.filter((i) => like[u][i]).length; if (l) { h += l / f.length; n++; } }
+  return (cache[key] = { la, p: la.map((v) => fit(10 ** v, false)), only: fit(0, true), pop: precision(() => (i) => pop[i]), rnd: h / n });
+}
+let acc = 0; const loop = L.loop((dt) => { if (it >= SW) { init(); acc = 0; draw(); } acc += dt; if (acc > 0.3) { acc = 0; sweep(); draw(); } if (it >= SW) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run ALS from scratch", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { height: 320, xlim: [0, 2 * NI + 4], ylim: [0, NU], pad: { l: 6, r: 6, t: 20, b: 4 } });
+const Pb = new L.Plot("#b", { height: 170, xlim: [-0.6, 35], ylim: [-0.2, 1.2], pad: { l: 44, t: 22, b: 24 } });
+const Pc = new L.Plot("#c", { height: 190, xlim: [-1.5, 2.5], ylim: [0, 0.8], pad: { l: 44, b: 32 } });
+Pm.ondraw = Pb.ondraw = Pc.ondraw = draw;
+Pm.interact({ click(x, y) { const u = Math.floor(NU - y); if (u >= 0 && u < NU) { user = u; draw(); } } });
+function draw() {
+  const S = X.map((x) => Y.map((y) => L.dot(x, y))), x2 = NI + 4, soft = L.hex2rgb(L.col("soft")), O = L.col("s2");
+  Pm.clear(); Pm.matrix(plays, (v) => (v ? L.seq(0.25 + 0.75 * Math.min(1, v / 9)) : soft), [0, 0, NI, NU]);
+  Pm.matrix(S, (v) => L.seq(L.clamp(v, 0, 1.1) / 1.1), [x2, 0, x2 + NI, NU]);
+  for (const o of [0, x2]) { Pm.rect(o, NU - user - 1.3, o + NI, NU - user + 0.3, { fill: false, stroke: O, width: 2 }); for (const g of [1, 2]) Pm.line([o + Math.ceil(g * NI / G), o + Math.ceil(g * NI / G)], [0, NU], { color: L.col("surface"), width: 1.5 }); }
+  Pm.text("play counts (grey = never played)", Pm.X(NI / 2), 9, { px: true, align: "center", weight: 600 }); Pm.text(`score x·y after ${it} sweep${it === 1 ? "" : "s"}`, Pm.X(x2 + NI / 2), 9, { px: true, align: "center", weight: 600 });
+  L.legend("#leg1", [{ label: "1 play", color: L.rgbStr(L.seq(0.33)) }, { label: "9+ plays", color: L.rgbStr(L.seq(1)) }, { label: "score 0", color: L.rgbStr(L.seq(0)) }, { label: "score ≥ 1.1", color: L.rgbStr(L.seq(1)) }, { label: "selected user", color: O, kind: "line" }]);
+  const order = ranked(user, (i) => S[user][i]), vals = order.map((i) => S[user][i]), hi = Math.max(0.4, ...vals) * 1.12, lo = Math.min(0, ...vals) * 1.15;
+  Pb.setLimits([-0.6, order.length - 0.4], [lo, hi]); Pb.clear().axes({ ylabel: "score", xticks: [], yfmt: (v) => L.fmt(v, 1) });
+  Pb.rect(-0.55, lo, TOP - 0.5, hi, { color: O, alpha: 0.1 });
+  Pb.bars(L.range(order.length), vals, 0.82, { colors: order.map((i) => (like[user][i] ? L.col("s3") : L.rgba(L.col("ink2"), 0.45))) });
+  Pb.text(`user ${user}: songs never played, best score first`, 48, 10, { px: true, size: 12, weight: 600 }); Pb.text("recommended", (TOP - 1) / 2, lo, { dy: 12, align: "center", size: 11, color: O });
+  L.legend("#leg2", [{ label: "would like it (hidden truth)", color: L.col("s3") }, { label: "would not", color: L.rgba(L.col("ink2"), 0.45) }, { label: "top 5 = recommended", color: L.rgba(O, 0.25) }]);
+  const C = sweepAlpha(), now = precision(byModel(X, Y)), w = ui.v.zero === "w";
+  Pc.setLimits([-1.5, 2.5], [0, Math.max(0.6, ...C.p) + 0.06]); Pc.clear().axes({ xlabel: "α (log scale)", ylabel: "precision@5", xticks: [-1, 0, 1, 2], xfmt: (v) => L.fmt(10 ** v, v < 0 ? 1 : 0), yfmt: (v) => L.fmt(v, 2) });
+  Pc.hline(C.rnd, { color: L.col("ink2"), dash: [2, 4], width: 1.4 }); Pc.hline(C.pop, { color: L.col("s4"), width: 2 }); Pc.hline(C.only, { color: L.col("s7"), dash: [7, 4], width: 2 });
+  Pc.line(C.la, C.p, { color: L.col("s1"), width: 2.5 }); Pc.dot(w ? ui.v.la : 2.4, now, { color: w ? L.col("s1") : L.col("s7"), r: 6 });
+  L.legend("#leg3", [{ label: "weighted ALS", color: L.col("s1"), kind: "line" }, { label: "plays only, empties ignored", color: L.col("s7"), kind: "dash" }, { label: "most popular", color: L.col("s4"), kind: "line" }, { label: "random", color: L.col("ink2"), kind: "dash" }, { label: "current model", color: w ? L.col("s1") : L.col("s7"), kind: "dot" }]);
+  const fill = L.sum(plays.map((r) => r.filter((v) => v).length)), top = order.slice(0, TOP).filter((i) => like[user][i]).length;
+  L.readout("#ro", { "cells with plays": `${fill} of ${NU * NI}`, "precision@5 now": L.pct(now, 0), "most popular": L.pct(C.pop, 0), "random": L.pct(C.rnd, 0), [`user ${user}: good tips`]: `${top} of ${TOP}`, "score spread (std) on empty cells": L.fmt(L.std(S.flatMap((r, u) => r.filter((_, i) => !plays[u][i]))), 2) });
+}
+gen(); run(); draw();
+</script>
+</body></html>

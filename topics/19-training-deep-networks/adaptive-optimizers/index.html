@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adaptive optimizers compared: AdaGrad to SOAP</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>table.opt{border-collapse:collapse;font-size:13.5px;width:100%;margin:10px 0}.opt th,.opt td{border-bottom:1px solid var(--grid);padding:5px 7px;text-align:left;vertical-align:top}.opt th{color:var(--ink2);font-weight:600}</style>
+</head>
+<body data-topic="adaptive-optimizers" data-noterms="complex, rotate, RotatE, ComplEx">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Plain gradient descent uses one step size for every weight. That is like driving through a narrow canyon with one fixed speed: slow enough not to hit the walls means far too slow along the canyon. <b>Adaptive optimizers</b> watch the recent gradients and choose the step per weight: weights with large gradients get small steps, weights with tiny gradients get large ones. That works perfectly if the canyon runs parallel to a weight axis. If it runs <i>diagonally</i>, both weights see the same mixture of steep and flat, so adjusting them one at a time cannot help. <b>Shampoo</b> and <b>SOAP</b> first find the directions of the canyon and then rescale along those. All methods on this page differ in just two choices: what they remember about past gradients, and in which coordinate system they rescale.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Compute the gradient $g$ of the current mini-batch.</li>
+      <li>Update a memory of how large gradients usually are: a sum of squares (AdaGrad), a fading average of squares (RMSProp, Adam), only the sign (Lion), or a matrix of products $gg^\top$ (Shampoo, SOAP).</li>
+      <li>Smooth the gradient itself with momentum, so that noise averages out.</li>
+      <li>Divide the smoothed gradient by the typical size: per weight, or per direction for the matrix methods.</li>
+      <li>Multiply by the learning rate, step, and shrink the weights a little (decoupled weight decay, the "W" in AdamW).</li>
+    </ol>
+  </div>
+  <h2>AdaGrad (2011) → RMSProp (2012) → Adam (2014) → AdamW (2017) → Lion (2023) and SOAP (2024)</h2>
+  <p>John Duchi, Elad Hazan and Yoram Singer designed <b>AdaGrad</b> for problems with rare features, where a seldom-seen weight should move a lot when its feature finally appears. It divides by the root of the <i>sum</i> of all past squared gradients, so its steps shrink forever, which is too much for long neural network training. Geoffrey Hinton's 2012 Coursera lectures proposed <b>RMSProp</b>: replace the sum by a fading average. Diederik Kingma and Jimmy Ba added momentum and a start-up correction and called it <b>Adam</b>. Ilya Loshchilov and Frank Hutter (2017) noticed that L2 regularization misbehaves inside Adam and moved weight decay outside the rescaling: <b>AdamW</b>, still the default for transformers.</p>
+  <p>Two newer branches leave this family. <b>Lion</b> was found by a program search at Google (Chen et al., 2023): it keeps only momentum and uses only its sign, so it needs half of Adam's extra memory. <b>Shampoo</b> (Gupta, Koren and Singer, 2018) treats a layer as a matrix and rescales its rows and columns jointly. <b>SOAP</b> (Vyas et al., 2024) runs Adam in the coordinate system that Shampoo finds. In the public AlgoPerf competition, a distributed version of Shampoo won the track with hyperparameter tuning (Kasimbeg et al., 2025). <a href="../../19-training-deep-networks/muon/index.html">Muon</a> is a close relative that keeps no such statistics at all.</p>
+  $$w_{t+1}=w_t-\eta\,P_t^{-1}m_t$$
+  <span class="fx"><b>In words:</b> the common template. Take the (smoothed) gradient, rescale it with a <b>preconditioner</b> $P_t$, and step. Plain momentum has $P=I$. AdaGrad, RMSProp and Adam use a diagonal $P$, one number per weight. Shampoo and SOAP use a full matrix per side of the layer, so they can also rotate.<span class="sym">$w$ — weights; $\eta$ — learning rate; $m_t$ — gradient or its momentum average; $P_t$ — preconditioner, the estimate of the typical gradient size</span></span>
+  $$m_t=\beta_1m_{t-1}+(1-\beta_1)g_t,\quad v_t=\beta_2v_{t-1}+(1-\beta_2)g_t^2,\quad w_{t+1}=w_t-\eta\left(\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon}+\lambda w_t\right)$$
+  <span class="fx"><b>In words:</b> AdamW. $m$ is the average gradient, $v$ the average squared gradient. Their ratio is close to ±1 when gradients agree and close to 0 when they are mostly noise, so each weight moves by at most about $\eta$. The decay term $\lambda w$ stands <i>outside</i> the division. With plain L2 regularization it would sit inside, and weights with large gradients would hardly be decayed. Without $m$ and $\lambda$ this is RMSProp; with a sum instead of an average, AdaGrad.<span class="sym">$\beta_1,\beta_2$ — memory lengths, typically 0.9 and 0.999; hats — divide by $1-\beta^t$ to correct the zero start; $\epsilon$ — tiny constant; $\lambda$ — weight decay</span></span>
+  $$w_{t+1}=w_t-\eta\big(\operatorname{sign}(\beta_1m_t+(1-\beta_1)g_t)+\lambda w_t\big)$$
+  <span class="fx"><b>In words:</b> Lion. Every weight moves by exactly $\eta$, up or down. Nothing about the size of the gradient is kept except through the momentum. Because all steps have full size, it needs a smaller learning rate than AdamW.<span class="sym">sign — +1 or −1 for each entry; $m_t$ — momentum, updated after the step with its own $\beta_2=0.99$</span></span>
+  $$L_t=L_{t-1}+GG^\top,\quad R_t=R_{t-1}+G^\top G,\qquad W\leftarrow W-\eta\,L_t^{-1/4}\,G\,R_t^{-1/4}$$
+  <span class="fx"><b>In words:</b> Shampoo for an $m\times n$ weight matrix. $L$ records which combinations of rows have large gradients and $R$ does the same for columns. The inverse roots equalise the directions, including diagonal ones. Two small matrices replace one gigantic $mn\times mn$ matrix. SOAP takes the eigenvectors of $L$ and $R$ as new axes and runs Adam there. For a single vector of weights, as in the lab, Shampoo becomes $(\sum gg^\top)^{-1/2}g$.<span class="sym">$G$ — gradient matrix of the layer; $L$ ($m\times m$), $R$ ($n\times n$) — row and column statistics</span></span>
+  <table class="opt"><tr><th>optimizer</th><th>rescales by</th><th>extra memory for an m × n layer</th></tr>
+    <tr><td>SGD + momentum</td><td>nothing</td><td>mn</td></tr>
+    <tr><td>AdaGrad, RMSProp</td><td>root of summed / averaged squares, per weight</td><td>mn</td></tr>
+    <tr><td>AdamW</td><td>root of averaged squares, per weight, plus momentum</td><td>2mn</td></tr>
+    <tr><td>Lion</td><td>sign of the momentum, per weight</td><td>mn</td></tr>
+    <tr><td>Shampoo</td><td>row and column matrices</td><td>m² + n², plus their inverse roots</td></tr>
+    <tr><td>SOAP</td><td>Adam in Shampoo's eigenvector axes</td><td>2mn + m² + n², plus the eigenvectors</td></tr></table>
+  <h2>Which one should I use?</h2>
+  <p>AdamW is the safe start for transformers, and SGD with momentum is still strong for convolutional networks. On some image tasks Wilson et al. (2017) found that adaptive methods generalized worse than well-tuned SGD, so compare on validation data, not on training loss. Any comparison also needs a separately tuned learning rate for each method; many published wins disappeared once the baseline was tuned as carefully. The matrix methods need fewer steps, but each step costs more and the code is more complex.</p>
+  <p><b>About the toy.</b> The loss is an exact two-weight quadratic valley; nothing is trained on data. Noise is added to the gradient if you ask for it. Every optimizer gets its own best learning rate out of 21 values, and all of them let it fall linearly to zero over 100 steps. Losses below 10⁻¹² count as 10⁻¹². There is no weight decay, so AdamW equals Adam here. SOAP uses Adam's settings, so the two differ only in their axes. The valley was built to show the axis effect; in a real layer it is mixed with many others.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li><b>Valley along an axis.</b> Turn the rotation down to 0. Now every adaptive method beats momentum (final loss about 10⁻⁴) by a factor of 100 or more. Each weight gets its own step size, and that is exactly what this valley needs.</li>
+      <li><b>Rotate it back to 45°.</b> AdaGrad, RMSProp and AdamW end near 10⁻³, now <i>worse</i> than plain momentum, although their learning rates were tuned again. Shampoo and SOAP do not change at all, because they turn their axes with the valley. Choose "final loss for every rotation" in the lower plot: the per-weight curves climb within the first 10 degrees. Lion is erratic here; its ±1 steps zigzag luckily at some angles.</li>
+      <li><b>How forgiving is the learning rate?</b> Set the rotation to 0 and choose "final loss for every learning rate". At the largest rates momentum explodes, while every adaptive method still ends below 10⁻³: dividing by the gradient size bounds the length of the step.</li>
+      <li><b>Add noise.</b> At noise 0.1 the spectacular numbers are gone, and the pattern remains. At 0° the adaptive methods end around 10⁻⁴ and momentum near 10⁻³; at 45° only Shampoo and SOAP keep their 10⁻⁴ (the same in 5 noise draws we checked). Mini-batch training is noisy, so gains in practice are modest.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Duchi, E. Hazan & Y. Singer, "Adaptive subgradient methods for online learning and stochastic optimization", JMLR (2011); T. Tieleman & G. Hinton, "Lecture 6.5: RMSProp", Coursera (2012); D. Kingma & J. Ba, "Adam: a method for stochastic optimization", ICLR (2015, arXiv 2014); I. Loshchilov & F. Hutter, "Decoupled weight decay regularization", ICLR (2019, arXiv 2017); A. Wilson et al., "The marginal value of adaptive gradient methods in machine learning", NeurIPS (2017); V. Gupta, T. Koren & Y. Singer, "Shampoo: preconditioned stochastic tensor optimization", ICML (2018); X. Chen et al., "Symbolic discovery of optimization algorithms" (Lion), NeurIPS (2023); N. Vyas et al., "SOAP: improving and stabilizing Shampoo using Adam", ICLR (2025, arXiv 2024); P. Kasimbeg et al., "Accelerating neural network training: an analysis of the AlgoPerf competition", ICLR (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="v"></canvas></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const STEPS = 100, LRS = L.range(21).map((i) => 10 ** (-3 + i * 0.2)), SEEDS = 3;
+const OPT = {
+  sgd: { name: "SGD + momentum", col: "ink2", fam: "base" }, adagrad: { name: "AdaGrad", col: "s4", fam: "diag" }, rms: { name: "RMSProp", col: "s5", fam: "diag" },
+  adam: { name: "AdamW", col: "s2", fam: "diag" }, lion: { name: "Lion", col: "s8", fam: "diag" }, shampoo: { name: "Shampoo", col: "s3", fam: "mat" }, soap: { name: "SOAP", col: "s1", fam: "mat" },
+};
+let best = {}, sweep = null, shown = STEPS, noiseSeed = 1, timer = null;
+const ui = L.controls("#ctl", {
+  rot: { label: "rotation of the valley (degrees)", min: 0, max: 45, step: 1, value: 45 },
+  kap: { label: "condition number (steepest / flattest curvature)", min: 0, max: 4, step: 0.25, value: 3, fmt: (v) => Math.round(10 ** v).toLocaleString("en") },
+  noise: { label: "gradient noise", min: 0, max: 0.3, step: 0.02, value: 0 },
+  fam: { type: "select", label: "optimizers shown", options: { all: "all seven", diag: "per-weight (AdaGrad, RMSProp, AdamW, Lion) + SGD", mat: "per-direction (Shampoo, SOAP) + SGD" }, value: "all" },
+  mult: { label: "learning rate × (1 = best for each)", min: -1.5, max: 1.5, step: 0.1, value: 0, fmt: (v) => L.fmt(10 ** v, 2) },
+  view: { type: "select", label: "lower plot", options: { steps: "loss over the steps", rot: "final loss for every rotation", lr: "final loss for every learning rate" }, value: "steps" },
+  btns: { type: "buttons", items: [{ label: "▶ Run the race", primary: true, id: "play", onClick: () => {} }, { label: "New noise", onClick: () => { noiseSeed++; tune(); draw(); } }] },
+}, (key) => { if (key === "rot" || key === "kap" || key === "noise") { if (key !== "rot") sweep = null; tune(); } shown = STEPS; draw(); });
+const makeNoise = () => L.range(SEEDS).map((s) => { const R = L.Random(1000 * noiseSeed + s); return L.range(STEPS).map(() => [R.n(), R.n()]); });
+function eig2(a, b, d) { // eigen-decomposition of [[a, b], [b, d]]: larger eigenvalue first
+  const m = (a + d) / 2, r = Math.hypot((a - d) / 2, b), th = 0.5 * Math.atan2(2 * b, a - d); return [m + r, m - r, Math.cos(th), Math.sin(th)];
+}
+// One run. Valley: f = ½(u² + v²/κ), with (u, v) the weights rotated by −angle. Returns final log10 loss (and the path).
+function run(opt, lr, deg, kap, sig, noise, keep) {
+  const a = (deg * Math.PI) / 180, C = Math.cos(a), S = Math.sin(a), k = 1 / kap;
+  let x = -S * 1 + C * -1.3, y = C * 1 + S * -1.3; // start: u = 1 across the valley, v = −1.3 along it
+  let m0 = 0, m1 = 0, v0 = 0, v1 = 0, p = 0, q = 0, r = 0; const path = [], ls = [];
+  const loss = () => { const v = C * x + S * y, u = -S * x + C * y; return 0.5 * (u * u + k * v * v); };
+  for (let t = 1; t <= STEPS; t++) {
+    if (keep) { path.push([x, y]); ls.push(Math.log10(loss() + 1e-12)); }
+    const v = C * x + S * y, u = -S * x + C * y, gv = k * v + sig * noise[t - 1][0] * Math.sqrt(k), gu = u + sig * noise[t - 1][1];
+    const g0 = C * gv - S * gu, g1 = S * gv + C * gu, e = lr * (1 - (t - 1) / STEPS), b1 = 1 - 0.9 ** t, b2 = 1 - 0.999 ** t; let d0, d1;
+    if (opt === "sgd") { m0 = 0.9 * m0 + g0; m1 = 0.9 * m1 + g1; d0 = m0; d1 = m1; }
+    else if (opt === "adagrad") { v0 += g0 * g0; v1 += g1 * g1; d0 = g0 / (Math.sqrt(v0) + 1e-12); d1 = g1 / (Math.sqrt(v1) + 1e-12); }
+    else if (opt === "rms") { v0 = 0.9 * v0 + 0.1 * g0 * g0; v1 = 0.9 * v1 + 0.1 * g1 * g1; d0 = g0 / (Math.sqrt(v0) + 1e-12); d1 = g1 / (Math.sqrt(v1) + 1e-12); }
+    else if (opt === "adam") { m0 = 0.9 * m0 + 0.1 * g0; m1 = 0.9 * m1 + 0.1 * g1; v0 = 0.999 * v0 + 0.001 * g0 * g0; v1 = 0.999 * v1 + 0.001 * g1 * g1; d0 = m0 / b1 / (Math.sqrt(v0 / b2) + 1e-12); d1 = m1 / b1 / (Math.sqrt(v1 / b2) + 1e-12); }
+    else if (opt === "lion") { d0 = Math.sign(0.9 * m0 + 0.1 * g0); d1 = Math.sign(0.9 * m1 + 0.1 * g1); m0 = 0.99 * m0 + 0.01 * g0; m1 = 0.99 * m1 + 0.01 * g1; }
+    else if (opt === "shampoo") { p += g0 * g0; q += g0 * g1; r += g1 * g1; const [l1, l2, c, s] = eig2(p, q, r), a1 = (c * g0 + s * g1) / Math.sqrt(l1 + 1e-12), a2 = (-s * g0 + c * g1) / Math.sqrt(Math.max(l2, 0) + 1e-12); d0 = c * a1 - s * a2; d1 = s * a1 + c * a2; }
+    else { // SOAP: Adam in the eigenvector axes of the averaged g gᵀ
+      p = 0.95 * p + 0.05 * g0 * g0; q = 0.95 * q + 0.05 * g0 * g1; r = 0.95 * r + 0.05 * g1 * g1; const [, , c, s] = eig2(p, q, r), h0 = c * g0 + s * g1, h1 = -s * g0 + c * g1;
+      m0 = 0.9 * m0 + 0.1 * g0; m1 = 0.9 * m1 + 0.1 * g1; v0 = 0.999 * v0 + 0.001 * h0 * h0; v1 = 0.999 * v1 + 0.001 * h1 * h1;
+      const a1 = (c * m0 + s * m1) / b1 / (Math.sqrt(v0 / b2) + 1e-12), a2 = (-s * m0 + c * m1) / b1 / (Math.sqrt(v1 / b2) + 1e-12); d0 = c * a1 - s * a2; d1 = s * a1 + c * a2;
+    }
+    x -= e * d0; y -= e * d1; if (!(Math.abs(x) + Math.abs(y) < 1e6)) { x = 1e6; y = 1e6; }
+  }
+  if (keep) { path.push([x, y]); ls.push(Math.log10(loss() + 1e-12)); }
+  return { end: Math.log10(loss() + 1e-12), path, ls };
+}
+// best learning rate = lowest average final log-loss over the noise seeds
+function tuneAt(deg, noise) { const kap = 10 ** ui.v.kap, sig = ui.v.noise, ns = sig > 0 ? noise : noise.slice(0, 1), o = {}; for (const k in OPT) { const ends = LRS.map((lr) => L.mean(ns.map((n) => run(k, lr, deg, kap, sig, n).end))), i = L.argmin(ends); o[k] = { ends, i, lr: LRS[i], end: ends[i] }; } return o; }
+function tune() { best = tuneAt(ui.v.rot, makeNoise()); }
+const Pv = new L.Plot("#v", { height: 300, xlim: [-1.7, 1.7], ylim: [-1.5, 1.5], equal: true, pad: { l: 44, b: 32, t: 10 } });
+const Pl = new L.Plot("#c", { height: 230, xlim: [0, STEPS], ylim: [-8, 0], pad: { l: 50, b: 34 } });
+Pv.ondraw = Pl.ondraw = draw;
+function draw() {
+  const deg = ui.v.rot, kap = 10 ** ui.v.kap, a = (deg * Math.PI) / 180, C = Math.cos(a), S = Math.sin(a), n0 = makeNoise()[0], mult = 10 ** ui.v.mult;
+  const keys = Object.keys(OPT).filter((k) => ui.v.fam === "all" || OPT[k].fam === ui.v.fam || OPT[k].fam === "base");
+  const runs = Object.fromEntries(keys.map((k) => [k, run(k, best[k].lr * mult, deg, kap, ui.v.noise, n0, true)]));
+  const f = (x, y) => { const v = C * x + S * y, u = -S * x + C * y; return 0.5 * (u * u + (v * v) / kap); };
+  Pv.clear(); Pv.field((x, y) => L.seq(0.04 + 0.4 * Math.sqrt(Math.min(1, f(x, y) / 1.2))), { res: 4 });
+  Pv.axes({ xlabel: "weight 1", ylabel: "weight 2", grid: false }); Pv.clip(true); Pv.contour(f, [0.005, 0.05, 0.2, 0.5, 1], { step: 5, color: L.col("ink2"), width: 0.7 });
+  for (const k of keys) { const p = runs[k].path.slice(0, shown + 1); Pv.polyline(p, { color: L.col(OPT[k].col), width: 2 }); const e = p[p.length - 1]; Pv.dot(e[0], e[1], { r: 5, color: L.col(OPT[k].col) }); }
+  Pv.clip(false); Pv.cross(0, 0, { size: 7, color: L.col("ink") }); const s0 = runs[keys[0]].path[0]; Pv.marker(s0[0], s0[1], { r: 7 }); Pv.text("start", s0[0], s0[1], { dx: 0, dy: -14, align: "center", weight: 600 }); Pv.text("minimum", 0, 0, { dx: 10, dy: 14, size: 11.5 });
+  const fl = (v) => Math.max(-12, v), pow = (v) => "10" + String(Math.round(v)).replace("-", "⁻").replace(/\d/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]);
+  if (ui.v.view === "steps") {
+    Pl.setLimits([0, STEPS], [-12.6, 0.8]); Pl.clear().axes({ xlabel: "step", ylabel: "loss", yfmt: pow, yticks: [-12, -9, -6, -3, 0] }); Pl.clip(true);
+    for (const k of keys) Pl.line(L.range(shown + 1), runs[k].ls.slice(0, shown + 1).map(fl), { color: L.col(OPT[k].col), width: 2 }); Pl.clip(false);
+  } else if (ui.v.view === "lr") {
+    Pl.setLimits([-3, 1], [-12.6, 0.8]); Pl.clear().axes({ xlabel: "learning rate (log₁₀)", ylabel: "final loss", yfmt: pow, yticks: [-12, -9, -6, -3, 0] }); Pl.clip(true);
+    for (const k of keys) { Pl.line(LRS.map((v) => Math.log10(v)), best[k].ends.map(fl), { color: L.col(OPT[k].col), width: 2 }); Pl.dot(Math.log10(best[k].lr), fl(best[k].end), { r: 5, color: L.col(OPT[k].col) }); } Pl.clip(false);
+  } else {
+    if (!sweep) { const ds = L.range(10).map((i) => 5 * i), ns = makeNoise(); sweep = { ds, r: ds.map((d) => tuneAt(d, ns)) }; }
+    Pl.setLimits([0, 45], [-12.6, 0.8]); Pl.clear().axes({ xlabel: "rotation (degrees)", ylabel: "final loss (tuned)", yfmt: pow, yticks: [-12, -9, -6, -3, 0] });
+    for (const k of keys) Pl.line(sweep.ds, sweep.r.map((q) => fl(q[k].end)), { color: L.col(OPT[k].col), width: 2.2 }); Pl.vline(deg, { color: L.col("ink"), width: 1, dash: [3, 3] });
+  }
+  L.legend("#leg", keys.map((k) => ({ label: OPT[k].name, color: L.col(OPT[k].col), kind: "line" })));
+  const ex = (v) => (10 ** v).toExponential(1).replace("e-", " × 10<sup>−").replace("e+", " × 10<sup>") + "</sup>";
+  L.readout("#ro", Object.fromEntries(keys.map((k) => [`${OPT[k].name} (lr ${(best[k].lr * mult).toPrecision(2)})`, ex(runs[k].end)])));
+}
+const loop = L.loop(() => { if (shown >= STEPS) shown = 0; shown++; draw(); if (shown >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run the race", "⏸ Pause"]);
+tune(); draw();
+</script>
+</body></html>

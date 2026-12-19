@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>muP &amp; hyperparameter transfer</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>table.mup{border-collapse:collapse;font-size:14px;margin:10px 0}table.mup th,table.mup td{border-bottom:1px solid var(--border);padding:5px 10px;text-align:left}table.mup th{color:var(--ink2);font-weight:600}</style>
+</head>
+<body data-topic="mup">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Imagine a crowd pushing a car. With 10 people everyone must push hard; with 1,000 people pushing equally hard the car shoots off the road. If the crowd grows, each person has to push less to get the same motion. A neural network layer is such a crowd: each output is a sum over all $n$ units below, and a training step moves all those weights in the same useful direction. Double the width and the same learning rate moves the output about twice as far. So the best learning rate shrinks as the network grows, and a value tuned on a small model makes a large one explode. The <b>maximal update parametrization</b> (muP, written µP) builds the correction into the network: every layer gets its own scale for the starting weights and for the learning rate, chosen so that each layer's outputs move by the same amount at <i>any</i> width. Then the best learning rate found on a small model is also the best for the big one.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Choose a small <b>base width</b> $n_0$ at which the model is set up in the ordinary way.</li>
+      <li>For a wider model, compute the width ratio $r=n/n_0$.</li>
+      <li>Rescale the starting weights of the last layer and the learning rates of the hidden and last layers by powers of $r$ (table below).</li>
+      <li>Check it: train a few steps at several widths and see that the size of every layer's activations does not depend on the width (<b>coordinate check</b>).</li>
+      <li>Tune the learning rate on the small model, then train the large one once with the same number.</li>
+    </ol>
+  </div>
+  <h2>Infinite-width theory → Yang & Hu (2021) → tuning small, training big (2022)</h2>
+  <p>Around 2018 theorists studied what networks do when the width goes to infinity. In the best-known limit, the neural tangent kernel, the hidden layers stop learning features altogether. Greg Yang and Edward Hu asked in 2021 which scalings avoid that, and showed that there is one in which every layer learns as much as it can without blowing up, hence "maximal update". In <i>Tensor Programs V</i> (2022) they turned the theory into a tool with colleagues at Microsoft and OpenAI: tune a small copy, then transfer its settings to the large model without further tuning. They report that this beat published results for BERT-large at a tuning cost of about one pretraining run. Since then u-µP (Blake et al., 2024) has combined the rules with unit-scale weights, which also suits low-precision training.</p>
+  $$\Delta f(x)\ \approx\ \sum_{j=1}^{n}\Delta w_j\,h_j\ \sim\ n\cdot\eta\cdot|h|$$
+  <span class="fx"><b>In words:</b> Why wide layers are touchy. Adam moves every weight by about the learning rate $\eta$, whatever the size of the gradient. The signs of these moves are chosen to push the output in one direction, so the $n$ contributions add up instead of cancelling. The output therefore moves in proportion to $n\eta$. The <i>random</i> starting weights do cancel and only grow like $\sqrt n$, which is why a good initialisation alone does not solve the problem.<span class="sym">$n$ — width; $\Delta w_j$ — change of weight $j$; $h_j$ — activation it multiplies; $\eta$ — learning rate</span></span>
+  $$\eta_{\text{hidden}}=\frac{\eta}{r},\qquad \eta_{\text{out}}=\frac{\eta}{r},\qquad \mathrm{std}(W_{\text{out}})=\frac{1}{\sqrt{n}}\cdot\frac{1}{\sqrt r},\qquad r=\frac{n}{n_0}$$
+  <span class="fx"><b>In words:</b> The fix for Adam. Layers whose inputs grow with the width get a learning rate divided by the width ratio, which cancels the factor $n$ above. The last layer also starts smaller than usual, so that its random output does not drown the learned one. The input layer reads a fixed number of features and keeps the plain $\eta$. At $n=n_0$ nothing changes.<span class="sym">$n_0$ — base width; $r$ — width ratio; $W_{\text{out}}$ — weights of the last layer</span></span>
+  <table class="mup"><tr><th>layer</th><th>start: std</th><th>Adam rate</th><th>SGD rate</th></tr>
+  <tr><td>input ($d\to n$)</td><td>as usual</td><td>$\eta$</td><td>$\eta\,r$</td></tr>
+  <tr><td>hidden ($n\to n$)</td><td>as usual</td><td>$\eta/r$</td><td>$\eta$</td></tr>
+  <tr><td>output ($n\to$ fixed)</td><td>usual $/\sqrt r$</td><td>$\eta/r$</td><td>$\eta/r$</td></tr></table>
+  $$\eta^\ast_{\text{large}}=\eta^\ast_{\text{small}}=\arg\min_\eta\ L_{\text{small}}(\eta)$$
+  <span class="fx"><b>In words:</b> The payoff. If the loss curve over learning rates has its minimum at the same place for all widths, a sweep on the cheap model answers the question for the expensive one. The same holds for the schedule and for momentum; it does not hold for regularisation such as weight decay or dropout, which depends on model size and data.<span class="sym">$\eta^\ast$ — best learning rate; $L_{\text{small}}(\eta)$ — loss of the small model after training with $\eta$</span></span>
+  <h2>Limits</h2>
+  <p>The theory is about <i>width</i>. Depth, batch size and training length change the best settings too; the authors saw partial transfer there in experiments, but later work gave depth its own rules. For transformers there is one more detail: attention logits must be divided by the head dimension rather than by its square root. And the small model must not be too small, or its own noise hides the minimum.</p>
+  <p><b>About the data.</b> The lab really trains all these networks in your browser: ReLU networks with two hidden layers on a simulated regression problem with 8 inputs (the target comes from a small random network), 60 steps with batches of 32. Curves are averages over two random starts (one for width 128). Widths of 16 to 128 are tiny; the effect grows with the range of widths.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Compare the two top plots. In the standard setup the dots slide to the left as the network gets wider: the best rate is $2^{-4.5}$ at width 16 and $2^{-8.5}$ at width 128, sixteen times smaller. With µP the dots stay within a factor of 2, and wider networks are simply better. (On four other problems the standard optimum fell by a factor of 4 to 16.)</li>
+      <li>Press "Tune on the smallest network" and read the bottom plot. The rate that is best for width 16 leaves the standard network of width 128 at a loss of 0.145; with µP the same rate gives 0.047. This is hyperparameter transfer.</li>
+      <li>Choose the coordinate check and set $\eta=2^{-9}$. One step moves the output of the standard network by 0.04 at width 16 and by 0.45 at width 128. With µP the movement first falls a little and then levels off at about 0.02.</li>
+      <li>Switch to plain SGD. The standard network of width 128 diverges at the rate $2^{-2.5}$ that suited width 16, while the µP version reaches 0.073. The rules differ between optimizers (see the table), but the recipe is the same.</li>
+    </ul>
+  </div>
+  <div class="refs">References: G. Yang & E. Hu, "Feature learning in infinite-width neural networks" (Tensor Programs IV), ICML (2021); G. Yang, E. Hu, I. Babuschkin et al., "Tensor Programs V: tuning large neural networks via zero-shot hyperparameter transfer", arXiv:2203.03466 (2022); A. Jacot, F. Gabriel & C. Hongler, "Neural tangent kernel", NeurIPS (2018); C. Blake et al., "u-µP: the unit-scaled maximal update parametrization", arXiv:2407.17465 (2024).</div>
+</article>
+<aside class="lab">
+  <div class="row2"><div class="viz"><canvas id="a"></canvas></div><div class="viz"><canvas id="b"></canvas></div></div><div id="leg"></div>
+  <div class="viz"><canvas id="w"></canvas><div id="legw"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div class="note" id="note"></div>
+</aside>
+</div>
+<script>
+const DI = 8, NT = 256, BATCH = 32, STEPS = 60, N0 = 16, WID = [16, 32, 64, 128], SEEDS = 2, LRS = { adam: L.range(11).map((i) => -11.5 + i), sgd: L.range(11).map((i) => -8.5 + i) };
+let data = null, res = {}, queue = [], timer = 0, dseed = 1, moves = {};
+const ui = L.controls("#ctl", {
+  lr: { label: "learning rate η (dashed line)", min: -11.5, max: -1.5, step: 0.5, value: -4.5, fmt: (v) => "2^" + L.fmt(v, 1) + " = " + (2 ** v).toPrecision(2) },
+  opt: { type: "select", label: "optimizer", options: { adam: "Adam", sgd: "plain SGD" }, value: "adam" },
+  what: { type: "select", label: "bottom plot", options: { loss: "final loss at this η, by width", move: "coordinate check: how far the output moves" }, value: "loss" },
+  btns: { type: "buttons", items: [{ label: "Tune on the smallest network", primary: true, id: "tune", onClick: () => { ui.set("lr", bestOf("sp", WID[0]), false); draw(); } }, { label: "New problem", onClick: () => { dseed++; init(); draw(); } }] },
+}, (k) => { if (k === "opt") { const s = ui.els.lr, r = LRS[ui.v.opt]; s.min = r[0]; s.max = r[r.length - 1]; ui.set("lr", ui.v.opt === "adam" ? -4.5 : -2.5, false); init(); } draw(); });
+function makeData() { // regression targets from a small random "teacher" network
+  const R = L.Random(dseed), A = L.range(6).map(() => L.range(DI).map(() => R.n())), c = L.range(6).map(() => R.n()), X = L.range(NT).map(() => L.range(DI).map(() => R.n())), y = X.map((x) => L.sum(A.map((a, i) => c[i] * Math.tanh(0.7 * L.dot(a, x))))), m = L.mean(y), s = L.std(y);
+  return { X: Float64Array.from(X.flat()), y: y.map((v) => (v - m) / s) };
+}
+function makeNet(n, eta, par, opt, seed) { // d → n → n → 1 with ReLU; the parametrization only changes the last layer's start and the step sizes
+  const R = L.Random(seed * 31 + n), r = n / N0, mu = par === "mup", A = (k) => new Float64Array(k), W1 = A(n * DI), W2 = A(n * n), W3 = A(n);
+  for (let i = 0; i < W1.length; i++) W1[i] = R.n(0, Math.sqrt(2 / DI)); for (let i = 0; i < W2.length; i++) W2[i] = R.n(0, Math.sqrt(2 / n)); for (let i = 0; i < n; i++) W3[i] = R.n(0, 1 / Math.sqrt(n)) * (mu ? 1 / Math.sqrt(r) : 1);
+  const P = [W1, W2, W3, A(n), A(n), A(1)], ad = opt === "adam", lin = !mu || ad ? eta : eta * r, lhid = mu && ad ? eta / r : eta, lout = mu ? eta / r : eta; // input (and biases) | hidden | output
+  return { n, P, lr: [lin, lhid, lout, lin, lin, eta], G: P.map((p) => A(p.length)), M: P.map((p) => A(p.length)), V: P.map((p) => A(p.length)), h1: A(n), h2: A(n), e1: A(n), t: 0, ad };
+}
+function predict(net, xo) { const { n, P: [W1, W2, W3, b1, b2, b3], h1, h2 } = net; for (let i = 0; i < n; i++) { let s = b1[i]; for (let j = 0; j < DI; j++) s += W1[i * DI + j] * data.X[xo + j]; h1[i] = s > 0 ? s : 0; } let out = b3[0]; for (let i = 0; i < n; i++) { let s = b2[i]; const r = i * n; for (let j = 0; j < n; j++) s += W2[r + j] * h1[j]; h2[i] = s > 0 ? s : 0; out += W3[i] * h2[i]; } return out; }
+function step(net) {
+  const { n, P, G, M, V, h1, h2, e1 } = net, [g1, g2, g3, c1, c2, c3] = G, W2 = P[1], W3 = P[2]; let loss = 0; G.forEach((g) => g.fill(0));
+  for (let q = 0; q < BATCH; q++) {
+    const k = (net.t * BATCH + q) % NT, e = predict(net, k * DI) - data.y[k], d = 2 * e / BATCH; loss += e * e / BATCH; c3[0] += d; e1.fill(0);
+    for (let i = 0; i < n; i++) { if (h2[i] <= 0) continue; g3[i] += d * h2[i]; const z = d * W3[i], r = i * n; c2[i] += z; for (let j = 0; j < n; j++) { g2[r + j] += z * h1[j]; e1[j] += z * W2[r + j]; } }
+    for (let i = 0; i < n; i++) { if (h1[i] <= 0) continue; c1[i] += e1[i]; for (let j = 0; j < DI; j++) g1[i * DI + j] += e1[i] * data.X[k * DI + j]; }
+  }
+  net.t++; const k1 = 1 - 0.9 ** net.t, k2 = 1 - 0.999 ** net.t;
+  P.forEach((p, a) => { const g = G[a], m = M[a], v = V[a], l = net.lr[a]; if (net.ad) for (let i = 0; i < p.length; i++) { m[i] += 0.1 * (g[i] - m[i]); v[i] += 0.001 * (g[i] * g[i] - v[i]); p[i] -= l * (m[i] / k1) / (Math.sqrt(v[i] / k2) + 1e-8); } else for (let i = 0; i < p.length; i++) p[i] -= l * g[i]; });
+  return loss;
+}
+function finalLoss(n, le, par, opt, seed) { const net = makeNet(n, 2 ** le, par, opt, seed), l = []; for (let t = 0; t < STEPS; t++) { const v = step(net); if (!(v < 1e3)) return Infinity; l.push(v); } return L.mean(l.slice(-10)); } // average of the last 10 batches
+function moveOf(n, par) { const key = [n, par, ui.v.opt, ui.v.lr, dseed].join(); if (!(key in moves)) moves[key] = L.mean(L.range(1, 13).map((s) => { const net = makeNet(n, 2 ** ui.v.lr, par, ui.v.opt, s), f0 = L.range(32).map((i) => predict(net, (NT - 1 - i) * DI)); step(net); return L.mean(f0.map((v, i) => Math.abs(predict(net, (NT - 1 - i) * DI) - v))); })); return moves[key]; } // |change of the output| on 32 inputs after ONE step
+const idOf = (par, n, le) => [par, n, le].join("|"), lossAt = (par, n, le) => { const v = res[idOf(par, n, le)]; return v && v.length ? L.mean(v) : NaN; };
+function init() { // queue all runs, small networks first; the rest is computed in the background
+  clearTimeout(timer); data = makeData(); res = {}; queue = [];
+  for (let s = 1; s <= SEEDS; s++) for (const n of WID) if (s === 1 || n < 128) for (const le of LRS[ui.v.opt]) for (const par of ["sp", "mup"]) queue.push({ n, le, par, s }); // one start is enough for the widest
+  total = queue.length; work(180); timer = setTimeout(background, 40);
+}
+let total = 0;
+function work(ms) { const t0 = performance.now(); while (queue.length && performance.now() - t0 < ms) { const q = queue.shift(), id = idOf(q.par, q.n, q.le), same = q.par === "mup" && q.n === N0 ? res[idOf("sp", q.n, q.le)][q.s - 1] : undefined; (res[id] = res[id] || []).push(same !== undefined ? same : finalLoss(q.n, q.le, q.par, ui.v.opt, q.s)); } }
+function background() { work(45); draw(); if (queue.length) timer = setTimeout(background, 8); }
+const bestOf = (par, n) => { const l = LRS[ui.v.opt], v = l.map((le) => lossAt(par, n, le)), ok = l.map((_, i) => i).filter((i) => !isNaN(v[i])); return ok.length ? l[ok.reduce((b, i) => (v[i] < v[b] ? i : b), ok[0])] : NaN; };
+function interp(par, n) { const l = LRS[ui.v.opt], x = L.clamp(ui.v.lr, l[0], l[l.length - 1]), i = Math.min(l.length - 2, Math.floor(x - l[0])), a = lossAt(par, n, l[i]), b = lossAt(par, n, l[i + 1]), t = x - l[i]; return t === 0 ? a : Math.exp(L.lerp(Math.log(a), Math.log(b), t)); }
+const TOP = 3, cap = (v) => (isNaN(v) ? NaN : Math.min(v, TOP)), lg = (v) => Math.log10(v), pow = (v) => { const p = 10 ** v; return p >= 1 ? L.fmt(p, 0) : L.fmt(p, 2); };
+const Pa = new L.Plot("#a", { height: 250, xlim: [-12, -1], ylim: [-1.7, 0.5], pad: { l: 42, b: 30, t: 24, r: 6 } });
+const Pb = new L.Plot("#b", { height: 250, xlim: [-12, -1], ylim: [-1.7, 0.5], pad: { l: 42, b: 30, t: 24, r: 6 } });
+const Pw = new L.Plot("#w", { height: 200, xlim: [3.7, 7.3], ylim: [-1.7, 0.5], pad: { l: 48, b: 30, t: 10 } });
+Pa.ondraw = Pb.ondraw = Pw.ondraw = draw;
+const setLr = (x) => { const r = LRS[ui.v.opt]; ui.set("lr", L.clamp(Math.round(x * 2) / 2, r[0], r[r.length - 1]), false); draw(); };
+[Pa, Pb].forEach((P) => P.interact({ down: (x) => { setLr(x); return true; }, drag: (x) => setLr(x) }));
+const shade = (i) => L.rgbStr(L.seq(0.35 + 0.65 * i / (WID.length - 1)));
+function draw() {
+  const ls = LRS[ui.v.opt], xt = [-10, -8, -6, -4, -2, 0].filter((v) => v > ls[0] && v < ls[ls.length - 1] + 0.5), yt = [-1.301, -1, -0.699, -0.301, 0, lg(TOP)];
+  [[Pa, "sp", "standard parametrization"], [Pb, "mup", "µP"]].forEach(([P, par, name]) => {
+    P.setLimits([ls[0] - 0.4, ls[ls.length - 1] + 0.4], [-1.65, lg(TOP) + 0.06]); P.clear().axes({ xlabel: "log₂ η", xticks: xt, yticks: yt, yfmt: pow }); P.text(name, (P.X(P.xlim[0]) + P.X(P.xlim[1])) / 2, 12, { px: true, align: "center", size: 12.5, weight: 650 });
+    P.vline(ui.v.lr, { color: L.col("ink2"), dash: [4, 4], width: 1.2 });
+    WID.forEach((n, i) => { const pts = ls.map((le) => [le, lg(cap(lossAt(par, n, le)))]).filter((p) => !isNaN(p[1])); if (!pts.length) return; P.polyline(pts, { color: shade(i), width: 2.3 }); const b = bestOf(par, n); P.dot(b, lg(cap(lossAt(par, n, b))), { r: 5, color: shade(i) }); });
+  });
+  L.legend("#leg", [...WID.map((n, i) => ({ label: `width ${n}`, color: shade(i), kind: "line" })), { label: "● best learning rate", color: "transparent" }, { label: `loss after ${STEPS} steps; top edge = ${TOP} or diverged`, color: "transparent" }]);
+  const move = ui.v.what === "move", lx = WID.map((n) => Math.log2(n)), val = (par) => WID.map((n) => lg(move ? moveOf(n, par) : cap(interp(par, n)))), S = val("sp"), M = val("mup"), all = [...S, ...M].filter(isFinite);
+  Pw.setLimits([3.8, 7.5], move ? [Math.min(...all) - 0.15, Math.max(...all) + 0.15] : [-1.65, lg(TOP) + 0.06]); Pw.clear().axes({ xlabel: "width", ylabel: move ? "|Δ output| after 1 step" : "final loss at this η", xticks: lx, xfmt: (v) => Math.round(2 ** v), yticks: move ? [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10].map(lg) : yt, yfmt: move ? (v) => String(+(10 ** v).toPrecision(1)) : pow });
+  [[S, "s8"], [M, "s1"]].forEach(([v, c]) => { const p = lx.map((x, i) => [x, v[i]]).filter((q) => !isNaN(q[1])); if (p.length > 1) Pw.polyline(p, { color: L.col(c), width: 2.5 }); Pw.points(p, { r: 4.5, color: L.col(c) }); });
+  L.legend("#legw", [{ label: "standard", color: L.col("s8"), kind: "line" }, { label: "µP", color: L.col("s1"), kind: "line" }]);
+  const e = (v) => (isNaN(v) ? "…" : "2^" + L.fmt(v, 1)), big = WID[WID.length - 1], f = (v) => (isNaN(v) ? "…" : v >= 1e3 ? "diverged" : L.fmt(v, 3));
+  L.readout("#ro", { "best η, standard: width 16": e(bestOf("sp", 16)), "width 128": e(bestOf("sp", big)), "best η, µP: width 16": e(bestOf("mup", 16)), "µP, width 128": e(bestOf("mup", big)), "width 128 at this η: standard": f(interp("sp", big)), "width 128 at this η: µP": f(interp("mup", big)) });
+  document.getElementById("note").textContent = queue.length ? `Training networks: ${total - queue.length} of ${total} runs done…` : `All ${total} training runs done.`;
+}
+init(); draw();
+</script>
+</body></html>

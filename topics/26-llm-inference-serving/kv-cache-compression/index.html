@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KV-cache compression &amp; eviction</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="kv-cache-compression" data-noterms="rank, step size, window, needle, budget, recall">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>While an LLM reads a long text, it keeps a note for every token: the KV cache. For long texts these notes need more memory than the model itself. There are two ways to save. You can <b>throw notes away</b> (eviction): keep the ones that look important and forget the rest. Or you can <b>write smaller</b> (quantization): keep every note, but with 4 or 2 bits per number instead of 16. Throwing away is like leaving a meeting with one page of highlights. It works well until somebody asks about a detail that did not seem important at the time. Writing smaller keeps every detail, slightly blurred.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Set a budget: how many tokens, or how many bytes, the cache may use.</li>
+      <li>Give each cached token a score: how recent it is, how much attention it has received so far, or how much attention the question at the end pays to it.</li>
+      <li>Keep the best ones and delete the rest. A deleted token can never be looked at again.</li>
+      <li>Always keep the first few tokens. Attention uses them as a resting place, and removing them upsets everything.</li>
+      <li>Alternatively, or in addition, round keys and values to a few bits with a scale for each small group.</li>
+    </ol>
+  </div>
+  <h2>Four ideas within one year (2023–24)</h2>
+  <p><b>H2O</b> (Zhenyu Zhang et al., 2023) observed that a small set of tokens, the heavy hitters, receives most of the attention, and evicts those with the lowest attention sum so far. <b>StreamingLLM</b> (Guangxuan Xiao et al., 2023) found out why simply keeping the last tokens fails: the first tokens work as <i>attention sinks</i>. Keep a handful of them plus a window of recent tokens, and a model can run over millions of tokens without falling apart. <b>SnapKV</b> (Yuhong Li et al., 2024) noticed that the last tokens of a prompt, usually the question, already show which parts matter for the answer, and selects by their attention. <b>KIVI</b> (Zirui Liu et al., 2024) does not delete anything and rounds to 2 bits, with one scale per channel for keys and one per token for values.</p>
+  $$s_i=\sum_{t\le \text{now}} a_{t,i}\quad\text{(H2O)},\qquad s_i=\sum_{t\,\in\,\text{question}} a_{t,i}\quad\text{(SnapKV)}$$
+  <span class="fx"><b>In words:</b> Both rank tokens by the attention they received. The difference is whose attention counts. H2O sums over the whole past, so it knows what was popular. SnapKV only asks the last few tokens of the prompt, so it knows what is wanted now. Both always keep the most recent tokens as well.<span class="sym">$s_i$ — score of cached token $i$; $a_{t,i}$ — attention weight that token $t$ gives to token $i$</span></span>
+  $$\tilde a_{t,i}=\frac{a_{t,i}}{1-\sum_{j\,\in\,\text{deleted}}a_{t,j}}\quad\text{for the tokens that remain}$$
+  <span class="fx"><b>In words:</b> What deleting does to attention. Softmax always sums to 1, so the attention of the deleted tokens is handed to the remaining ones in proportion. If the deleted tokens had 2% together, hardly anything changes. If a sink with 50% is deleted, all other weights double, although the sink itself carried almost no content. That is why sinks must stay.<span class="sym">$a_{t,i}$ — weight with the full cache; $\tilde a_{t,i}$ — weight after deleting</span></span>
+  $$\hat x=x_{\min}+\Delta\cdot\operatorname{round}\!\Big(\frac{x-x_{\min}}{\Delta}\Big),\qquad \Delta=\frac{x_{\max}-x_{\min}}{2^{b}-1}$$
+  <span class="fx"><b>In words:</b> Rounding to $b$ bits: divide the range of the group into $2^b-1$ equal steps and store only the step number. Two bits leave four possible values per number. The error is at most half a step, so groups with one extreme value suffer most. Keys have such extreme channels, which is why they get one scale per channel.<span class="sym">$x$ — a number in the cache; $\hat x$ — its stored version; $\Delta$ — step size; $b$ — bits; min and max are taken over the group</span></span>
+  <p><b>Choosing.</b> Quantization to 8 or 4 bits is the safe first step. Eviction saves more but is a bet on what will be needed, and averages hide its failures: test on tasks that ask for a detail from far back. Eviction also destroys the exact prefix that <a href="../../26-llm-inference-serving/prefix-caching/index.html">prefix caching</a> relies on. Often it is better to choose an architecture with a small cache from the start, such as grouped-query attention or MLA.</p>
+  <p><b>About the data.</b> The lab runs real softmax attention on an invented sequence of 240 tokens. We built in on purpose what the papers describe in real models: 2 sink tokens that attract attention but carry little content, 8 popular tokens, changing topics, a preference for recent tokens, and a "needle" of 4 tokens that nobody looks at until the question at the end asks for it. In 7 of the 10 sequences H2O loses the needle completely, in 3 it keeps part of it by luck, and in one of these it even beats SnapKV. Real models have many heads and layers, so the numbers are only valid for this toy.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Start with H2O and 40 tokens (17% of the memory). The popular tokens survive as long columns. The needle is deleted long before the question comes, so the answer gives it 0% attention instead of 37%, and the error is 82%. (100% means: as wrong as an output of zero.)</li>
+      <li>Switch to SnapKV. It waits for the question before it deletes, the needle survives, and the error falls to 30%. Now untick "the question asks for the needle": H2O (32%) is a little better than SnapKV (45%). What is best depends on the task.</li>
+      <li>Choose "only the last tokens": the error is 130%. Add the first tokens (StreamingLLM) and it falls to about 104%. The sinks repair the balance of the attention, but they cannot bring back content that was deleted.</li>
+      <li>Choose "keep all tokens" with 4 bits. That is 25% of the memory with an error of 11%. With 2 bits the error is 39% at 12.5% of the memory. No token is lost, but every one is blurred.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Z. Zhang et al., "H2O: heavy-hitter oracle for efficient generative inference of large language models" (NeurIPS, 2023); G. Xiao et al., "Efficient streaming language models with attention sinks" (2023; ICLR 2024); Y. Li et al., "SnapKV: LLM knows what you are looking for before generation" (NeurIPS, 2024); Z. Liu et al., "KIVI: a tuning-free asymmetric 2bit quantization for KV cache" (ICML, 2024). See also <a href="../../24-transformer-architectures/kv-cache/index.html">KV cache</a> and <a href="../../26-llm-inference-serving/quantization/index.html">quantization</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="map"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="grp"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="err"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const T = 240, PR = 160, D = 32, DV = 16, ASK = 10, SINKS = 2, NEED = [50, 54]; // 160 prompt tokens (the last 10 are the question), 80 generated
+const POL = { window: "only the last tokens", stream: "first tokens + last tokens (StreamingLLM)", h2o: "most attention so far + last (H2O)", snap: "what the question looks at + last (SnapKV)", full: "keep all tokens" };
+const COL = { window: "s8", stream: "s4", h2o: "s1", snap: "s3", full: "ink2" }, BUDGETS = [8, 12, 16, 24, 32, 48, 64, 96, 128, 176, 240];
+const ui = L.controls("#ctl", {
+  pol: { type: "select", label: "which tokens stay", options: POL, value: "h2o" },
+  B: { label: "tokens kept in the cache", min: 8, max: 120, step: 4, value: 40 },
+  bits: { type: "select", label: "bits per stored number", options: { 16: "16 (no rounding)", 8: "8", 4: "4", 2: "2" }, value: "16" },
+  ask: { type: "check", label: "the question asks for the needle", value: true },
+  seed: { label: "random sequence no.", min: 1, max: 10, value: 1 },
+}, (k) => { if (k === "seed" || k === "ask") build(); draw(); });
+let W = null, curves = null;
+function world(seed) {
+  const R = L.Random((seed + 1) * 77), dirs = []; while (dirs.length < 7) { let v = L.range(D).map(() => R.n()); dirs.forEach((u) => { const c = L.dot(u, v); v = v.map((x, i) => x - c * u[i]); }); const n = L.norm(v); dirs.push(v.map((x) => x / n)); } // orthonormal directions
+  const [sink, pop, ask, ...topic] = dirs, popular = new Set(); while (popular.size < 8) popular.add(SINKS + R.int(PR - ASK - SINKS)); L.range(NEED[0], NEED[1]).forEach((i) => popular.delete(i));
+  const K = [], Q = [], V = [], add = (v, u, c) => { for (let j = 0; j < D; j++) v[j] += c * u[j]; };
+  for (let i = 0; i < T; i++) {
+    const z = Math.floor(i / 30) % 4, k = L.range(D).map(() => R.n(0, 0.35)), q = L.range(D).map(() => R.n(0, 0.12)), v = L.range(DV).map(() => R.n(0, i < SINKS ? 0.05 : 1));
+    add(k, topic[z], 1.6); add(q, topic[z], 1); if (i < SINKS) add(k, sink, 6); if (popular.has(i)) add(k, pop, 3.4); if (i >= NEED[0] && i < NEED[1]) add(k, ask, 5);
+    add(q, sink, 1); add(q, pop, 1); if (ui.v.ask && i >= PR - ASK) add(q, ask, 1); K.push(k); Q.push(q); V.push(v);
+  }
+  return { K, Q, V, popular, cache: {} };
+}
+function rounded(M, bits, perColumn) { // uniform rounding with one scale per column or per row
+  if (bits >= 16) return M; const n = 2 ** bits - 1, q = (x, lo, hi) => (hi > lo ? lo + Math.round((x - lo) / (hi - lo) * n) * (hi - lo) / n : x);
+  if (!perColumn) return M.map((r) => { const lo = Math.min(...r), hi = Math.max(...r); return r.map((x) => q(x, lo, hi)); });
+  const lo = L.range(M[0].length).map((j) => Math.min(...M.map((r) => r[j]))), hi = L.range(M[0].length).map((j) => Math.max(...M.map((r) => r[j]))); return M.map((r) => r.map((x, j) => q(x, lo[j], hi[j])));
+}
+function scores(bits) { if (!W.cache[bits]) { const K = rounded(W.K, bits, true), V = rounded(W.V, bits, false); W.cache[bits] = { V, S: W.Q.map((q, t) => { const r = new Float64Array(t + 1); for (let i = 0; i <= t; i++) { let s = -0.012 * (t - i); for (let j = 0; j < D; j++) s += q[j] * K[i][j]; r[i] = s; } return r; }) }; } return W.cache[bits]; }
+function attend(pol, B, bits) { // run over the sequence with a limited cache
+  const { S, V } = scores(bits), A = [], out = [], sum = new Float64Array(T), half = Math.ceil(B / 2); let kept = [], chosen = null;
+  for (let t = 0; t < T; t++) {
+    kept.push(t); let m = -1e9; for (const i of kept) m = Math.max(m, S[t][i]); let Z = 0; const a = new Float32Array(T).fill(-1); for (const i of kept) { a[i] = Math.exp(S[t][i] - m); Z += a[i]; }
+    const o = new Float64Array(DV); for (const i of kept) { a[i] /= Z; sum[i] += a[i]; for (let j = 0; j < DV; j++) o[j] += a[i] * V[i][j]; } A.push(a); out.push(o);
+    if (pol === "full" || kept.length <= B) { if (!(pol === "snap" && t === PR - 1)) continue; }
+    if (pol === "window") kept = kept.slice(-B);
+    else if (pol === "stream") kept = kept.filter((i) => i < 4 || i > t - B + 4);
+    else if (pol === "h2o") { const old = kept.filter((i) => i <= t - half); let w = old[0]; for (const i of old) if (sum[i] < sum[w]) w = i; kept = kept.filter((i) => i !== w); }
+    else if (t >= PR - 1) { if (!chosen) { const s = L.range(PR).map((i) => L.sum(L.range(PR - ASK, PR).map((r) => Math.max(0, A[r][i])))), sm = s.map((v, i) => Math.max(s[i - 1] || 0, v, s[i + 1] || 0)); chosen = new Set(L.range(PR).sort((x, y) => sm[y] - sm[x]).slice(0, B - half)); } kept = kept.filter((i) => chosen.has(i) || i > t - half); }
+  }
+  return { A, out };
+}
+function error(r) { let s = 0; for (let t = PR; t < T; t++) { let a = 0, b = 0; for (let j = 0; j < DV; j++) { a += (r.out[t][j] - W.full.out[t][j]) ** 2; b += W.full.out[t][j] ** 2; } s += Math.sqrt(a / b); } return s / (T - PR); }
+const GROUPS = ["first tokens", "popular", "needle", "last 16", "all others"];
+const group = (i, t) => (i < SINKS ? 0 : i >= NEED[0] && i < NEED[1] ? 2 : W.popular.has(i) ? 1 : i > t - 16 ? 3 : 4);
+function shares(r) { const g = [0, 0, 0, 0, 0]; for (let t = PR; t < T; t++) for (let i = 0; i <= t; i++) if (r.A[t][i] > 0) g[group(i, t)] += r.A[t][i] / (T - PR); return g; }
+function build() { W = world(ui.v.seed); W.full = attend("full", T, 16); curves = {}; ["window", "stream", "h2o", "snap"].forEach((p) => { curves[p] = BUDGETS.map((B) => [B / T, error(attend(p, B, 16))]); }); curves.quant = [8, 4, 2].map((b) => [b / 16, error(attend("full", T, b)), b]); }
+const Pm = new L.Plot("#map", { height: 300, xlim: [0, T], ylim: [T, 0], pad: { l: 52, b: 30 } });
+const Pg = new L.Plot("#grp", { height: 160, xlim: [-0.6, 4.6], ylim: [0, 1], pad: { l: 52, b: 26 } });
+const Pe = new L.Plot("#err", { height: 190, xlim: [-5, 0], ylim: [0, 1], pad: { l: 52, b: 30 } });
+Pm.ondraw = Pg.ondraw = Pe.ondraw = draw;
+function draw() {
+  const pol = ui.v.pol, bits = +ui.v.bits, B = pol === "full" ? T : ui.v.B, r = attend(pol, B, bits), bg = L.hex2rgb(L.col("surface")), gone = L.mix(bg, L.hex2rgb(L.col("s8")), 0.14), ink = L.hex2rgb(L.col("ink")), base = L.mix(bg, L.hex2rgb(L.col("s1")), 0.22), strong = L.hex2rgb(L.col("s1"));
+  Pm.clear().axes({ xlabel: "cached token", ylabel: "time (token being processed)", grid: false, xticks: [0, 50, 100, 150, 200], yticks: [0, 50, 100, 150, 200] });
+  Pm.matrix(r.A, (v, t, i) => (i > t ? bg : v < 0 ? gone : v < 0.02 ? L.mix(base, strong, v / 0.02) : L.mix(strong, ink, Math.min(1, v / 0.3))), [0, 0, T, T]);
+  Pm.hline(PR, { color: L.col("ink"), width: 1, dash: [4, 3] }); Pm.text("the prompt ends, the answer begins", T - 2, PR, { align: "right", dy: -6, size: 11 });
+  Pm.text("needle", (NEED[0] + NEED[1]) / 2, NEED[0] - 6, { align: "center", size: 11, weight: 600, dx: 22 }); Pm.line([NEED[1] + 1, NEED[1] + 1], [NEED[1], T], { color: L.col("s2"), width: 1, dash: [2, 3] }); Pm.line([NEED[0] - 1, NEED[0] - 1], [NEED[1], T], { color: L.col("s2"), width: 1, dash: [2, 3] });
+  L.legend("#leg1", [{ label: "in the cache", color: L.rgbStr(base) }, { label: "gets attention", color: L.col("s1") }, { label: "gets most attention", color: L.col("ink") }, { label: "deleted", color: L.rgbStr(gone) }]);
+  const f = shares(W.full), g = shares(r), mx = Math.max(...f, ...g) * 1.2; Pg.setLimits([-0.6, 4.6], [0, mx]); Pg.clear().axes({ ylabel: "attention", xticks: L.range(5), xfmt: (i) => GROUPS[i] || "", yfmt: (v) => L.pct(v, 0) });
+  Pg.bars(L.range(5).map((i) => i - 0.2), f, 0.36, { color: L.col("ink2") }); Pg.bars(L.range(5).map((i) => i + 0.2), g, 0.36, { color: L.col("s1") });
+  f.forEach((v, i) => { Pg.text(L.pct(v, 0), i - 0.2, v, { align: "center", dy: -5, size: 10, color: L.col("ink2") }); Pg.text(L.pct(g[i], 0), i + 0.2, g[i], { align: "center", dy: -5, size: 10, color: L.col("ink2") }); });
+  L.legend("#leg2", [{ label: "full cache: where the answer looks", color: L.col("ink2") }, { label: "with your cache", color: L.col("s1") }]);
+  const lg = Math.log2, e = error(r), mem = B / T * bits / 16, ymax = Math.max(1, ...Object.values(curves).flat().map((c) => c[1])) * 1.08; Pe.setLimits([-5.1, 0.1], [0, ymax]);
+  Pe.clear().axes({ xlabel: "memory used (share of the full cache)", ylabel: "output error", xticks: [-5, -4, -3, -2, -1, 0], xfmt: (v) => L.pct(2 ** v, 2 ** v < 0.1 ? 0 : 1).replace(".0%", "%"), yfmt: (v) => L.pct(v, 0) });
+  ["window", "stream", "h2o", "snap"].forEach((p) => Pe.line(curves[p].map((c) => lg(c[0])), curves[p].map((c) => c[1]), { color: L.col(COL[p]), width: p === pol ? 3.2 : 1.8 }));
+  Pe.line(curves.quant.map((c) => lg(c[0])), curves.quant.map((c) => c[1]), { color: L.col("s7"), width: 1.8, dash: [4, 3] }); curves.quant.forEach((c) => { Pe.dot(lg(c[0]), c[1], { color: L.col("s7"), r: 4.5 }); Pe.text(c[2] + " bit", lg(c[0]), c[1], { align: "center", dy: -9, size: 10.5, color: L.col("ink2") }); });
+  if (mem >= 2 ** -5.1) Pe.marker(lg(mem), e, { r: 8, color: L.col("ink") });
+  L.legend("#leg3", [{ label: "last tokens", color: L.col("s8"), kind: "line" }, { label: "StreamingLLM", color: L.col("s4"), kind: "line" }, { label: "H2O", color: L.col("s1"), kind: "line" }, { label: "SnapKV", color: L.col("s3"), kind: "line" }, { label: "all tokens, fewer bits", color: L.col("s7"), kind: "dash" }, { label: "your setting", color: L.col("ink"), kind: "dot" }]);
+  L.readout("#ro", { "memory used": L.pct(mem, 1), "error of the attention output": L.pct(e, 0), "attention on the needle (full cache)": `${L.pct(g[2], 1)} (${L.pct(f[2], 1)})`, "a 40 GB cache would shrink to": L.fmt(40 * mem, 1) + " GB" });
+}
+build(); draw();
+</script>
+</body></html>

@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UMAP</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="umap">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>UMAP builds a "who is near whom" friendship graph in the original high-dimensional space. Each point is connected most strongly to its nearest neighbour, with strength fading further out. It then places points in 2-D and lets the graph act like springs: connected points attract, and randomly chosen unconnected points repel. Once the springs settle, clusters and their rough arrangement show up, and it is much faster than t-SNE.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Find each point's $k$ nearest neighbours.</li>
+      <li>Turn distances into edge weights. Each point gets its own scale $\sigma_i$, so every point has the same "effective" number of neighbours.</li>
+      <li>Symmetrize: $w=a+b-ab$ (a fuzzy union of "i likes j" and "j likes i").</li>
+      <li>Initialize the 2-D layout (spectral or random). Then run stochastic gradient descent: pull along sampled edges, push away from random negative samples.</li>
+    </ol>
+  </div>
+  <h2>Uniform Manifold Approximation and Projection (McInnes, Healy & Melville, 2018)</h2>
+  <p>UMAP's theory comes from Riemannian geometry and fuzzy simplicial sets. In practice it comes down to a weighted k-NN graph and a force-directed layout:</p>
+  $$w_{j|i}=\exp\!\Big(-\frac{\max(0,\ d_{ij}-\rho_i)}{\sigma_i}\Big),\qquad \sum_{j\in\text{kNN}(i)}w_{j|i}=\log_2 k$$
+  <span class="fx"><b>In words:</b> The nearest neighbour always gets weight 1, because its distance is subtracted out. Further neighbours fade exponentially. Each point's $\sigma_i$ is tuned so the weights sum to $\log_2 k$, which adapts to local density.<span class="sym">$d_{ij}$ — distance from $i$ to neighbour $j$; $\rho_i$ — distance to $i$'s nearest neighbour</span><span class="sym">$\sigma_i$ — per-point scale; $k$ — <code>n_neighbors</code></span></span>
+  $$q_{ij}=\big(1+a\,\|\mathbf y_i-\mathbf y_j\|^{2b}\big)^{-1},\qquad \mathcal L=\sum_{ij}\Big[-w_{ij}\log q_{ij}-(1-w_{ij})\log(1-q_{ij})\Big]$$
+  <span class="fx"><b>In words:</b> In the 2-D map, similarity decays with a heavy-tailed curve. The loss is a cross-entropy between high-dimensional and low-dimensional edge weights. Edges with $w$ near 1 attract their endpoints, and pairs with $w=0$ (estimated by negative sampling) repel.<span class="sym">$\mathbf y_i$ — 2-D position</span><span class="sym">$a,b$ — curve parameters fitted from <code>min_dist</code> (how tightly points may pack)</span></span>
+  <h3>UMAP vs t-SNE</h3>
+  <ul>
+    <li>Negative sampling makes each epoch $O(n\,k)$, so UMAP scales to millions of points. It also supports <code>transform()</code> for new data.</li>
+    <li>It preserves somewhat more global structure (relative cluster placement), largely thanks to spectral initialization.</li>
+    <li>As with t-SNE, cluster sizes and gaps in the picture are not reliable distances. Don't over-interpret them.</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ to optimise. The five 10-dimensional clusters become five compact islands. In the PCA view (bottom) the same groups are wider and lie closer together, and with “5 clusters on a chain” neighbouring groups touch.</li>
+      <li>Set <code>n_neighbors = 3</code>. The clusters break into loose pieces, and some pieces drift away from their group. Raise it to 40 and every cluster is one round, compact blob.</li>
+      <li>Raise <code>min_dist</code>. Clusters become puffier instead of tight clumps.</li>
+    </ul>
+  </div>
+  <div class="refs">References: L. McInnes, J. Healy & J. Melville, "UMAP: Uniform Manifold Approximation and Projection for Dimension Reduction", arXiv:1802.03426 (2018); E. Becht et al., <i>Nature Biotechnology</i> (2019).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="u"></canvas><div class="cap" id="ucap">UMAP layout</div></div>
+  <div class="viz"><canvas id="p"></canvas><div class="cap">PCA of the same 10-D data</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const DIM = 10, NC = 5;
+let X = [], lab = [], Y = [], edges = [], epoch = 0, Ypca = [], ab = [1.58, 0.9];
+const ui = L.controls("#ctl", {
+  nn: { label: "n_neighbors", min: 3, max: 40, value: 12 },
+  md: { label: "min_dist", min: 0, max: 0.99, step: 0.01, value: 0.1 },
+  data: { type: "select", label: "dataset (10-D)", value: "clusters", options: { clusters: "5 Gaussian clusters", chain: "5 clusters on a chain", ring: "noisy ring + blob" } },
+  btns: { type: "buttons", items: [{ label: "▶ Optimise", primary: true, id: "play", onClick: () => {} }, { label: "Re-initialize", onClick: () => { setup(); draw(); } }] },
+}, (k) => { if (k === "data") gen(); setup(); draw(); });
+function gen() {
+  const R = L.Random(11); X = []; lab = [];
+  const centers = L.range(NC).map((c) => L.range(DIM).map(() => R.n(0, ui.v.data === "chain" ? 0 : 3)));
+  if (ui.v.data === "chain") centers.forEach((c, i) => { c[0] = i * 4; c[1] = (i % 2) * 2; });
+  for (let i = 0; i < 300; i++) {
+    const c = i % NC; lab.push(c);
+    if (ui.v.data === "ring" && c < 4) { const t = 2 * Math.PI * R.u(); X.push(L.range(DIM).map((d) => (d === 0 ? 6 * Math.cos(t) : d === 1 ? 6 * Math.sin(t) : 0) + R.n(0, 0.6))); lab[i] = Math.floor((t / (2 * Math.PI)) * 4); }
+    else X.push(centers[c].map((v) => v + R.n(0, 1)));
+  }
+  // PCA for comparison
+  const m = L.range(DIM).map((d) => L.mean(X.map((p) => p[d]))), Xc = X.map((p) => p.map((v, d) => v - m[d]));
+  const C = L.range(DIM).map((a) => L.range(DIM).map((b) => L.mean(Xc.map((p) => p[a] * p[b])))), E = L.eigSym(C), o = L.range(DIM).sort((a, b) => E.values[b] - E.values[a]);
+  Ypca = Xc.map((p) => o.slice(0, 2).map((c) => L.dot(p, L.range(DIM).map((d) => E.vectors[d][c]))));
+}
+function fitAB(md) { // fit 1/(1+a d^2b) to the curve: 1 if d<md else exp(-(d-md))
+  let best = [1, 1], be = Infinity; const ds = L.linspace(0.01, 3, 60), tgt = ds.map((d) => (d < md ? 1 : Math.exp(-(d - md))));
+  for (let a = 0.2; a <= 4; a += 0.05) for (let b = 0.4; b <= 1.6; b += 0.02) { let e = 0; ds.forEach((d, i) => (e += (1 / (1 + a * d ** (2 * b)) - tgt[i]) ** 2)); if (e < be) { be = e; best = [a, b]; } }
+  return best;
+}
+function setup() {
+  const n = X.length, k = ui.v.nn, d = (a, b) => Math.sqrt(a.reduce((s, v, i) => s + (v - b[i]) ** 2, 0));
+  const W = new Map();
+  for (let i = 0; i < n; i++) {
+    const nb = L.range(n).filter((j) => j !== i).map((j) => [j, d(X[i], X[j])]).sort((p, q) => p[1] - q[1]).slice(0, k), rho = nb[0][1];
+    let lo = 1e-4, hi = 100; for (let it = 0; it < 50; it++) { const s = (lo + hi) / 2, tot = L.sum(nb.map(([, dd]) => Math.exp(-Math.max(0, dd - rho) / s))); if (tot > Math.log2(k)) hi = s; else lo = s; }
+    const s = (lo + hi) / 2; nb.forEach(([j, dd]) => W.set(i * n + j, Math.exp(-Math.max(0, dd - rho) / s)));
+  }
+  edges = [];
+  for (const [key, a] of W) { const i = Math.floor(key / n), j = key % n; if (i < j || !W.has(j * n + i)) { const b = W.get(j * n + i) || 0; edges.push([i, j, a + b - a * b]); } }
+  ab = fitAB(ui.v.md);
+  const R = L.Random(3); Y = X.map(() => [R.n(0, 5), R.n(0, 5)]); epoch = 0;
+}
+function sgdEpoch() {
+  const [a, b] = ab, n = Y.length, lr = 1 - epoch / 300;
+  for (const [e0, e1, w] of edges) {
+    if (L.R.u() > w) continue;
+    const [i, j] = L.R.u() < 0.5 ? [e0, e1] : [e1, e0]; // both ends of an edge must get their share of the repulsion
+    let dx = Y[i][0] - Y[j][0], dy = Y[i][1] - Y[j][1], d2 = dx * dx + dy * dy + 1e-6;
+    let g = (-2 * a * b * d2 ** (b - 1)) / (1 + a * d2 ** b);
+    for (const [v, s] of [[i, 1], [j, -1]]) { Y[v][0] += L.clamp(g * dx, -4, 4) * lr * s; Y[v][1] += L.clamp(g * dy, -4, 4) * lr * s; }
+    for (let q = 0; q < 5; q++) {
+      const m = L.R.int(n); if (m === i) continue;
+      dx = Y[i][0] - Y[m][0]; dy = Y[i][1] - Y[m][1]; d2 = dx * dx + dy * dy + 1e-3;
+      g = (2 * b) / ((0.001 + d2) * (1 + a * d2 ** b));
+      Y[i][0] += L.clamp(g * dx, -4, 4) * lr; Y[i][1] += L.clamp(g * dy, -4, 4) * lr;
+    }
+  }
+  epoch++;
+}
+const loop = L.loop(() => { for (let r = 0; r < 3; r++) sgdEpoch(); draw(); if (epoch >= 300) return false; });
+L.playButton(ui.els.play, loop, ["▶ Optimise", "⏸ Pause"]);
+const Pu = new L.Plot("#u", { height: 360, pad: { l: 36, b: 22 } });
+const Pp = new L.Plot("#p", { height: 180, pad: { l: 36, b: 22 } });
+Pu.ondraw = Pp.ondraw = draw;
+function fit(P, Z) { const xs = Z.map((p) => p[0]), ys = Z.map((p) => p[1]); const ex = (Math.max(...xs) - Math.min(...xs)) * 0.06 + 1e-6, ey = (Math.max(...ys) - Math.min(...ys)) * 0.06 + 1e-6; P.setLimits([Math.min(...xs) - ex, Math.max(...xs) + ex], [Math.min(...ys) - ey, Math.max(...ys) + ey]); }
+function draw() {
+  const cols = lab.map((c) => L.col("s" + (c + 1)));
+  fit(Pu, Y); Pu.clear().axes({ grid: true });
+  edges.forEach(([i, j, w]) => { if (w > 0.5) Pu.line([Y[i][0], Y[j][0]], [Y[i][1], Y[j][1]], { color: L.col("neutral"), width: 0.5, alpha: 0.25 }); });
+  Pu.points(Y, { colors: cols, r: 3.2 });
+  fit(Pp, Ypca); Pp.clear().axes({ grid: true }); Pp.points(Ypca, { colors: cols, r: 2.8 });
+  document.getElementById("ucap").textContent = `UMAP layout: epoch ${epoch} / 300 (grey lines = strong graph edges)`;
+  L.readout("#ro", { "graph edges": edges.length, "fitted a, b": `${ab[0].toFixed(2)}, ${ab[1].toFixed(2)}`, epoch });
+}
+gen(); setup(); for (let i = 0; i < 40; i++) sgdEpoch(); draw();
+</script>
+</body></html>

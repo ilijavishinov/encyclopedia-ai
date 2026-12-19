@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Generative recommendation with semantic IDs</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="generative-recommendation" data-noterms="first digits, residuals, residual, codeword, retrieval">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A classic recommender knows items by arbitrary numbers: item 48213 and item 48214 have nothing in common. So everything must be learned separately for each item, and a new item starts from zero. <b>Generative recommendation</b> gives items <i>meaningful addresses</i> instead. Think of a library call number: the first digits say "science", the next "astronomy", the next "telescopes". Similar items share the first digits. Recommending then becomes writing: given the codes of what you have seen, a language model writes the code of what comes next, digit by digit, from coarse to fine. What it learns about "science → astronomy" helps every book on that shelf, including one that arrived this morning.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Describe each item by a content embedding (title, text, image).</li>
+      <li>Turn the embedding into a <b>semantic ID</b> by residual quantization: pick the nearest codeword, subtract it, quantize what is left, and repeat. Three rounds give a three-token code.</li>
+      <li>Write each user's history as a sequence of such tokens, and train a Transformer to predict the next token.</li>
+      <li>To recommend, generate the next item's code token by token with beam search, which keeps the best few prefixes.</li>
+      <li>Look the finished codes up in a table to get the items. If several items share a code, one extra token separates them.</li>
+    </ol>
+  </div>
+  <h2>P5 (2022) → TIGER (2023) → OneRec (2025)</h2>
+  <p>Shijie Geng and colleagues turned recommendation tasks into text prompts for a T5 model (<b>P5</b>, 2022), and Yi Tay and colleagues showed that a Transformer can serve as its own search index by generating document IDs. Shashank Rajput and colleagues at Google joined the ideas in <b>TIGER</b> (2023): semantic IDs from an RQ-VAE, and a small encoder-decoder that generates them. There is no nearest-neighbour index at all, because the index is in the weights. Kuaishou's <b>OneRec</b> (2025) replaced its multi-stage pipeline (retrieval → ranking) by one generative model, and reported gains in live tests. A parallel line uses semantic IDs as new "words" in a large language model, so it can talk about items and recommend them in one go.</p>
+  $$c_l=\arg\min_k\|\mathbf r_{l-1}-\mathbf e^{(l)}_k\|^2,\qquad \mathbf r_l=\mathbf r_{l-1}-\mathbf e^{(l)}_{c_l},\qquad \mathbf r_0=\text{item embedding}$$
+  <span class="fx"><b>In words:</b> Residual quantization. Level 1 finds the nearest of $K$ codewords: the rough neighbourhood. The remainder (the arrow from the codeword to the item) goes to level 2, and so on. Each level refines the position, so the code reads from coarse to fine.<span class="sym">$c_l$ — token at level $l$; $\mathbf e^{(l)}_k$ — codeword $k$ of level $l$; $\mathbf r_l$ — what is left to describe after level $l$</span></span>
+  $$P(\text{item}\mid\text{history})=\prod_{l=1}^{L}P\big(c_l\mid c_1,\dots,c_{l-1},\,\text{history}\big)$$
+  <span class="fx"><b>In words:</b> The probability of an item is the product of its token probabilities, as for a word spelled letter by letter. Every training example for a prefix is shared by all items below it. That is where the statistical strength comes from.<span class="sym">$L$ — tokens per item; history — tokens of the items seen so far</span></span>
+  $$\underbrace{K\cdot L}_{\text{token vectors to store}}\;\ll\;\underbrace{N}_{\text{items}}\;\le\;\underbrace{K^L}_{\text{possible codes}}$$
+  <span class="fx"><b>In words:</b> A small alphabet goes a long way. With 256 codewords and 3 levels there are 16.8 million possible codes, described by only 768 token vectors. An ID-based model needs one vector for each of its millions of items.<span class="sym">$K$ — codewords per level; $N$ — number of items</span></span>
+  $$\mathcal L_{\text{RQ-VAE}}=\|\mathbf x-\hat{\mathbf x}\|^2+\sum_{l=1}^{L}\big\|\mathrm{sg}[\mathbf r_{l-1}]-\mathbf e^{(l)}_{c_l}\big\|^2+\beta\big\|\mathbf r_{l-1}-\mathrm{sg}[\mathbf e^{(l)}_{c_l}]\big\|^2$$
+  <span class="fx"><b>In words:</b> How TIGER learns the codewords: an autoencoder whose bottleneck is the code. The first term asks for a good reconstruction, the second pulls codewords to the data, and the third pulls the encoder to the codewords. Simple k-means on the residuals (as in this lab) is a common alternative.<span class="sym">$\mathbf x,\hat{\mathbf x}$ — embedding and its reconstruction; $\mathrm{sg}$ — stop-gradient; $\beta$ — commitment weight (about 0.25)</span></span>
+  <h2>What the lab does, and what it leaves out</h2>
+  <p>300 items live in a 2-D content space, and users tend to move to a nearby item. Instead of a Transformer, the lab uses smoothed counts: how often did token $c_l$ follow this prefix, given the codes of the last item? This is the simplest autoregressive model over semantic IDs, and it already shows where the advantage comes from. Real systems pay a price too: generating several tokens with a beam is slower than one dot-product search, a model can produce codes that belong to no item, and when the content embedding is poor the codes group the wrong things.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Click an item in the map as "last seen". The bars below show the model spelling the next item. The first token mostly keeps the colour of the last item (86% on average), and the later tokens choose a spot inside that region. Click an item near the border of two colours, and the first token is undecided.</li>
+      <li>Drag the number of observed transitions. With only 100 transitions, semantic IDs already reach a hit rate of 27%, against 7% for arbitrary IDs, because neighbours share what is learned. With 25,000 the gap has shrunk to 48% against 42%. Arbitrary IDs can <i>never</i> find the new items. Semantic IDs find 9% of them, and 17% with coarser codes (K = 8, L = 2), where a new item is more likely to share its code with old ones.</li>
+      <li>Tick "shuffle the codes". Same codes, same model, but handed to the wrong items: the hit rate falls from 41% to 10%, the level of recommending the most popular items. The meaning in the code is what helps, not the tokens as such.</li>
+      <li>Reduce the beam width. Beam 1 commits to the single most likely token each time and finds 16%. Beam 5 finds 39%, and from 10 on nothing is gained (41%).</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Geng et al., "Recommendation as language processing (RLP): P5" (RecSys, 2022); Y. Tay et al., "Transformer memory as a differentiable search index" (NeurIPS, 2022); S. Rajput et al., "Recommender systems with generative retrieval" (NeurIPS, 2023); A. Singh et al., "Better generalization with semantic IDs: a case study in ranking for recommendations" (RecSys, 2024); J. Deng et al., "OneRec: unifying retrieve and rank with generative recommender and iterative preference alignment" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="i"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 300, TOP = 10, AL = 3, MS = [100, 200, 500, 1000, 2000, 5000, 10000, 30000], TC = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"];
+let x, pop, fresh, P, stream, codes, shuf, cen, last = 0, cache = {}, S, A, sem, atom;
+const ui = L.controls("#ctl", {
+  lm: { label: "observed transitions (item → next item)", min: 2, max: 4.4, step: 0.1, value: 3, fmt: (v) => Math.round(10 ** v).toLocaleString("en-US") },
+  K: { label: "codewords per level K", min: 2, max: 8, value: 6 },
+  Lv: { label: "tokens per item L", min: 1, max: 3, value: 3 },
+  beam: { label: "beam width", min: 1, max: 30, value: 20 },
+  mix: { type: "check", label: "shuffle the codes (meaningless IDs)", value: false },
+}, (key) => { if (key === "K" || key === "Lv") { quantize(); cache = {}; } if (key !== "beam") fit(); draw(); });
+(function gen() { // items in a 2-D content space; the next item is a nearby, popular one; 15% of the items are new
+  const R = L.Random(5), c = L.range(8).map(() => [R.u() * 4 - 2, R.u() * 4 - 2]); x = L.range(N).map(() => { const q = c[R.int(8)]; return [q[0] + R.n(0, 0.35), q[1] + R.n(0, 0.35)]; }); pop = x.map(() => Math.exp(R.n(0, 0.7))); fresh = x.map(() => R.u() < 0.15);
+  P = x.map((a, i) => { const p = x.map((b, j) => (i === j ? 0 : Math.exp(-L.dist2(a, b) / 0.245) * pop[j])), s = L.sum(p); return p.map((v) => v / s); });
+  const old = L.range(N).filter((i) => !fresh[i]), cum = P.map((p) => { let s = 0; const q = p.map((v, j) => (s += fresh[j] ? 0 : v)); return q.map((v) => v / s); });
+  stream = L.range(30000).map(() => { const i = R.choice(old), r = R.u(), q = cum[i]; let lo = 0, hi = N - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (q[m] < r) lo = m + 1; else hi = m; } return [i, lo]; }); last = old[40]; shuf = R.shuffle(L.range(N));
+})();
+function quantize() { // residual k-means: level l clusters what the previous levels left over
+  const { K, Lv } = ui.v, R = L.Random(3); let res = x.map((v) => v.slice()); codes = x.map(() => []); cen = [];
+  for (let l = 0; l < Lv; l++) { let c = R.shuffle(L.range(N)).slice(0, K).map((i) => res[i].slice()), a; for (let t = 0; t < 25; t++) { a = res.map((v) => L.argmin(c.map((m) => L.dist2(m, v)))); c = c.map((m, k) => { const q = res.filter((_, i) => a[i] === k); return q.length ? [L.mean(q.map((v) => v[0])), L.mean(q.map((v) => v[1]))] : m; }); } a = res.map((v) => L.argmin(c.map((m) => L.dist2(m, v)))); a.forEach((k, i) => codes[i].push(k)); cen.push(c); res = res.map((v, i) => [v[0] - c[a[i]][0], v[1] - c[a[i]][1]]); }
+}
+function semantic(M, mix) { // P(token | prefix, codes of the last item) from smoothed counts, backing off from long to short context
+  const { K, Lv } = ui.v, code = mix ? shuf.map((i) => codes[i]) : codes, pre = code.map((c) => { const p = [0]; c.forEach((k) => p.push(p[p.length - 1] * K + k)); return p; }), deep = Math.min(2, Lv), tab = [];
+  for (let l = 0; l < Lv; l++) { const np = K ** l; let prob = new Float64Array(np * K); for (const p of pre) prob[p[l + 1]]++; for (let q = 0; q < np; q++) { let s = 0; for (let k = 0; k < K; k++) s += prob[q * K + k]; for (let k = 0; k < K; k++) prob[q * K + k] = s ? prob[q * K + k] / s : 1 / K; } // start: share of items below each prefix
+    for (let d = 0; d <= deep; d++) { const nc = K ** d, n = new Float64Array(nc * np * K), up = prob; for (let t = 0; t < M; t++) { const [i, j] = stream[t]; n[pre[i][d] * np * K + pre[j][l + 1]]++; } prob = new Float64Array(nc * np * K); for (let c = 0; c < nc; c++) for (let q = 0; q < np; q++) { const o = (c * np + q) * K, u = ((d ? Math.floor(c / K) : 0) * np + q) * K; let s = 0; for (let k = 0; k < K; k++) s += n[o + k]; for (let k = 0; k < K; k++) prob[o + k] = (n[o + k] + AL * up[u + k]) / (s + AL); } }
+    tab.push(prob); }
+  const w = new Float64Array(N).fill(1); for (let t = 0; t < M; t++) w[stream[t][1]]++; const leaf = new Map(); pre.forEach((p, i) => { const e = leaf.get(p[Lv]) || { id: [], s: 0, n: 0 }; e.id.push(i); if (!fresh[i]) { e.s += w[i]; e.n++; } leaf.set(p[Lv], e); });
+  const share = w.map((v, i) => { const e = leaf.get(pre[i][Lv]), m = e.n ? e.s / e.n : 1; return (fresh[i] ? m : v) / (e.s + m * (e.id.length - e.n)); }); // extra token: popularity inside one code, new items count as average
+  return { pre, deep, tab, share, K, Lv };
+}
+const tokenP = (Q, i, l, q) => Q.tab[l][(Q.pre[i][Q.deep] * Q.K ** l) * Q.K + q]; // q = prefix of length l+1
+function scoreAll(Q, i) { const mem = L.range(Q.Lv).map(() => new Map()), s = new Float64Array(N); for (let j = 0; j < N; j++) { let p = Q.share[j]; for (let l = 0; l < Q.Lv; l++) { const q = Q.pre[j][l + 1]; let v = mem[l].get(q); if (v === undefined) mem[l].set(q, (v = tokenP(Q, i, l, q))); p *= v; } s[j] = j === i ? 0 : p; } return s; }
+function beams(Q, i, B) { // beam search over the code tree; returns the kept prefixes of every level
+  let keep = [[0, 1]]; const out = []; for (let l = 0; l < Q.Lv; l++) { const c = []; keep.forEach(([q, p]) => { for (let k = 0; k < Q.K; k++) c.push([q * Q.K + k, p * tokenP(Q, i, l, q * Q.K + k)]); }); keep = c.sort((a, b) => b[1] - a[1]).slice(0, B); out.push(keep); } return out;
+}
+const topk = (s, k = TOP) => { const id = []; for (let i = 0; i < N; i++) if (s[i] > 0 && (id.length < k || s[i] > s[id[id.length - 1]])) { let j = id.length; while (j > 0 && s[id[j - 1]] < s[i]) j--; id.splice(j, 0, i); if (id.length > k) id.pop(); } return id; };
+const recommend = (Q, i, B) => { const s = scoreAll(Q, i), ok = new Set(beams(Q, i, B)[Q.Lv - 1].map((b) => b[0])); for (let j = 0; j < N; j++) if (!ok.has(Q.pre[j][Q.Lv])) s[j] = 0; return topk(s); };
+function atomic(M) { const n = new Map(), tot = new Float64Array(N), pp = new Float64Array(N); for (let t = 0; t < M; t++) { const [i, j] = stream[t]; n.set(i * N + j, (n.get(i * N + j) || 0) + 1); tot[i]++; pp[j] += 1 / M; } return (i) => pp.map((v, j) => (i === j ? 0 : ((n.get(i * N + j) || 0) + AL * v) / (tot[i] + AL))); }
+const hit = (f) => L.mean(P.map((p, i) => L.sum(f(i).map((j) => p[j])))), hitNew = (f) => L.sum(P.map((p, i) => L.sum(f(i).map((j) => (fresh[j] ? p[j] : 0))))) / L.sum(P.map((p) => L.sum(p.filter((_, j) => fresh[j]))));
+const IDEAL = hit((i) => topk(P[i]));
+function curves() { const key = ui.v.K + "|" + ui.v.Lv; return (cache[key] = cache[key] || MS.map((M) => { const a = semantic(M, false), b = semantic(M, true), c = atomic(M), pp = new Float64Array(N); for (let t = 0; t < M; t++) pp[stream[t][1]]++; const best = topk(pp); return { M, sem: hit((i) => topk(scoreAll(a, i))), mix: hit((i) => topk(scoreAll(b, i))), atom: hit((i) => topk(c(i))), pop: hit(() => best) }; })); }
+function fit() { const M = Math.round(10 ** ui.v.lm); sem = semantic(M, ui.v.mix); atom = atomic(M); }
+const Pm = new L.Plot("#m", { height: 340, xlim: [-2.6, 2.9], ylim: [-2.95, 1.95], equal: true, pad: { l: 8, r: 8, t: 8, b: 8 } });
+const Pi = new L.Plot("#i", { height: 150, xlim: [0, 1], ylim: [0, 3], pad: { l: 62, r: 10, t: 6, b: 6 } });
+const Pc = new L.Plot("#c", { height: 200, xlim: [2, 4.5], ylim: [0, 0.6], pad: { l: 44, b: 32 } });
+Pm.ondraw = Pi.ondraw = Pc.ondraw = draw;
+Pm.interact({ click(a, b) { const i = Pm.nearest(x, a, b, 25); if (i >= 0) { last = i; draw(); } } });
+const first = (i) => sem.pre[i][1];
+function draw() {
+  const { K, Lv, beam } = ui.v, rec = recommend(sem, last, beam), ar = topk(atom(last)), ink = L.col("ink"), code = (i) => { const c = []; let p = sem.pre[i][Lv]; for (let l = 0; l < Lv; l++) { c.unshift((p % K) + 1); p = Math.floor(p / K); } return "⟨" + c.join(", ") + "⟩"; };
+  Pm.clear(); if (!ui.v.mix) Pm.field((a, b) => [...L.hex2rgb(L.col(TC[L.argmin(cen[0].map((c) => L.dist2(c, [a, b])))])), 0.1], { res: 5 });
+  Pm.points(x, { rs: x.map((_, i) => 2 + 1.5 * Math.sqrt(pop[i])), colors: x.map((_, i) => L.col(TC[first(i)])), ring: false, alpha: 0.85 }); x.forEach((v, i) => fresh[i] && Pm.marker(...v, { r: 2.6 + 1.5 * Math.sqrt(pop[i]), color: L.col("ink2"), width: 1.2 }));
+  if (!ui.v.mix && Lv > 1) { const c0 = cen[0][first(last)]; cen[1].forEach((c) => Pm.cross(c0[0] + c[0], c0[1] + c[1], { size: 5, color: L.col("ink2"), width: 1.6 })); }
+  rec.forEach((i) => Pm.marker(...x[i], { r: 9.5, color: ink, width: 2 })); Pm.dot(...x[last], { r: 9, color: L.col("s8") }); Pm.text("last seen", ...x[last], { dx: 12, dy: -13, weight: 700, size: 12 });
+  L.legend("#leg1", [{ label: "colour = first token", color: L.col("s1"), kind: "dot" }, { label: "ring: recommended", color: ink, kind: "line" }, { label: "thin ring: new item, never in the data", color: L.col("ink2"), kind: "line" }, { label: "× second-level codewords of this cell", color: L.col("ink2"), kind: "dot" }]);
+  document.getElementById("cap").innerHTML = `Last seen: item ${last} = <b>${code(last)}</b>. Recommended: ${rec.slice(0, 6).map((i) => code(i)).join(" ")} … Click another item.`;
+  Pi.setLimits([0, 1], [0, Lv]); Pi.clear(); const bm = beams(sem, last, beam).map((b) => new Set(b.map((v) => v[0]))); let level = [[0, 0, 1]];
+  for (let l = 0; l < Lv; l++) { const next = [], y = Lv - 1 - l; for (const [q, a, w] of level) { let o = a; const par = l === 0 || bm[l - 1].has(q); for (let k = 0; k < K; k++) { const id = q * K + k, p = w * tokenP(sem, last, l, id), c = L.col(TC[Math.floor(id / K ** l)]), on = par && bm[l].has(id); if (p > 0.0012) Pi.rect(o, y + 0.08, o + p, y + 0.92, { color: on ? c : L.col("neutral"), alpha: on ? 0.85 - 0.17 * l : 0.9, stroke: L.col("surface"), width: 1 }); if (Pi.sx(p) > 15) Pi.text(String(k + 1), o + p / 2, y + 0.5, { align: "center", size: 12, weight: 700, halo: false, color: on ? "#fff" : L.col("ink2") }); next.push([id, o, p]); o += p; } } level = next; Pi.text(`token ${l + 1}`, 6, Pi.Y(y + 0.5), { px: true, size: 12, weight: 600 }); }
+  L.legend("#leg2", [{ label: "width = probability of the prefix, given the last item", color: L.rgba(L.col("s1"), 0.8) }, { label: "cut by the beam", color: L.col("neutral") }]);
+  const C = curves(), lx = C.map((c) => Math.log10(c.M)); Pc.setLimits([2, 4.5], [0, IDEAL * 1.1]); Pc.clear().axes({ xlabel: "observed transitions", ylabel: "hit rate@10", xticks: [2, 3, 4], xfmt: (v) => (10 ** v).toLocaleString("en-US"), yfmt: (v) => L.fmt(v, 2) });
+  Pc.hline(IDEAL, { color: L.col("ink2"), dash: [5, 4], width: 1.5 }); Pc.vline(ui.v.lm, { color: L.col("ink2"), width: 1, dash: [2, 3] }); [["pop", "s4"], ["mix", "s5"], ["atom", "s2"], ["sem", "s1"]].forEach(([k, c]) => Pc.line(lx, C.map((v) => v[k]), { color: L.col(c), width: 2.4 })); const h = hit((i) => recommend(sem, i, beam)); Pc.dot(ui.v.lm, h, { color: L.col(ui.v.mix ? "s5" : "s1"), r: 6 });
+  L.legend("#leg3", [{ label: "semantic IDs", color: L.col("s1"), kind: "line" }, { label: "one arbitrary ID per item", color: L.col("s2"), kind: "line" }, { label: "shuffled codes", color: L.col("s5"), kind: "line" }, { label: "most popular", color: L.col("s4"), kind: "line" }, { label: "best possible", color: L.col("ink2"), kind: "dash" }]);
+  const g = new Set(sem.pre.map((p) => p[Lv])).size; L.readout("#ro", { "hit rate@10, semantic IDs": L.pct(h, 1), "arbitrary IDs": L.pct(hit((i) => topk(atom(i))), 1), "best possible": L.pct(IDEAL, 1), "new items found: semantic / arbitrary": `${L.pct(hitNew((i) => recommend(sem, i, beam)), 0)} / ${L.pct(hitNew((i) => topk(atom(i))), 0)}`, "codes used": `${g} of ${K ** Lv}`, "token vectors vs. items": `${K * Lv} vs. ${N}` });
+}
+quantize(); fit(); draw();
+</script>
+</body></html>

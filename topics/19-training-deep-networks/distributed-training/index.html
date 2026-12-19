@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data, tensor, pipeline &amp; expert parallelism</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="distributed-training" data-noterms="memory, pipeline, independent">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Imagine a huge translation job and many translators. You can give everybody the full set of dictionaries and a different pile of documents (<b>data parallelism</b>): simple, but each desk must hold all dictionaries, and at the end of the day everyone has to agree on the corrections. You can form an assembly line where each person does one stage (<b>pipeline parallelism</b>): small desks, but people wait while the line fills and empties. You can let several people work on the same sentence at once, each with a slice of the dictionary (<b>tensor parallelism</b>): small desks and no waiting, but they must talk constantly, so they have to sit next to each other. Or you can have specialists and send each word to the right desk (<b>expert parallelism</b>). Large models do not fit on one GPU in any case, so real training runs combine several of these cuts.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Data:</b> $D$ copies of the model each process a different part of the batch. Then they average their gradients (an <b>all-reduce</b>), so all copies stay identical.</li>
+      <li><b>Sharded data (ZeRO-3, FSDP):</b> same, but each copy stores only $1/D$ of the weights, gradients and optimizer state, and borrows the rest layer by layer when needed.</li>
+      <li><b>Pipeline:</b> $P$ groups of GPUs hold consecutive layers. The batch is cut into $M$ <b>micro-batches</b> that follow each other down the line.</li>
+      <li><b>Tensor:</b> every weight matrix is cut into $T$ slices. Each GPU multiplies with its slice, and the partial results are combined twice per layer in each direction.</li>
+      <li><b>Expert:</b> in a mixture of experts, the experts live on different GPUs. Tokens travel to their experts and back (an <b>all-to-all</b> exchange).</li>
+    </ol>
+  </div>
+  <h2>Megatron-LM, GPipe and ZeRO (2019) → GShard (2020) → four-way splits (2024)</h2>
+  <p>Data parallelism is as old as multi-GPU training. The other cuts matured within about a year. GPipe (Huang et al., Google) introduced micro-batches to pipeline training, and PipeDream (Narayanan et al.) the schedule that starts going backward early to save memory. Megatron-LM (Shoeybi et al., NVIDIA) showed a simple way to slice transformer layers. ZeRO (Rajbhandari et al., Microsoft) removed the waste of data parallelism: why should every copy store the same optimizer state? PyTorch's FSDP follows that idea. GShard (Lepikhin et al., 2020) spread the experts of a mixture-of-experts model over about two thousand chips.</p>
+  <p>Narayanan et al. (2021) combined data, tensor and pipeline parallelism on up to thousands of GPUs. Llama 3 (2024) used four cuts at once, the fourth being along the sequence (context parallelism). DeepSeek-V3 (2024) combined expert parallelism with a pipeline schedule that computes and communicates at the same time, building on the "zero bubble" idea of Qi et al. (2023).</p>
+  $$\text{memory per GPU}\approx\frac{16\,N_{\text{param}}}{T\,P\,(D)}\;\text{bytes}+\text{activations}$$
+  <span class="fx"><b>In words:</b> mixed-precision training with Adam needs about 16 bytes per parameter: 2 for the 16-bit weight, 2 for its gradient, 4 for the 32-bit master copy and 8 for Adam's two averages. Tensor and pipeline cuts divide this. Data copies divide it only with sharding, hence the parentheses around $D$. A model with 7 billion parameters needs 112 GB before a single activation is stored.<span class="sym">$N_{\text{param}}$ — number of parameters; $D,T,P$ — number of data copies, tensor slices and pipeline stages</span></span>
+  $$\text{pipeline efficiency}=\frac{M}{M+P-1}$$
+  <span class="fx"><b>In words:</b> a pipeline with $P$ stages needs $P-1$ extra slots to fill and drain. With 4 stages and 4 micro-batches, 3 of 7 slots are idle; with 16 micro-batches, 3 of 19. These idle gaps are called the <b>bubble</b>.<span class="sym">$M$ — number of micro-batches per step; $P$ — stages</span></span>
+  $$t_{\text{all-reduce}}=\frac{2\,(n-1)}{n}\cdot\frac{\text{bytes}}{\text{link speed}}$$
+  <span class="fx"><b>In words:</b> the time for $n$ GPUs to add up their vectors and give everyone the sum, when they pass pieces around in a ring. It is almost independent of $n$, which is why data parallelism scales so well. ZeRO-3 exchanges one and a half times as much, because the weights travel too.<span class="sym">$n$ — GPUs taking part; bytes — size of the vector to be summed</span></span>
+  <h2>Rules of thumb</h2>
+  <ul>
+    <li>If the model fits, use data parallelism alone. If it almost fits, add sharding.</li>
+    <li>Put tensor slices inside one server, where links are fastest. Put pipeline stages and data copies across servers, because they talk less often.</li>
+    <li>Data copies need a batch that is large enough to be split; see <a href="../../19-training-deep-networks/batch-size-scaling/index.html">batch size and scaling</a>.</li>
+    <li>With experts, the slowest GPU sets the pace. If too many tokens choose the same expert, the others wait, so load balancing is essential (see <a href="../../24-transformer-architectures/moe/index.html">mixture of experts</a>).</li>
+  </ul>
+  <p><b>About the lab.</b> It is a calculator, not a measurement. Assumptions: 80 GB and 400 trillion useful operations per second per GPU; 128 sequences of 4,096 tokens per step; activations recomputed, so one vector per layer and token is stored; one link speed for all connections; experts perfectly balanced, with 10% of the MoE's weights shared and 1/16 of the experts active per token. Communication is never overlapped with computing, which real systems do wherever possible. Trust the comparisons, not the seconds.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li><b>Micro-batches fill the pipeline.</b> At the start, a 70-billion model on 32 GPUs wastes 43% of the time waiting and needs 91 GB per GPU, too much. Raise the micro-batches from 4 to 16: waiting falls to 16%, the step from 39 to 27 seconds, and at 75 GB it fits, because smaller pieces are in flight.</li>
+      <li><b>Same speed, a seventh of the memory.</b> Choose the 7-billion model with D = 8, T = 1, P = 1, M = 8. The step takes 7.1 s but needs 114 GB per GPU. Tick "shard the copies": 16 GB, and the step takes only 7.2 s.</li>
+      <li><b>Slices need fast links.</b> Same model with D = 1, T = 8, sharding off. At 100 GB/s, eight GPUs are only 3.3 times as fast as one, as 58% of the time goes into exchange. At 1,000 GB/s they are 7 times as fast; at 10 GB/s, slower than a single GPU.</li>
+      <li><b>Experts travel light.</b> Set D = 8, T = 4, P = 8, M = 16 at 100 GB/s and compare the 405-billion model with the 400-billion mixture. The first needs 207 GB per GPU, the second 43 GB, because each copy holds only 16 of the 128 experts. Its step is also six times faster, as each token uses only a few experts.</li>
+      <li><b>No split wins everywhere.</b> For the 405-billion model on 128 GPUs, let the button search at 50 GB/s and at 100 GB/s. With slow links it picks 8 pipeline stages; with faster ones it drops the pipeline and uses 32 sharded copies of 4 slices.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Shoeybi et al., "Megatron-LM: training multi-billion parameter language models using model parallelism" (2019); Y. Huang et al., "GPipe: efficient training of giant neural networks using pipeline parallelism", NeurIPS (2019); D. Narayanan et al., "PipeDream: generalized pipeline parallelism for DNN training", SOSP (2019); S. Rajbhandari et al., "ZeRO: memory optimizations toward training trillion parameter models", SC (2020, arXiv 2019); D. Lepikhin et al., "GShard: scaling giant models with conditional computation and automatic sharding", ICLR (2021, arXiv 2020); D. Narayanan et al., "Efficient large-scale language model training on GPU clusters using Megatron-LM", SC (2021); Y. Zhao et al., "PyTorch FSDP: experiences on scaling fully sharded data parallel" (2023); P. Qi et al., "Zero bubble pipeline parallelism", ICLR (2024, arXiv 2023); Llama Team, "The Llama 3 herd of models" (2024); DeepSeek-AI, "DeepSeek-V3 technical report" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="g"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const FLOPS = 4e14, CAP = 80e9, SEQ = 128, TOK = SEQ * 4096;
+const MODELS = { s: { name: "7 billion parameters", P: 7e9, L: 32, d: 4096 }, m: { name: "70 billion", P: 70e9, L: 80, d: 8192 }, l: { name: "405 billion", P: 405e9, L: 126, d: 16384 }, e: { name: "400 billion, mixture of 128 experts", P: 400e9, L: 60, d: 7168, shared: 0.1, act: 1 / 16 } };
+const pw = (v) => 2 ** v, ui = L.controls("#ctl", {
+  model: { type: "select", label: "model", options: Object.fromEntries(Object.entries(MODELS).map(([k, m]) => [k, m.name])), value: "m" },
+  bw: { label: "link speed between GPUs", min: 1, max: 3, step: 0.1, value: 2, fmt: (v) => `${Math.round(10 ** v)} GB/s` },
+  D: { label: "data copies D", min: 0, max: 5, value: 1, fmt: pw }, T: { label: "tensor slices T", min: 0, max: 4, value: 2, fmt: pw },
+  P: { label: "pipeline stages P", min: 0, max: 4, value: 2, fmt: pw }, M: { label: "micro-batches M", min: 0, max: 5, value: 2, fmt: pw },
+  z: { type: "check", label: "shard the copies (ZeRO-3 / FSDP)", value: false },
+  btns: { type: "buttons", items: [{ label: "Find the fastest split that fits", primary: true, onClick: () => { optimise(); draw(); } }] },
+}, (key) => { // a micro-batch needs at least one sequence, so D × M is at most 128
+  if (ui.v.D + ui.v.M > 7) { if (key === "M") ui.set("D", 7 - ui.v.M); else ui.set("M", 7 - ui.v.D); }
+  found = null; draw();
+});
+let found = null;
+// Everything about one training step for a given split. Times in seconds, memory in bytes.
+function plan(md, D, T, P, M, z, W) {
+  const moe = !!md.shared, act = moe ? md.P * (md.shared + (1 - md.shared) * md.act) : md.P, tok = TOK / (D * M), lay = md.L / P, ring = (x, n) => (2 * x * (n - 1)) / n / W;
+  const f = (2 * act * tok) / (P * T) / FLOPS, talkT = lay * 2 * ring(tok * md.d * 2, T), talkE = moe ? (lay * 2 * ((tok * md.d * 2) / T) * (D - 1)) / D / W : 0, talk = talkT + talkE, hop = P > 1 ? (tok * md.d * 2) / T / W : 0;
+  const wSync = (moe ? md.P * md.shared : md.P) / (T * P), sync = ring(wSync * 2, D) * (z ? 1.5 : 1);
+  // the "one forward, one backward" schedule: each stage works through a fixed list, waiting for its neighbours
+  const list = L.range(P).map((s) => { const w = Math.min(M, P - s), o = L.range(w).map((m) => ["F", m]); for (let m = 0; m < M; m++) { o.push(["B", m]); if (w + m < M) o.push(["F", w + m]); } return o; });
+  const end = {}, ops = [], at = new Array(P).fill(0), free = new Array(P).fill(0); let left = 2 * M * P;
+  while (left) for (let s = 0; s < P; s++) while (at[s] < list[s].length) {
+    const [k, m] = list[s][at[s]], need = k === "F" ? (s ? end[`F${m}_${s - 1}`] : -hop) : s < P - 1 ? end[`B${m}_${s + 1}`] : end[`F${m}_${s}`] - hop; if (need === undefined) break;
+    const t0 = Math.max(free[s], need + hop), c = k === "F" ? f : 2 * f; ops.push({ k, m, s, t: t0, c, talk }); free[s] = t0 + c + talk; end[`${k}${m}_${s}`] = free[s]; at[s]++; left--;
+  }
+  const body = Math.max(...free), time = body + sync, compute = 3 * f * M, share = moe ? md.P * (md.shared / (z ? D : 1) + (1 - md.shared) / D) : md.P / (z ? D : 1), per = share / (T * P);
+  return { ops, body, time, sync, compute, talk: 2 * M * talk, idle: body - compute - 2 * M * talk, mem: [per * 4, per * 12, (tok * Math.min(M, P) * lay * md.d * 2) / T], N: D * T * P, ideal: (6 * act * TOK) / FLOPS, per };
+}
+const cur = () => plan(MODELS[ui.v.model], pw(ui.v.D), pw(ui.v.T), pw(ui.v.P), pw(ui.v.M), ui.v.z, 10 ** ui.v.bw * 1e9);
+function optimise() { // try every split of the same number of GPUs
+  const n = ui.v.D + ui.v.T + ui.v.P, W = 10 ** ui.v.bw * 1e9; let best = null;
+  for (let D = 0; D <= 5; D++) for (let T = 0; T <= 4; T++) { const P = n - D - T; if (P < 0 || P > 4) continue; for (let M = 0; M <= 5; M++) { if (D + M > 7) continue; for (const z of [false, true]) { if (z && !D) continue; const q = plan(MODELS[ui.v.model], pw(D), pw(T), pw(P), pw(M), z, W); if (L.sum(q.mem) <= CAP && (!best || q.time < best.q.time * 0.999)) best = { q, D, T, P, M, z }; } } }
+  if (!best) { found = "none"; return; } for (const k of ["D", "T", "P", "M", "z"]) ui.set(k, best[k]); found = "ok";
+}
+const Pm = new L.Plot("#m", { height: 210, xlim: [0, 1], ylim: [0, 1], pad: { l: 70, r: 8, t: 24, b: 8 } }), Pg = new L.Plot("#g", { height: 190, xlim: [0, 1], ylim: [0, 1], pad: { l: 70, b: 34, t: 8 } }), Pb = new L.Plot("#b", { height: 110, xlim: [0, 1], ylim: [0, 2], pad: { l: 8, r: 8, t: 6, b: 6 } });
+Pm.ondraw = Pg.ondraw = Pb.ondraw = draw;
+const time = (s) => (s < 1 ? `${L.fmt(s, 2)} s` : `${L.fmt(s, 1)} s`), gb = (v) => `${v < 1e10 ? L.fmt(v / 1e9, 1) : Math.round(v / 1e9).toLocaleString("en")} GB`;
+function draw() {
+  const md = MODELS[ui.v.model], D = pw(ui.v.D), T = pw(ui.v.T), P = pw(ui.v.P), M = pw(ui.v.M), r = cur(), z = ui.v.z && D > 1, moe = !!md.shared, mem = L.sum(r.mem), fits = mem <= CAP;
+  // who holds what: one box per GPU
+  Pm.setLimits([0, D], [0, P]); Pm.clear(); const gap = 0.07, cw = (1 - gap) / T;
+  for (let a = 0; a < D; a++) {
+    for (let s = 0; s < P; s++) for (let t = 0; t < T; t++) {
+      const x0 = a + t * cw + cw * 0.05, x1 = a + (t + 1) * cw - cw * 0.05, y1 = P - s - 0.06, y0 = P - s - 0.94, c = L.series(a % 8); Pm.rect(x0, y0, x1, y1, { color: c, alpha: z ? 0.18 : 0.75 });
+      if (z) { const h = (y1 - y0) / D; Pm.rect(x0, y1 - (a + 1) * h, x1, y1 - a * h, { color: c, alpha: 1 }); }
+      if (Pm.sx(x1 - x0) > 38 && Pm.sy(y1 - y0) > 16) Pm.text(`${L.fmt((100 * r.per) / md.P, r.per / md.P < 0.1 ? 1 : 0)}%`, (x0 + x1) / 2, (y0 + y1) / 2, { align: "center", baseline: "middle", size: 11.5, weight: 600 });
+    }
+    if (Pm.sx(1) > 46 || a === 0) Pm.text(D === 1 ? "all 128 sequences" : Pm.sx(1) > 125 ? `copy ${a + 1}: ${SEQ / D} sequences` : `copy ${a + 1}`, a + (1 - gap) / 2, P, { align: "center", dy: -8, size: 11.5, weight: 600 });
+  }
+  for (let s = 0; s < P; s++) if (P <= 8 || s % 2 === 0) { const l0 = Math.round((s * md.L) / P) + 1, l1 = Math.round(((s + 1) * md.L) / P); Pm.text(`layers ${l0}–${l1}`, 0, P - s - 0.5, { align: "right", baseline: "middle", dx: -6, size: 10.5, color: L.col("ink2") }); }
+  document.getElementById("cap").innerHTML = `${r.N} GPU${r.N > 1 ? "s" : ""}, one box each. The number is the share of the model's weights stored on that GPU.` + (moe ? ` Each copy holds ${128 / D} of the 128 experts.` : "") + (z ? " Dark = the shard it stores; the light part is fetched when needed." : "");
+  // timeline of one step
+  const cF = L.col("s1"), cB = L.col("s3"), cT = L.col("s2"), cS = L.col("s7"); Pg.setLimits([0, r.time], [0, P]); Pg.clear().axes({ xlabel: "time within one step (seconds)", grid: false, yticks: [] });
+  Pg.rect(0, 0, r.body, P, { color: L.col("ink2"), alpha: 0.12 }); const ctx = Pg.ctx;
+  for (const o of r.ops) { const y = Pg.Y(P - o.s - 0.08), h = Pg.sy(0.84), x = Pg.X(o.t), w = Pg.sx(o.c), w2 = Pg.sx(o.talk); ctx.fillStyle = o.k === "F" ? cF : cB; ctx.fillRect(x, y, Math.max(0.7, w - (w2 ? 0 : 0.8)), h); if (w2) { ctx.fillStyle = cT; ctx.fillRect(x + w, y, Math.max(0.5, w2 - 0.8), h); } if (w > 13 && h > 12) Pg.text(String(o.m + 1), o.t + o.c / 2, P - o.s - 0.5, { align: "center", baseline: "middle", size: 10.5, color: "#fff", halo: false }); }
+  if (r.sync) Pg.rect(r.body, 0, r.time, P, { color: cS, alpha: 0.9 }); for (let s = 0; s < P; s++) if (P <= 8 || s % 2 === 0) Pg.text(`stage ${s + 1}`, 0, P - s - 0.5, { align: "right", baseline: "middle", dx: -6, size: 10.5, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "forward (number = micro-batch)", color: cF }, { label: "backward", color: cB }, { label: moe ? "tensor + expert exchange" : "tensor exchange", color: cT }, { label: z ? "weights + gradients exchanged between copies" : "gradients averaged between copies", color: cS }, { label: "idle", color: L.rgba(L.col("ink2"), 0.2) }]);
+  // memory and time as stacked bars
+  Pb.clear(); const full = Math.max(CAP * 1.25, mem * 1.05), cm = ["s4", "s5", "ink2"].map((c) => L.col(c)), bx = Pb.pl, bw = Pb.pr - Pb.pl; let x = bx; const c2 = Pb.ctx;
+  r.mem.forEach((v, i) => { const w = (v / full) * bw; c2.fillStyle = cm[i]; c2.fillRect(x, 28, w, 22); x += w; }); const cx = bx + (CAP / full) * bw; c2.fillStyle = fits ? L.col("ink") : L.col("s8"); c2.fillRect(cx - 1, 20, 2.5, 36);
+  Pb.text(`memory per GPU: ${gb(mem)} ${fits ? "" : "– does not fit!"}`, bx, 18, { px: true, size: 12.5, weight: 600, color: fits ? L.col("ink") : L.col("s8") }); Pb.text("80 GB", cx, 15, { px: true, align: cx > bx + bw * 0.5 ? "right" : "left", size: 11.5 });
+  x = bx; [[r.compute, cF], [r.talk, cT], [Math.max(0, r.idle), L.rgba(L.col("ink2"), 0.3)], [r.sync, cS]].forEach(([v, c]) => { const w = (v / r.time) * bw; c2.fillStyle = c; c2.fillRect(x, 80, w, 22); x += w; }); Pb.text(`where one GPU's time goes: computing ${L.pct(r.compute / r.time, 0)}`, bx, 72, { px: true, size: 12.5, weight: 600 });
+  L.legend("#leg2", [{ label: "weights + gradients", color: cm[0] }, { label: "optimizer state", color: cm[1] }, { label: "activations", color: cm[2] }]);
+  L.readout("#ro", { GPUs: r.N, "time per step": time(r.time), "speed-up over one (imaginary, big enough) GPU": `${L.fmt(r.ideal / r.time, 1)} of ${r.N}`, "memory per GPU": gb(mem) + (fits ? "" : " ✗"), "lost to exchange": L.pct((r.talk + r.sync) / r.time, 0), "lost to waiting": L.pct(Math.max(0, r.idle) / r.time, 0), ...(found === "none" ? { search: "no split of this many GPUs fits" } : found ? { search: "fastest split found" } : {}) });
+}
+draw();
+</script>
+</body></html>

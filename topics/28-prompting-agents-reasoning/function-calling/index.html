@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Function calling &amp; structured outputs</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.call{font:13px/1.6 ui-monospace,monospace;border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px}.call .u{font-family:var(--font);color:var(--ink2)}.call .o{min-height:1.6em;white-space:pre-wrap;word-break:break-all}.call .o span{border-radius:3px;padding:1px 0;margin-right:1px;background:var(--soft)}.call .o span.bad{background:var(--bad);color:#fff}.call .o span.risk{outline:1.5px solid var(--s2)}</style>
+</head>
+<body data-topic="function-calling" data-noterms="mask, precision, rank, complex, feature, weights">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A language model can talk, but it cannot check the weather or refund an order. A program can, if somebody gives it exact instructions such as <code>{"order_id":4417,"reason":"damaged"}</code>. <b>Function calling</b> is the agreement between the two: you describe your functions, the model answers with the name of one and its arguments, and <i>your code</i> runs it. But one missing quotation mark and the program stops. <b>Structured outputs</b> solve this like a paper form with tick boxes. While the model writes, every character that does not fit the form is simply not available. The form is then always filled in correctly. Whether the right box was ticked is another question.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Describe each function: a name, what it is for, and its arguments as a JSON Schema (types, allowed values, required fields). This text goes into the prompt.</li>
+      <li>The model decides: answer directly, or write a call.</li>
+      <li>Before every token, a small automaton built from the schema lists the tokens that can still lead to a valid result.</li>
+      <li>All other tokens get probability zero. The rest is rescaled, and one is drawn.</li>
+      <li>Your program checks the values, runs the function, and adds the result to the conversation.</li>
+      <li>The model reads the result and answers, or makes the next call.</li>
+    </ol>
+  </div>
+  <h2>PICARD (2021) → function calling (2023) → strict schemas (2024)</h2>
+  <p>Constrained decoding is older than chatbots: PICARD (Torsten Scholak et al., 2021) rejected tokens that would make an SQL query unparsable. Toolformer and ReAct showed that language models can use tools, and in June 2023 OpenAI made function calling an API feature: the developer sends JSON Schemas, the model replies with JSON. It was trained to do so, not forced, so it sometimes broke the format. In July 2023 Brandon Willard and Rémi Louf showed how to force it cheaply: compile the pattern into a finite-state machine and look up the allowed tokens for each state in advance (the library Outlines). Nested JSON needs a stack as well; XGrammar (Yixin Dong et al., 2024) made such grammars fast. In August 2024 OpenAI released strict structured outputs and reported 100% on its own test of complex schemas, against less than 40% for an older model without the constraint.</p>
+  $$p'(t\mid y_{\lt i})=\frac{m_t\,p(t\mid y_{\lt i})}{\sum_{s}m_s\,p(s\mid y_{\lt i})},\qquad m_t\in\{0,1\}$$
+  <span class="fx"><b>In words:</b> Keep the model's own probabilities, set the forbidden tokens to zero, and rescale the rest so that they add up to 1. The model still chooses; it only chooses among legal tokens. In practice the logits of forbidden tokens are set to minus infinity before the softmax.<span class="sym">$t$ — next token; $y_{\lt i}$ — the text so far; $m_t$ — 1 if the schema's automaton can still finish after $t$, else 0</span></span>
+  $$v=P(\text{valid})=\mathbb E\Big[\prod_i (1-\text{blocked}_i)\Big],\quad P_r(\text{valid})=1-(1-v)^{r+1}$$
+  <span class="fx"><b>In words:</b> Without the constraint, the risk adds up at every fork of the text. Most tokens are safe; a few places (does the answer start with "Sure!", is the number in quotes, which word is used) carry all the danger. Retrying helps if a single try is usually valid, and costs time and money if not.<span class="sym">$\text{blocked}_i$ — probability the model gives to forbidden tokens at position $i$; $\mathbb E$ — average over texts written with the constraint; $v$ — chance that one free try is valid; $P_r$ — the same after up to $r$ retries</span></span>
+  $$p_{\text{mask}}(y)=\frac{p(y)}{\prod_i Z_i(y)}\;\ne\;\frac{p(y)}{P(\text{valid})}=p(y\mid \text{valid})$$
+  <span class="fx"><b>In words:</b> A subtle point. Masking token by token is not the same as asking "what would the model say if it had to be valid?". The mask cannot look ahead: it happily lets the model start a word that later has only a bad ending. Retrying until valid gives the exact conditional distribution on the right; masking gives the one on the left. Usually they are close.<span class="sym">$Z_i$ — share of allowed probability at position $i$; $p(y)$ — probability of the whole text without constraint</span></span>
+  <h2>Valid is not the same as right</h2>
+  <p>The schema guarantees the form, never the content. Three habits follow. <b>Choose values in the user's words:</b> if people say "broken" and your list only has "damaged" and "other", you push the model to a guess. <b>Leave a way out:</b> a required field forces the model to write <i>something</i>. If the information may be missing, allow <code>null</code>, or tell the model to ask. <b>Leave room to think:</b> Tam et al. (2024) measured worse reasoning when models had to answer directly in a strict format; the makers of Outlines objected that the prompts were to blame. Both sides agree on the cure: a free text field for the reasoning before the answer field, as in <a href="../../28-prompting-agents-reasoning/chain-of-thought/index.html">chain of thought</a>. And always check the values on your side. The arguments are written by a model that may have read a hostile web page.</p>
+  <p><b>About the data.</b> The "model" is a list of complete answers with hand-set weights: a possible chatty start, several ways to fill each field, a possible wrong ending, a few hundred texts in total. Next-token probabilities, the schema check after every token and all percentages are computed exactly from that list. The weights are invented, and real models make fewer format errors today; the mechanism is the real one.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The lab opens at the most dangerous fork of the refund request. The model's favourite word is "broken" (46%), which is not on the list. The schema blocks it, and "damaged" rises from 33% to 61%. Asking for JSON only in the prompt gives a valid call in 28% of the tries; with the schema it is 100%, but only 58% are also right.</li>
+      <li>Lower the temperature to 0.3. With the schema, 93% are now right. Without it, three quarters still fail, because the favourite word itself is forbidden. A more careful model does not repair a badly chosen list.</li>
+      <li>Choose "weather, city missing". The model wants to write <code>null</code>, the schema demands a string, and 99% of its wish is blocked. It must invent a city: every call is valid and every one is wrong. Tick "city may be null", and 68% become right.</li>
+      <li>In the refund example compare "retry until valid" (50% right) with "schema enforced" (58%). The difference comes from the answer "damaged box": the mask lets the model start with "damaged" and then blocks the ending, while retrying throws the whole answer away.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Scholak et al., "PICARD: parsing incrementally for constrained auto-regressive decoding from language models", EMNLP (2021); T. Schick et al., "Toolformer: language models can teach themselves to use tools" (2023); OpenAI, "Function calling and other API updates" (June 2023) and "Introducing structured outputs in the API" (August 2024); B. Willard & R. Louf, "Efficient guided generation for large language models" (2023); Y. Dong et al., "XGrammar: flexible and efficient structured generation engine for large language models", MLSys (2025); Z. R. Tam et al., "Let me speak freely? A study on the impact of format restrictions on performance of large language models", EMNLP industry track (2024); W. Kurt, "Say what you mean: a response to 'Let me speak freely'" (.txt blog, 2024); S. G. Patil et al., "The Berkeley function calling leaderboard (BFCL)", ICML (2025).</div>
+</article>
+<aside class="lab">
+  <div class="call"><div class="u" id="user"></div><div class="u" id="schema"></div><div class="o" id="out"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div><div class="cap">Orange frame in the text above: the model put some probability on forbidden tokens here. ␣ is a space.</div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- three requests. Each field: what the model might write (weight), and what the schema allows ----
+const WORD = /^"[^"]{1,24}"$/, CASES = {
+  weather: { user: "Will it rain in Oslo on the 5th? In Celsius, please.", fn: "get_forecast", fields: [
+    { name: "city", type: "string", say: { '"Oslo"': 95, '"Bergen"': 5 }, want: '"Oslo"' },
+    { name: "unit", type: "enum", allow: ['"celsius"', '"fahrenheit"'], say: { '"celsius"': 78, '"Celsius"': 10, '"C"': 8, '"fahrenheit"': 4 }, want: '"celsius"' },
+    { name: "day", type: "integer", say: { "5": 86, '"5"': 9, "five": 3, "6": 2 }, want: "5" }] },
+  refund: { user: "Order 4417 arrived broken. I want my money back!", fn: "create_refund", fields: [
+    { name: "order_id", type: "integer", say: { "4417": 88, '"4417"': 10, "4471": 2 }, want: "4417" },
+    { name: "reason", type: "enum", allow: ['"damaged"', '"late"', '"wrong_item"', '"other"'], say: { '"broken"': 46, '"damaged"': 24, '"damaged box"': 9, '"other"': 15, '"wrong_item"': 6 }, want: '"damaged"' },
+    { name: "notify", type: "boolean", allow: ["true", "false"], say: { "true": 90, '"yes"': 7, "false": 3 }, want: "true" }] },
+  missing: { user: "Will it rain tomorrow?   (no city was given)", fn: "get_forecast", fields: [
+    { name: "city", type: "string", say: { "null": 70, '"London"': 12, '"unknown"': 10, '"your city"': 8 }, want: "null" },
+    { name: "day", type: "enum", allow: ['"today"', '"tomorrow"'], say: { '"tomorrow"': 93, '"Tomorrow"': 5, '"today"': 2 }, want: '"tomorrow"' }] } };
+const START = { "": 80, "Sure! ": 12, "```json\n": 8 }, STOP = { "}": 93, ",}": 4, "} Hope this helps!": 3 }, END = "⏹";
+const VOCAB = ['{"', '":"', '":', '","', '",', ',"', '"}', ',}', "city", "unit", "day", "order", "_id", "reason", "notify", "Os", "lo", "Ber", "gen", "Lon", "don", "un", "known", "your", " city", "cel", "Cel", "sius", "fahren", "heit", "five", "null", "true", "false", "yes", "bro", "ken", "dam", "aged", " box", "late", "wrong", "_item", "other", "to", "To", "morrow", "Sure", "! ", "```", "json", "Hope", " this", " helps", "44", "17", "71"].concat(L.range(95).map((i) => String.fromCharCode(32 + i)), ["\n"]);
+const byLen = [...new Set(VOCAB)].sort((a, b) => b.length - a.length), split = (s) => { const out = []; while (s) { const t = byLen.find((v) => s.startsWith(v)); out.push(t); s = s.slice(t.length); } return out; };
+// ---- the schema as an automaton: can this beginning of a text still become a valid call? ----
+function parts(cs, nullable) { const p = []; cs.fields.forEach((f, i) => { p.push([(i ? "," : "{") + `"${f.name}":`], f.type === "string" ? { word: true, or: nullable ? ["null"] : [] } : f.type === "integer" ? { int: true } : f.allow); }); p.push(["}"]); return p; }
+function status(s, p, i = 0) { // 2 = complete, 1 = can still be completed, 0 = dead
+  if (i === p.length) return s === "" ? 2 : 0; if (s === "") return 1; const q = p[i]; let best = 0;
+  if (q.word) { const m = s.match(/^"[^"]{1,24}"/); if (m) best = status(s.slice(m[0].length), p, i + 1); else if (/^"[^"]{0,24}$/.test(s)) best = 1; }
+  if (q.int) { const m = s.match(/^[1-9]\d{0,5}/); if (m) best = m[0] === s ? 1 : status(s.slice(m[0].length), p, i + 1); }
+  for (const o of q.or || (Array.isArray(q) ? q : [])) best = Math.max(best, s.startsWith(o) ? status(s.slice(o.length), p, i + 1) : o.startsWith(s) ? 1 : 0);
+  return best;
+}
+// ---- the model: a tree of token sequences with weights ----
+const ui = L.controls("#ctl", {
+  cs: { type: "select", label: "request", options: { refund: "refund a broken order", weather: "weather for a named city", missing: "weather, city missing" }, value: "refund" },
+  T: { label: "temperature", min: 0.3, max: 1.5, step: 0.05, value: 1 },
+  mask: { type: "check", label: "enforce the schema", value: true }, nullable: { type: "check", label: "city may be null", value: false },
+  btns: { type: "buttons", items: [{ label: "▶ Write a call", primary: true, id: "play", onClick: () => {} }, { label: "Next token", onClick: () => { if (over) restart(); else advance(); draw(); } }] },
+}, (k) => { if (k !== "T") { if (k === "cs") build(); grade(); restart(); toFork(); } draw(); });
+let root, P, want, at, hist, over, R, run = 0;
+function build() {
+  const cs = CASES[ui.v.cs]; let texts = Object.entries(START).map(([s, w]) => [s + "{", w]);
+  cs.fields.forEach((f, i) => { const tot = L.sum(Object.values(f.say)), nx = []; texts.forEach(([s, w]) => Object.entries(f.say).forEach(([v, q]) => nx.push([s + (i ? "," : "") + `"${f.name}":` + v, (w * q) / tot]))); texts = nx; });
+  texts = texts.flatMap(([s, w]) => Object.entries(STOP).map(([e, q]) => [s + e, w * q]));
+  want = "{" + cs.fields.map((f) => `"${f.name}":${f.want}`).join(",") + "}"; root = { text: "", w: 0, kids: new Map() };
+  const add = (toks, w) => { let nd = root; nd.w += w; toks.concat(END).forEach((t) => { if (!nd.kids.has(t)) nd.kids.set(t, { text: t === END ? nd.text : nd.text + t, w: 0, kids: new Map(), end: t === END }); nd = nd.kids.get(t); nd.w += w; }); };
+  // the same text can be cut into tokens in two ways: 2% of the time the model opens the city with ": and a separate "
+  texts.forEach(([s, w]) => { const t = split(s), i = t.indexOf("city") + 1; if (i && t[i] === '":"') { add(t, 0.98 * w); t.splice(i, 1, '":', '"'); add(t, 0.02 * w); } else add(t, w); });
+}
+function grade() { P = parts(CASES[ui.v.cs], ui.v.nullable); (function walk(nd) { nd.st = status(nd.text, P); nd.ok = nd.end ? nd.st === 2 : nd.st > 0; nd.kids.forEach(walk); })(root); }
+const options = (nd, mask) => { const k = [...nd.kids].map(([t, c]) => ({ t, c, p: c.w ** (1 / ui.v.T) })), z = L.sum(k.map((x) => x.p)); k.forEach((x) => (x.p /= z)); const zz = L.sum(k.map((x) => (x.c.ok ? x.p : 0))); k.forEach((x) => (x.q = mask ? (x.c.ok ? x.p / zz : 0) : x.p)); return Object.assign(k, { blocked: 1 - zz }); };
+function outcome(nd, mask) { if (nd.end) return nd.ok ? (nd.text === want ? [1, 0, 0] : [0, 1, 0]) : [0, 0, 1]; const r = [0, 0, 0]; for (const x of options(nd, mask)) if (x.q > 0) outcome(x.c, mask).forEach((v, i) => (r[i] += x.q * v)); return r; }
+function restart() { R = L.Random(40 + run++); at = root; hist = []; over = false; }
+function advance(force) { const o = options(at, ui.v.mask), i = force ? L.argmax(o.map((x) => (x.c.ok ? x.p : 0))) : R.categorical(o.map((x) => x.q)), x = o[i]; hist.push({ t: x.t, bad: !x.c.ok, risk: o.blocked > 0.02 }); at = x.c; if (at.end) over = true; }
+function toFork() { let best = null; const path = []; while (!at.end) { const o = options(at, true); if (!best || o.blocked > best) { best = o.blocked; path.best = hist.length; } advance(true); } const n = path.best; at = root; hist = []; over = false; for (let i = 0; i < n; i++) advance(true); } // show the most dangerous fork first
+let tick = 0;
+const loop = L.loop((dt) => { if (over) restart(); tick += dt; if (tick > 0.28) { tick = 0; advance(); draw(); if (over) return false; } });
+L.playButton(ui.els.play, loop, ["▶ Write a call", "⏸ Pause"]);
+const Pc = new L.Plot("#c", { height: 178, xlim: [0, 1], ylim: [4.95, -0.75], pad: { l: 92, r: 52, t: 6, b: 4 } });
+const Ps = new L.Plot("#s", { height: 190, xlim: [0, 1], ylim: [4, 0], pad: { l: 152, r: 24, t: 6, b: 26 } });
+Pc.ondraw = Ps.ondraw = draw;
+const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "↵"), show = (t) => (t === END ? "(end)" : t.replace("\n", "↵").replace(/ /g, "␣"));
+function draw() {
+  ui.els.nullable.closest(".ctl").style.display = ui.v.cs === "missing" ? "" : "none";
+  const cs = CASES[ui.v.cs], pc = (v) => L.pct(v, v > 0 && v < 0.1 ? 1 : 0);
+  document.getElementById("user").innerHTML = `<b>User:</b> ${esc(cs.user)}`;
+  document.getElementById("schema").innerHTML = `<b>Schema:</b> ${cs.fn}(` + cs.fields.map((f) => `${f.name}: ${f.allow && f.type === "enum" ? f.allow.map((a) => a.slice(1, -1)).join(" | ") : f.type}${f.name === "city" && ui.v.nullable ? " or null" : ""}`).join(", ") + ")";
+  let h = "", dead = false; hist.forEach((x) => { dead = dead || x.bad; if (x.t !== END) h += `<span class="${dead ? "bad" : x.risk ? "risk" : ""}">${esc(x.t)}</span>`; });
+  if (over) h += dead ? ' <b style="color:var(--bad)">✗ not valid</b>' : at.text === want ? ' <b style="color:var(--good)">✓ valid and right</b>' : ' <b style="color:var(--s2)">valid, but wrong</b>';
+  document.getElementById("out").innerHTML = h || "&nbsp;";
+  // next-token probabilities
+  Pc.clear(); const o = over ? [] : options(at, true).sort((a, b) => b.p - a.p).slice(0, 5), free = L.sum([...new Set(VOCAB)].map((t) => +(status(at.text + t, P) > 0)));
+  Pc.text(over ? "finished: press ▶ to write another one" : `next token: ${free} of the ${new Set(VOCAB).size} tokens in the vocabulary are allowed here`, 0, -0.45, { size: 12.5, weight: 600, baseline: "middle", dx: -84 });
+  o.forEach((x, i) => {
+    Pc.text(show(x.t), 0, i + 0.42, { align: "right", dx: -8, size: 12.5, baseline: "middle", color: L.col(x.c.ok ? "ink" : "s8") });
+    Pc.rect(0, i + 0.1, x.p, i + 0.4, { color: L.col("ink2"), alpha: 0.55 });
+    const q = ui.v.mask ? x.q : x.p; if (q > 0) Pc.rect(0, i + 0.44, q, i + 0.78, { color: L.col(x.c.ok ? "s1" : "s8"), alpha: 1 });
+    Pc.text(x.c.ok || !ui.v.mask ? pc(q) : "blocked", Math.max(q, x.p), i + 0.44, { dx: 6, size: 11.5, baseline: "middle", color: L.col(x.c.ok ? "ink" : "s8") });
+  });
+  L.legend("#leg", [{ label: "what the model wants", color: L.col("ink2") }, { label: ui.v.mask ? "after the schema: forbidden tokens removed, rest rescaled" : "what is drawn (no constraint)", color: L.col("s1") }, { label: "breaks the schema", color: L.col("s8") }]);
+  // outcomes of the three strategies, exact
+  const f = outcome(root, false), m = outcome(root, true), v = f[0] + f[1], a3 = 1 - (1 - v) ** 3, rows = [["prompt only", f], ["prompt, 2 retries", [(f[0] / v) * a3, (f[1] / v) * a3, 1 - a3]], ["retry until valid", [f[0] / v, f[1] / v, 0]], ["schema enforced", m]];
+  Ps.clear().axes({ xfmt: (x) => L.pct(x, 0), yticks: [], grid: false });
+  rows.forEach(([name, r], i) => { let x = 0; Ps.text(name, 0, i + 0.5, { align: "right", dx: -8, size: 12.5, baseline: "middle", weight: i === 3 ? 700 : 400 }); r.forEach((q, j) => { if (q > 0.0005) Ps.rect(x, i + 0.16, x + q, i + 0.84, { color: L.col(["s3", "s4", "s8"][j]), alpha: 1 }); if (q > 0.07) Ps.text(L.pct(q, 0), x + q / 2, i + 0.5, { align: "center", baseline: "middle", size: 12, weight: 650, color: "#fff", halo: false }); x += q; }); });
+  L.legend("#leg2", [{ label: "valid and right", color: L.col("s3") }, { label: "valid but wrong", color: L.col("s4") }, { label: "breaks the schema", color: L.col("s8") }]);
+  L.readout("#ro", { "valid, prompt only": L.pct(v, 1), "tries until valid (mean)": L.fmt(1 / v, 1), "valid, schema enforced": L.pct(m[0] + m[1], 0), "right, schema enforced": L.pct(m[0], 1), "blocked at this token": over ? "–" : L.pct(options(at, true).blocked, 0) });
+}
+build(); grade(); restart(); toFork(); draw();
+</script>
+</body></html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cost &amp; latency trade-offs: batches, spare servers and the slow 1%</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="cost-latency-tradeoffs" data-noterms="moment, moments, weight, prior, label, state, batch, batches, log, cascade, token, tail, kernel, margin">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A bus and a taxi bring people to the same place. The bus is cheap per person, because forty people share one driver. But you wait for it, and it stops on the way. The taxi leaves at once and costs ten times as much. Every service that answers with a model has to choose between bus and taxi, many times per second.</p>
+  <p>The reason is the hardware. A graphics card needs almost the same time for 1 input as for 8, since it computes them side by side. So it pays to collect a few requests and answer them together: a <b>batch</b>. And there is a second bill. Requests come in clumps, not evenly. To keep the waiting short even in a clump, some servers must stand idle most of the time. Speed is bought with idleness.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Write down the promise</b>: for example "99 of 100 answers within 100 milliseconds". This is called a service level objective (SLO).</li>
+    <li><b>Measure</b> how long one batch takes, for several batch sizes.</li>
+    <li><b>Find the expected load</b>, including the busiest hour.</li>
+    <li><b>Try settings</b> (batch size, number of servers) in a test or a simulation.</li>
+    <li><b>Throw away</b> all settings that break the promise. From the rest take the cheapest.</li>
+    <li><b>Then look for bigger savings</b>: a smaller model, stored answers for repeated questions, or a small model first and the large one only for hard cases.</li>
+  </ol>
+</div>
+<h2>Queues (1909) → the tail at scale (2013) → batching for models (2017)</h2>
+<p><b>Agner Erlang</b> studied waiting telephone calls in Copenhagen in 1909, and <b>John Little</b> proved the law of queues in 1961. The large web services gave the topic a new twist. In 2013 <b>Jeffrey Dean</b> and <b>Luiz André Barroso</b> of Google explained why averages are useless there: a page that asks 100 servers waits for the <i>slowest</i> one. If each is slow in 1% of the cases, 63% of the pages are slow. <b>Daniel Crankshaw</b> and colleagues built Clipper in 2017, a server for models that finds the batch size by itself so that the promise is just kept. The idea "cheap model first" is older: the face detector of <b>Paul Viola</b> and <b>Michael Jones</b> (2001) rejects most of the picture with a tiny test. FrugalGPT (2023) does the same with large language models.</p>
+$$S(b)=s_0+s_1\,b,\qquad \text{capacity of one server}=\frac{b}{s_0+s_1 b}$$
+<span class="fx"><b>In words:</b> A batch costs a fixed start $s_0$ plus a little for each request. With $s_0$ = 20 ms and $s_1$ = 1.5 ms one server answers 47 requests per second one by one, 250 in batches of 8 and 471 in batches of 32. The gain levels off, because at most $1/s_1$ is possible.<span class="sym">$b$ — batch size; $S(b)$ — computing time of the batch; $s_0$ — fixed part; $s_1$ — extra time per request</span></span>
+$$\text{cost per request}=\frac{c\cdot\text{price per second}}{\lambda},\qquad \rho=\frac{\lambda\,S(b)}{c\,b}$$
+<span class="fx"><b>In words:</b> You pay for servers, not for answers. The same servers with twice the traffic halve the cost per request. $\rho$ says how busy the servers are. Near 1 the cost is lowest, and the queue explodes: there is no time left to catch up after a clump.<span class="sym">$c$ — number of servers; $\lambda$ — requests per second; $\rho$ — load: share of the time the servers must work if all batches are full</span></span>
+$$P(\text{page is slow})=1-(1-p)^n$$
+<span class="fx"><b>In words:</b> If one page needs $n$ answers at the same time, it waits for the slowest. With $p$ = 1% and $n$ = 10, already 9.6% of the pages are slow. To keep the promise for pages, each single answer must be much better than promised.<span class="sym">$p$ — chance that one answer is slow; $n$ — answers needed for one page</span></span>
+<h2>Pitfalls</h2>
+<ul>
+  <li><b>Never report the average latency alone.</b> Users remember the slow ones, and users with many clicks meet them every day.</li>
+  <li><b>A load test that waits for the answer</b> before it sends the next request hides the queue. Send requests at fixed random times, as here.</li>
+  <li><b>Language models are different</b>: answers have different lengths, so requests join and leave a running batch (see <a href="../../26-llm-inference-serving/continuous-batching/index.html">continuous batching</a> and <a href="../../29-llm-evaluation-safety/llm-latency-cost/index.html">LLM latency and cost</a>).</li>
+  <li><b>When not to bother:</b> if the answers are needed tomorrow, compute them at night in huge batches. No queue, no promise, lowest price.</li>
+</ul>
+<p>The mathematics behind the waiting times is on the page about <a href="../../08-markov-monte-carlo/queueing-theory/index.html">queueing theory</a>.</p>
+<p><b>About the data.</b> Simulated: 6,000 requests at random moments, a server with $s_0$ = 20 ms and $s_1$ = 1.5 ms, and an invented price of €2 per server and hour. With the slider you can add hiccups: now and then a batch takes 100 ms longer, as happens when a computer cleans its memory. A free server takes whatever is waiting, up to the largest batch.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Start: 8 servers answer every request alone. 99% of the answers come within 46 ms, for €14.81 per million. Press "Take the cheapest setting": one server with batches of up to 32 needs 90 ms and €1.85. The promise is still kept, for an eighth of the price. In the upper plot the bars now move in steps: these are the buses.</li>
+    <li>Set the largest batch back to 1. With 7 servers: 91 ms. With 6 servers the load is 108%, and the queue grows without end. One server less is not "a little slower", it is a wall.</li>
+    <li>Lower the traffic to 50 requests per second. The cheapest setting now costs €11.11 per million, six times more than at 300. Less than one server is not possible, so small services are expensive per answer.</li>
+    <li>Back to 300, with batch 8 and 2 servers. Let 0.5% of the batches have a hiccup: still 67 ms. Now let one page need 5 answers: 143 ms, the promise is broken, and no number of servers repairs it. The cure of Dean and Barroso: if an answer is late, ask a second server and take whichever comes first.</li>
+  </ul>
+</div>
+<div class="refs">References: J. D. C. Little, "A proof for the queuing formula: L = λW" (Operations Research, 1961); P. Viola & M. Jones, "Rapid object detection using a boosted cascade of simple features" (CVPR, 2001); J. Dean & L. A. Barroso, "The tail at scale" (Communications of the ACM, 2013); D. Crankshaw et al., "Clipper: a low-latency online prediction serving system" (NSDI, 2017); L. Chen, M. Zaharia & J. Zou, "FrugalGPT: how to use large language models while reducing cost and improving performance" (2023).</div>
+</article>
+<aside class="lab">
+<div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+<div class="row2" style="margin-top:10px"><div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div><div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div></div>
+<div class="controls" id="ctl"></div>
+<div id="ro"></div>
+</aside>
+</div>
+<script>
+const S0 = 20, S1 = 1.5, PRICE = 2, SLO = 100, NR = 6000, BS = [1, 2, 4, 8, 16, 32], CMAX = 12;
+let seed = 1;
+const ui = L.controls("#ctl", {
+  lam: { label: "requests per second", min: 20, max: 600, step: 10, value: 300 },
+  b: { label: "largest batch", min: 0, max: 5, step: 1, value: 0, fmt: (v) => 2 ** v },
+  c: { label: "servers", min: 1, max: CMAX, step: 1, value: 8 },
+  h: { label: "hiccups: batches that take 100 ms longer", min: 0, max: 0.02, step: 0.001, value: 0, fmt: (v) => L.pct(v, 1) },
+  n: { label: "answers needed for one page", min: 1, max: 10, step: 1, value: 1 },
+  bt: { type: "buttons", items: [{ label: "Take the cheapest setting that keeps the promise", primary: true, onClick: () => { const k = grid().best; if (k) { ui.set("b", Math.log2(k.b)); ui.set("c", k.c); } draw(); } }, { label: "Other requests", onClick: () => { seed++; draw(); } }] },
+}, () => draw());
+const svc = (b) => S0 + S1 * b;
+function arrivals() { const R = L.Random(seed), a = new Float64Array(NR); let t = 0; for (let i = 0; i < NR; i++) a[i] = t += R.exp(ui.v.lam / 1000); return a; }
+function simulate(a, B, c) { // one queue; the server that is free first takes the next batch; z spreads the hiccups evenly
+  let z = L.Random(seed + 70).u(); const free = new Float64Array(c), start = new Float64Array(NR), end = new Float64Array(NR), size = []; let i = 0;
+  while (i < NR) { let s = 0; for (let j = 1; j < c; j++) if (free[j] < free[s]) s = j; const t = Math.max(free[s], a[i]); let k = 1; while (k < B && i + k < NR && a[i + k] <= t) k++; let e = t + svc(k); if ((z += ui.v.h) >= 1) { z -= 1; e += 100; } for (let q = i; q < i + k; q++) { start[q] = t; end[q] = e; } free[s] = e; size.push(k); i += k; }
+  return { start, end, size: NR / size.length };
+}
+const euro = (c) => ((c * PRICE) / (ui.v.lam * 3600)) * 1e6, lat = (a, r) => { const l = new Float64Array(NR); for (let i = 0; i < NR; i++) l[i] = r.end[i] - a[i]; return l.sort(); }, at = (l, q) => l[Math.min(NR - 1, Math.floor(q * NR))], level = () => 0.99 ** (1 / ui.v.n);
+function grid() { const a = arrivals(), K = []; BS.forEach((b) => { for (let c = 1; c <= CMAX; c++) if (c * 1000 * b > ui.v.lam * (svc(b) + 100 * ui.v.h)) K.push({ b, c, p: at(lat(a, simulate(a, b, c)), level()) }); }); const ok = K.filter((k) => k.p <= SLO).sort((x, y) => x.c - y.c || x.p - y.p); return { K, best: ok[0] }; }
+const Pa = new L.Plot("#a", { height: 260, xlim: [0, 300], ylim: [46, -1], pad: { l: 40, b: 30, t: 8 } }), Pb = new L.Plot("#b", { height: 260, xlim: [0, 300], ylim: [0, 1], pad: { l: 12, r: 10, b: 30, t: 20 } }), Pc = new L.Plot("#c", { height: 260, xlim: [0, 10], ylim: [1.3, 3.3], pad: { l: 46, b: 30, t: 8 } }); Pa.ondraw = Pb.ondraw = Pc.ondraw = draw;
+function draw() {
+  const { lam, c, n } = ui.v, b = 2 ** ui.v.b, a = arrivals(), r = simulate(a, b, c), l = lat(a, r), p50 = at(l, 0.5), p99 = at(l, level()), rho = (lam * (svc(b) + 100 * ui.v.h)) / (1000 * b * c), over = rho >= 1, M = 45, i0 = 1500, t0 = a[i0], good = p99 <= SLO && !over;
+  const T = Math.max(...L.range(M).map((i) => r.end[i0 + i])) - t0; Pa.setLimits([0, Math.min(T * 1.03, 1500)], null); Pa.clear().axes({ xlabel: "time, ms", ylabel: "request", yticks: [] }); Pa.clip();
+  for (let i = 0; i < M; i++) { const q = i0 + i, x = a[q] - t0, s = r.start[q] - t0, e = r.end[q] - t0; Pa.rect(x, i - 0.36, s, i + 0.36, { color: L.col("s4"), alpha: 0.75 }); Pa.rect(s, i - 0.36, e, i + 0.36, { color: L.col("s1"), alpha: 0.85 }); } Pa.clip(false);
+  L.legend("#leg1", [{ label: "waiting", color: L.col("s4") }, { label: "being computed (one batch: bars that start together)", color: L.col("s1") }]);
+  const hi = Math.min(Math.max(150, at(l, 0.999) * 1.1), 3000), h = L.histogram(Array.from(l), 0, hi, 50), mx = Math.max(...h.counts); Pb.setLimits([0, hi], [0, mx * 1.12]); Pb.clear().axes({ xlabel: "latency, ms", y: false }); Pb.clip(); Pb.rect(SLO, 0, hi, mx * 1.12, { color: L.col("s8"), alpha: 0.08 }); Pb.bars(h.centers, h.counts, h.width * 0.92, { color: L.col("s1"), alpha: 0.75 }); Pb.vline(p50, { color: L.col("ink2"), width: 2 }); Pb.vline(p99, { color: L.col("s8"), width: 2.5 }); Pb.vline(SLO, { color: L.col("ink"), dash: [5, 4], width: 1.5 }); Pb.clip(false);
+  L.legend("#leg2", [{ label: "middle", color: L.col("ink2"), kind: "line" }, { label: n > 1 ? `99% of the pages (${n} answers each)` : "99% are faster", color: L.col("s8"), kind: "line" }, { label: "promise: 100 ms", color: L.col("ink"), kind: "dash" }]);
+  const g = grid(), lg = Math.log10, xm = euro(CMAX) * 1.04, clr = (k) => `rgb(${L.seq(0.25 + 0.15 * Math.log2(k)).map(Math.round)})`; Pc.setLimits([0, xm], null); Pc.clear().axes({ xlabel: "€ per million requests", ylabel: "99% latency, ms", yticks: [30, 100, 300, 1000].map(lg), yfmt: (v) => L.fmt(10 ** v, 0) }); Pc.clip(); Pc.rect(0, lg(SLO), xm, 3.3, { color: L.col("s8"), alpha: 0.08 });
+  BS.forEach((k) => { const q = g.K.filter((z) => z.b === k); Pc.line(q.map((z) => euro(z.c)), q.map((z) => lg(z.p)), { color: clr(k), width: 2 }); Pc.points(q.map((z) => [euro(z.c), lg(z.p)]), { color: clr(k), r: 3 }); }); Pc.hline(lg(SLO), { color: L.col("ink"), dash: [5, 4], width: 1.5 });
+  if (g.best) Pc.dot(euro(g.best.c), lg(g.best.p), { color: L.col("s3"), r: 9 }); Pc.dot(euro(c), Math.min(3.25, lg(p99)), { color: L.col("s8"), r: 6 }); Pc.clip(false);
+  L.legend("#leg3", [{ label: "batch 1", color: clr(1), kind: "line" }, { label: "batch 32", color: clr(32), kind: "line" }, { label: "yours", color: L.col("s8"), kind: "dot" }, { label: "cheapest that keeps the promise", color: L.col("s3"), kind: "dot" }]);
+  L.readout("#ro", { "promise (99% within 100 ms)": over ? "broken: overloaded" : good ? "kept" : "broken", "99% latency": over ? "grows without end" : L.fmt(p99, 0) + " ms", "middle latency": L.fmt(p50, 0) + " ms", "cost per million": "€" + euro(c).toFixed(2), "load ρ (with full batches)": L.pct(rho, 0), "average batch": L.fmt(r.size, 1), "cheapest setting": g.best ? `${g.best.c} server${g.best.c > 1 ? "s" : ""}, batch ${g.best.b}: €${euro(g.best.c).toFixed(2)}` : "none keeps the promise" });
+}
+draw();
+</script>
+</body></html>

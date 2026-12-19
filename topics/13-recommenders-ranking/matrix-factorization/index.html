@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matrix factorization for recommendation</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="matrix-factorization">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A ratings table (users × movies) is mostly empty: nobody has seen everything. Suppose tastes are driven by a few hidden factors, such as "how much action", "how romantic" or "how highbrow". Each user is a short vector of how much they like each factor, and each movie is a short vector of how much it has of each. A predicted rating is just their dot product. Learn these vectors from the ratings you <i>do</i> have, and the empty cells fill themselves in.</p>
+    <div class="how-title">How it works, step by step (alternating least squares)</div>
+    <ol class="how">
+      <li>Give every user a random vector $\mathbf p_u\in\mathbb R^k$ and every item a vector $\mathbf q_i\in\mathbb R^k$.</li>
+      <li>Fix the items and solve a small ridge regression for each user using only the ratings they gave.</li>
+      <li>Fix the users and solve for each item the same way.</li>
+      <li>Alternate until the error on held-out ratings stops improving. Predict missing cells as $\mathbf p_u^\top\mathbf q_i$.</li>
+    </ol>
+  </div>
+  <h2>The Netflix Prize (2006–2009)</h2>
+  <p>Netflix offered $1M for a 10% improvement on its recommender. Simon Funk's blog post on SGD "SVD" (2006) and the work of Koren, Bell and Volinsky turned latent-factor models into the winning core. Unlike a true SVD, the factorisation is fitted only to observed entries, with regularisation.</p>
+  $$\min_{P,Q}\ \sum_{(u,i)\in\Omega}\big(r_{ui}-\mathbf p_u^\top\mathbf q_i\big)^2+\lambda\Big(\sum_u\|\mathbf p_u\|^2+\sum_i\|\mathbf q_i\|^2\Big)$$
+  <span class="fx"><b>In words:</b> Make the dot products match the known ratings, but keep the vectors small to avoid memorising noise. Only observed cells count in the sum.<span class="sym">$\Omega$ — set of observed (user, item) pairs; $r_{ui}$ — rating</span><span class="sym">$\mathbf p_u,\mathbf q_i$ — $k$-dimensional user and item factors; $\lambda$ — regularisation strength</span></span>
+  $$\mathbf p_u=\Big(\sum_{i\in\Omega_u}\mathbf q_i\mathbf q_i^\top+\lambda I\Big)^{-1}\sum_{i\in\Omega_u}r_{ui}\,\mathbf q_i$$
+  <span class="fx"><b>In words:</b> With items fixed, each user's factors are the ridge-regression solution of "predict my ratings from the item vectors". The item update has the same form with roles swapped, so each half-step is an exact minimisation.<span class="sym">$\Omega_u$ — items rated by user $u$; $I$ — $k\times k$ identity</span></span>
+  <h3>Extensions</h3>
+  <ul>
+    <li>Biases: $\hat r_{ui}=\mu+b_u+b_i+\mathbf p_u^\top\mathbf q_i$ captures generous users and universally loved items.</li>
+    <li>Implicit feedback (clicks, views) uses weighted ALS (Hu, Koren & Volinsky, 2008). Matrix completion theory (Candès & Recht, 2009) shows when low-rank recovery is exact.</li>
+    <li>Modern recommenders use two-tower neural networks: the same dot-product idea with deep encoders, retrieved with nearest-neighbour search.</li>
+  </ul>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Run ALS with rank k = 3 (the true rank) and log₁₀ λ = 0, so λ = 1. Test RMSE falls to 0.59; always guessing the average rating gives 1.30 (1.1 to 1.2 on most other random tables).</li>
+      <li>Set log₁₀ λ = −2, then press Re-initialise and Run several times. Training error gets smaller, but test RMSE now depends on the random start: in 120 runs the middle half ended between 0.84 and 1.27. Too little regularisation overfits.</li>
+      <li>Set k = 10 with log₁₀ λ = −2. Training error almost vanishes (about 0.005) but test RMSE rises to about 1.5. Back at λ = 1 it is 0.76.</li>
+      <li>Lower the observed fraction to 10%. Recovery gets much harder.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Funk, "Netflix update: try this at home" (2006); Y. Koren, R. Bell & C. Volinsky, "Matrix factorization techniques for recommender systems", <i>IEEE Computer</i> (2009); Y. Hu, Y. Koren & C. Volinsky (2008); E. Candès & B. Recht, "Exact matrix completion via convex optimization" (2009).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div class="cap">Left: observed ratings (grey = missing). Right: model predictions for every cell. Rows = 40 users, columns = 25 items.</div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">RMSE on observed (train) vs hidden (test) ratings per ALS sweep</div><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NU = 40, NI = 25, TRUEK = 3;
+let R = [], mask = [], Pf = [], Qf = [], hist = [], it = 0;
+const ui = L.controls("#ctl", {
+  obs: { label: "fraction observed", min: 0.05, max: 0.9, step: 0.01, value: 0.35 },
+  k: { label: "model rank k", min: 1, max: 10, value: 3 },
+  lam: { label: "log₁₀ λ", min: -2, max: 1.5, step: 0.05, value: 0 },
+  btns: { type: "buttons", items: [{ label: "+1 ALS sweep", onClick: () => { als(); draw(); } }, { label: "▶ Run", primary: true, id: "play", onClick: () => {} }, { label: "Re-initialise", onClick: () => { init(); draw(); } }] },
+}, (key) => { if (key === "obs") gen(); init(); draw(); });
+function gen() {
+  const Rn = L.Random(11), U = L.range(NU).map(() => L.range(TRUEK).map(() => Rn.n())), V = L.range(NI).map(() => L.range(TRUEK).map(() => Rn.n()));
+  R = U.map((u) => V.map((v) => L.clamp(3 + 0.8 * L.dot(u, v) + Rn.n(0, 0.3), 1, 5)));
+  const Rm = L.Random(5); mask = R.map((r) => r.map(() => Rm.u() < ui.v.obs));
+}
+function init() { const k = ui.v.k; Pf = L.range(NU).map(() => L.range(k).map(() => L.R.n(0, 0.3))); Qf = L.range(NI).map(() => L.range(k).map(() => L.R.n(0, 0.3))); hist = []; it = 0; }
+const MU = 3;
+function solveRows(A, B, pick) { const k = ui.v.k, lam = 10 ** ui.v.lam; return A.map((_, a) => { const M = L.zeros(k, k), rhs = new Array(k).fill(0); B.forEach((q, b) => { const [ok, r] = pick(a, b); if (!ok) return; for (let i = 0; i < k; i++) { rhs[i] += (r - MU) * q[i]; for (let j = 0; j < k; j++) M[i][j] += q[i] * q[j]; } }); for (let i = 0; i < k; i++) M[i][i] += lam; return L.solve(M, rhs); }); }
+const pred = (u, i) => L.clamp(MU + L.dot(Pf[u], Qf[i]), 1, 5);
+function rmse(train) { let s = 0, n = 0; for (let u = 0; u < NU; u++) for (let i = 0; i < NI; i++) if (mask[u][i] === train) { s += (pred(u, i) - R[u][i]) ** 2; n++; } return Math.sqrt(s / Math.max(1, n)); }
+function als() { Pf = solveRows(Pf, Qf, (u, i) => [mask[u][i], R[u][i]]); Qf = solveRows(Qf, Pf, (i, u) => [mask[u][i], R[u][i]]); it++; hist.push([it, rmse(true), rmse(false)]); }
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 0.25) { acc = 0; als(); draw(); } if (it >= 40) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run", "⏸ Pause"]);
+const Pm = new L.Plot("#m", { height: 300, xlim: [0, 2 * NI + 3], ylim: [0, NU], pad: { l: 8, r: 8, t: 22, b: 8 } });
+const Pc = new L.Plot("#c", { height: 170, xlim: [0, 10], ylim: [0, 1.5], pad: { l: 40, b: 26 } });
+Pm.ondraw = Pc.ondraw = draw;
+function draw() {
+  const miss = L.hex2rgb(L.col("soft")), cf = (v) => L.seq((v - 1) / 4);
+  Pm.clear();
+  Pm.matrix(R, (v, r, c) => (mask[r][c] ? cf(v) : miss), [0, 0, NI, NU]);
+  Pm.matrix(R.map((row, u) => row.map((_, i) => pred(u, i))), (v) => cf(v), [NI + 3, 0, 2 * NI + 3, NU]);
+  Pm.text("observed", NI / 2, NU, { dy: -11, align: "center", weight: 600 });
+  Pm.text(`predicted (rank ${ui.v.k})`, NI + 3 + NI / 2, NU, { dy: -11, align: "center", weight: 600 });
+  const T = Math.max(10, it); Pc.setLimits([0, T], [0, Math.max(1, ...hist.map((h) => Math.max(h[1], h[2]))) * 1.1]);
+  Pc.clear().axes({ xlabel: "ALS sweep" }); Pc.hline(0.3, { color: L.col("neutral"), dash: [4, 4], width: 1.2 });
+  if (hist.length) { const xs = [0].concat(hist.map((h) => h[0])); Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.2 }); Pc.line(hist.map((h) => h[0]), hist.map((h) => h[2]), { color: L.col("s2"), width: 2.2 }); }
+  L.legend("#leg", [{ label: "train RMSE (observed cells)", color: L.col("s1"), kind: "line" }, { label: "test RMSE (hidden cells)", color: L.col("s2"), kind: "line" }, { label: "noise level 0.3", color: L.col("neutral"), kind: "dash" }]);
+  const nObs = L.sum(mask.map((r) => L.sum(r.map(Number))));
+  L.readout("#ro", { "observed ratings": `${nObs} of ${NU * NI}`, "parameters k·(users+items)": ui.v.k * (NU + NI), "train RMSE": hist.length ? L.fmt(hist[hist.length - 1][1], 3) : "—", "test RMSE": hist.length ? L.fmt(hist[hist.length - 1][2], 3) : "—" });
+}
+gen(); init(); als(); draw();
+</script>
+</body></html>

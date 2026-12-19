@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPO (proximal policy optimization)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="ppo">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Collecting experience is expensive, so you want to squeeze several gradient steps out of each batch. But a policy gradient is only trustworthy near the policy that collected the data. Step too far and you're optimising based on stale evidence, and performance can collapse. PPO puts a soft fence around the old policy. It measures how much more or less likely each action has become (the probability ratio), and once that ratio leaves $[1-\epsilon,1+\epsilon]$ in the helpful direction, the objective goes flat, so there is no more incentive to push. Simple, robust, and the default RL algorithm for years, including for RLHF.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Run the current policy $\pi_{\text{old}}$ to collect a batch of actions with advantages $\hat A$ (how much better than average each was).</li>
+      <li>For several epochs, compute the ratio $r=\pi_\theta(a)/\pi_{\text{old}}(a)$ for each sample.</li>
+      <li>Maximise the clipped objective $\min(r\hat A,\ \text{clip}(r,1-\epsilon,1+\epsilon)\hat A)$: gains are capped once $r$ moves past the fence.</li>
+      <li>Replace $\pi_{\text{old}}$ with the new policy, collect a fresh batch, and repeat.</li>
+    </ol>
+  </div>
+  <h2>Schulman et al. (2017)</h2>
+  <p>TRPO (Schulman et al., 2015) enforced a hard KL-divergence trust region with second-order optimisation. PPO replaced it with a first-order clipped surrogate that is much simpler to implement and works as well. It trained OpenAI Five (Dota 2), dexterous robot hands, and InstructGPT/ChatGPT's RLHF stage. GRPO (2024) is a critic-free variant for LLM reasoning.</p>
+  $$L^{\text{CLIP}}(\theta)=\mathbb E\Big[\min\big(r_\theta\,\hat A,\ \text{clip}(r_\theta,1-\epsilon,1+\epsilon)\,\hat A\big)\Big],\qquad r_\theta=\frac{\pi_\theta(a\mid s)}{\pi_{\text{old}}(a\mid s)}$$
+  <span class="fx"><b>In words:</b> For a good action ($\hat A&gt;0$), the objective rises with $r$ only until $1+\epsilon$; for a bad action ($\hat A&lt;0$), it falls with $r$ only until $1-\epsilon$. Taking the min makes it a pessimistic bound: you never get credit for moving <i>far</i>, but you are always penalised for moving the wrong way.<span class="sym">$\hat A$ — advantage estimate (e.g. GAE); $\epsilon$ — clip range (≈0.1–0.3)</span></span>
+  $$\hat A_t=\sum_{l\ge0}(\gamma\lambda)^l\,\delta_{t+l},\qquad \delta_t=r_t+\gamma V(s_{t+1})-V(s_t)$$
+  <span class="fx"><b>In words:</b> Generalised advantage estimation (GAE) averages multi-step TD errors with exponentially decaying weights, trading bias (small λ) against variance (large λ).<span class="sym">$V$ — learned critic; $\lambda$ — GAE parameter</span></span>
+  <p>The demo: a 1-D Gaussian policy chooses an action $a$; reward is the bumpy curve. Each iteration samples a batch from the old policy, then runs several epochs of gradient ascent on the <i>same</i> batch, either on the plain surrogate $r\hat A$ (no fence) or on PPO's clipped version.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train with PPO-clip, then Reset and train "unclipped" with the same settings. Compare the KL readout, which says how far the last batch moved the policy. Most steps are of similar size, but without the fence single batches throw the policy much further: the largest KL of a run is usually about 1.2, against 0.3 with clipping.</li>
+      <li>Push epochs to 30 and the learning rate to 0.1. Unclipped training commits to whichever bump it saw first and σ collapses fast: in about 1 run out of 5 it ends on the <i>small</i> bump. With clipping this almost never happens, but the fence is soft: the KL still reaches values in the hundreds, so big learning rates can overshoot.</li>
+      <li>The top chart shows the clipped objective for one sample with $\hat A&gt;0$ and $\hat A&lt;0$. Change ε and watch the flat regions move.</li>
+    </ul>
+  </div>
+  <div class="refs">References: J. Schulman et al., "Trust region policy optimization", ICML (2015); J. Schulman et al., "High-dimensional continuous control using generalized advantage estimation" (2015); J. Schulman, F. Wolski, P. Dhariwal, A. Radford & O. Klimov, "Proximal policy optimization algorithms" (2017); L. Ouyang et al., "Training language models to follow instructions with human feedback" (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="o"></canvas><div class="cap">Per-sample objective vs ratio r: left Â = +1, right Â = −1 (dashed = unclipped r·Â)</div></div>
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div class="cap">Expected reward of the policy per iteration</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const rew = (a) => Math.exp(-((a - 2) ** 2) / 0.8) + 0.5 * Math.exp(-((a + 1.8) ** 2) / 0.3);
+let adamM = [0, 0], adamV = [0, 0], adamT = 0;
+let mu = -0.2, ls = Math.log(0.8), it = 0, hist = [], lastKL = 0, oldMu = mu, oldLs = ls;
+const ui = L.controls("#ctl", {
+  mode: { type: "select", label: "objective", value: "clip", options: { clip: "PPO-clip", plain: "unclipped surrogate r·Â" } },
+  eps: { label: "clip ε", min: 0.05, max: 0.5, step: 0.01, value: 0.2 },
+  epochs: { label: "epochs per batch", min: 1, max: 30, value: 10 },
+  lr: { label: "Adam learning rate", min: 0.005, max: 0.2, step: 0.005, value: 0.03 },
+  B: { label: "batch size", min: 8, max: 256, value: 64 },
+  btns: { type: "buttons", items: [{ label: "+1 iteration", id: "one", onClick: () => { iterate(); draw(); } }, { label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { reset(); draw(); } }] },
+}, draw);
+const logp = (a, m, l) => -0.5 * ((a - m) / Math.exp(l)) ** 2 - l;
+const expR = (m, l) => { const s = Math.exp(l); return L.mean(L.linspace(-3, 3, 61).map((z) => rew(m + s * z) * Math.exp(-z * z / 2))) / L.mean(L.linspace(-3, 3, 61).map((z) => Math.exp(-z * z / 2))); };
+function iterate() {
+  oldMu = mu; oldLs = ls;
+  const s = Math.exp(ls), A = L.range(ui.v.B).map(() => mu + s * L.R.n()), Rw = A.map(rew), m = L.mean(Rw), sd = L.std(Rw) || 1, adv = Rw.map((r) => (r - m) / sd), lp0 = A.map((a) => logp(a, mu, ls));
+  for (let e = 0; e < ui.v.epochs; e++) {
+    let gm = 0, gl = 0;
+    A.forEach((a, i) => {
+      const r = Math.exp(logp(a, mu, ls) - lp0[i]), Ad = adv[i], eps = ui.v.eps;
+      const active = ui.v.mode === "plain" || (Ad > 0 ? r < 1 + eps : r > 1 - eps);
+      if (!active) return;
+      const sg = Math.exp(ls), dmu = (a - mu) / (sg * sg), dls = ((a - mu) / sg) ** 2 - 1; // d log pi
+      gm += (r * Ad * dmu) / A.length; gl += (r * Ad * dls) / A.length;
+    });
+    adamT++; const g = [gm, gl];
+    for (let k = 0; k < 2; k++) { adamM[k] = 0.9 * adamM[k] + 0.1 * g[k]; adamV[k] = 0.999 * adamV[k] + 0.001 * g[k] * g[k]; }
+    const step = (k) => (ui.v.lr * adamM[k] / (1 - 0.9 ** adamT)) / (Math.sqrt(adamV[k] / (1 - 0.999 ** adamT)) + 1e-8);
+    mu += step(0); ls = L.clamp(ls + step(1), Math.log(0.02), Math.log(3));
+  }
+  const s0 = Math.exp(oldLs), s1 = Math.exp(ls); lastKL = Math.log(s1 / s0) + (s0 * s0 + (oldMu - mu) ** 2) / (2 * s1 * s1) - 0.5;
+  it++; hist.push(expR(mu, ls));
+}
+let t0 = 0;
+function reset() { adamM = [0, 0]; adamV = [0, 0]; adamT = 0; mu = -0.2; ls = Math.log(0.8); it = 0; hist = []; lastKL = 0; }
+const loop = L.loop((dt) => { t0 += dt; if (t0 > 0.15) { t0 = 0; iterate(); draw(); } if (it >= 80) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Po = new L.Plot("#o", { height: 150, xlim: [0, 4.3], ylim: [-2.2, 2.2], pad: { l: 30, b: 24, r: 8 } });
+const P = new L.Plot("#p", { height: 220, xlim: [-4, 4], ylim: [-0.3, 1.3], pad: { l: 36, b: 26 } });
+const Pc = new L.Plot("#c", { height: 140, xlim: [0, 40], ylim: [0, 1.1], pad: { l: 40, b: 26 } });
+Po.ondraw = P.ondraw = Pc.ondraw = draw;
+function draw() {
+  const eps = ui.v.eps;
+  Po.clear();
+  [[0, 1], [2.3, -1]].forEach(([x0, A]) => {
+    Po.rect(x0, -2.2, x0 + 2, 2.2, { fill: false, stroke: L.col("axis") });
+    const rs = L.linspace(0, 2, 120), clip = (r) => Math.min(r * A, L.clamp(r, 1 - eps, 1 + eps) * A);
+    Po.line(rs.map((r) => x0 + r), rs.map((r) => r * A), { color: L.col("neutral"), dash: [4, 4], width: 1.2 });
+    Po.line(rs.map((r) => x0 + r), rs.map(clip), { color: L.col("s1"), width: 2.4 });
+    Po.line([x0 + 1 - eps, x0 + 1 - eps], [-2.2, 2.2], { color: L.col("grid"), width: 1 }); Po.line([x0 + 1 + eps, x0 + 1 + eps], [-2.2, 2.2], { color: L.col("grid"), width: 1 });
+    Po.text(`Â = ${A > 0 ? "+1" : "−1"}`, x0 + 0.08, 1.9, { size: 11, weight: 600 }); Po.text("r →", x0 + 1.95, -1.95, { align: "right", size: 10, color: L.col("ink2") });
+  });
+  const s = Math.exp(ls), s0 = Math.exp(oldLs);
+  P.clear().axes({ xlabel: "action a" });
+  P.fn(rew, { color: L.col("s3"), width: 2.2 });
+  const pdf = (a, m, sd) => Math.exp(-0.5 * ((a - m) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI));
+  const sc = 0.9 / pdf(0, 0, Math.min(s, s0) || 1) * 0.6;
+  if (it) P.fn((a) => sc * pdf(a, oldMu, s0), { color: L.col("neutral"), width: 1.6, dash: [5, 4] });
+  P.fnArea((a) => sc * pdf(a, mu, s), -4, 4, { color: L.col("s1"), alpha: 0.2 }); P.fn((a) => sc * pdf(a, mu, s), { color: L.col("s1"), width: 2.2 });
+  L.legend("#leg", [{ label: "reward(a)", color: L.col("s3"), kind: "line" }, { label: "current policy π(a)", color: L.col("s1"), kind: "line" }, { label: "policy before last update", color: L.col("neutral"), kind: "dash" }]);
+  const T = Math.max(40, it); Pc.setLimits([0, T], [0, 1.1]); Pc.clear().axes({ xlabel: "iteration" });
+  Pc.hline(Math.max(...L.linspace(-4, 4, 400).map(rew)), { color: L.col("ink"), dash: [6, 4], width: 1 });
+  if (hist.length) Pc.line(L.range(hist.length).map((i) => i + 1), hist, { color: L.col("s1"), width: 2.2 });
+  L.readout("#ro", { iteration: it, "policy μ, σ": `${L.fmt(mu, 2)}, ${L.fmt(s, 3)}`, "expected reward": L.fmt(expR(mu, ls), 3), "KL(old‖new) last step": L.fmt(lastKL, 3) });
+}
+draw();
+L.preview(ui.els.play, () => { iterate(); return it < 80; }, reset, { draw, also: [ui.els.one] });
+</script>
+</body></html>

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TF-IDF & BM25 ranking</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.docs{font-size:13px;line-height:1.45}.docs div{padding:3px 6px;border-bottom:1px solid var(--border)}.docs mark{background:color-mix(in srgb,var(--s4) 35%,transparent);color:inherit;border-radius:3px;padding:0 2px}.docs b{display:inline-block;min-width:2.2em}</style>
+</head>
+<body data-topic="tfidf-bm25">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To find documents that match a search, count how often the query words appear, but be smart about it. Words like "the" appear everywhere and say nothing, so rare words should count more: that's <b>IDF</b>. Mentioning "pizza" ten times doesn't make a page ten times more about pizza, so repeated words should saturate: that's BM25's <b>k₁</b>. And a long page mentions everything a bit, so long documents should be penalised: that's BM25's <b>b</b>. This simple formula is still the baseline every neural retriever is measured against, and it powers hybrid RAG search.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Tokenise documents and query into words (here: lowercase, strip punctuation, drop a few stop words).</li>
+      <li>For each query word, compute its rarity across the collection (IDF).</li>
+      <li>For each document, score each query word by a saturating function of its count, normalised for document length.</li>
+      <li>Sum over query words and sort documents by score.</li>
+    </ol>
+  </div>
+  <h2>From Spärck Jones (1972) to Okapi BM25 (1994)</h2>
+  <p>Karen Spärck Jones introduced inverse document frequency in 1972. Salton's vector-space model ranked documents by cosine similarity of TF-IDF vectors. Robertson and colleagues derived BM25 ("Best Match 25") from the probabilistic relevance framework and tested it in the Okapi system at TREC (1994).</p>
+  $$\text{tfidf}(t,d)=\text{tf}(t,d)\cdot\log\frac{N}{\text{df}(t)}$$
+  <span class="fx"><b>In words:</b> A word's weight in a document is how often it appears there times how rare it is in the collection. A word that appears in every document gets $\log 1=0$.<span class="sym">$\text{tf}(t,d)$ — count of term $t$ in document $d$; $\text{df}(t)$ — number of documents containing $t$; $N$ — number of documents</span></span>
+  $$\text{BM25}(q,d)=\sum_{t\in q}\text{IDF}(t)\cdot\frac{\text{tf}(t,d)\,(k_1+1)}{\text{tf}(t,d)+k_1\Big(1-b+b\,\dfrac{|d|}{\text{avgdl}}\Big)}$$
+  <span class="fx"><b>In words:</b> Each query term contributes its rarity times a term-frequency factor that rises quickly at first and then levels off at $k_1+1$. The denominator grows for longer-than-average documents, so a single mention counts for less in a long page.<span class="sym">$k_1$ — saturation (≈1.2–2); $b$ — length normalisation (0 = none, 1 = full; ≈0.75)</span><span class="sym">$|d|$ — document length in words; avgdl — average length</span></span>
+  $$\text{IDF}(t)=\ln\Big(1+\frac{N-\text{df}(t)+0.5}{\text{df}(t)+0.5}\Big)$$
+  <span class="fx"><b>In words:</b> BM25's IDF is derived from the log-odds that a term appears in relevant vs non-relevant documents. The +0.5 terms smooth the estimate, and the outer $1+$ keeps it positive.<span class="sym">$\ln$ — natural log</span></span>
+  <h3>Sparse vs dense retrieval</h3>
+  <p>BM25 matches exact words: it is fast (inverted index), explainable and strong on rare names and codes, but blind to synonyms ("car" vs "automobile"). Dense retrievers (DPR, embedding models) capture meaning but can miss exact matches. Production RAG systems usually combine both (hybrid search, e.g. reciprocal rank fusion), and learned sparse models like SPLADE sit in between.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Query <i>pizza oven</i>. Document 6 repeats "pizza" many times; with k₁ = 10 it wins, with k₁ = 1.2 it is tamed.</li>
+      <li>Set b = 0. The long encyclopedia-style document 9 climbs, because length is no longer penalised.</li>
+      <li>Query <i>best pizza</i>, then <i>the best pizza</i>. IDF only knows this small collection: "the" is in just 3 of the 10 documents, so its IDF (1.15) beats that of "pizza" (0.69), and document 9 climbs from rank 6 to 3 for containing "the". In a large collection nearly every document has "the", and its IDF drops to almost zero.</li>
+    </ul>
+  </div>
+  <div class="refs">References: K. Spärck Jones, "A statistical interpretation of term specificity and its application in retrieval" (1972); G. Salton, A. Wong & C. Yang, "A vector space model for automatic indexing" (1975); S. Robertson et al., "Okapi at TREC-3" (1994); S. Robertson & H. Zaragoza, "The probabilistic relevance framework: BM25 and beyond" (2009).</div>
+</article>
+<aside class="lab">
+  <div class="controls" id="ctl"></div>
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div class="cap">BM25 term-frequency factor vs raw tf (dashed) for an average-length document</div></div>
+  <div class="viz docs" id="docs"></div>
+</aside>
+</div>
+<script>
+const DOCS = [
+  "Wood-fired pizza oven at home: how to build a brick oven in your garden.",
+  "The best pizza dough recipe needs flour, water, salt and a long cold rise.",
+  "Neapolitan pizza is baked for ninety seconds in a very hot oven.",
+  "How to clean your kitchen oven without harsh chemicals.",
+  "Pasta carbonara: eggs, cheese, pepper and guanciale, no cream.",
+  "Pizza pizza pizza! We love pizza. Pizza night, pizza party, more pizza for everyone who loves pizza.",
+  "Electric ovens versus gas ovens: which heats more evenly for baking bread?",
+  "A guide to the best espresso machines for home baristas.",
+  "Encyclopedia entry on Italian cuisine: regional dishes include pasta, risotto, polenta, pizza, gelato, tiramisu, focaccia, ossobuco and many breads, cheeses, wines and cured meats from every region of the country, with history going back centuries and influences from Greek, Arab and Norman cooking traditions, and the article also mentions an oven once.",
+  "Thermometers help you measure oven temperature when baking.",
+];
+const STOP = new Set(["a", "an", "and", "at", "for", "in", "of", "to", "your", "is", "how", "on", "with", "from", "who", "we", "no", "be", "it", "which", "also", "once", "every", "more", "many", "very", "back", "the"]);
+const KEEP_THE = true; // keep "the" as a token to show that its IDF depends on the collection
+const tok = (s) => s.toLowerCase().replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter((w) => w && (!STOP.has(w) || (KEEP_THE && w === "the"))).map((w) => (w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w));
+const D = DOCS.map(tok), N = D.length, avgdl = L.mean(D.map((d) => d.length));
+const df = new Map(); D.forEach((d) => new Set(d).forEach((w) => df.set(w, (df.get(w) || 0) + 1)));
+const ui = L.controls("#ctl", {
+  q: { type: "text", label: "query", value: "pizza oven" },
+  k1: { label: "BM25 k₁ (tf saturation)", min: 0, max: 10, step: 0.1, value: 1.2 },
+  b: { label: "BM25 b (length normalisation)", min: 0, max: 1, step: 0.05, value: 0.75 },
+}, draw);
+const idfB = (t) => Math.log(1 + (N - (df.get(t) || 0) + 0.5) / ((df.get(t) || 0) + 0.5));
+const idfT = (t) => (df.get(t) ? Math.log(N / df.get(t)) : 0);
+function bm25(q, d) { const k1 = ui.v.k1, b = ui.v.b; return L.sum(q.map((t) => { const tf = d.filter((w) => w === t).length; return tf ? (idfB(t) * tf * (k1 + 1)) / (tf + k1 * (1 - b + (b * d.length) / avgdl)) : 0; })); }
+function tfidfCos(q, d) { const vocab = [...new Set(q.concat(d))], vec = (x) => vocab.map((t) => x.filter((w) => w === t).length * idfT(t)); const a = vec(q), c = vec(d), na = Math.hypot(...a), nc = Math.hypot(...c); return na && nc ? L.dot(a, c) / (na * nc) : 0; }
+const P = new L.Plot("#p", { height: 300, xlim: [0, 1], ylim: [0, N], pad: { l: 34, b: 26, r: 10 } });
+const Ps = new L.Plot("#s", { height: 150, xlim: [0, 12], ylim: [0, 12], pad: { l: 36, b: 26 } });
+P.ondraw = Ps.ondraw = draw;
+function draw() {
+  const q = tok(ui.v.q || ""), sB = D.map((d) => bm25(q, d)), sT = D.map((d) => tfidfCos(q, d));
+  const mB = Math.max(1e-9, ...sB);
+  P.setLimits([0, 1.05], [-0.5, N - 0.5]); P.clear().axes({ y: false, xlabel: "score (each method scaled so its best = 1)" });
+  const ranksB = L.range(N).sort((a, b) => sB[b] - sB[a]);
+  ranksB.forEach((i, r) => { const y = N - 1 - r; P.rect(0, y - 0.38, sB[i] / mB, y + 0.02, { color: L.col("s1"), alpha: 0.9 }); P.rect(0, y - 0.02, sT[i] / Math.max(1e-9, ...sT), y + 0.38, { color: L.col("s2"), alpha: 0.75 }); P.text(`d${i + 1}`, P.pl - 6, P.Y(y), { px: true, align: "right", size: 11, weight: 600 }); });
+  L.legend("#leg", [{ label: "BM25 (rows sorted by BM25)", color: L.col("s1") }, { label: "TF-IDF cosine", color: L.col("s2") }]);
+  const k1 = ui.v.k1; Ps.setLimits([0, 12], [0, Math.max(3, k1 + 1.5)]);
+  Ps.clear().axes({ xlabel: "term frequency tf" });
+  Ps.fn((x) => x, { color: L.col("neutral"), dash: [5, 4], width: 1.4 });
+  Ps.fn((x) => (x * (k1 + 1)) / (x + k1 + 1e-12), { color: L.col("s1"), width: 2.4 }); Ps.hline(k1 + 1, { color: L.col("s1"), dash: [2, 3], width: 1 });
+  const qs = new Set(q);
+  document.getElementById("docs").innerHTML = "<div><b>query</b> " + (q.map((t) => `${t} <span style="color:var(--ink2)">(IDF ${idfB(t).toFixed(2)}, df ${df.get(t) || 0})</span>`).join(" · ") || "—") + "</div>" + ranksB.map((i) => `<div><b>d${i + 1}</b> ` + DOCS[i].replace(/[A-Za-z]+/g, (w) => { const t = tok(w)[0]; return t && qs.has(t) ? `<mark>${w}</mark>` : w; }) + ` <span style="color:var(--ink2)">— BM25 ${sB[i].toFixed(2)}, |d| = ${D[i].length}</span></div>`).join("");
+}
+draw();
+</script>
+</body></html>

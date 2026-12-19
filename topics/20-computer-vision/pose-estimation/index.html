@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keypoints &amp; pose estimation</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="pose-estimation" data-noterms="grid, weight, score">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A pose is a stick figure: the positions of a dozen or so named points such as "left elbow" and "right knee". Asking a network to write down two numbers per joint works poorly, because a small change in the picture must then change the numbers by exactly the right amount. It is easier to let the network <i>point</i>: for every joint it paints a soft bright spot, a <b>heatmap</b>, onto a small copy of the picture. The brightest place is the answer.</p>
+    <p>Two practical problems remain. The heatmap is much coarser than the photo, so the peak has to be read <b>between</b> its cells. And if several people are in view you get a bag of elbows and wrists, like mixed-up puzzle pieces: somebody has to decide whose wrist belongs to whose elbow.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>A backbone (CNN or vision transformer) turns the image into features, which are brought to a grid with one cell per $s\times s$ pixels.</li>
+      <li>One output channel per joint type gives the heatmap; in training the target is a small Gaussian bump around the labelled joint.</li>
+      <li>Find the peaks and refine them to a fraction of a cell.</li>
+      <li><b>Top-down</b>: detect people first, crop each one, run the steps above per crop. Accurate, but the cost grows with the number of people.</li>
+      <li><b>Bottom-up</b>: find all joints of all people at once, then connect them into skeletons, for example with part affinity fields. This is what the lab shows.</li>
+    </ol>
+  </div>
+  <h2>Pictorial structures (1973) → DeepPose (2014) → OpenPose (2017) → HRNet (2019) → ViTPose (2022)</h2>
+  <p>Martin Fischler and Robert Elschlager described objects as parts held together by springs in 1973. Microsoft's Kinect (Shotton et al., 2011) brought body tracking into living rooms with a depth camera and random forests. <b>DeepPose</b> (Toshev and Szegedy, Google) was the first deep network for the task and regressed coordinates directly; the same year Jonathan Tompson and colleagues switched to heatmaps, which became the standard. <b>OpenPose</b> (Cao, Simon, Wei and Sheikh, CMU) added the arrows that connect joints and ran on whole crowds in real time.</p>
+  <p>Since then most progress came from better features: <b>HRNet</b> keeps a high-resolution branch through the whole network, <b>ViTPose</b> uses a plain <a href="../../24-transformer-architectures/vit/index.html">vision transformer</a>. Real-time models such as <b>RTMPose</b> (2023) replace the 2-D heatmap by two 1-D ones, one for x and one for y. The same recipe finds landmarks on faces, hands, animals and surgical tools.</p>
+  $$H_j(\mathbf c)=\max_k\exp\!\Big(-\frac{\lVert\mathbf c-\mathbf p_{j,k}\rVert^2}{2\sigma^2}\Big)$$
+  <span class="fx"><b>In words:</b> The training target for joint type $j$: a bump of height 1 at the joint of every person, falling off within a few pixels. The maximum (not the sum) keeps two nearby people from producing one merged, taller bump.<span class="sym">$\mathbf c$ — centre of a heatmap cell; $\mathbf p_{j,k}$ — true position of joint $j$ of person $k$; $\sigma$ — width of the bump (7 pixels in the lab)</span></span>
+  $$\hat{\mathbf p}=\mathbf m-\big(\nabla^2\log H(\mathbf m)\big)^{-1}\,\nabla\log H(\mathbf m)$$
+  <span class="fx"><b>In words:</b> Sub-pixel reading (the "DARK" rule). The logarithm of a Gaussian bump is a parabola. From the brightest cell and its neighbours we know the slope and the curvature of this parabola, and one Newton step lands on its top. Simply taking the cell centre is off by $0.38\,s$ on average, even when the network is perfect.<span class="sym">$\mathbf m$ — centre of the brightest cell; $\nabla$ — slope; $\nabla^2$ — curvature (2 × 2 matrix); $s$ — cell side in pixels</span></span>
+  $$E_{ab}=\int_0^1 \mathbf L\big((1-u)\,\mathbf d_a+u\,\mathbf d_b\big)\cdot\frac{\mathbf d_b-\mathbf d_a}{\lVert\mathbf d_b-\mathbf d_a\rVert}\,du$$
+  <span class="fx"><b>In words:</b> How well do elbow $a$ and wrist $b$ belong together? The network also paints a <b>part affinity field</b>: on every forearm, small arrows pointing from elbow to wrist. Walk from $a$ to $b$ and check at each step whether the arrow underneath agrees with your walking direction. A real forearm scores near 1. A pair from two different people crosses background and scores low.<span class="sym">$\mathbf L$ — the arrow field of this limb type; $\mathbf d_a,\mathbf d_b$ — positions of the two detected joints; $u$ — how far along the line we are</span></span>
+  $$\mathrm{OKS}=\frac1{n}\sum_{i=1}^{n}\exp\!\Big(-\frac{d_i^2}{2\,s_{\text{obj}}^2\,\kappa_i^2}\Big)$$
+  <span class="fx"><b>In words:</b> Object keypoint similarity plays the role IoU has for boxes: 1 means perfect, 0 useless. The same miss counts less on a large person and less on a joint whose exact spot is vague. Even human annotators disagree four times more about a hip than about the nose. The COCO benchmark calls a pose correct if OKS exceeds 0.50, 0.55, …, 0.95 and averages the resulting average precisions.<span class="sym">$d_i$ — error of joint $i$ in pixels; $s_{\text{obj}}$ — square root of the person's area; $\kappa_i$ — tolerance of the joint type (nose 0.052, wrist 0.124, hip 0.214); $n$ — number of labelled joints</span></span>
+  <h2>From 2-D to 3-D, and where it fails</h2>
+  <p>A single view does not tell depth: many 3-D poses have the same 2-D projection. 3-D methods add knowledge about bodies, either by "lifting" 2-D joints with a network trained on motion capture or by fitting a body model such as SMPL (2015). Typical failures are hidden joints (the network guesses from habit, often with a confident score), left–right swaps when a person is seen from behind, unusual positions such as yoga, and crowds. Training data contain mostly upright adults, so check performance on the people you care about, such as children or wheelchair users.</p>
+  <p><b>About the data.</b> No network runs here. The two people are drawn by the page, and the heatmaps and arrow fields are the ideal training targets plus random noise, as if a trained network had produced them. Reading the peaks, grouping and scoring are the real algorithms. Real errors are not independent noise: they are largest where joints are hidden.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The two people overlap and the lab first connects each joint to the <b>nearest</b> matching one. Two limbs (dashed red) join different people: the right arms are swapped, and OKS is only about 0.8. Switch to <b>part affinity fields</b>: no wrong limb, OKS about 0.95. Now move the people to 30 px apart. Nearest joint gets 10 of 26 limbs wrong, the affinity fields none. Choose "affinity field: right forearm" to see the arrows that decide it.</li>
+      <li>Set the noise to 0 and compare the ways of reading the peak at a cell side of 8 px (left plot). Cell centre: 3.0 px off on average, the $0.38\,s$ rule. The old trick of moving a quarter cell towards the second-brightest neighbour halves that to 1.5. The parabola is exact, because the bump really is a Gaussian.</li>
+      <li>Put the noise back to 0.04 and choose 2 px cells. Now the parabola is off by 1.0 px and the soft-argmax by only 0.2: neighbouring cells of a fine map are almost equally bright, so a three-cell fit measures mostly noise, while an average over the whole bump cancels it. (The published DARK method smooths the heatmap first for this reason.) At 8 px the order is reversed.</li>
+      <li>Look at the right plot. A miss of 5 px costs a head point almost half its credit (0.53), a wrist 10% and a hip 4%. Drag joints around, or choose 16 px cells: some bumps now fall between the cells, both joints of a pair merge into one, and a whole chain of the skeleton is lost. Many networks therefore bring the features back to a 4 px grid.</li>
+    </ul>
+  </div>
+  <div class="refs">References: M. Fischler & R. Elschlager, "The representation and matching of pictorial structures" (IEEE Trans. Computers, 1973); J. Shotton et al., "Real-time human pose recognition in parts from single depth images" (CVPR 2011); A. Toshev & C. Szegedy, "DeepPose: human pose estimation via deep neural networks" (CVPR 2014); J. Tompson et al., "Joint training of a convolutional network and a graphical model for human pose estimation" (NeurIPS 2014); M. Loper et al., "SMPL: a skinned multi-person linear model" (2015); Z. Cao et al., "Realtime multi-person 2D pose estimation using part affinity fields" (CVPR 2017); K. Sun et al., "Deep high-resolution representation learning for human pose estimation" (CVPR 2019); F. Zhang et al., "Distribution-aware coordinate representation for human pose estimation" (CVPR 2020); Y. Xu et al., "ViTPose" (NeurIPS 2022); T. Jiang et al., "RTMPose" (2023); COCO keypoint evaluation page (joint tolerances).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c" style="cursor:grab"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div class="row2">
+    <div class="viz"><canvas id="e"></canvas><div id="leg2"></div></div>
+    <div class="viz"><canvas id="k"></canvas><div id="leg3"></div></div>
+  </div>
+</aside>
+</div>
+<script>
+const W = 320, H = 190, SIG = 7, NP = 2;
+const NAMES = ["head", "neck", "r. shoulder", "r. elbow", "r. wrist", "l. shoulder", "l. elbow", "l. wrist", "r. hip", "r. knee", "r. ankle", "l. hip", "l. knee", "l. ankle"];
+const KAPPA = [0.026, 0.079, 0.079, 0.072, 0.062, 0.079, 0.072, 0.062, 0.107, 0.087, 0.089, 0.107, 0.087, 0.089].map((s) => 2 * s); // COCO: kappa = 2 sigma (neck: as shoulder)
+const LIMBS = [[1, 0], [1, 2], [2, 3], [3, 4], [1, 5], [5, 6], [6, 7], [1, 8], [8, 9], [9, 10], [1, 11], [11, 12], [12, 13]];
+const SHAPE = [
+  [[0, -74], [0, -52], [-17, -48], [-37, -38], [-55, -55], [17, -48], [33, -28], [40, -5], [-10, 2], [-15, 38], [-24, 72], [10, 2], [17, 38], [20, 72]],
+  [[2, -70], [0, -49], [-17, -45], [-40, -32], [-63, -24], [17, -45], [38, -50], [52, -70], [-10, 5], [-20, 38], [-17, 74], [10, 5], [13, 40], [26, 72]],
+];
+let people, dets, skel, limbsFound, mc = {};
+const NOISE = (() => { const R = L.Random(11), a = new Float32Array(65536); for (let i = 0; i < a.length; i++) a[i] = R.n(); return a; })();
+const ui = L.controls("#ctl", {
+  stride: { type: "select", label: "heatmap cell side s", options: { 2: "2 px (very fine)", 4: "4 px (usual)", 8: "8 px", 16: "16 px (coarse)" }, value: "8" },
+  dec: { type: "select", label: "reading the peak", options: { arg: "centre of the brightest cell", quarter: "+ ¼ cell towards the second", soft: "soft-argmax (weighted mean)", dark: "parabola fit (DARK)" }, value: "arg" },
+  group: { type: "select", label: "connecting joints", options: { near: "nearest joint", paf: "part affinity fields" }, value: "near" },
+  show: { type: "select", label: "show network output", options: { heat: "heatmap: right wrist", heatH: "heatmap: left hip", paf: "affinity field: right forearm", none: "nothing" }, value: "heat" },
+  dist: { label: "distance between the people (px)", min: 20, max: 150, value: 45 },
+  noise: { label: "noise in the network output", min: 0, max: 0.12, step: 0.01, value: 0.04 },
+}, (k) => { if (k === "dist") place(); draw(); });
+const bases = () => [[125 - ui.v.dist / 2 + 35, 98], [125 + ui.v.dist / 2 + 35, 98]];
+let offs = SHAPE.map((s) => s.map((p) => p.slice()));
+function place() { const b = bases(); people = offs.map((o, k) => o.map((p) => [b[k][0] + p[0], b[k][1] + p[1]])); }
+// ---- simulated network output ----
+const noiseAt = (ch, cx, cy) => NOISE[(ch * 7919 + cy * 163 + cx) & 65535];
+function heat(j, s) {
+  const nx = Math.ceil(W / s), ny = Math.ceil(H / s), M = new Float32Array(nx * ny), nz = ui.v.noise;
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    let best = 1e9; for (const p of people) { const d = ((x + 0.5) * s - p[j][0]) ** 2 + ((y + 0.5) * s - p[j][1]) ** 2; if (d < best) best = d; }
+    M[y * nx + x] = (best < 900 ? Math.exp(-best / (2 * SIG * SIG)) : 0) + nz * noiseAt(j, x, y);
+  }
+  return { M, nx, ny, s };
+}
+function paf(l, s, cx, cy) { // arrow of limb type l in one cell (average over people, plus noise)
+  const x = (cx + 0.5) * s, y = (cy + 0.5) * s, half = Math.max(5, 0.6 * s); let vx = 0, vy = 0, n = 0;
+  for (const p of people) {
+    const a = p[LIMBS[l][0]], b = p[LIMBS[l][1]], dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy) || 1;
+    const u = ((x - a[0]) * dx + (y - a[1]) * dy) / len, v = Math.abs((x - a[0]) * dy - (y - a[1]) * dx) / len;
+    if (u > -2 && u < len + 2 && v < half) { vx += dx / len; vy += dy / len; n++; }
+  }
+  return [(n ? vx / n : 0) + ui.v.noise * noiseAt(20 + l, cx, cy), (n ? vy / n : 0) + ui.v.noise * noiseAt(40 + l, cx, cy)];
+}
+// ---- decoding: h(x, y) reads a cell, (mx, my) is the brightest one; returns pixels ----
+function decode(h, mx, my, s, how) {
+  let ox = 0, oy = 0;
+  if (how === "quarter") { ox = 0.25 * Math.sign(h(mx + 1, my) - h(mx - 1, my)); oy = 0.25 * Math.sign(h(mx, my + 1) - h(mx, my - 1)); }
+  if (how === "soft") { const r = Math.ceil((2.5 * SIG) / s); let S = 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) { const w = Math.exp(12 * (h(mx + i, my + j) - 1)); S += w; ox += w * i; oy += w * j; } ox /= S; oy /= S; }
+  if (how === "dark") {
+    const l = (i, j) => Math.log(Math.max(1e-3, h(mx + i, my + j))), c = l(0, 0);
+    const gx = (l(1, 0) - l(-1, 0)) / 2, gy = (l(0, 1) - l(0, -1)) / 2, xx = l(1, 0) - 2 * c + l(-1, 0), yy = l(0, 1) - 2 * c + l(0, -1), xy = (l(1, 1) - l(1, -1) - l(-1, 1) + l(-1, -1)) / 4, det = xx * yy - xy * xy;
+    if (det > 1e-9 && xx < 0) { ox = L.clamp(-(yy * gx - xy * gy) / det, -1, 1); oy = L.clamp(-(xx * gy - xy * gx) / det, -1, 1); }
+  }
+  return [(mx + 0.5 + ox) * s, (my + 0.5 + oy) * s];
+}
+function detect() {
+  const s = +ui.v.stride; dets = [];
+  for (let j = 0; j < 14; j++) {
+    const { M, nx, ny } = heat(j, s), h = (x, y) => (x < 0 || y < 0 || x >= nx || y >= ny ? 0 : M[y * nx + x]), cand = [];
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const v = M[y * nx + x]; if (v > 0.45 && v >= h(x - 1, y) && v >= h(x + 1, y) && v >= h(x, y - 1) && v >= h(x, y + 1)) cand.push([v, x, y]); }
+    cand.sort((a, b) => b[0] - a[0]); const keep = [];
+    for (const c of cand) if (keep.every((q) => Math.hypot(q[1] - c[1], q[2] - c[2]) * s > 13)) keep.push(c);
+    dets.push(keep.map(([v, x, y]) => { const p = decode(h, x, y, s, ui.v.dec), d = people.map((q) => Math.hypot(q[j][0] - p[0], q[j][1] - p[1])); return { p, v, who: L.argmin(d), err: Math.min(...d) }; }));
+  }
+}
+function connect() {
+  const s = +ui.v.stride; limbsFound = [];
+  LIMBS.forEach(([a, b], l) => {
+    const pairs = [];
+    dets[a].forEach((A, i) => dets[b].forEach((B, j) => {
+      const dx = B.p[0] - A.p[0], dy = B.p[1] - A.p[1], len = Math.hypot(dx, dy) || 1; let sc = -len;
+      if (ui.v.group === "paf") { sc = 0; for (let q = 0; q < 12; q++) { const u = (q + 0.5) / 12, v = paf(l, s, Math.floor((A.p[0] + u * dx) / s), Math.floor((A.p[1] + u * dy) / s)); sc += (v[0] * dx + v[1] * dy) / len / 12; } }
+      pairs.push([sc, i, j]);
+    }));
+    pairs.sort((x, y) => y[0] - x[0]); const ua = {}, ub = {};
+    for (const [sc, i, j] of pairs) if (!ua[i] && !ub[j] && (ui.v.group === "near" ? sc > -90 : sc > 0.25)) { ua[i] = ub[j] = 1; limbsFound.push({ l, i, j, sc, wrong: dets[a][i].who !== dets[b][j].who }); }
+  });
+  skel = dets[1].map((n, k) => { const J = new Array(14).fill(null); J[1] = n; for (const m of limbsFound) { const [a, b] = LIMBS[m.l]; if (J[a] && J[a] === dets[a][m.i]) { J[b] = dets[b][m.j]; m.skel = k; } } return J; });
+}
+const area = (p) => { const xs = p.map((q) => q[0]), ys = p.map((q) => q[1]); return 0.53 * (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)); };
+const oks = (J, p) => { const A = area(p); return L.mean(p.map((q, j) => (J[j] ? Math.exp(-((J[j].p[0] - q[0]) ** 2 + (J[j].p[1] - q[1]) ** 2) / (2 * A * KAPPA[j] ** 2)) : 0))); };
+// ---- average error for 200 random joint positions ----
+const DEC = ["arg", "quarter", "soft", "dark"], STR = [2, 4, 8, 16];
+function monte(nz) {
+  const key = nz.toFixed(2); if (mc[key]) return mc[key];
+  const out = {}; DEC.forEach((d) => (out[d] = []));
+  for (const s of STR) {
+    const R = L.Random(5), r = Math.ceil((2.5 * SIG) / s) + 1, n = 2 * r + 1, acc = DEC.map(() => 0), h0 = new Float32Array(n * n);
+    for (let t = 0; t < 200; t++) {
+      const px = (r + R.u()) * s, py = (r + R.u()) * s; let best = -9, mx = 0, my = 0;
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const v = Math.exp(-(((x + 0.5) * s - px) ** 2 + ((y + 0.5) * s - py) ** 2) / (2 * SIG * SIG)) + (nz ? nz * R.n() : 0); h0[y * n + x] = v; if (v > best) { best = v; mx = x; my = y; } }
+      const h = (x, y) => (x < 0 || y < 0 || x >= n || y >= n ? 0 : h0[y * n + x]);
+      DEC.forEach((d, i) => { const q = decode(h, mx, my, s, d); acc[i] += Math.hypot(q[0] - px, q[1] - py) / 200; });
+    }
+    DEC.forEach((d, i) => out[d].push(acc[i]));
+  }
+  return (mc[key] = out);
+}
+// ---- drawing ----
+const P = new L.Plot("#c", { aspect: H / W, xlim: [0, W], ylim: [H, 0], pad: { l: 0, r: 0, t: 0, b: 0 } });
+const E = new L.Plot("#e", { height: 210, xlim: [0.7, 4.3], ylim: [0, 7], pad: { l: 40, b: 34, t: 22, r: 8 } });
+const K = new L.Plot("#k", { height: 210, xlim: [0, 16], ylim: [0, 1.02], pad: { l: 40, b: 34, t: 22, r: 8 } });
+P.ondraw = E.ondraw = K.ondraw = draw;
+const DC = { arg: "s4", quarter: "s5", soft: "s7", dark: "s3" };
+function draw() {
+  detect(); connect(); const c = P.ctx, s = +ui.v.stride;
+  P.clear(); c.save(); c.lineCap = "round"; c.strokeStyle = L.col("neutral");
+  people.forEach((p) => { c.globalAlpha = 1; LIMBS.forEach(([a, b]) => { c.lineWidth = P.sx(a === 1 && b > 7 ? 15 : 10); c.beginPath(); c.moveTo(P.X(p[a][0]), P.Y(p[a][1])); c.lineTo(P.X(p[b][0]), P.Y(p[b][1])); c.stroke(); }); c.beginPath(); c.arc(P.X(p[0][0]), P.Y(p[0][1]), P.sx(11), 0, 7); c.fillStyle = L.col("neutral"); c.fill(); });
+  c.restore();
+  if (ui.v.show.startsWith("heat")) {
+    const { M, nx, ny } = heat(ui.v.show === "heat" ? 4 : 11, s), w = P.sx(s); c.fillStyle = L.col("s2");
+    for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const v = M[y * nx + x]; if (v > 0.04) { c.globalAlpha = Math.min(0.9, v * 0.9); c.fillRect(x * w, y * w, w + 0.5, w + 0.5); } }
+    c.globalAlpha = 1;
+  } else if (ui.v.show === "paf") {
+    const g = Math.max(s, 4); for (let y = 0; y * g < H; y++) for (let x = 0; x * g < W; x++) { const v = paf(3, s, Math.floor(((x + 0.5) * g) / s), Math.floor(((y + 0.5) * g) / s)), m = Math.hypot(v[0], v[1]); if (m > 0.25) { const X = (x + 0.5) * g, Y = (y + 0.5) * g; P.arrow(X - v[0] * g * 0.4, Y - v[1] * g * 0.4, X + v[0] * g * 0.45, Y + v[1] * g * 0.45, { color: L.col("s2"), width: 1.3, head: 5 }); } }
+  }
+  for (const m of limbsFound) { const [a, b] = LIMBS[m.l], A = dets[a][m.i].p, B = dets[b][m.j].p, col = m.skel === 0 ? L.col("s1") : m.skel === 1 ? L.col("s3") : L.col("ink2"); P.line([A[0], B[0]], [A[1], B[1]], { color: col, width: 3 }); if (m.wrong) P.line([A[0], B[0]], [A[1], B[1]], { color: L.col("s8"), width: 3, dash: [5, 5] }); }
+  dets.forEach((d) => d.forEach((q) => P.dot(q.p[0], q.p[1], { r: 4, color: L.col("ink") })));
+  people.forEach((p) => p.forEach((q) => P.marker(q[0], q[1], { r: 7, color: L.col("ink2"), width: 1.3 })));
+  P.text("drag any joint", 6, H - 8, { size: 11.5, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "true joint", color: L.col("ink2"), kind: "dot" }, { label: "detected", color: L.col("ink"), kind: "dot" }, { label: "skeleton 1", color: L.col("s1"), kind: "line" }, { label: "skeleton 2", color: L.col("s3"), kind: "line" }, { label: "joins two different people", color: L.col("s8"), kind: "dash" }]);
+  // error against cell size
+  const C = monte(ui.v.noise), i0 = STR.indexOf(s);
+  E.clear().axes({ xlabel: "heatmap cell side s (px)", ylabel: "mean error (px)", xticks: [1, 2, 3, 4], xfmt: (v) => 2 ** v });
+  E.rect(i0 + 0.75, 0, i0 + 1.25, 7, { color: L.col("ink2"), alpha: 0.1 });
+  E.fn((x) => 0.3826 * 2 ** x, { from: 0.7, to: 4.2, color: L.col("ink2"), dash: [4, 4], width: 1.4 });
+  DEC.forEach((d) => E.line([1, 2, 3, 4], C[d], { color: L.col(DC[d]), width: d === ui.v.dec ? 3.4 : 1.6 }).points(C[d].map((v, i) => [i + 1, v]), { color: L.col(DC[d]), r: d === ui.v.dec ? 4.5 : 2.5 }));
+  E.text("reading error, 200 random joints", E.W / 2, 10, { px: true, align: "center", size: 12, weight: 600 });
+  L.legend("#leg2", [{ label: "cell centre", color: L.col("s4"), kind: "line" }, { label: "+ ¼ cell", color: L.col("s5"), kind: "line" }, { label: "soft-argmax", color: L.col("s7"), kind: "line" }, { label: "parabola", color: L.col("s3"), kind: "line" }, { label: "0.38 s", color: L.col("ink2"), kind: "dash" }]);
+  // OKS curves of person 1
+  const A = area(people[0]); K.clear().axes({ xlabel: "error (px)", ylabel: "credit for the joint" });
+  const best = people.map((p, k) => { let b = -1, J = null; skel.forEach((S) => { const v = oks(S, p); if (v > b) { b = v; J = S; } }); return [Math.max(0, b), J]; });
+  [[0, "s1"], [4, "s2"], [8, "s3"]].forEach(([j, col]) => { const f = (d) => Math.exp(-d * d / (2 * A * KAPPA[j] ** 2)); K.fn(f, { from: 0, to: 16, color: L.col(col), width: 2.2 }); const q = best[0][1] && best[0][1][j]; if (q) { const d = Math.hypot(q.p[0] - people[0][j][0], q.p[1] - people[0][j][1]); K.dot(Math.min(16, d), f(d), { r: 6, color: L.col(col) }); } });
+  K.text("OKS credit, left person", K.W / 2, 10, { px: true, align: "center", size: 12, weight: 600 });
+  L.legend("#leg3", [{ label: "head", color: L.col("s1"), kind: "line" }, { label: "wrist", color: L.col("s2"), kind: "line" }, { label: "hip", color: L.col("s3"), kind: "line" }]);
+  const all = dets.flat(), wrong = limbsFound.filter((m) => m.wrong).length;
+  L.readout("#ro", { "joints found (28 exist)": all.length, "mean error": L.fmt(L.mean(all.map((d) => d.err)), 1) + " px", "limbs between different people": `${wrong} of ${limbsFound.length}`, "OKS left / right person": `${L.fmt(best[0][0], 2)} / ${L.fmt(best[1][0], 2)}` });
+}
+let drag = null;
+P.interact({
+  down: (x, y) => { let b = 14; drag = null; people.forEach((p, k) => p.forEach((q, j) => { const d = Math.hypot(q[0] - x, q[1] - y); if (d < b) { b = d; drag = [k, j]; } })); return !!drag; },
+  drag: (x, y) => { if (!drag) return; const b = bases()[drag[0]]; offs[drag[0]][drag[1]] = [L.clamp(x, 4, W - 4) - b[0], L.clamp(y, 4, H - 4) - b[1]]; place(); draw(); },
+});
+function init() { place(); }
+init(); draw();
+</script>
+</body></html>

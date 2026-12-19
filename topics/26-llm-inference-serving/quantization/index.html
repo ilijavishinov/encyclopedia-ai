@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantization (INT8, INT4, NF4, FP4)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="quantization">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A 70-billion-parameter model in 16-bit floats needs 140 GB just for its weights. <b>Quantization</b> stores each weight with fewer bits, by snapping it to the nearest of a small set of allowed values (a "grid"), like rounding prices to the nearest dollar. With 8 bits you get 256 grid values, with 4 bits just 16. The art is choosing the grid. Scale it to the largest weight and a single outlier stretches the grid so much that ordinary weights all round to the same few values. The fixes: use a separate scale for each small <b>group</b> of weights, handle outliers separately, or space the grid non-uniformly where weights are dense (NF4). Less memory also means faster generation, because decoding is limited by memory bandwidth.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split weights into groups (whole tensor, one row/channel, or blocks of e.g. 64 or 128).</li>
+      <li>Per group, pick a scale $s=\max|w|/q_{\max}$ (absmax).</li>
+      <li>Store $\hat w=\text{round}(w/s)$ as a small integer (or the nearest grid code), plus one scale per group.</li>
+      <li>Dequantise on the fly: $w\approx s\cdot\hat w$. Smarter methods (GPTQ, AWQ) choose roundings to minimise the <i>output</i> error.</li>
+    </ol>
+  </div>
+  <h2>From INT8 to 4-bit and below</h2>
+  <p>LLM.int8() (Dettmers et al., 2022) found that a few "emergent outlier" feature dimensions break naive 8-bit quantization and handled them in 16-bit. GPTQ (2022) uses second-order information to quantize to 3–4 bits one column at a time, compensating errors. AWQ (2023) protects the ~1% of salient channels by scaling. QLoRA (2023) introduced <b>NF4</b>, a 4-bit grid at the quantiles of a normal distribution, so each level is used equally. Hardware now supports FP8 (Hopper) and FP4/MXFP4/NVFP4 (Blackwell) with block scales; gpt-oss (2025) shipped MXFP4 MoE weights, and several 2025–26 models were trained natively in FP8. Quantization-aware training and 1.58-bit ternary models (BitNet b1.58) push further.</p>
+  $$\hat w=\text{clamp}\Big(\Big\lfloor\frac{w}{s}\Big\rceil,\,-q_{\max},\,q_{\max}\Big),\qquad s=\frac{\max_{w\in\text{group}}|w|}{q_{\max}},\qquad q_{\max}=2^{b-1}-1$$
+  <span class="fx"><b>In words:</b> Symmetric absmax quantization: divide by a per-group scale so the largest weight maps to the largest integer, then round. The rounding error per weight is at most $s/2$, so a large max (an outlier) makes the error large for every weight in the group.<span class="sym">$b$ — bits; $s$ — scale; $\lfloor\cdot\rceil$ — round to nearest</span></span>
+  $$\text{bits per weight}=b+\frac{16}{g},\qquad \text{memory}=N_{\text{params}}\cdot\frac{b+16/g}{8}\ \text{bytes}$$
+  <span class="fx"><b>In words:</b> Smaller groups adapt better to outliers but each needs its own 16-bit scale. Group size 64 at 4 bits costs 4.25 bits per weight.<span class="sym">$g$ — group size</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>4 bits, per-tensor scale, then raise the outlier magnitude. The grid (vertical ticks) spreads out, almost all weights collapse onto about 3 levels, and the error grows from about 15% (magnitude 1) to 67–86% (magnitude 20; middle half of 100 random weight matrices). Beyond about 40 almost all ordinary weights round to 0.</li>
+      <li>Switch to group-wise (g = 64): only the groups containing outliers suffer, and the error drops to about 13–19%, roughly 5 times less.</li>
+      <li>Compare INT4 vs NF4 vs FP4 grids at the same bits. NF4 and FP4 put more levels near zero, where Gaussian-like weights concentrate.</li>
+    </ul>
+  </div>
+  <div class="refs">References: T. Dettmers et al., "LLM.int8(): 8-bit matrix multiplication for transformers at scale" (2022); E. Frantar et al., "GPTQ" (2022); J. Lin et al., "AWQ: activation-aware weight quantization" (2023); T. Dettmers et al., "QLoRA" (NF4, 2023); B. Rouhani et al., "Microscaling data formats (MX)" (2023); S. Ma et al., "The era of 1-bit LLMs (BitNet b1.58)" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="h"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="e"></canvas><div class="cap">Relative output error of y = Wx for each scheme at the chosen bits/format (log scale)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const ROWS = 32, COLS = 256;
+let W = null, X = null;
+const ui = L.controls("#ctl", {
+  bits: { label: "bits b", min: 2, max: 8, value: 4 },
+  fmt: { type: "select", label: "format", value: "int", options: { int: "INT (uniform grid)", nf: "NF4-style (normal quantiles)", fp: "FP4 E2M1-style (exponent grid)" } },
+  scheme: { type: "select", label: "scale granularity", value: "tensor", options: { tensor: "per tensor", channel: "per row (channel)", group: "group-wise" } },
+  g: { label: "group size", min: 16, max: 256, step: 16, value: 64 },
+  out: { label: "outlier magnitude (× typical weight)", min: 1, max: 60, value: 20 },
+  nout: { label: "outliers per 10k weights", min: 0, max: 40, value: 6 },
+  btns: { type: "buttons", items: [{ label: "New weights", primary: true, onClick: () => { seed++; gen(); draw(); } }] },
+}, (k) => { if (k === "out" || k === "nout") gen(); draw(); });
+let seed = 6;
+function gen() { const R = L.Random(seed); W = L.range(ROWS).map(() => L.range(COLS).map(() => R.n(0, 0.02))); const n = Math.round((ui.v.nout * ROWS * COLS) / 1e4); for (let i = 0; i < n; i++) W[R.int(ROWS)][R.int(COLS)] = (R.u() < 0.5 ? -1 : 1) * ui.v.out * 0.02 * (0.7 + 0.6 * R.u()); X = L.range(COLS).map(() => R.n()); }
+// grids normalised to [-1, 1]
+function grid(fmt, b) {
+  if (fmt === "int") { const q = 2 ** (b - 1) - 1; return L.range(2 * q + 1).map((i) => (i - q) / q); }
+  if (fmt === "nf") { // QLoRA NF4 recipe: normal quantiles, 2^(b-1) positive + 2^(b-1)-1 negative levels + exact zero
+    const half = 2 ** (b - 1), off = 0.9677, lin = (n) => L.range(n).map((i) => off + ((0.5 - off) * i) / (n - 1));
+    const pos = lin(half + 1).slice(0, -1).map(invN), neg = lin(half).slice(0, -1).map((p) => -invN(p)), all = [...pos, ...neg, 0], mx = Math.max(...all.map(Math.abs));
+    return all.map((v) => v / mx).sort((x, y) => x - y); }
+  // FP-style: sign * 2^e * (1 + m/2^M), choose E/M split
+  const E = b <= 3 ? 1 : 2, M = b - 1 - E, vals = new Set([0]);
+  for (let e = 0; e < 2 ** E; e++) for (let m = 0; m < 2 ** M; m++) { const v = e === 0 ? (m / 2 ** M) * 1 : 2 ** (e - 1) * (1 + m / 2 ** M); vals.add(v); vals.add(-v); }
+  const arr = [...vals].sort((a, c) => a - c), mx = Math.max(...arr.map(Math.abs)); return arr.map((v) => v / mx);
+}
+function invN(p) { let lo = -8, hi = 8; for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (L.normCdf(m) < p) lo = m; else hi = m; } return (lo + hi) / 2; }
+function quant(M, fmt, b, scheme, g) {
+  const G = grid(fmt, b), snap = (v) => { let lo = 0, hi = G.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (G[m] <= v) lo = m; else hi = m; } return v - G[lo] < G[hi] - v ? G[lo] : G[hi]; };
+  const out = M.map((r) => r.slice()), all = M.flat(), tmax = Math.max(...all.map(Math.abs));
+  for (let r = 0; r < M.length; r++) { const gs = scheme === "group" ? g : COLS; for (let c0 = 0; c0 < COLS; c0 += gs) { const seg = M[r].slice(c0, c0 + gs), s = scheme === "tensor" ? tmax : Math.max(...seg.map(Math.abs)) || 1e-12; for (let c = c0; c < Math.min(COLS, c0 + gs); c++) out[r][c] = s * snap(M[r][c] / s); } }
+  return out;
+}
+const relErr = (Q) => { const y = W.map((r) => L.dot(r, X)), yq = Q.map((r) => L.dot(r, X)); return Math.sqrt(L.sum(y.map((v, i) => (v - yq[i]) ** 2)) / L.sum(y.map((v) => v * v))); };
+const Ph = new L.Plot("#h", { height: 230, xlim: [-0.1, 0.1], ylim: [0, 1], pad: { l: 44, b: 26 } });
+const Pe = new L.Plot("#e", { height: 170, xlim: [0, 1], ylim: [0, 1], pad: { l: 120, b: 26 } });
+Ph.ondraw = Pe.ondraw = draw;
+function draw() {
+  const b = ui.v.bits, f = ui.v.fmt === "int" ? "int" : ui.v.fmt, bb = f === "int" ? b : Math.min(b, 4), Q = quant(W, f, bb, ui.v.scheme, ui.v.g);
+  // histogram of typical weights (row 0..), plus quantized values
+  const flat = W.flat(), lim = 0.08, hg = L.histogram(flat.filter((v) => Math.abs(v) < lim), -lim, lim, 80), qh = L.histogram(Q.flat().filter((v) => Math.abs(v) < lim), -lim, lim, 160);
+  Ph.setLimits([-lim, lim], [0, Math.max(...hg.counts) * 1.15]); Ph.clear().axes({ xlabel: "weight value (zoom on the bulk; outliers off-screen)", xfmt: (v) => L.fmt(v, 2) });
+  Ph.bars(hg.centers, hg.counts, hg.width, { color: L.col("s1"), alpha: 0.5 });
+  const qmax = Math.max(...qh.counts) || 1, hmax = Math.max(...hg.counts); qh.counts.forEach((c, i) => { if (c > 0) Ph.rect(qh.centers[i] - qh.width / 2, 0, qh.centers[i] + qh.width / 2, (c / qmax) * hmax * 1.05, { color: L.col("s2"), alpha: 0.85 }); });
+  const s0 = ui.v.scheme === "tensor" ? Math.max(...flat.map(Math.abs)) : Math.max(...W[0].slice(0, ui.v.scheme === "group" ? ui.v.g : COLS).map(Math.abs));
+  grid(f, bb).forEach((v) => { const x = v * s0; if (Math.abs(x) < lim) Ph.vline(x, { color: L.col("ink"), width: 1, alpha: 0.5 }); });
+  L.legend("#leg", [{ label: "original weights", color: L.col("s1") }, { label: "after quantization (where values pile up)", color: L.col("s2") }, { label: "grid levels (first group)", color: L.col("ink"), kind: "line" }]);
+  const rows = [["per tensor", "tensor"], ["per row", "channel"], [`group g=${ui.v.g}`, "group"]], errs = rows.map(([, s]) => relErr(quant(W, f, bb, s, ui.v.g)));
+  const lg = (v) => Math.log10(Math.max(v, 1e-5)); Pe.setLimits([-4, 0.5], [-0.6, rows.length - 0.4]); Pe.clear().axes({ xlabel: "log₁₀ relative error", xfmt: (v) => "1e" + v });
+  rows.forEach(([n, s], i) => { const y = rows.length - 1 - i; Pe.rect(-4, y - 0.3, lg(errs[i]), y + 0.3, { color: L.col(s === ui.v.scheme ? "s2" : "neutral"), alpha: 1 }); Pe.text(n, -4, y, { dx: -6, align: "right", size: 11 }); Pe.text(L.pct(errs[i], 2), lg(errs[i]), y, { dx: 6, size: 11, weight: 600 }); });
+  const bpw = bb + (ui.v.scheme === "group" ? 16 / ui.v.g : ui.v.scheme === "channel" ? 16 / COLS : 0), calm = L.argmin(W.map((r) => Math.max(...r.map(Math.abs)))), used = new Set(Q[calm].map((v) => v.toFixed(8))).size;
+  L.readout("#ro", { "bits per weight (with scales)": L.fmt(bpw, 3), "70B model weights": L.fmt((70e9 * bpw) / 8 / 1e9, 1) + " GB (FP16: 140 GB)", "grid levels": grid(f, bb).length, "distinct values used in an outlier-free row": used, "output error (current scheme)": L.pct(relErr(Q), 2) });
+  if (f !== "int" && b > 4) document.querySelector("#ro").insertAdjacentHTML("beforeend", '<div class="cap">NF4/FP4 grids shown at 4 bits.</div>');
+}
+gen(); draw();
+</script>
+</body></html>

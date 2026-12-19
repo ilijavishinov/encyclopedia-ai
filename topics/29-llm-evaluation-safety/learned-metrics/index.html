@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embedding &amp; learned metrics: BERTScore, COMET, BLEURT</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="learned-metrics">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Word-overlap metrics see "the panel passed the budget" and "the committee approved the budget" as half different, because the strings differ. Embedding metrics compare <i>meanings</i>: every token is turned into a vector by a pretrained language model, so "panel" and "committee" land close together. <b>BERTScore</b> matches each token of the output with its most similar token in the reference and averages those similarities. That fixes paraphrases, but it inherits a blind spot: "approved" and "rejected" also sit close together in embedding space, because they appear in similar contexts. <b>Learned metrics</b> such as BLEURT and COMET go one step further: they are trained on thousands of human quality ratings to predict the score a person would give, so they learn which differences matter. And every metric is itself evaluated the same way, by how well its scores <b>correlate with human judgments</b> (meta-evaluation).</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Embed every token of the output and the reference with a pretrained encoder (contextual vectors from one of its layers).</li>
+    <li>Compute the cosine similarity of every output token with every reference token.</li>
+    <li>BERTScore: recall = average over reference tokens of their best match, precision = average over output tokens of theirs; combine as F1 (optionally weighting rare words by idf).</li>
+    <li>Learned metric: feed source, output and reference into a model fine-tuned to predict human ratings (direct assessments or MQM error scores).</li>
+    <li>Validate any metric by its rank correlation (Kendall's τ) with human scores on held-out data.</li>
+  </ol>
+</div>
+<h2>BERTScore, BLEURT &amp; COMET (2020) → the WMT metrics tasks (2021–2024)</h2>
+<p>Tianyi Zhang, Varsha Kishore and colleagues (2020) introduced <b>BERTScore</b>, greedy matching of contextual BERT embeddings, which correlated better with human judgments than BLEU across translation and captioning. The same year Thibault Sellam, Dipanjan Das and Ankur Parikh at Google released <b>BLEURT</b>, a BERT model pre-trained on millions of synthetic sentence pairs and fine-tuned on human ratings, and Ricardo Rei and colleagues at Unbabel released <b>COMET</b>, which also reads the source sentence and is trained on human direct assessments and, later, on MQM error annotations. The annual WMT metrics shared tasks, which rank metrics by agreement with expert human judgments, have since been led by neural metrics; Freitag et al. (2022) summarized the result as "stop using BLEU". Reference-free versions (COMET-Kiwi, quality estimation) score outputs without any reference, which blurs into LLM-as-a-judge.</p>
+$$R_{\text{BERT}}=\frac{1}{|r|}\sum_{r_j\in r}\max_{\hat y_i\in\hat y}\cos(\mathbf e_{\hat y_i},\mathbf e_{r_j}),\qquad P_{\text{BERT}}=\frac{1}{|\hat y|}\sum_{\hat y_i\in\hat y}\max_{r_j\in r}\cos(\mathbf e_{\hat y_i},\mathbf e_{r_j})$$
+<span class="fx"><b>In words:</b> Greedy soft matching. Recall: for every reference token, find its most similar output token and average those best similarities; it is high when everything the reference says is expressed somewhere in the output. Precision does the same in the other direction. F1 combines them. Because the matching ignores order and is "soft", paraphrases score high, and so do outputs that change a single crucial word.<span class="sym">$\mathbf e$ — contextual token embedding; $\cos$ — cosine similarity; $\hat y$ — output tokens; $r$ — reference tokens</span></span>
+$$R_{\text{BERT}}^{\text{idf}}=\frac{\sum_{r_j}\mathrm{idf}(r_j)\,\max_{i}\cos(\mathbf e_{\hat y_i},\mathbf e_{r_j})}{\sum_{r_j}\mathrm{idf}(r_j)},\qquad \mathrm{idf}(w)=\log\frac{M+1}{\mathrm{df}(w)+1}$$
+<span class="fx"><b>In words:</b> Optional importance weighting: words that occur in almost every reference ("the", "on") carry little meaning, so they are down-weighted by their inverse document frequency, and rare content words count more.<span class="sym">$M$ — number of reference sentences; $\mathrm{df}(w)$ — how many of them contain $w$</span></span>
+$$\hat h=f_\phi(\text{source},\hat y,r),\qquad \min_\phi\ \sum_k\big(f_\phi(\cdot)_k-h_k\big)^2$$
+<span class="fx"><b>In words:</b> A learned metric is a regression model $f_\phi$ trained to predict the human score $h$ of each output. COMET and BLEURT fine-tune a whole multilingual encoder for this; the lab's tiny version is a linear regression on six features of the embedding alignment. Its quality is limited by the ratings it learns from, and it can fail on outputs unlike its training data.<span class="sym">$h_k$ — human rating of example $k$; $\phi$ — metric parameters</span></span>
+$$\tau=\frac{\#\text{concordant pairs}-\#\text{discordant pairs}}{\binom{n}{2}}$$
+<span class="fx"><b>In words:</b> Kendall's τ, the usual meta-evaluation score: over all pairs of outputs, how often does the metric order them the same way as the human ratings, minus how often it orders them the other way? 1 is perfect agreement, 0 is no relation.<span class="sym">$n$ — number of rated outputs</span></span>
+<p>Pitfalls: raw BERTScores cluster in a narrow band (around 0.8 to 0.95 for real BERT models), so they are often rescaled against a baseline; scores are comparable only with the same encoder and layer. Learned metrics can be gamed: optimizing a system directly against COMET can produce outputs that fool it. They inherit the biases of their training ratings and perform worse on unseen domains and languages.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>The top panel shows the flipped-verb example. Every candidate token finds a near-perfect partner except “rejected”, whose best match “approved” still has cosine 0.77: antonyms occur in the same contexts, so their embeddings are close. BERTScore F1 is 0.977 although the meaning is reversed. Pick the synonym example: BERTScore 0.99, while its BLEU-4 is only 0.57.</li>
+    <li>Bottom panel, BERTScore: synonym swaps (blue) now score near the top, which BLEU misses, but meaning errors (red) also sit around 0.975 while humans rate them near 20. Over 180 held-out ratings, Kendall's τ with humans is 0.58 for BERTScore and only 0.42 for BLEU-4 (switch the scatter to BLEU to see why).</li>
+    <li>Switch the scatter to the learned metric: trained on the other 180 ratings it reaches τ = 0.71. It has learned that one poorly matched content word matters: it predicts about 34 for the flipped verb and 11 for the wrong day, versus 72 for the synonym version.</li>
+    <li>Drag the training ratings down to 8: τ falls to about 0.62, hardly better than plain BERTScore (0.58). Press “New ratings” a few times: with 8 ratings the result depends on luck (over 100 simulated rating sets the middle half is 0.55 to 0.64, the worst are near 0.2, and BERTScore wins in about 4 of 10), while with 180 the middle half is 0.70 to 0.73. A learned metric is only as good as the human judgments it learns from, and it needs enough of them.</li>
+  </ul>
+</div>
+<div class="refs">References: T. Zhang, V. Kishore, F. Wu, K. Weinberger &amp; Y. Artzi, "BERTScore: evaluating text generation with BERT" (ICLR 2020); T. Sellam, D. Das &amp; A. Parikh, "BLEURT: learning robust metrics for text generation" (ACL 2020); R. Rei, C. Stewart, A. Farinha &amp; A. Lavie, "COMET: a neural framework for MT evaluation" (EMNLP 2020); M. Freitag et al., "Experts, errors, and context: a large-scale study of human evaluation for machine translation" (MQM, TACL 2021); M. Freitag et al., "Results of WMT22 metrics shared task: stop using BLEU – neural metrics are better and more robust" (2022); M. Kendall, "A new measure of rank correlation" (Biometrika, 1938).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// toy embedding space: words of one concept are near-synonyms; concepts with the same topic (approve/reject, tuesday/friday) are close too
+const CON = { committee: ["org", "committee", "panel", "board"], company: ["org", "company", "firm"], approve: ["decide", "approved", "passed", "accepted", "endorsed"], reject: ["decide", "rejected", "refused", "blocked"],
+  new: ["adj", "new", "fresh"], revised: ["adj", "revised", "updated"], budget: ["doc", "budget"], plan: ["doc", "plan", "proposal"], tuesday: ["day", "tuesday"], friday: ["day", "friday"], monday: ["day", "monday"],
+  long: ["len", "long", "lengthy", "extended"], short: ["len", "short", "brief"], debate: ["talk", "debate", "discussion", "argument"], meeting: ["talk", "meeting", "session"],
+  the: ["fn", "the", "a", "an"], on: ["fn", "on"], after: ["fn", "after", "following"], not: ["neg", "not", "never"] };
+const D = 32, ER = L.Random(3), unit = (v) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }, rv = (R) => unit(L.range(D).map(() => R.n()));
+const TV = {}, EMB = {}, FN = new Set(["the", "a", "an", "on", "after", "following"]);
+for (const [c, [t, ...ws]] of Object.entries(CON)) { TV[t] = TV[t] || rv(ER); const cv = rv(ER); ws.forEach((w) => (EMB[w] = unit(L.range(D).map((k) => 0.5 * cv[k] + 0.75 * TV[t][k] + 0.15 * ER.n() / Math.sqrt(D))))); }
+const emb = (w) => EMB[w] || (EMB[w] = rv(L.Random([...w].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7))));
+const ctxv = (t) => t.map((w, i) => unit(emb(w).map((x, k) => x + 0.3 * ((i > 0 ? emb(t[i - 1])[k] : 0) + (i < t.length - 1 ? emb(t[i + 1])[k] : 0))))); // crude "contextual" mixing
+const tok = (s) => s.toLowerCase().match(/[a-z']+/g) || [];
+const REF = "the committee approved the new budget on tuesday after a long debate";
+const EX = { syn: "the panel passed the new budget on tuesday after a lengthy discussion", neg: "the committee rejected the new budget on tuesday after a long debate", day: "the committee approved the new budget on friday after a long debate", shuf: "the committee approved the budget new after on tuesday a debate long", unrel: "the company refused the revised plan on monday after a short meeting" };
+// synthetic rated dataset: references from a template, candidates from 6 kinds of edits, noisy "human" scores
+const SLOTS = [["the"], ["committee", "company"], ["approve", "reject"], ["the"], ["new", "revised"], ["budget", "plan"], ["on"], ["tuesday", "friday", "monday"], ["after"], ["the"], ["long", "short"], ["debate", "meeting"]];
+const CONTENT = [1, 2, 4, 5, 7, 10, 11], TYPES = { copy: "exact copy", syn: "synonym swaps", drop: "dropped words", err: "meaning error (verb or day)", shuf: "scrambled order", unrel: "unrelated sentence" };
+const makeRef = (R) => { const cs = SLOTS.map((s) => R.choice(s)); return { cs, w: cs.map((c, i) => (i === 9 ? "a" : CON[c][1])) }; };
+function perturb(ref, type, R) {
+  let w = ref.w.slice(), h = 8;
+  if (type === "copy") h = 97;
+  else if (type === "syn") { const k = 1 + R.int(3); R.shuffle(CONTENT.filter((i) => CON[ref.cs[i]].length > 2)).slice(0, k).forEach((i) => (w[i] = R.choice(CON[ref.cs[i]].slice(2)))); h = 93 - 3 * k; }
+  else if (type === "drop") { const k = 1 + R.int(2); R.shuffle([1, 4, 7, 10, 11]).slice(0, k).sort((a, b) => b - a).forEach((i) => w.splice(i, 1)); h = 78 - 12 * (k - 1); }
+  else if (type === "err") { if (R.u() < 0.5) { w[2] = CON[ref.cs[2] === "approve" ? "reject" : "approve"][1]; h = 15; } else { w[7] = R.choice(["tuesday", "friday", "monday"].filter((d) => d !== ref.cs[7])); h = 30; } }
+  else if (type === "shuf") { const s = 1 + R.int(3); for (let k = 0; k < s; k++) { const i = R.int(w.length - 1); [w[i], w[i + 1]] = [w[i + 1], w[i]]; } h = 72 - 14 * (s - 1); }
+  else w = makeRef(R).w;
+  return { c: w, h: L.clamp(h + R.n(0, 6), 0, 100) };
+}
+const makeData = (seed) => { const R = L.Random(seed), out = []; Object.keys(TYPES).forEach((t) => { for (let i = 0; i < 60; i++) { const ref = makeRef(R); out.push(Object.assign({ r: ref.w, type: t }, perturb(ref, t, R))); } }); return R.shuffle(out); };
+let dataSeed = 33, DATA, DF, fcache;
+function newData() { DATA = makeData(dataSeed); DF = {}; fcache = {}; DATA.forEach((d) => new Set(d.r).forEach((w) => (DF[w] = (DF[w] || 0) + 1))); }
+newData();
+const idf = (w) => Math.log((DATA.length + 1) / ((DF[w] || 0) + 1));
+function bscore(c, r, useIdf) {
+  const C = ctxv(c), Rr = ctxv(r), S = C.map((u) => Rr.map((v) => L.dot(u, v))), wc = c.map((w) => (useIdf ? idf(w) : 1)), wr = r.map((w) => (useIdf ? idf(w) : 1));
+  const P = L.sum(S.map((row, i) => wc[i] * Math.max(...row))) / (L.sum(wc) + 1e-9), Rc = L.sum(r.map((_, j) => wr[j] * Math.max(...S.map((row) => row[j])))) / (L.sum(wr) + 1e-9);
+  return { S, P, R: Rc, F: P + Rc > 0 ? 2 * P * Rc / (P + Rc) : 0 };
+}
+function bleu4(c, r) { const g = (t, n) => { const m = new Map(); for (let i = 0; i + n <= t.length; i++) { const k = t.slice(i, i + n).join(" "); m.set(k, (m.get(k) || 0) + 1); } return m; };
+  let lp = 0; for (let n = 1; n <= 4; n++) { const cg = g(c, n), rg = g(r, n); let m = 0, t = 0; cg.forEach((k, x) => { t += k; m += Math.min(k, rg.get(x) || 0); }); const p = n === 1 ? (t ? m / t : 0) : (m + 1) / (t + 1); if (!p) return 0; lp += Math.log(p) / 4; }
+  return Math.min(1, Math.exp(1 - r.length / Math.max(1, c.length))) * Math.exp(lp); }
+function feats(c, r) { // inputs of the tiny learned metric
+  const S0 = c.map((u) => r.map((v) => L.dot(emb(u), emb(v)))), cont = c.map((_, i) => i).filter((i) => !FN.has(c[i]));
+  const minSim = cont.length ? Math.min(...cont.map((i) => Math.max(...S0[i]))) : 1, pos = c.map((_, i) => L.argmax(S0[i]));
+  let inc = 0; for (let i = 1; i < pos.length; i++) if (pos[i] > pos[i - 1]) inc++;
+  return [1, bscore(c, r, ui.v.idf).F, bleu4(c, r), minSim, pos.length > 1 ? inc / (pos.length - 1) : 1, c.length / r.length];
+}
+function model() {
+  const key = String(ui.v.idf), F = fcache[key] || (fcache[key] = DATA.map((d) => feats(d.c, d.r))), tr = L.range(ui.v.ntr), te = L.range(DATA.length - 180).map((i) => i + 180);
+  const A = L.range(6).map((i) => L.range(6).map((j) => L.sum(tr.map((k) => F[k][i] * F[k][j])) + (i === j ? 0.05 : 0))), bb = L.range(6).map((i) => L.sum(tr.map((k) => F[k][i] * DATA[k].h)));
+  const w = L.solve(A, bb), pred = (f) => L.dot(w, f);
+  return { F, w, pred, te, m: { bleu: te.map((k) => F[k][2]), bs: te.map((k) => F[k][1]), learned: te.map((k) => pred(F[k])) }, h: te.map((k) => DATA[k].h) };
+}
+function kendall(x, y) { let s = 0; for (let i = 0; i < x.length; i++) for (let j = i + 1; j < x.length; j++) s += Math.sign(x[i] - x[j]) * Math.sign(y[i] - y[j]); return s / (x.length * (x.length - 1) / 2); }
+const ui = L.controls("#ctl", {
+  ex: { type: "select", label: "example candidate (top)", options: { syn: "synonyms", neg: "flipped verb (meaning reversed)", day: "wrong day", shuf: "scrambled order", unrel: "unrelated sentence", custom: "your own text" }, value: "neg" },
+  cand: { type: "text", label: "candidate", value: EX.neg, hint: "reference: “" + REF + "”" },
+  idf: { type: "check", label: "idf weighting (down-weight common words)", value: false },
+  met: { type: "select", label: "metric on the scatter plot", options: { bleu: "BLEU-4", bs: "BERTScore F1", learned: "learned metric (regression on human scores)" }, value: "bs" },
+  ntr: { label: "human ratings used to train the learned metric", min: 8, max: 180, step: 1, value: 180 },
+  btns: { type: "buttons", items: [{ label: "New ratings", onClick: () => { dataSeed++; newData(); draw(); } }] },
+}, (k) => { if (k === "ex" && ui.v.ex !== "custom") ui.set("cand", EX[ui.v.ex]); if (k === "cand") ui.set("ex", "custom"); draw(); });
+const Pc = new L.Plot("#c", { height: 270, pad: { l: 84, t: 64, r: 10, b: 8 } }), Ps = new L.Plot("#s", { height: 230, pad: { l: 46, b: 28 } });
+Pc.ondraw = Ps.ondraw = draw;
+function draw() {
+  const c = tok(ui.v.cand), r = tok(REF), b = bscore(c, r, ui.v.idf), M = model(), nC = Math.max(1, c.length), nR = r.length;
+  Pc.setLimits([0, nR], [0, nC]); Pc.clear();
+  if (c.length) Pc.matrix(b.S, (v) => L.seq(L.clamp((v - 0.1) / 0.9, 0, 1)), [0, 0, nR, nC]);
+  b.S.forEach((row, i) => { const j = L.argmax(row); Pc.rect(j + 0.08, nC - i - 0.92, j + 0.92, nC - i - 0.08, { stroke: L.col("s2"), width: 2, fill: false }); });
+  r.forEach((_, j) => { const i = L.argmax(b.S.map((row) => row[j])); if (c.length) Pc.dot(j + 0.5, nC - i - 0.5, { r: 3, color: L.col("s8"), ring: false }); });
+  const ctx = Pc.ctx; ctx.save(); ctx.font = "11.5px " + getComputedStyle(document.body).fontFamily; ctx.fillStyle = L.col("ink");
+  r.forEach((w, j) => { ctx.save(); ctx.translate(Pc.X(j + 0.5), Pc.pt - 4); ctx.rotate(-Math.PI / 4); ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillText(w, 0, 0); ctx.restore(); });
+  ctx.textAlign = "right"; ctx.textBaseline = "middle"; c.forEach((w, i) => ctx.fillText(w, Pc.pl - 6, Pc.Y(nC - i - 0.5))); ctx.restore();
+  document.getElementById("cap").innerHTML = `Cosine similarity of candidate tokens (rows) with reference tokens (columns), light = 0.1, dark = 1. <span style="color:${L.col("s2")}">□</span> best match of each candidate token (precision), <span style="color:${L.col("s8")}">●</span> best match of each reference token (recall).`;
+  const xs = M.m[ui.v.met], lo = Math.min(...xs), hi = Math.max(...xs), pad = (hi - lo) * 0.05 || 0.05, cols = ["s3", "s1", "s4", "s8", "s7", "neutral"];
+  Ps.setLimits([lo - pad, hi + pad], [0, 100]); Ps.clear().axes({ xlabel: { bleu: "BLEU-4", bs: "BERTScore F1", learned: "learned metric (predicted rating)" }[ui.v.met], ylabel: "human rating" });
+  Object.keys(TYPES).forEach((t, ti) => Ps.points(M.te.map((k, q) => [xs[q], M.h[q]]).filter((_, q) => DATA[M.te[q]].type === t), { color: L.col(cols[ti]), r: 3.4, stroke: L.col(ti === 5 ? "ink2" : "surface") }));
+  L.legend("#leg2", Object.entries(TYPES).map(([t, n], ti) => ({ label: n, color: L.col(cols[ti]), kind: "dot" })));
+  const tau = (k) => L.fmt(kendall(M.m[k], M.h), 2), f = c.length ? feats(c, r) : null;
+  L.readout("#ro", { "BERTScore P / R / F1": `${L.fmt(b.P, 3)} / ${L.fmt(b.R, 3)} / ${L.fmt(b.F, 3)}`, "BLEU-4": f ? L.fmt(f[2], 3) : "–", "learned metric (predicted rating)": f ? L.fmt(M.pred(f), 3) : "–",
+    "Kendall τ with humans (180 held-out): BLEU / BERTScore / learned": `${tau("bleu")} / ${tau("bs")} / ${tau("learned")}` });
+}
+draw();
+</script>
+</body></html>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transformer-XL: segment recurrence</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="transformer-xl">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A vanilla transformer trained on fixed-length chunks has amnesia at every chunk boundary. The first word of chunk 2 can't see anything from chunk 1, even if the sentence started there ("context fragmentation"). <b>Transformer-XL</b> keeps a memory: after processing a segment, it caches every layer's hidden states and lets the next segment attend to them (without backpropagating into them). Because layer $l$ of the new segment reads layer $l-1$ of the old one, information hops back one more segment per layer, so the effective context grows with depth like a staircase. Absolute positions no longer make sense across segments, so XL also introduced <b>relative positional encodings</b>.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Process segment τ of length $L_s$ normally, but at each layer concatenate the cached hidden states of segment τ − 1 (stop-gradient) to the keys and values.</li>
+      <li>Queries come only from the current segment; keys and values come from memory plus current.</li>
+      <li>After the segment, store its hidden states as the new memory.</li>
+      <li>Attention scores use relative distance $i-j$ instead of absolute positions.</li>
+    </ol>
+  </div>
+  <h2>Dai et al. (2019) and the long-context lineage</h2>
+  <p>Transformer-XL improved language-modelling perplexity and made evaluation up to 1,800× faster than recomputing context. Its relative position scheme fed into XLNet, T5's relative bias, ALiBi and RoPE thinking. The memory idea continued in Compressive Transformer (2019), Memorizing Transformer (kNN memory, 2022), Recurrent Memory Transformer (2022), and Infini-attention (2024). Today's KV cache at inference is exactly "segment-level memory", and modern hybrids (sliding window + recurrent state) revisit the same trade-off between cache size and reach.</p>
+  $$\tilde{\mathbf h}^{l-1}_{\tau}=\big[\text{SG}(\mathbf h^{l-1}_{\tau-1})\ \circ\ \mathbf h^{l-1}_\tau\big],\qquad \mathbf q=\mathbf h^{l-1}_\tau W_q,\ \ \mathbf k,\mathbf v=\tilde{\mathbf h}^{l-1}_\tau W_{k,v}$$
+  <span class="fx"><b>In words:</b> At every layer, prepend the previous segment's cached states (with gradient stopped) to the current ones, then use the longer sequence as keys and values while queries come only from the current segment.<span class="sym">$\text{SG}$ — stop-gradient; $\circ$ — concatenation along time; $\tau$ — segment index; $l$ — layer</span></span>
+  $$\text{max dependency length}\approx N_{\text{layers}}\times L_{\text{mem}}$$
+  <span class="fx"><b>In words:</b> With a memory as long as a segment, each layer can reach one memory length further back through the cached states, so the longest possible dependency grows linearly with depth, far beyond the segment length used in training. With a shorter memory the region still moves back one segment per layer, because a cached state has itself already read its own segment.<span class="sym">$L_{\text{mem}}$ — memory length (often = segment length)</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Click a token in the top layer of the latest segment. Highlighted cells are every (layer, position) that can influence it. With memory on, the region reaches back several segments in a staircase.</li>
+      <li>Turn memory off (vanilla): the reach stops dead at the segment boundary.</li>
+      <li>Show 6 segments and add layers one by one: the last token reaches 12 tokens with 1 layer, and each extra layer adds 6. Then shrink the memory to 1 (4 layers): the reach only drops from 30 to 25, because just the first step back gets shorter. The catch: everything older must now squeeze through a single cached state per layer.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Z. Dai et al., "Transformer-XL: attentive language models beyond a fixed-length context", ACL (2019); J. Rae et al., "Compressive transformers for long-range sequence modelling" (2019); Y. Wu et al., "Memorizing transformers" (2022); A. Bulatov, Y. Kuratov & M. Burtsev, "Recurrent memory transformer" (2022); T. Munkhdalai et al., "Leave no context behind: Infini-attention" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let selPos = null;
+const ui = L.controls("#ctl", {
+  mem: { type: "check", label: "segment-level memory (Transformer-XL)", value: true },
+  seg: { label: "segment length", min: 3, max: 10, value: 6 },
+  M: { label: "memory length", min: 1, max: 10, value: 6 },
+  layers: { label: "layers", min: 1, max: 8, value: 4 },
+  nseg: { label: "segments shown", min: 2, max: 6, value: 4 },
+}, () => { selPos = null; draw(); });
+const P = new L.Plot("#p", { height: 330, xlim: [0, 30], ylim: [0, 5], pad: { l: 40, r: 10, t: 10, b: 28 } });
+P.ondraw = draw;
+P.interact({ click: (x, y) => { const tot = ui.v.seg * ui.v.nseg, j = Math.floor(x); if (j >= 0 && j < tot) selPos = j; draw(); } });
+function draw() {
+  const s = ui.v.seg, ns = ui.v.nseg, N = s * ns, Ly = ui.v.layers, mem = ui.v.mem ? ui.v.M : 0;
+  if (selPos === null || selPos >= N) selPos = N - 1;
+  P.setLimits([0, N], [0, Ly + 1]); P.clear();
+  // reachability: node (l, j) for l = 0..Ly; edges from (l, i) to (l-1, j) if j in same segment & j <= i, or j in [segStart - mem, segStart)
+  const can = L.range(Ly + 1).map(() => new Array(N).fill(false)); can[Ly][selPos] = true;
+  for (let l = Ly; l >= 1; l--) for (let i = 0; i < N; i++) if (can[l][i]) { const st = Math.floor(i / s) * s; for (let j = Math.max(0, st - mem); j <= i; j++) can[l - 1][j] = true; }
+  const segC = ["s1", "s2", "s3", "s4", "s5", "s6"];
+  for (let l = 0; l <= Ly; l++) for (let j = 0; j < N; j++) { const seg = Math.floor(j / s), on = can[l][j]; P.rect(j + 0.08, l + 0.15, j + 0.92, l + 0.85, { color: on ? L.col(segC[seg % 6]) : L.col("soft"), alpha: on ? 0.9 : 1 }); }
+  for (let k = 1; k < ns; k++) P.vline(k * s, { color: L.col("ink"), width: 1.5, dash: [4, 3] });
+  P.rect(selPos + 0.02, Ly + 0.08, selPos + 0.98, Ly + 0.92, { fill: false, stroke: L.col("ink"), width: 2.5 });
+  for (let l = 0; l <= Ly; l++) P.text(l === 0 ? "input" : "L" + l, 0, l + 0.5, { dx: -6, align: "right", size: 10 });
+  for (let k = 0; k < ns; k++) P.text("segment " + (k + 1), k * s + s / 2, 0, { dy: 12, align: "center", size: 10 });
+  L.legend("#leg", [{ label: "can influence the selected token (coloured by segment)", color: L.col("s1") }, { label: "cannot", color: L.col("soft") }, { label: "segment boundary", color: L.col("ink"), kind: "dash" }]);
+  const first = can[0].indexOf(true), reach = selPos - first + 1;
+  let edge = Math.floor(selPos / s) * s; // how far it would reach if the text had no beginning
+  if (mem) { edge -= mem; for (let l = 1; l < Ly; l++) edge = Math.floor(edge / s) * s - mem; }
+  L.readout("#ro", { "selected position": selPos + 1, "input tokens reachable": reach, "segments reached": Math.floor(selPos / s) - Math.floor(first / s) + 1, "reach if the text went on to the left": selPos - edge + 1, "cache per layer (states)": mem });
+}
+draw();
+</script>
+</body></html>

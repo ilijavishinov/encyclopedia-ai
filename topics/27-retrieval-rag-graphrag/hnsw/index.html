@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HNSW: graph-based vector search</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hnsw" data-noterms="rank, density, recall">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>To find a friend's house in another city you do not check every house on Earth. You take the motorway towards the right region, then a main road, then small streets, at each junction choosing the road that gets you closest. <b>HNSW</b> (hierarchical navigable small world) does this with vectors. Every vector is a junction linked to a handful of near neighbours. A few random vectors also appear on an upper layer with longer links, and fewer still on the layer above that.</p>
+    <p>A search starts at the top, hops greedily towards the query until no neighbour is closer, drops one layer and continues. On the bottom layer it keeps a short list of promising places to look around, so that one wrong turn does not ruin the answer. Out of a million vectors it looks at only a few thousand or fewer.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Insert vectors one at a time. Each draws a random top layer $\ell$; most get $\ell=0$, a fraction $1/M$ reach layer 1, $1/M^2$ layer 2, and so on.</li>
+      <li>Find its nearest existing vectors by searching the graph built so far (with a candidate list of size <code>efConstruction</code>).</li>
+      <li>Link it to at most $M$ of them per layer, chosen to point in <i>different directions</i>. If a neighbour now has too many links, prune it by the same rule.</li>
+      <li>To search, start at the entry point on the top layer and walk greedily down to layer 1.</li>
+      <li>On layer 0 run a best-first search that remembers the <code>ef</code> best vectors seen; stop when the closest unexplored one is worse than all of them. Return the top $k$.</li>
+    </ol>
+  </div>
+  <h2>Skip lists (1990) → small worlds (2000) → HNSW (2016)</h2>
+  <p>William Pugh's skip list (1990) keeps a sorted list searchable by adding random "express lanes". Jon Kleinberg (2000) showed when greedy routing finds short paths in a network with a few long-range links. Yury Malkov and colleagues used that idea for vectors in 2014 (NSW): the first vectors inserted happen to become long links. With Dmitry Yashunin he then separated links by length into layers, giving HNSW. It is now the most common graph index, offered by FAISS, Lucene and Elasticsearch, pgvector, Qdrant and Weaviate among others.</p>
+  $$\ell=\big\lfloor-\ln(U)\cdot m_L\big\rfloor,\qquad m_L=\frac{1}{\ln M}\quad\Longrightarrow\quad P(\ell\ge j)=M^{-j}$$
+  <span class="fx"><b>In words:</b> The top layer of each vector is drawn from an exponential distribution, rounded down. With the recommended $m_L$ every layer holds about $M$ times fewer vectors than the one below, so the number of layers grows like the logarithm of the collection size.<span class="sym">$U$ — uniform random number in (0, 1); $M$ — links per vector; $m_L$ — level multiplier; $\ell$ — highest layer the vector appears on</span></span>
+  $$\text{link } q\text{ to } e\quad\text{only if}\quad d(e,q)\lt\min_{s\in\text{already linked}}d(e,s)$$
+  <span class="fx"><b>In words:</b> The diversity rule. Go through the candidates from near to far and keep one only if it is closer to the new vector than to every neighbour already kept. Otherwise that neighbour already leads there, and the link is better spent in another direction. This is what keeps separate clusters connected.<span class="sym">$q$ — the new vector; $e$ — candidate neighbour; $d$ — distance; $s$ — a neighbour already chosen</span></span>
+  $$\text{bytes per vector}\approx\underbrace{4D}_{\text{the vector}}+\underbrace{4\Big(2M+\frac{M}{M-1}\Big)}_{\text{the links}}$$
+  <span class="fx"><b>In words:</b> The bottom layer allows $2M$ links, each upper layer $M$, and a vector sits on $1/(M-1)$ upper layers on average. With $D=768$ and $M=16$ that is 3,072 bytes of vector plus about 132 bytes of links: for long vectors the graph is cheap and the raw vectors are the problem, which is why HNSW is often combined with <a href="../../27-retrieval-rag-graphrag/ivf-pq/index.html">quantization</a>.<span class="sym">$D$ — dimensions, stored as 4-byte floats; a link is a 4-byte id</span></span>
+  <h2>Using it well</h2>
+  <p>Three knobs matter. <code>M</code> (the paper suggests 5 to 48) sets memory and robustness; <code>efConstruction</code> sets build quality; <code>ef</code> can be changed per query and trades speed for recall, the share of the true nearest vectors that the search finds. Weak spots: the whole graph wants to live in RAM because a walk jumps around memory (DiskANN, 2019, redesigns the graph for SSDs); deletions are usually only marked and cleaned up later; and strict metadata filters can cut the graph into islands. Is the hierarchy needed at all? A 2024 study (Munyampirwa et al.) found that on high-dimensional data a flat graph does just as well. Their explanation: "hub" vectors, which are near to many others, take over the role of the motorway.</p>
+  <p><b>About the data.</b> Generated points. The picture uses 350 points in 2 dimensions; the curves use 1,500 points in 16 dimensions and average over 60 queries. The "tight clusters" option separates the groups on purpose, because that is where a careless graph breaks.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ to replay the search, or click anywhere on the bottom layer to ask a new question. The upper layers cover most of the distance in a few hops; nearly all the work happens close to the query.</li>
+      <li>Untick "upper layers": the search starts at a fixed point and walks the whole way through local streets. With 350 points that costs little (61 instead of 55 distances on average). Set the lower plot to "work against collection size": at 8,000 points in 2-D the flat graph needs 130 distances, the full one 78. In 16-D the two curves coincide, in line with the 2024 study.</li>
+      <li>Same plot: the collection grows 32-fold, the work in 16-D only 1.9-fold. That is the (near) logarithmic scaling that made graph indexes popular.</li>
+      <li>Choose "tight clusters" and untick "diverse links". Each point now links only to its closest points, all in its own cluster, and recall gets stuck: 56% at <code>ef</code> = 10 and still only 81% at 150. With the rule on it goes from 93% to 100% before <code>ef</code> reaches 30.</li>
+      <li>On spread-out data raise <code>ef</code> from 10 to 150: recall goes from 63% to 99%, the work from 106 to 624 distances. Most of the gain comes early.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Malkov & D. Yashunin, "Efficient and robust approximate nearest neighbor search using hierarchical navigable small world graphs" (arXiv 2016; IEEE TPAMI 2020); Y. Malkov et al., "Approximate nearest neighbor algorithm based on navigable small world graphs" (Information Systems, 2014); W. Pugh, "Skip lists: a probabilistic alternative to balanced trees" (CACM, 1990); J. Kleinberg, "Navigation in a small world" (Nature, 2000); S. J. Subramanya et al., "DiskANN" (NeurIPS, 2019); B. Munyampirwa, V. Lakshman & B. Coleman, "Down with the hierarchy: the 'H' in HNSW stands for 'hubs'" (arXiv 2412.01940, 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="g"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="r"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---------- a complete small HNSW ----------
+class HNSW {
+  constructor(X, { M, efC = 40, diverse = true, layers = true, seed = 1, after }) {
+    Object.assign(this, { X, M, efC, diverse, D: X[0].length, links: [], level: [], top: -1, ep: 0, nd: 0, stamp: new Int32Array(X.length), tick: 0 });
+    const R = L.Random(seed), mL = 1 / Math.log(M);
+    X.forEach((_, i) => { this.insert(i, layers ? Math.min(3, Math.floor(-Math.log(1 - R.u()) * mL)) : 0); if (after) after(this, i + 1); });
+  }
+  dist(a, b) { this.nd++; let s = 0; for (let j = 0; j < this.D; j++) { const d = a[j] - b[j]; s += d * d; } return s; }
+  // best-first search on layer l: returns the ef closest found, as [distance, id], sorted
+  searchLayer(q, entry, ef, l, log) {
+    const t = ++this.tick, open = entry.slice(), best = entry.slice(); entry.forEach((e) => (this.stamp[e[1]] = t));
+    while (open.length) {
+      let b = 0; for (let i = 1; i < open.length; i++) if (open[i][0] < open[b][0]) b = i;
+      const c = open[b]; open[b] = open[open.length - 1]; open.pop();
+      if (best.length >= ef && c[0] > best[best.length - 1][0]) break;
+      const ev = log && { l, id: c[1], from: c[2], seen: [] }; if (log) log.push(ev);
+      for (const e of this.links[l][c[1]]) {
+        if (this.stamp[e] === t) continue; this.stamp[e] = t;
+        const d = this.dist(q, this.X[e]); if (log) ev.seen.push(e);
+        if (best.length < ef || d < best[best.length - 1][0]) { const n = [d, e, c[1]]; open.push(n); let k = best.length; while (k > 0 && best[k - 1][0] > d) k--; best.splice(k, 0, n); if (best.length > ef) best.pop(); }
+      }
+    }
+    return best;
+  }
+  choose(cand, m) { // cand sorted by distance; the diversity rule, or simply the m closest
+    if (!this.diverse) return cand.slice(0, m).map((c) => c[1]);
+    const keep = []; for (const c of cand) { if (keep.length >= m) break; if (keep.every((s) => this.dist(this.X[c[1]], this.X[s]) > c[0])) keep.push(c[1]); } return keep;
+  }
+  insert(i, lev) {
+    for (let l = 0; l <= lev; l++) (this.links[l] = this.links[l] || [])[i] = []; this.level[i] = lev;
+    if (this.top < 0) { this.top = lev; this.ep = i; return; }
+    const q = this.X[i]; let W = [[this.dist(q, this.X[this.ep]), this.ep]];
+    for (let l = this.top; l > lev; l--) W = this.searchLayer(q, W.slice(0, 1), 1, l);
+    for (let l = Math.min(lev, this.top); l >= 0; l--) {
+      W = this.searchLayer(q, W, this.efC, l); const cap = l ? this.M : 2 * this.M;
+      for (const e of this.choose(W, this.M)) { this.links[l][i].push(e); const E = this.links[l][e]; E.push(i);
+        if (E.length > cap) this.links[l][e] = this.choose(E.map((x) => [this.dist(this.X[e], this.X[x]), x]).sort((a, b) => a[0] - b[0]), cap); }
+    }
+    if (lev > this.top) { this.top = lev; this.ep = i; }
+  }
+  search(q, k, ef, log) { this.nd = 0; let W = [[this.dist(q, this.X[this.ep]), this.ep]]; for (let l = this.top; l > 0; l--) W = this.searchLayer(q, W.slice(0, 1), 1, l, log); W = this.searchLayer(q, W, Math.max(ef, k), 0, log); return W.slice(0, k); }
+}
+const exact = (X, q, k) => { const d = X.map((x) => { let s = 0; for (let j = 0; j < q.length; j++) s += (x[j] - q[j]) ** 2; return s; }); return L.range(X.length).sort((a, b) => d[a] - d[b]).slice(0, k); };
+// ---------- data ----------
+const K = 10, N2 = 350, NH = 1500, DH = 16, QH = 60;
+function pts2(kind) { const R = L.Random(6); if (kind === "spread") return L.range(N2).map(() => [R.u(), R.u()]); const C = [[0.12, 0.2], [0.35, 0.8], [0.5, 0.25], [0.68, 0.7], [0.88, 0.2], [0.92, 0.85], [0.1, 0.65]]; return L.range(N2).map((i) => { const c = C[i % 7]; return [L.clamp(c[0] + R.n() * 0.03, 0, 1), L.clamp(c[1] + R.n() * 0.035, 0, 1)]; }); }
+const high = {};
+function worldH(kind) { if (high[kind]) return high[kind]; const R = L.Random(2), C = L.range(30).map(() => L.range(DH).map(() => R.n())), one = () => { const c = C[R.int(30)]; return Float64Array.from(L.range(DH), (j) => (kind === "spread" ? R.n() : 3 * c[j] + 0.35 * R.n())); }; const X = L.range(NH).map(one), Q = L.range(QH).map(one); return (high[kind] = { X, Q, truth: Q.map((q) => new Set(exact(X, q, K))), c: {} }); }
+const EFS = [10, 14, 20, 30, 45, 70, 100, 150];
+function curve(kind, M, diverse, layers) { // mean recall@10 and distance computations for each ef
+  const W = worldH(kind), key = [M, diverse, layers].join(); if (W.c[key]) return W.c[key];
+  const g = new HNSW(W.X, { M, diverse, layers, seed: 3 }), run = (ef) => { let r = 0, n = 0; W.Q.forEach((q, i) => { g.search(q, K, ef).forEach((w) => (r += W.truth[i].has(w[1]))); n += g.nd; }); return [n / QH, r / K / QH]; };
+  return (W.c[key] = { run, pts: EFS.map(run) });
+}
+// how the work grows with the collection: grow one index and measure it along the way (M = 8, ef = 20)
+const NS = [250, 500, 1000, 2000, 4000, 8000], GROW = [["2-D, full HNSW", "s1", 2, true], ["2-D, no upper layers", "s3", 2, false], ["16-D, full HNSW", "s7", 16, true], ["16-D, no upper layers", "s4", 16, false]], grown = [];
+function grow() {
+  const [, , D, layers] = GROW[grown.length], R = L.Random(5), one = () => Float64Array.from(L.range(D), () => (D === 2 ? R.u() : R.n())), Q = L.range(80).map(one), X = L.range(8000).map(one), o = [];
+  new HNSW(X, { M: 8, layers, seed: 2, after: (g, n) => { if (NS.includes(n)) { let w = 0; Q.forEach((q) => { g.search(q, K, 20); w += g.nd; }); o.push([Math.log10(n), w / 80]); } } });
+  grown.push(o);
+}
+const ui = L.controls("#ctl", {
+  M: { label: "links per vector M", min: 3, max: 16, value: 5 },
+  ef: { label: "search list size ef", min: 10, max: 150, value: 20 },
+  kind: { type: "select", label: "data", options: { spread: "spread out", tight: "tight clusters" }, value: "spread" },
+  div: { type: "check", label: "diverse links (heuristic)", value: true },
+  lay: { type: "check", label: "upper layers", value: true },
+  view: { type: "select", label: "lower plot", options: { recall: "recall against work", size: "work against collection size" }, value: "recall" },
+  btns: { type: "buttons", items: [{ label: "▶ Replay search", primary: true, id: "play", onClick: () => {} }] },
+}, (k) => { if (k === "view") return drawCurves(); if (k !== "ef") build(); else walk(); draw(); if (k !== "ef") later(); });
+let X, G, q2 = [0.83, 0.36], log = [], res = [], t = 0, timer = 0, pending = false;
+function build() { X = pts2(ui.v.kind); G = new HNSW(X, { M: ui.v.M, diverse: ui.v.div, layers: ui.v.lay, seed: 2 }); walk(); }
+function walk() { log = []; res = G.search(q2, K, ui.v.ef, log); t = log.length; }
+function later() { pending = true; clearTimeout(timer); timer = setTimeout(() => { pending = false; drawCurves(); }, 160); } // rebuild the big index when the slider rests
+const loop = L.loop(() => { t += 0.25; if (t >= log.length) t = log.length; drawGraph(); if (t >= log.length) return false; });
+const start = loop.start; loop.start = () => { if (t >= log.length) t = 0; return start(); }; // replay from the top
+L.playButton(ui.els.play, loop, ["▶ Replay search", "⏸ Pause"]);
+const Pg = new L.Plot("#g", { height: 430, xlim: [0, 1], ylim: [0, 1], pad: { l: 6, r: 6, t: 6, b: 6 } });
+const Pr = new L.Plot("#r", { height: 215, xlim: [0, 400], ylim: [0, 1.04], pad: { l: 58, b: 30 } });
+Pg.ondraw = drawGraph; Pr.ondraw = drawCurves;
+// layers are drawn as tilted planes, layer 0 at the bottom
+const BASE = [0.02, 0.54, 0.71, 0.87], TALL = [0.44, 0.12, 0.11, 0.1];
+const px = (p) => 0.03 + 0.78 * p[0] + 0.16 * p[1], py = (p, l) => BASE[l] + TALL[l] * p[1];
+Pg.interact({ down: (x, y) => { const v = (y - BASE[0]) / TALL[0], u = (x - 0.03 - 0.16 * v) / 0.78; if (v < 0 || v > 1 || u < 0 || u > 1) return false; loop.stop(); q2 = [u, v]; walk(); drawGraph(); return true; }, drag: (x, y) => { const v = L.clamp((y - BASE[0]) / TALL[0], 0, 1), u = L.clamp((x - 0.03 - 0.16 * v) / 0.78, 0, 1); q2 = [u, v]; walk(); drawGraph(); } });
+function drawGraph() {
+  const shown = log.slice(0, Math.ceil(t)), done = t >= log.length; Pg.clear(); const c = Pg.ctx;
+  for (let l = 0; l <= 3; l++) {
+    const ids = L.range(N2).filter((i) => G.level[i] >= l); if (!ids.length) continue;
+    const cor = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]].map((p) => [px(p), py(p, l)]);
+    c.beginPath(); cor.forEach((p, i) => c[i ? "lineTo" : "moveTo"](Pg.X(p[0]), Pg.Y(p[1]))); c.fillStyle = L.rgba(L.col("s1"), 0.05); c.fill(); Pg.polyline(cor, { color: L.col("ink2"), width: 1, alpha: 0.4 });
+    Pg.text(`layer ${l}: ${ids.length}`, 0.995, BASE[l] + 0.02, { align: "right", size: 11, color: L.col("ink2") });
+    c.beginPath(); ids.forEach((i) => G.links[l][i].forEach((j) => { c.moveTo(Pg.X(px(X[i])), Pg.Y(py(X[i], l))); c.lineTo(Pg.X(px(X[j])), Pg.Y(py(X[j], l))); })); c.strokeStyle = L.rgba(L.col("ink2"), l ? 0.35 : 0.2); c.lineWidth = 1; c.stroke();
+    const seen = new Set(shown.filter((e) => e.l === l).flatMap((e) => e.seen));
+    Pg.points(ids.filter((i) => !seen.has(i)).map((i) => [px(X[i]), py(X[i], l)]), { r: l ? 2.4 : 2, color: L.col("ink2"), ring: false, alpha: 0.6 });
+    Pg.points([...seen].map((i) => [px(X[i]), py(X[i], l)]), { r: 3, color: L.col("s4"), ring: false });
+    Pg.cross(px(q2), py(q2, l), { size: 5, color: L.col("s8"), width: 2 });
+  }
+  // the walk: edges actually followed, and the drops between layers
+  const first = {}; shown.forEach((e) => { if (!(e.l in first)) first[e.l] = e.id; if (e.from !== undefined && e.id !== first[e.l]) Pg.line([px(X[e.from]), px(X[e.id])], [py(X[e.from], e.l), py(X[e.id], e.l)], { color: L.col("s1"), width: 2.4 }); });
+  for (let l = 3; l > 0; l--) if (first[l] !== undefined && first[l - 1] !== undefined) { const i = first[l - 1]; Pg.line([px(X[i]), px(X[i])], [py(X[i], l), py(X[i], l - 1)], { color: L.col("s1"), width: 2, dash: [5, 4] }); }
+  if (first[G.top] !== undefined) Pg.marker(px(X[G.ep]), py(X[G.ep], G.top), { r: 6, color: L.col("s1"), width: 2 });
+  if (done) res.forEach((w) => Pg.marker(px(X[w[1]]), py(X[w[1]], 0), { r: 5, color: L.col("s3"), width: 2 }));
+  L.legend("#leg1", [{ label: "query (click or drag on layer 0)", color: L.col("s8"), kind: "dot" }, { label: "distance computed", color: L.col("s4"), kind: "dot" }, { label: "links followed", color: L.col("s1"), kind: "line" }, { label: "drop one layer", color: L.col("s1"), kind: "dash" }, { label: "returned top 10", color: L.col("s3"), kind: "dot" }]);
+  readout();
+}
+function readout() {
+  const T = new Set(exact(X, q2, K)), me = pending ? null : curve(ui.v.kind, ui.v.M, ui.v.div, ui.v.lay).run(ui.v.ef), n = 1 + L.sum(log.map((e) => e.seen.length));
+  L.readout("#ro", { "picture: distances computed": `${n} of ${N2}`, "picture: recall@10": L.pct(res.filter((w) => T.has(w[1])).length / K, 0), "16-D: recall@10": me ? L.pct(me[1]) : "…", "16-D: distances computed": me ? `${L.fmt(me[0], 0)} of ${NH}` : "…", "links share of memory (768-D)": L.pct((2 * ui.v.M + ui.v.M / (ui.v.M - 1)) / (768 + 2 * ui.v.M + ui.v.M / (ui.v.M - 1))) });
+}
+function drawCurves() {
+  const { M, ef, kind } = ui.v; if (pending) return;
+  if (ui.v.view === "size") {
+    if (!grown.length) grow(); if (grown.length < GROW.length) setTimeout(() => { if (grown.length < GROW.length) grow(); drawCurves(); }, 30);
+    Pr.setLimits([2.3, 4], [0, 300]); Pr.clear().axes({ xlabel: "vectors in the index (log scale)", ylabel: "distances per query", xticks: NS.map(Math.log10), xfmt: (v) => Math.round(10 ** v) });
+    grown.forEach((o, i) => { Pr.polyline(o, { color: L.col(GROW[i][1]), width: 2.4, dash: i === 3 ? [6, 5] : null }); Pr.points(o, { r: 3, color: L.col(GROW[i][1]) }); });
+    L.legend("#leg2", GROW.slice(0, grown.length).map(([label, c]) => ({ label, color: L.col(c), kind: "line" }))); return readout();
+  }
+  const A = [["full HNSW", "s1", true, true], ["no diversity rule", "s2", false, true], ["no upper layers", "s3", true, false]].map(([n, c, d, l]) => ({ n, c, C: curve(kind, M, d, l) })), xm = Math.max(...A.map((a) => a.C.pts.at(-1)[0]));
+  Pr.setLimits([0, xm * 1.05], [0, 1.04]); Pr.clear().axes({ xlabel: `distance computations per query (of ${NH})`, ylabel: "recall@10, 16-D", yfmt: (v) => L.pct(v, 0) });
+  A.slice().reverse().forEach((a) => { Pr.polyline(a.C.pts, { color: L.col(a.c), width: 2.2 }); Pr.points(a.C.pts, { r: 2.6, color: L.col(a.c) }); });
+  const me = curve(kind, M, ui.v.div, ui.v.lay).run(ef); Pr.marker(me[0], me[1], { r: 7, color: L.col("ink"), width: 2 });
+  L.legend("#leg2", [...A.map((a) => ({ label: a.n, color: L.col(a.c), kind: "line" })), { label: "your setting (dots: ef = 10 … 150)", color: L.col("ink"), kind: "dot" }]);
+  readout();
+}
+function draw() { drawGraph(); drawCurves(); }
+build(); draw();
+</script>
+</body></html>

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speculative decoding</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="speculative-decoding">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Big LLMs generate slowly because each token needs a full pass through billions of weights, and the GPU spends most of that time just <i>loading</i> weights, not computing. Checking 5 tokens in one pass costs about the same as generating 1. So let a small, fast <b>draft model</b> guess the next few tokens, then have the big <b>target model</b> check all of them in one parallel pass. Keep the guesses it agrees with and fix the first one it doesn't. A clever accept/reject rule guarantees the output has <i>exactly</i> the same distribution as if the big model had generated alone. It is a free speed-up with no quality loss.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Draft model proposes γ tokens $x_1..x_\gamma$ with probabilities $q(x_i)$.</li>
+      <li>Target model computes its probabilities $p(x_i)$ at all γ positions in one forward pass.</li>
+      <li>Accept each draft token with probability $\min(1,p(x_i)/q(x_i))$, left to right; stop at the first rejection.</li>
+      <li>At the rejection, sample a replacement from the residual $\text{norm}(\max(0,p-q))$. If all are accepted, sample one bonus token from $p$.</li>
+    </ol>
+  </div>
+  <h2>Leviathan et al. and Chen et al. (2022–23)</h2>
+  <p>Two groups (Google; DeepMind) independently introduced speculative sampling and proved it exact. It is now standard in serving stacks (vLLM, TensorRT-LLM, SGLang). Variants avoid a separate draft model: Medusa heads, EAGLE (drafting from the target's own features, 2024), lookahead decoding, prompt-lookup (copying n-grams from the context, great for code edits), and multi-token-prediction heads trained with the model (DeepSeek-V3). Typical speed-ups are 2–3×.</p>
+  $$P(\text{accept }x)=\min\Big(1,\frac{p(x)}{q(x)}\Big),\qquad x'\sim\frac{\max(0,\,p-q)}{\sum\max(0,\,p-q)}\ \text{on rejection}$$
+  <span class="fx"><b>In words:</b> If the draft under-proposes a token ($q\le p$), always accept it. If it over-proposes, accept only the fraction $p/q$. Rejections are filled from exactly the probability mass the draft under-covered, so overall each emitted token is distributed exactly as $p$.<span class="sym">$p$ — target model distribution; $q$ — draft model distribution</span></span>
+  $$\alpha=\sum_x\min\big(p(x),q(x)\big),\qquad \text{speed-up}=\frac{1-\alpha^{\gamma+1}}{(1-\alpha)(\gamma c+1)}$$
+  <span class="fx"><b>In words:</b> α, the acceptance rate, is the overlap between the two distributions. Expected tokens per target pass is $(1-\alpha^{\gamma+1})/(1-\alpha)$; dividing by the cost of γ draft passes plus one target pass gives the wall-clock speed-up. Too long a draft wastes work; too short leaves speed on the table.<span class="sym">$\gamma$ — draft length; $c$ — draft cost relative to target</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press "Sample 5000 tokens". The histogram of emitted tokens matches the target distribution, whatever the draft quality. The method is exact.</li>
+      <li>Lower draft quality: α drops and the optimal γ (peak of the speed-up curve) gets shorter.</li>
+      <li>Raise the draft cost c: speculation only pays when the draft is much cheaper than the target.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. Leviathan, M. Kalman & Y. Matias, "Fast inference from transformers via speculative decoding", ICML (2023); C. Chen et al., "Accelerating large language model decoding with speculative sampling" (2023); T. Cai et al., "Medusa" (2024); Y. Li et al., "EAGLE: speculative sampling requires rethinking feature uncertainty" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="d"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const V = 10, WORDS = ["the", "a", "cat", "dog", "sat", "ran", "on", "mat", "and", "."];
+let emp = null, stats = null;
+const ui = L.controls("#ctl", {
+  qual: { label: "draft quality (1 = identical to target)", min: 0, max: 1, step: 0.01, value: 0.6 },
+  gamma: { label: "draft length γ", min: 1, max: 12, value: 4 },
+  c: { label: "draft cost c (fraction of a target pass)", min: 0.01, max: 0.6, step: 0.01, value: 0.08 },
+  btns: { type: "buttons", items: [{ label: "Sample 5000 tokens", primary: true, onClick: () => { simulate(); draw(); } }] },
+}, () => { emp = null; draw(); });
+const R0 = L.Random(2), p = (() => { const w = L.range(V).map(() => R0.gamma(0.7)); const s = L.sum(w); return w.map((v) => v / s); })(), qBad = (() => { const w = L.range(V).map(() => R0.gamma(1)); const s = L.sum(w); return w.map((v) => v / s); })();
+const q = () => p.map((v, i) => ui.v.qual * v + (1 - ui.v.qual) * qBad[i]);
+const alpha = () => L.sum(p.map((v, i) => Math.min(v, q()[i])));
+const speed = (a, g, c) => (Math.abs(1 - a) < 1e-9 ? g + 1 : (1 - a ** (g + 1)) / (1 - a)) / (g * c + 1);
+function simulate() {
+  const Q = q(), res = p.map((v, i) => Math.max(0, v - Q[i])), rs = L.sum(res) || 1, R = L.Random(Math.floor(L.R.u() * 1e6)); emp = new Array(V).fill(0); let passes = 0, toks = 0, acc = 0, prop = 0;
+  while (toks < 5000) { passes++; let all = true; for (let g = 0; g < ui.v.gamma; g++) { const x = R.categorical(Q); prop++; if (R.u() < Math.min(1, p[x] / Q[x])) { emp[x]++; toks++; acc++; } else { emp[R.categorical(res.map((v) => v / rs))]++; toks++; all = false; break; } } if (all) { emp[R.categorical(p)]++; toks++; } }
+  stats = { tpp: toks / passes, acc: acc / prop, n: toks };
+}
+const Pd = new L.Plot("#d", { height: 210, xlim: [-0.6, V - 0.4], ylim: [0, 0.5], pad: { l: 40, b: 26 } });
+const Ps = new L.Plot("#s", { height: 190, xlim: [1, 12], ylim: [0, 4], pad: { l: 40, b: 26 } });
+Pd.ondraw = Ps.ondraw = draw;
+function draw() {
+  const Q = q(), mx = Math.max(...p, ...Q) * 1.15; Pd.setLimits([-0.6, V - 0.4], [0, mx]); Pd.clear().axes({ ylabel: "probability", xticks: L.range(V), xfmt: (i) => WORDS[i] || "" });
+  Pd.bars(L.range(V).map((i) => i - 0.2), p, 0.36, { color: L.col("s1") }); Pd.bars(L.range(V).map((i) => i + 0.2), Q, 0.36, { color: L.col("s3") });
+  if (emp) { const n = L.sum(emp); Pd.points(emp.map((c, i) => [i - 0.2, c / n]), { color: L.col("ink"), r: 4.5 }); }
+  L.legend("#leg", [{ label: "target p", color: L.col("s1") }, { label: "draft q", color: L.col("s3") }].concat(emp ? [{ label: "emitted tokens (speculative, empirical)", color: L.col("ink"), kind: "dot" }] : []));
+  const a = alpha(), gs = L.range(12).map((i) => i + 1), sp = gs.map((g) => speed(a, g, ui.v.c)), best = gs[L.argmax(sp)];
+  Ps.setLimits([1, 12], [0, Math.max(2, ...sp) * 1.15]); Ps.clear().axes({ xlabel: "draft length γ", ylabel: "speed-up ×", xticks: gs });
+  Ps.hline(1, { color: L.col("neutral"), dash: [4, 4], width: 1 }); Ps.line(gs, sp, { color: L.col("s1"), width: 2.4 }); Ps.points(gs.map((g, i) => [g, sp[i]]), { color: L.col("s1"), r: 3 });
+  Ps.dot(ui.v.gamma, speed(a, ui.v.gamma, ui.v.c), { color: L.col("s2"), r: 7 });
+  L.legend("#leg2", [{ label: "theoretical speed-up", color: L.col("s1"), kind: "line" }, { label: "your γ", color: L.col("s2"), kind: "dot" }, { label: "no speed-up", color: L.col("neutral"), kind: "dash" }]);
+  const tv = emp ? L.sum(p.map((v, i) => Math.abs(v - emp[i] / L.sum(emp)))) / 2 : null;
+  L.readout("#ro", Object.assign({ "acceptance rate α": L.pct(a, 1), "expected tokens per target pass": L.fmt(speed(a, ui.v.gamma, 0), 2), "speed-up at γ": L.fmt(speed(a, ui.v.gamma, ui.v.c), 2) + "×", "best γ": best }, stats && emp ? { "simulated tokens / pass": L.fmt(stats.tpp, 2), "TV(emitted, target)": L.fmt(tv, 3) } : {}));
+}
+draw();
+</script>
+</body></html>

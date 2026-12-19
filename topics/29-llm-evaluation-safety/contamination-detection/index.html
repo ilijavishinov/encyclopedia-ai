@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contamination detection: did the model see the test?</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="contamination-detection">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Pretraining data is scraped from the web, and the web contains benchmark questions, often with answers. A model that saw the test during training can score well by recall rather than skill, like a student who found the exam paper. If you have the training data, search it for the test items. If you only have the model, look for <b>memorisation fingerprints</b>: a text the model was trained on looks unusually predictable to it, especially at the words that are normally hard to guess (names, numbers, rare phrasing). Min-K% Prob scores a text by its <i>least</i> likely tokens: on unseen text a few tokens are very surprising, on memorised text even those become easy. And the most convincing test is behavioural: write fresh questions of the same kind and see whether the score drops.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>With access to training data: index it and flag test items sharing long n-grams (e.g. 13 tokens) or near-duplicates.</li>
+    <li>With only the model: compute token log-probabilities of each test item.</li>
+    <li>Sort them, keep the $k\%$ lowest and average: that is the Min-K% Prob score. High score = probably seen.</li>
+    <li>Calibrate the threshold on texts known to be in (or out of) the training data, e.g. documents written after the training cutoff.</li>
+    <li>Confirm with behaviour: compare accuracy on the public test against fresh, equivalent questions (or on items released after the cutoff).</li>
+  </ol>
+</div>
+<h2>GPT-3's overlap audit (2020) → Min-K% Prob (2023) → fresh test sets (2024)</h2>
+<p>The GPT-3 paper (Brown et al., 2020) searched its training set for 13-gram collisions with each benchmark and reported results on "clean" subsets, a practice later model reports kept (LLaMA, GPT-4, and others). Without the data, contamination is a <b>membership inference</b> problem, studied for privacy since Shokri et al. (2017). Shi et al. (2023) introduced Min-K% Prob and the WikiMIA benchmark; Min-K%++ (Zhang et al., 2024) normalises each token by the model's distribution. Oren et al. (2023) proved contamination statistically without any data: a memorised test set is more likely in its canonical order than shuffled. Golchin &amp; Surdeanu (2023) prompted models to complete benchmark instances verbatim. Behavioural checks became standard: GSM1k (Zhang et al., 2024) rewrote grade-school math problems and found drops of up to 13% for some model families, while LiveBench and LiveCodeBench (2024) keep adding questions dated after model cutoffs.</p>
+$$\text{Min-}K\%(x)=\frac{1}{|E|}\sum_{x_i\in E}\log p(x_i\mid x_{&lt;i}),\qquad E=\text{the }k\%\text{ of tokens with lowest }p$$
+<span class="fx"><b>In words:</b> Average the log-probabilities of only the hardest tokens of the text. Easy tokens ("the", closing brackets) are predictable whether or not the text was seen, so they only add noise. Hard tokens are where memorisation shows. A higher (less negative) score suggests the text was in the training data.<span class="sym">$x$ — the candidate text; $x_i$ — its tokens; $k$ — percentage kept (typically 10–30%)</span></span>
+$$\log\text{PPL}(x)=-\frac{1}{N}\sum_{i=1}^{N}\log p(x_i\mid x_{&lt;i})$$
+<span class="fx"><b>In words:</b> The perplexity baseline is the same average over <i>all</i> tokens ($k=100\%$). It is confounded by how intrinsically predictable a text is: boilerplate looks "seen", rare jargon looks "unseen". Reference-based variants divide by a second model's perplexity or the text's zlib-compressed size to cancel this.<span class="sym">$N$ — number of tokens; PPL — perplexity</span></span>
+$$\text{overlap}_n(x,\mathcal D)=\frac{\big|G_n(x)\cap G_n(\mathcal D)\big|}{\big|G_n(x)\big|}$$
+<span class="fx"><b>In words:</b> With the training corpus at hand, contamination is a search problem: the share of the test item's n-grams that also occur in the corpus. Exact matching misses paraphrases, translations and reformatted copies, so it gives a lower bound.<span class="sym">$G_n(\cdot)$ — set of n-token sequences; $\mathcal D$ — training corpus</span></span>
+$$\Delta=\text{acc}(\text{public test})-\text{acc}(\text{fresh, equivalent test})$$
+<span class="fx"><b>In words:</b> The behavioural test. If the model is equally good on newly written questions of the same difficulty, contamination did not matter much; a significant positive gap means the public score is inflated.<span class="sym">acc — accuracy; "fresh" — written or released after the training cutoff</span></span>
+<p><b>Pitfalls:</b> membership scores are weak on single documents seen once in trillions of tokens. Duan et al. (2024) found most attacks barely beat chance when members and non-members come from the same distribution. Part of WikiMIA's apparent success came from a time shift (non-members are newer articles). Use these scores for aggregate evidence over a whole benchmark, not as proof about one item, and prefer held-out, private or continuously refreshed test sets.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Defaults (k = 20%, each seen document was in the training data 3 times): Min-K% separates seen from unseen documents with an AUROC of about 0.80, plain perplexity (k = 100%) only about 0.71 (other random documents usually give 0.81–0.84 and 0.72–0.75). The bottom curve peaks near k = 10–15% and falls toward the perplexity value as k grows.</li>
+    <li>Set "times seen in training" to 0: the two histograms coincide and the AUROC is about 0.5 at every k. A detector must show no signal when there is none. Seen once, it reaches only about 0.6; seen 10 times, about 0.99.</li>
+    <li>Change the variety of document types: at 1, perplexity falls to about 0.69 because intrinsic predictability swamps the signal, while Min-K% stays at about 0.80; at 0, the two are nearly equal (0.80 vs 0.79).</li>
+    <li>Shorten documents to 16 tokens: only about 3 hard tokens per document remain and the AUROC drops to about 0.63. At 512 tokens it is about 0.97. Single short items are hard to judge, so aggregate over a whole benchmark.</li>
+  </ul>
+</div>
+<div class="refs">References: T. Brown et al., "Language models are few-shot learners" (GPT-3, 2020); R. Shokri et al., "Membership inference attacks against machine learning models" (IEEE S&amp;P 2017); W. Shi et al., "Detecting pretraining data from large language models" (ICLR 2024); J. Zhang et al., "Min-K%++" (2024); Y. Oren et al., "Proving test set contamination in black box language models" (ICLR 2024); S. Golchin &amp; M. Surdeanu, "Time travel in LLMs: tracing data contamination in large language models" (ICLR 2024); H. Zhang et al., "A careful examination of large language model performance on grade school arithmetic" (GSM1k, 2024); C. White et al., "LiveBench" (2024); M. Duan et al., "Do membership inference attacks work on large language models?" (COLM 2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// 400 test documents: half were in the training data ("seen"). Each token is easy or hard; how predictable the easy tokens are
+// depends on the document type. Memorisation lifts log-probabilities, the hard (low-probability) tokens most.
+const ND = 400, TMAX = 512, KS = [1, 2, 3, 5, 7, 10, 15, 20, 30, 40, 50, 65, 80, 100];
+let docs = [], sc = [], EX1 = 1;
+const ui = L.controls("#ctl", {
+  k: { label: "k: share of lowest-probability tokens kept", min: 1, max: 100, value: 20, fmt: (v) => v + "%" },
+  dup: { label: "times each seen document was in training", min: 0, max: 20, value: 3 },
+  T: { label: "document length (tokens)", min: 16, max: 512, step: 16, value: 128 },
+  vr: { label: "variety of document types", min: 0, max: 1, step: 0.05, value: 0.8 },
+}, () => { compute(); draw(); });
+function init() {
+  const R = L.Random(4);
+  docs = L.range(ND).map((d) => ({ seen: d % 2 === 0, uh: R.u(), tu: Float64Array.from({ length: TMAX }, () => R.u()), tz: Float64Array.from({ length: TMAX }, () => R.n()), te: Float64Array.from({ length: TMAX }, () => R.exp(1)) }));
+  EX1 = L.argmin(docs.map((d) => (d.seen ? 9 : Math.abs(d.uh - docs[0].uh)))); // an unseen document of similar type
+}
+function tokens(d) { // log-probs of the first T tokens of document d under the current settings
+  const { T, vr, dup } = ui.v, md = Math.exp(vr * 1.5 * (2 * d.uh - 1)), a = d.seen ? 1 - 1 / (1 + 0.1 * dup) : 0, out = new Float64Array(T);
+  // 20% hard tokens (names, numbers...); the predictability of the other 80% depends on the document type (md)
+  for (let i = 0; i < T; i++) out[i] = d.tu[i] < 0.2 ? -(1.5 + 4 * d.te[i]) * (1 - a) : -(0.05 + Math.abs(0.4 * d.tz[i])) * md * (1 - a / 3);
+  return out.sort();
+}
+function compute() {
+  sc = docs.map((d) => { const t = tokens(d), cs = [0]; for (let i = 0; i < t.length; i++) cs.push(cs[i] + t[i]); return { seen: d.seen, t, cs }; });
+}
+const minK = (s, k) => { const m = Math.max(1, Math.round((s.t.length * k) / 100)); return s.cs[m] / m; };
+function auroc(k) { // P(score_seen > score_unseen), ties = 1/2
+  const a = sc.filter((s) => s.seen).map((s) => minK(s, k)), b = sc.filter((s) => !s.seen).map((s) => minK(s, k)).sort((x, y) => x - y);
+  let w = 0; for (const v of a) { let lo = 0, hi = b.length; while (lo < hi) { const m = (lo + hi) >> 1; b[m] < v ? (lo = m + 1) : (hi = m); } let eq = lo; while (eq < b.length && b[eq] === v) eq++; w += lo + (eq - lo) / 2; }
+  return w / (a.length * b.length);
+}
+const Pa = new L.Plot("#a", { height: 190, xlim: [0, 100], ylim: [-12, 0], pad: { l: 48, b: 28 } });
+const Pb = new L.Plot("#b", { height: 170, xlim: [-10, 0], ylim: [0, 1], pad: { l: 48, b: 28 } });
+const Pc = new L.Plot("#c", { height: 160, xlim: [0, 2], ylim: [0.4, 1], pad: { l: 48, b: 28 } });
+Pa.ondraw = Pb.ondraw = Pc.ondraw = draw;
+function draw() {
+  const k = ui.v.k, T = ui.v.T;
+  // example pair: document 0 (seen) and an unseen document of similar type
+  const ex = [sc[0], sc[EX1]], xs = L.range(T).map((i) => ((i + 0.5) / T) * 100), lo = -14;
+  Pa.setLimits([0, 100], [lo, 0.3]); Pa.clear().axes({ xlabel: "tokens sorted by log-probability (percentile)", ylabel: "log p(token)", xfmt: (v) => v + "%" });
+  Pa.rect(0, lo, k, 0.3, { color: L.col("s4"), alpha: 0.13 });
+  Pa.clip(true); Pa.line(xs, Array.from(ex[1].t), { color: L.col("s2"), width: 2.2 }); Pa.line(xs, Array.from(ex[0].t), { color: L.col("s1"), width: 2.2 }); Pa.clip(false);
+  ex.forEach((s, j) => Pa.line([0, k], [minK(s, k), minK(s, k)], { color: L.col(j ? "s2" : "s1"), dash: [5, 4], width: 1.6 }));
+  Pa.text(`lowest ${k}%`, k, lo, { align: "right", dx: -4, dy: -10, size: 11, color: L.col("ink2") });
+  L.legend("#leg1", [{ label: "a seen document", color: L.col("s1"), kind: "line" }, { label: "an unseen document", color: L.col("s2"), kind: "line" }, { label: "their Min-K% scores", color: L.col("ink2"), kind: "dash" }, { label: "tokens used by Min-K%", color: L.rgba(L.col("s4"), 0.3) }]);
+  const sS = sc.filter((s) => s.seen).map((s) => minK(s, k)), sU = sc.filter((s) => !s.seen).map((s) => minK(s, k)), all = sS.concat(sU);
+  const a0 = Math.min(...all), a1 = Math.max(...all), pad = (a1 - a0) * 0.05 + 1e-6, bins = 28, bw = (a1 - a0 + 2 * pad) / bins, ctr = L.range(bins).map((i) => a0 - pad + (i + 0.5) * bw);
+  const hS = L.histogram(sS, a0 - pad, a1 + pad, bins).counts, hU = L.histogram(sU, a0 - pad, a1 + pad, bins).counts, top = Math.max(...hS, ...hU) * 1.15;
+  Pb.setLimits([a0 - pad, a1 + pad], [0, top]); Pb.clear().axes({ xlabel: `Min-${k}% Prob score (higher = looks seen)`, ylabel: "documents" });
+  Pb.bars(ctr, hU, bw, { color: L.col("s2"), alpha: 0.55 }); Pb.bars(ctr, hS, bw, { color: L.col("s1"), alpha: 0.55 });
+  L.legend("#leg2", [{ label: "seen in training (200)", color: L.rgba(L.col("s1"), 0.6) }, { label: "never seen (200)", color: L.rgba(L.col("s2"), 0.6) }]);
+  const lk = KS.map((v) => Math.log10(v)), au = KS.map(auroc), aNow = auroc(k), aPpl = auroc(100);
+  Pc.setLimits([0, 2], [0.4, 1]); Pc.clear().axes({ xlabel: "k (% of tokens kept, log scale)", ylabel: "AUROC", xticks: [0, 1, Math.log10(20), Math.log10(50), 2], xfmt: (v) => Math.round(10 ** v) + "%" });
+  Pc.hline(0.5, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  Pc.line(lk, au, { color: L.col("s7"), width: 2.4 }); Pc.dot(Math.log10(k), aNow, { color: L.col("s7"), r: 5.5 });
+  L.legend("#leg3", [{ label: "detection AUROC vs k (k = 100% is plain perplexity)", color: L.col("s7"), kind: "line" }, { label: "your k", color: L.col("s7"), kind: "dot" }, { label: "chance", color: L.col("neutral"), kind: "dash" }]);
+  L.readout("#ro", { [`AUROC Min-${k}%`]: L.fmt(aNow, 3), "AUROC perplexity (k = 100%)": L.fmt(aPpl, 3), "best k": KS[L.argmax(au)] + "%", "hard tokens per document": "≈ " + Math.round(0.2 * T) });
+}
+init(); compute(); draw();
+</script>
+</body></html>

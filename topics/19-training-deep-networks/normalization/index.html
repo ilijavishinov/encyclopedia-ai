@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Normalization layers: BatchNorm, LayerNorm, RMSNorm</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="normalization">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Inside a network, the numbers flowing between layers drift: some features become huge, others tiny, and their scale changes as earlier layers learn. Every later layer has to keep re-adapting. Normalisation layers re-centre and re-scale activations to a standard range, then let the network learn its preferred scale back with two parameters (γ, β). The key question is <i>which numbers you compute the mean and spread over</i>. <b>BatchNorm</b> normalises each feature across the examples in a batch. <b>LayerNorm</b> normalises each example across its own features. <b>RMSNorm</b> skips the mean and only rescales.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Pick the group: a column (one feature over the batch) for BN, or a row (one example over its features) for LN and RMSNorm.</li>
+      <li>Compute the group's mean $\mu$ and variance $\sigma^2$ (RMSNorm: only the root-mean-square).</li>
+      <li>Normalise: $\hat x=(x-\mu)/\sqrt{\sigma^2+\epsilon}$.</li>
+      <li>Apply the learned scale and shift: $y=\gamma\hat x+\beta$.</li>
+    </ol>
+  </div>
+  <h2>Ioffe & Szegedy (2015) → Ba et al. (2016) → Zhang & Sennrich (2019)</h2>
+  <p>BatchNorm made very deep CNNs train quickly with high learning rates. It depends on batch statistics, though, which is awkward for small batches, sequences and inference, where running averages are used instead. LayerNorm normalises per example, so it works identically in training and inference and for any sequence length; it became the transformer standard. RMSNorm drops the mean-centring, is cheaper, and matches LayerNorm quality, so most modern LLMs (Llama, Mistral, DeepSeek, Qwen) use it, placed <i>before</i> each sub-layer ("pre-norm").</p>
+  $$\text{BN: }\hat x_{b,f}=\frac{x_{b,f}-\mu_f}{\sqrt{\sigma_f^2+\epsilon}},\quad \mu_f=\frac1B\sum_bx_{b,f}$$
+  <span class="fx"><b>In words:</b> BatchNorm statistics are per <i>feature</i>, averaged over the batch dimension. Each column of the activation matrix is standardised.<span class="sym">$b$ — example index; $f$ — feature index; $B$ — batch size</span></span>
+  $$\text{LN: }\hat x_{b,f}=\frac{x_{b,f}-\mu_b}{\sqrt{\sigma_b^2+\epsilon}},\qquad \text{RMSNorm: }\hat x_{b,f}=\frac{x_{b,f}}{\sqrt{\frac1F\sum_{f'}x_{b,f'}^2+\epsilon}}$$
+  <span class="fx"><b>In words:</b> LayerNorm statistics are per <i>example</i>, averaged over its features, so each row is standardised independently of the rest of the batch. RMSNorm only divides by the row's root-mean-square.<span class="sym">$F$ — number of features; $\epsilon$ — small constant for stability</span></span>
+  $$y=\gamma\odot\hat x+\beta$$
+  <span class="fx"><b>In words:</b> Learned per-feature scale and shift restore expressiveness, so the network can even undo the normalisation if that is optimal.<span class="sym">$\gamma,\beta$ — learned vectors (RMSNorm usually has only γ)</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Raise "per-feature scale spread". The raw heatmap shows a few dominant columns. BN fixes it; LN only partly does, because it mixes features within a row.</li>
+      <li>Raise "per-example scale spread". Now some rows dominate: LN and RMSNorm fix it, BN doesn't.</li>
+      <li>Shrink the batch from 16 to 2. BN's estimate of a feature's mean gets almost three times noisier (readout: 0.52 → 1.47), while LN doesn't care about batch size.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Ioffe & C. Szegedy, "Batch normalization", ICML (2015); J. Ba, J. Kiros & G. Hinton, "Layer normalization" (2016); Y. Wu & K. He, "Group normalization" (2018); B. Zhang & R. Sennrich, "Root mean square layer normalization", NeurIPS (2019); R. Xiong et al., "On layer normalization in the transformer architecture" (pre-LN, 2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="m"></canvas><div class="cap">Activation matrix: rows = examples in the batch, columns = features. Left: raw. Right: after the chosen normalisation. Red = positive, blue = negative.</div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const F = 16;
+let X = [];
+const ui = L.controls("#ctl", {
+  norm: { type: "select", label: "normalisation", value: "bn", options: { bn: "BatchNorm (per feature, over batch)", ln: "LayerNorm (per example, over features)", rms: "RMSNorm (per example, scale only)" } },
+  B: { label: "batch size", min: 2, max: 32, value: 16 },
+  fs: { label: "per-feature scale spread", min: 0, max: 2, step: 0.05, value: 1.2 },
+  es: { label: "per-example scale spread", min: 0, max: 2, step: 0.05, value: 0.2 },
+  shift: { label: "mean offset", min: -3, max: 3, step: 0.1, value: 1 },
+  btns: { type: "buttons", items: [{ label: "New batch", primary: true, onClick: () => { gen(); draw(); } }] },
+}, (k) => { if (k !== "norm") gen(); draw(); });
+const R0 = L.Random(4), FS = L.range(F).map(() => R0.n()), FM = L.range(F).map(() => R0.n());
+function gen() { X = L.range(ui.v.B).map(() => { const es = Math.exp(ui.v.es * L.R.n()); return L.range(F).map((f) => es * (ui.v.shift + 0.5 * FM[f] + Math.exp(ui.v.fs * FS[f]) * L.R.n())); }); }
+function normd() {
+  const B = X.length, e = 1e-5;
+  if (ui.v.norm === "bn") { const mu = L.range(F).map((f) => L.mean(X.map((r) => r[f]))), vr = L.range(F).map((f) => L.mean(X.map((r) => (r[f] - mu[f]) ** 2))); return X.map((r) => r.map((v, f) => (v - mu[f]) / Math.sqrt(vr[f] + e))); }
+  if (ui.v.norm === "ln") return X.map((r) => { const m = L.mean(r), v = L.mean(r.map((x) => (x - m) ** 2)); return r.map((x) => (x - m) / Math.sqrt(v + e)); });
+  return X.map((r) => { const rms = Math.sqrt(L.mean(r.map((x) => x * x)) + e); return r.map((x) => x / rms); });
+}
+const Pm = new L.Plot("#m", { height: 240, xlim: [0, 2 * F + 2], ylim: [0, 32], pad: { l: 8, r: 8, t: 20, b: 8 } });
+const Ph = new L.Plot("#h", { height: 170, xlim: [0, 1], ylim: [0, 1], pad: { l: 40, b: 26 } });
+Pm.ondraw = Ph.ondraw = draw;
+function draw() {
+  const Y = normd(), B = X.length, neg = L.hex2rgb(L.col("s1")), pos = L.hex2rgb(L.col("s2")), mid = L.hex2rgb(L.col("surface"));
+  const cf = (sc) => (v) => L.mix(mid, v >= 0 ? pos : neg, Math.min(1, Math.abs(v) / sc));
+  const scX = Math.max(...X.flat().map(Math.abs)) || 1;
+  Pm.setLimits([0, 2 * F + 2], [0, B]); Pm.clear();
+  Pm.matrix(X, cf(scX), [0, 0, F, B]); Pm.matrix(Y, cf(3), [F + 2, 0, 2 * F + 2, B]);
+  Pm.text("raw", F / 2, B, { dy: -10, align: "center", weight: 600 }); Pm.text(ui.v.norm === "bn" ? "BatchNorm" : ui.v.norm === "ln" ? "LayerNorm" : "RMSNorm", F + 2 + F / 2, B, { dy: -10, align: "center", weight: 600 });
+  if (ui.v.norm === "bn") Pm.rect(F + 2 + 3, 0, F + 2 + 4, B, { fill: false, stroke: L.col("ink"), width: 2 }); else Pm.rect(F + 2, B - 4, 2 * F + 2, B - 3, { fill: false, stroke: L.col("ink"), width: 2 });
+  // per-feature std after normalisation (bars) and per-example RMS
+  const fstd = L.range(F).map((f) => L.std(Y.map((r) => r[f]))), erms = Y.map((r) => Math.sqrt(L.mean(r.map((x) => x * x))));
+  const fraw = L.range(F).map((f) => L.std(X.map((r) => r[f]))), mr = Math.max(...fraw);
+  Ph.setLimits([-0.6, F - 0.4], [0, Math.max(2, ...fstd) * 1.1]); Ph.clear().axes({ xlabel: "feature", ylabel: "std over batch" });
+  Ph.bars(L.range(F).map((i) => i - 0.2), fraw.map((v) => (v / mr) * 2), 0.38, { color: L.col("neutral") }); Ph.bars(L.range(F).map((i) => i + 0.2), fstd, 0.38, { color: L.col("s4") });
+  L.legend("#leg", [{ label: "raw per-feature std (rescaled to max 2)", color: L.col("neutral") }, { label: "after normalisation", color: L.col("s4") }, { label: "box = one normalisation group", color: L.col("ink"), kind: "line" }]);
+  // exact standard deviation, from batch to batch, of BN's mean for feature 1 (variance of one activation / B)
+  const m0 = ui.v.shift + 0.5 * FM[0], s0 = Math.exp(ui.v.fs * FS[0]), e2 = ui.v.es ** 2, bnNoise = Math.sqrt((Math.exp(2 * e2) * (m0 ** 2 + s0 ** 2) - Math.exp(e2) * m0 ** 2) / B);
+  L.readout("#ro", { "spread of per-feature std": L.fmt(L.std(fstd), 3), "spread of per-example RMS": L.fmt(L.std(erms), 3), "typical error of BN's batch mean (feature 1)": L.fmt(bnNoise, 3), "batch size": B });
+}
+gen(); draw();
+</script>
+</body></html>

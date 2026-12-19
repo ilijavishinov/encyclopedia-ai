@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XGBoost, LightGBM &amp; CatBoost</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="xgboost-lightgbm-catboost" data-noterms="weight, shortcut">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Gradient boosting builds a model from hundreds of small trees, each one repairing what the previous trees still get wrong. The idea is from 1999; what changed in the 2010s is how well and how fast each tree is built. Picture a company that must decide, thousands of times a day, where to split a customer list. <b>XGBoost</b> wrote down an exact price for every split: how much the loss drops, minus a fee for making the model more complicated. <b>LightGBM</b> noticed that you don't need to inspect every possible cut or every customer: sort values into at most a few hundred buckets, and look mainly at the customers you currently serve badly. <b>CatBoost</b> noticed a subtle form of cheating: if you describe a customer's city by "how often people from there bought", and that average includes the customer's own purchase, the answer has leaked into the question.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>For every row compute the first and second derivative of the loss at the current prediction: $g_i$ (which way and how strongly to move) and $h_i$ (how sure the curvature is).</li>
+    <li>To score a split, add up $g$ and $h$ on each side. The sums alone give the best leaf values <i>and</i> the drop in loss.</li>
+    <li>Scan only the edges of a histogram with at most 255 bins per feature, instead of every distinct value.</li>
+    <li>Split the node with the largest gain (leaf-wise) or a whole level at a time (depth-wise). Keep a split only if the gain exceeds the fee $\gamma$.</li>
+    <li>Turn categories into numbers using only rows that come <i>earlier</i> in a random order, so no row sees its own label.</li>
+    <li>Add the tree, scaled by a small learning rate, and repeat. Stop when the validation loss stops improving.</li>
+  </ol>
+</div>
+<h2>Chen (2014) → LightGBM (2017) → CatBoost (2018)</h2>
+<p>Jerome Friedman's gradient boosting machine dates from 1999–2001, and Friedman, Hastie and Tibshirani had already used second derivatives in LogitBoost (2000). Tianqi Chen, a PhD student in Seattle, released <b>XGBoost</b> in 2014; it spread through the Higgs boson challenge on Kaggle, and by 2015 more than half of the winning solutions published there used it. The 2016 paper with Carlos Guestrin added regularised trees, learned default directions for missing values and out-of-core computation. Microsoft's <b>LightGBM</b> (Guolin Ke and colleagues, 2017) brought histograms, gradient-based one-side sampling (GOSS) and the bundling of mutually exclusive sparse features. Yandex's <b>CatBoost</b> (Liudmila Prokhorenkova and colleagues, 2018) attacked target leakage with ordered statistics and ordered boosting, and grows symmetric trees that ask the same question across a whole level, which makes prediction very fast. The three have since borrowed from each other: histograms have been XGBoost's default since version 2.0 (2023). On medium-sized tables they are still the model to beat.</p>
+$$\mathcal L^{(m)}\approx\sum_{i}\Big[g_i\,f(x_i)+\tfrac12 h_i\,f(x_i)^2\Big]+\gamma T+\tfrac12\lambda\sum_{j=1}^{T}w_j^2\quad\Rightarrow\quad w_j^*=-\frac{G_j}{H_j+\lambda}$$
+<span class="fx"><b>In words:</b> Near the current prediction, any smooth loss looks like a parabola. Summed over the rows of a leaf it is still one parabola, so the best leaf value has a closed form: total push divided by total curvature (a Newton step). The penalty $\lambda$ acts like extra rows that vote for "no change", which shrinks small leaves the most.<span class="sym">$g_i,h_i$ — first and second derivative of the loss for row $i$; $f$ — the new tree; $T$ — number of leaves; $w_j$ — value of leaf $j$; $G_j,H_j$ — sums of $g_i$ and $h_i$ in leaf $j$; $\lambda,\gamma$ — penalties</span></span>
+$$\text{Gain}=\frac12\left[\frac{G_L^2}{H_L+\lambda}+\frac{G_R^2}{H_R+\lambda}-\frac{(G_L+G_R)^2}{H_L+H_R+\lambda}\right]-\gamma$$
+<span class="fx"><b>In words:</b> What a split is worth: how well the two children can be repaired separately, minus how well the parent could be repaired as one piece, minus the fee for one more leaf. A split is good when it separates rows that want to move up from rows that want to move down.<span class="sym">$L,R$ — left and right child; $\gamma$ — minimum improvement to accept a split</span></span>
+$$\tilde G_L=\sum_{i\in A_L}g_i+\frac{1-a}{b}\sum_{i\in B_L}g_i$$
+<span class="fx"><b>In words:</b> GOSS: keep the fraction $a$ of rows with the largest gradients (the badly predicted ones), plus a random fraction $b$ of all rows drawn from the rest. The factor scales the sampled rows up so that they stand in for everyone who was left out. With $a=0.2$ and $b=0.1$ each tree looks at 30% of the data.<span class="sym">$A_L$ — large-gradient rows left of the cut; $B_L$ — sampled small-gradient rows left of the cut; the same formula is used for $H$ and for the right side</span></span>
+$$\hat x_i=\frac{\sum_{j:\,\sigma(j)&lt;\sigma(i),\;c_j=c_i}y_j+a\,p}{\#\{j:\sigma(j)&lt;\sigma(i),\;c_j=c_i\}+a}$$
+<span class="fx"><b>In words:</b> Ordered target statistic. Shuffle the rows once and pretend they arrived in that order. A row's category is replaced by the average label of <i>earlier</i> rows with the same category, pulled towards a prior when there are few of them. The row's own label never enters its own feature.<span class="sym">$c_i$ — category of row $i$; $\sigma$ — random order; $p$ — prior (the overall mean); $a$ — weight of the prior (a different $a$ than in GOSS)</span></span>
+<div class="callout"><b>In practice.</b> Fix a learning rate of 0.02–0.1 and let early stopping choose the number of trees. Then tune leaf count or depth, the minimum number of rows (or summed $h$) per leaf, row and column subsampling, and $\lambda$. Leaf-wise trees can get deep, so limit them through <code>num_leaves</code> and <code>min_data_in_leaf</code>, not through depth alone. Trees cannot extrapolate: outside the training range the prediction is flat.</div>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li><b>Score one split.</b> With 16 bins and GOSS the tree looks at 120 rows and 15 cuts instead of 400 rows and 399 cuts, and still picks x = 0.618 (the best possible is 0.622). On average over 100 such nodes the shortcut keeps 82% of the exact gain. Untick GOSS: 92%. With 64 bins: 97%, with 4 bins: 66%. Sampling costs this much only because the node is small; with millions of rows the green curve would hug the blue one.</li>
+    <li>With GOSS off and 16 bins, raise λ from 1 to 60: the leaf values shrink from −0.43 / 1.10 to −0.18 / 0.35 while the cut stays put. Set λ back to 1 and raise γ above 19.6: the fee exceeds the gain and the node stays one leaf.</li>
+    <li><b>Grow a tree.</b> The target gets busier to the right. With 16 leaves, leaf-wise growth spends 6 of them left of x = 0.6, depth-wise 10, and its test error is lower (0.094 against 0.130). It pays with depth: 7 levels instead of 4. Set "minimum rows per leaf" to 20 and both orders end up with the same small tree.</li>
+    <li><b>Encode a category.</b> The categories are pure noise here, yet with 4 rows per category the plain average reaches an AUC of 0.77 on the training rows (with 1 row per category: a "perfect" 1.0). On new rows it is 0.50. The ordered version says 0.50 from the start. Now raise the real difference to 0.6: ordered is slightly pessimistic (0.56 against 0.60 on new rows), because early rows have little history. CatBoost averages this out over several random orders.</li>
+  </ul>
+</div>
+<div class="refs">References: J. Friedman, T. Hastie & R. Tibshirani, "Additive logistic regression", <i>Ann. Statist.</i> (2000); J. Friedman, "Greedy function approximation: a gradient boosting machine", <i>Ann. Statist.</i> (2001); T. Chen & C. Guestrin, "XGBoost: a scalable tree boosting system", KDD (2016); G. Ke et al., "LightGBM: a highly efficient gradient boosting decision tree", NeurIPS (2017); L. Prokhorenkova et al., "CatBoost: unbiased boosting with categorical features", NeurIPS (2018); L. Grinsztajn, E. Oyallon & G. Varoquaux, "Why do tree-based models still outperform deep learning on typical tabular data?", NeurIPS (2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const ui = L.controls("#ctl", {
+  view: { type: "select", label: "which trick?", options: { split: "score one split: gain, histogram, GOSS", grow: "grow a tree: leaf-wise vs depth-wise", cat: "encode a category: plain vs ordered" }, value: "split" },
+  lam: { label: "λ (shrinks leaf values)", min: 0, max: 60, value: 1 },
+  gam: { label: "γ (fee per split)", min: 0, max: 40, step: 0.5, value: 2 },
+  bins: { label: "histogram bins", min: 2, max: 64, value: 16 },
+  goss: { type: "check", label: "GOSS: top 20% + random 10% of rows", value: true },
+  leaves: { label: "number of leaves", min: 2, max: 32, value: 8 },
+  minleaf: { label: "minimum rows per leaf", min: 1, max: 40, value: 5 },
+  m: { label: "rows per category", min: 1, max: 60, value: 4 },
+  prior: { label: "prior weight a", min: 0, max: 20, step: 0.5, value: 1 },
+  sig: { label: "real difference between categories", min: 0, max: 1, step: 0.05, value: 0 },
+  btns: { type: "buttons", items: [{ label: "New data", primary: true, onClick: () => { seed++; gen(); draw(); } }] },
+}, (k) => { if (k === "view") show(); draw(); });
+const OF = { lam: "split", gam: "split", bins: "split", goss: "split", leaves: "grow", minleaf: "grow", m: "cat", prior: "cat", sig: "cat" };
+const show = () => Object.entries(OF).forEach(([k, v]) => { ui.els[k].closest(".ctl").style.display = v === ui.v.view ? "" : "none"; });
+let seed = 1, S, W;
+// split view: one node in the middle of boosting a log-loss model. F = score from earlier trees, x = a feature they have not used yet
+function node(sd) {
+  const R = L.Random(sd), S = L.range(400).map(() => { const x = R.u(), F = R.n(0, 1.6), p0 = L.sigmoid(F), y = R.u() < L.sigmoid(F + (x > 0.62 ? 1.3 : -0.6)) ? 1 : 0; return { x, y, g: p0 - y, h: p0 * (1 - p0), u: R.u() }; }).sort((a, b) => a.x - b.x);
+  [...S].sort((a, b) => Math.abs(b.g) - Math.abs(a.g)).forEach((r, i) => { r.top = i < 80; });
+  [...S].filter((r) => !r.top).sort((a, b) => a.u - b.u).forEach((r, i) => { r.low = i < 40; });
+  return S;
+}
+function gen() {
+  S = node(seed);
+  // growth view: quiet on the left, busy on the right
+  const R = L.Random(seed + 100), mk = (n) => L.range(n).map(() => { const x = R.u(); return [x, busy(x) + R.n(0, 0.15)]; }).sort((a, b) => a[0] - b[0]);
+  W = { tr: mk(400), te: mk(2000) }; catCache = {};
+}
+const busy = (x) => 1.2 * Math.sin(3 / (1.06 - x));
+// ---- 1. split scoring -------------------------------------------------
+function gainCurve(rows, wt, lam) { // gain (without the fee) after each row
+  let G = 0, H = 0; rows.forEach((r) => { G += wt(r) * r.g; H += wt(r) * r.h; });
+  let a = 0, b = 0; return rows.map((r) => { a += wt(r) * r.g; b += wt(r) * r.h; const q = (g, h) => g * g / (h + lam + 1e-9); return { x: r.x, v: 0.5 * (q(a, b) + q(G - a, H - b) - q(G, H)), wl: -a / (b + lam + 1e-9), wr: -(G - a) / (H - b + lam + 1e-9) }; });
+}
+const arg = (c) => c.reduce((b, p, i) => (p.v > c[b].v ? i : b), 0);
+function splits(S) {
+  const n = S.length, ex = gainCurve(S, () => 1, ui.v.lam).slice(0, n - 1), go = gainCurve(S, (r) => (r.top ? 1 : r.low ? 0.8 / 0.1 : 0), ui.v.lam).slice(0, n - 1);
+  const src = ui.v.goss ? go : ex, edges = [...new Set(L.range(ui.v.bins - 1).map((i) => Math.round((i + 1) * n / ui.v.bins) - 1))], cand = edges.map((i) => ({ ...src[i], i }));
+  const hb = cand[arg(cand)]; return { ex, go, cand, e: arg(ex), hb };
+}
+let NODES = null; const avgCache = {};
+function avgShare() { // how much of the exact gain the shortcut keeps, over 100 other nodes
+  const k = [ui.v.lam, ui.v.bins, ui.v.goss].join(); NODES = NODES || L.range(100).map((i) => node(1000 + i));
+  return (avgCache[k] = avgCache[k] || L.mean(NODES.map((N) => { const q = splits(N); return q.ex[q.hb.i].v / q.ex[q.e].v; })));
+}
+function drawSplit() {
+  const { ex, go, cand, e, hb } = splits(S), used = (r) => !ui.v.goss || r.top || r.low, i = hb.i, keep = hb.v > ui.v.gam;
+  Pa.setLimits([0, 1], [-2, 2]); Pa.clear().axes({ xlabel: "feature x of the rows in this node", ylabel: "gradient g  |  leaf value w*" });
+  Pa.hline(0, { color: L.col("ink2"), width: 1 });
+  const pts = (f, c, r, al) => { const s = S.filter(f); Pa.points(s.map((q) => [q.x, q.g]), { r, color: c, ring: false, alpha: al }); };
+  if (ui.v.goss) { pts((r) => !r.top && !r.low, L.col("neutral"), 2.4, 0.9); pts((r) => r.low, L.col("s3"), 3.4, 0.95); pts((r) => r.top, L.col("s2"), 3, 0.85); } else pts(() => true, L.col("s1"), 2.8, 0.6);
+  const all = (w) => L.clamp(w, -1.95, 1.95), g0 = L.sum(S.map((r) => r.g)), h0 = L.sum(S.map((r) => r.h)), src = ui.v.goss ? go[i] : ex[i];
+  if (keep) { Pa.vline(S[i].x, { color: L.col("ink"), dash: [5, 4], width: 1.4 }); Pa.line([0, S[i].x], [all(src.wl), all(src.wl)], { color: L.col("s7"), width: 3.2 }); Pa.line([S[i].x, 1], [all(src.wr), all(src.wr)], { color: L.col("s7"), width: 3.2 }); } else { const w = -g0 / (h0 + ui.v.lam + 1e-9); Pa.line([0, 1], [w, w], { color: L.col("s7"), width: 3.2 }); }
+  L.legend("#leg1", [...(ui.v.goss ? [{ label: "large gradient: always kept", color: L.col("s2"), kind: "dot" }, { label: "small gradient: sampled, counts ×8", color: L.col("s3"), kind: "dot" }, { label: "ignored for this tree", color: L.col("neutral"), kind: "dot" }] : [{ label: "one row (all are used)", color: L.col("s1"), kind: "dot" }]), { label: keep ? "new leaf values w*" : "no split: gain below γ, one leaf", color: L.col("s7"), kind: "line" }]);
+  const top = 1.15 * Math.max(ui.v.gam, ...ex.map((p) => p.v), ...cand.map((p) => p.v));
+  Pb.setLimits([0, 1], [0, Math.max(1, top)]); Pb.clear().axes({ xlabel: "threshold", ylabel: "loss reduction before fee" });
+  Pb.rect(0, 0, 1, ui.v.gam, { color: L.col("s8"), alpha: 0.12 }); Pb.hline(ui.v.gam, { color: L.col("s8"), dash: [5, 4], width: 1.4 });
+  if (ui.v.goss) Pb.line(go.map((p) => p.x), go.map((p) => p.v), { color: L.col("s3"), width: 1.2, alpha: 0.8 });
+  Pb.line(ex.map((p) => p.x), ex.map((p) => p.v), { color: L.col("s1"), width: 2 });
+  Pb.points(cand.map((p) => [p.x, p.v]), { r: 4, color: L.col("s4") }); Pb.marker(hb.x, hb.v, { r: 8, color: L.col("ink"), width: 2 });
+  L.legend("#leg2", [{ label: "exact: every threshold, every row", color: L.col("s1"), kind: "line" }, ...(ui.v.goss ? [{ label: "estimate from the GOSS sample", color: L.col("s3"), kind: "line" }] : []), { label: "histogram edges actually checked (ring = chosen)", color: L.col("s4"), kind: "dot" }, { label: "fee γ", color: L.col("s8"), kind: "dash" }]);
+  L.readout("#ro", { "best exact cut": `x = ${L.fmt(ex[e].x, 3)}, gain ${L.fmt(ex[e].v, 1)}`, "chosen cut": `x = ${L.fmt(hb.x, 3)}, true gain ${L.fmt(ex[i].v, 1)}`, "share of the exact gain": `${L.pct(ex[i].v / ex[e].v, 0)} here, ${L.pct(avgShare(), 0)} on average`, "row × threshold work": `${S.filter(used).length} × ${cand.length} (exact: 400 × 399)`, "leaf values": keep ? `${L.fmt(src.wl, 2)} / ${L.fmt(src.wr, 2)}` : "not split" });
+}
+// ---- 2. growth order: same tree learner, different choice of which leaf to split next
+function growTree(D, leafwise, maxL, minleaf) {
+  const c = [0]; D.forEach((d) => c.push(c.at(-1) + d[1])); const val = (a, b) => (c[b] - c[a]) / (b - a), sc = (a, b) => (c[b] - c[a]) ** 2 / (b - a);
+  const mk = (a, b, d) => { let best = { gain: 0 }; for (let i = a + minleaf; i <= b - minleaf; i++) { const g = sc(a, i) + sc(i, b) - sc(a, b); if (g > best.gain + 1e-12) best = { gain: g, i }; } return { a, b, d, ...best }; };
+  const leaves = [mk(0, D.length, 0)], snaps = [[...leaves]];
+  while (leaves.length < maxL) {
+    const open = leaves.filter((l) => l.gain > 0); if (!open.length) break;
+    const l = open.reduce((p, q) => (leafwise ? q.gain > p.gain : q.d < p.d || (q.d === p.d && q.a < p.a)) ? q : p), k = leaves.indexOf(l);
+    leaves.splice(k, 1, mk(l.a, l.i, l.d + 1), mk(l.i, l.b, l.d + 1)); snaps.push([...leaves]);
+  }
+  return snaps.map((s) => s.map((l) => ({ x0: l.a ? (D[l.a - 1][0] + D[l.a][0]) / 2 : 0, x1: l.b < D.length ? (D[l.b - 1][0] + D[l.b][0]) / 2 : 1, v: val(l.a, l.b), d: l.d })));
+}
+function mse(T, D) { let k = 0, s = 0; for (const [x, y] of D) { while (k < T.length - 1 && x > T[k].x1) k++; s += (y - T[k].v) ** 2; } return s / D.length; }
+function drawGrow() {
+  const A = growTree(W.tr, true, 32, ui.v.minleaf), B = growTree(W.tr, false, 32, ui.v.minleaf), at = (T) => T[Math.min(ui.v.leaves, T.length) - 1];
+  Pa.setLimits([0, 1], [-1.8, 1.8]); Pa.clear().axes({ xlabel: "x", ylabel: "target y" });
+  Pa.points(W.tr, { r: 2, color: L.col("ink2"), ring: false, alpha: 0.35 });
+  const step = (T, o) => Pa.line(T.flatMap((l) => [l.x0, l.x1]), T.flatMap((l) => [l.v, l.v]), o);
+  step(at(B), { color: L.col("s2"), width: 2.4 }); step(at(A), { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg1", [{ label: "training rows", color: L.col("ink2"), kind: "dot" }, { label: `leaf-wise, ${at(A).length} leaves`, color: L.col("s1"), kind: "line" }, { label: `depth-wise, ${at(B).length} leaves`, color: L.col("s2"), kind: "line" }]);
+  const cv = (T, D) => T.map((t) => mse(t, D)), ks = (T) => T.map((_, i) => i + 1), a1 = cv(A, W.tr), a2 = cv(A, W.te), b1 = cv(B, W.tr), b2 = cv(B, W.te);
+  Pb.setLimits([1, 32], [0, 1.05 * Math.max(a1[0], a2[0])]); Pb.clear().axes({ xlabel: "number of leaves", ylabel: "mean squared error" });
+  Pb.hline(0.0225, { color: L.col("ink2"), dash: [2, 3], width: 1.2 }); Pb.vline(ui.v.leaves, { color: L.col("ink2"), width: 1, dash: [5, 4] });
+  Pb.line(ks(B), b1, { color: L.col("s2"), width: 2, dash: [5, 4] }); Pb.line(ks(B), b2, { color: L.col("s2"), width: 2.4 }); Pb.line(ks(A), a1, { color: L.col("s1"), width: 2, dash: [5, 4] }); Pb.line(ks(A), a2, { color: L.col("s1"), width: 2.4 });
+  L.legend("#leg2", [{ label: "leaf-wise (solid test, dashed training)", color: L.col("s1"), kind: "line" }, { label: "depth-wise", color: L.col("s2"), kind: "line" }, { label: "noise floor", color: L.col("ink2"), kind: "dash" }]);
+  const g = (T, D) => L.fmt(mse(at(T), D), 3), dp = (T) => Math.max(...at(T).map((l) => l.d));
+  L.readout("#ro", { "test MSE: leaf-wise": g(A, W.te), "test MSE: depth-wise": g(B, W.te), "training MSE": `${g(A, W.tr)} / ${g(B, W.tr)}`, "deepest leaf": `${dp(A)} / ${dp(B)} levels`, "leaves spent left of x = 0.6": `${at(A).filter((l) => l.x1 < 0.62).length} / ${at(B).filter((l) => l.x1 < 0.62).length}` });
+}
+// ---- 3. target statistics for a categorical feature
+function auc(v, y) { const o = L.range(v.length).sort((a, b) => v[a] - v[b]); let s = 0, i = 0, n1 = 0; while (i < o.length) { let j = i; while (j < o.length && v[o[j]] === v[o[i]]) j++; for (let k = i; k < j; k++) if (y[o[k]]) { s += (i + 1 + j) / 2; n1++; } i = j; } const n0 = v.length - n1; return (s - n1 * (n1 + 1) / 2) / (n1 * n0); }
+function encode(m, a, sig, rows) {
+  const R = L.Random(seed + 7 * m), C = Math.max(1, Math.round(rows / m)), q = L.range(C).map(() => 0.5 + sig * 0.45 * (2 * R.u() - 1)), n = C * m;
+  const c = R.shuffle(L.range(n).map((i) => i % C)), y = c.map((k) => (R.u() < q[k] ? 1 : 0)), p = L.mean(y), S1 = new Array(C).fill(0), N1 = new Array(C).fill(0);
+  const ord = c.map((k, i) => { const v = (S1[k] + a * p) / (N1[k] + a || 1); const e = N1[k] + a > 0 ? v : p; S1[k] += y[i]; N1[k]++; return e; });
+  const full = S1.map((s, k) => (s + a * p) / (N1[k] + a)), greedy = c.map((k) => full[k]);
+  const ct = L.range(n).map((i) => i % C), yt = ct.map((k) => (R.u() < q[k] ? 1 : 0)), te = ct.map((k) => full[k]);
+  return { y, yt, ord, greedy, te, A: [auc(greedy, y), auc(ord, y), auc(te, yt)] };
+}
+const MS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 45, 60]; let catCache = {};
+function drawCat() {
+  const E = encode(ui.v.m, ui.v.prior, ui.v.sig, 4000), key = ui.v.prior + "|" + ui.v.sig, C = (catCache[key] = catCache[key] || MS.map((m) => encode(m, ui.v.prior, ui.v.sig, 4000).A)), R = L.Random(3);
+  Pa.setLimits([-0.03, 1.03], [0, 6.9]); Pa.clear().axes({ xlabel: "number that replaces the category", ylabel: "", yticks: [], grid: false });
+  const rows = [["plain, training rows", E.greedy, E.y, 4.6], ["ordered, training rows", E.ord, E.y, 2.3], ["new rows", E.te, E.yt, 0]];
+  rows.forEach(([t, v, y, b]) => {
+    if (b) Pa.hline(b - 0.05, { color: L.col("grid"), width: 1 });
+    [1, 0].forEach((k) => { const c = L.col(k ? "s2" : "s1"), yy = b + 0.35 + 0.8 * k, id = L.range(v.length).filter((i) => y[i] === k), mu = L.mean(id.map((i) => v[i])); Pa.points(id.slice(0, 500).map((i) => [v[i] + R.n(0, 0.006), yy + (R.u() - 0.5) * 0.55]), { r: 1.7, color: c, ring: false, alpha: 0.35 }); Pa.line([mu, mu], [yy - 0.38, yy + 0.38], { color: L.col("ink"), width: 3 }); });
+    Pa.text(t, 0, b + 1.9, { size: 12, weight: 600, color: L.col("ink") });
+  });
+  L.legend("#leg1", [{ label: "rows with y = 1", color: L.col("s2"), kind: "dot" }, { label: "rows with y = 0", color: L.col("s1"), kind: "dot" }, { label: "group average", color: L.col("ink"), kind: "line" }]);
+  Pb.setLimits([0, 60], [0.4, 1.02]); Pb.clear().axes({ xlabel: "rows per category", ylabel: "AUC of the encoded feature" });
+  Pb.hline(0.5, { color: L.col("ink2"), dash: [2, 3], width: 1.2 }); Pb.vline(ui.v.m, { color: L.col("ink2"), dash: [5, 4], width: 1 });
+  [["s8", 0], ["s1", 1], ["s3", 2]].forEach(([c, j]) => { Pb.line(MS, C.map((r) => r[j]), { color: L.col(c), width: 2.3 }); Pb.dot(ui.v.m, E.A[j], { color: L.col(c), r: 5 }); });
+  L.legend("#leg2", [{ label: "plain encoding, training rows", color: L.col("s8"), kind: "line" }, { label: "ordered encoding, training rows", color: L.col("s1"), kind: "line" }, { label: "new rows (the truth)", color: L.col("s3"), kind: "line" }, { label: "coin flip", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", { "AUC in training: plain": L.fmt(E.A[0], 3), "AUC in training: ordered": L.fmt(E.A[1], 3), "AUC on new rows": L.fmt(E.A[2], 3), "illusion (plain − new)": L.fmt(E.A[0] - E.A[2], 3), categories: Math.round(4000 / ui.v.m) });
+}
+const Pa = new L.Plot("#a", { height: 250, xlim: [0, 1], ylim: [-1, 1], pad: { l: 50, b: 30 } }), Pb = new L.Plot("#b", { height: 220, xlim: [0, 1], ylim: [0, 1], pad: { l: 50, b: 30 } });
+Pa.ondraw = Pb.ondraw = draw;
+function draw() { ({ split: drawSplit, grow: drawGrow, cat: drawCat })[ui.v.view](); }
+show(); gen(); draw();
+</script>
+</body></html>

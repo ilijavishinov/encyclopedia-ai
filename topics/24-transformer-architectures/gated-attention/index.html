@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gated attention &amp; attention sinks</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="gated-attention" data-noterms="moment, cache, letter, letters, idle">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Imagine a security guard who must always point a camera at something. Most of the time nothing happens, so the guard picks a blank wall and points it there. An attention head is in the same position. Softmax forces its attention weights to add up to 1, so a head cannot say "nothing here interests me". When it has no work, it needs a harmless place to look at, and it learns one: the <b>first token</b>, whose value vector it shrinks to almost zero. That blank wall is called an <b>attention sink</b>. It works, but the whole model now leans on one meaningless token. <b>Gated attention</b> adds the missing switch: a small learned gate after the attention that can turn the head's output down to zero. With a real off switch the blank wall is no longer needed.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>The head computes ordinary softmax attention: weights that sum to 1, then a weighted average of value vectors.</li>
+      <li>A gate looks at the current token's own vector $x_i$ and outputs a number between 0 and 1 with a sigmoid.</li>
+      <li>The head's output is multiplied by this gate, before the output projection and the residual addition.</li>
+      <li>Token with no work for this head: gate near 0, the head adds nothing. Token with work: gate near 1.</li>
+      <li>Because silence now comes from the gate, the attention weights no longer have to pile up on the first token.</li>
+    </ol>
+  </div>
+  <h2>Sinks discovered (2023) → explained (2024) → gated away (2025)</h2>
+  <p>Guangxuan Xiao and colleagues (2023) wanted chatbots to run forever by keeping only the most recent tokens in the KV cache. Quality collapsed the moment the <i>first</i> tokens were thrown out, although they carried no information of interest. Keeping just four of them fixed it (StreamingLLM). They named these tokens attention sinks. Tianyu Guo and colleagues (2024) described the mechanism with a toy task much like the one in this lab: a head is <i>active</i> on some inputs and <i>dormant</i> on the rest, and dormant means "stare at a token with a tiny value vector".</p>
+  <p>In 2025 the Qwen team (Zihan Qiu et al.) compared about 30 ways of putting gates into attention in models of up to 15B parameters. The winner was the simplest: a sigmoid gate on each head's output. In their 15B mixture-of-experts model the first token drew on average 46.7% of the attention without the gate and 4.8% with it. The gated model also tolerated larger learning rates and stretched better to longer contexts. The paper received a best paper award at NeurIPS 2025, and the gate is part of Qwen3-Next. Gates themselves are old friends: LSTM cells and GLU feed-forward layers use the same trick.</p>
+  $$\operatorname{head}(x)_i=\sum_{j\le i}a_{ij}\,v_j,\qquad \sum_{j\le i}a_{ij}=1$$
+  <span class="fx"><b>In words:</b> The output is a weighted average of value vectors, and the weights must sum to 1. An average can only be near zero if the attention lands on a value that is itself near zero. That is the reason a sink forms: the model builds one token with $v_{\text{first}}\approx 0$ and looks there.<span class="sym">$a_{ij}$ — attention of token $i$ on token $j$; $v_j$ — value vector of token $j$</span></span>
+  $$\operatorname{gated}(x)_i=\sigma\!\big(w_g^{\top}x_i+b_g\big)\;\sum_{j\le i}a_{ij}\,v_j$$
+  <span class="fx"><b>In words:</b> The same average, multiplied by a switch that depends only on the current token. The gate can be one number per head (as here) or one number for every output coordinate, which was slightly better in the paper. It also adds a nonlinearity between the value and the output projection, which are otherwise just two matrices in a row.<span class="sym">$\sigma$ — sigmoid, between 0 and 1; $w_g,b_g$ — learned gate weights</span></span>
+  $$a_{ij}=\frac{e^{s_{ij}}}{1+\sum_{k\le i}e^{s_{ik}}}$$
+  <span class="fx"><b>In words:</b> Another fix: put an extra 1 into the softmax (Miller, 2023, "attention is off by one"). It behaves like an invisible token with score 0 and value 0, so the weights may sum to less than 1. A gate reaches the same goal and lets the head decide from the token's content.<span class="sym">$s_{ij}$ — attention score before the softmax</span></span>
+  <h2>Why a sink is a problem</h2>
+  <p>A sink is not an error; a model with sinks can work well. But it has costs. The first token must stay in the cache for ever. Its vector tends to become huge in a few coordinates ("massive activations"), which is bad for low-precision arithmetic. And context extension methods such as YaRN change the attention scores, which upsets the fine balance that keeps the sink working.</p>
+  <p><b>About the data.</b> One attention head is trained from scratch in your browser. Sequences are random letters with a special token "c" here and there. At "c" the head must output the previous letter's vector, everywhere else exactly nothing. The task is built to leave the head idle most of the time, because that is when sinks form. Real sinks grow in deep networks and are messier.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶. Left map: without a gate, every idle row lights up in column 0. That is the sink. The rows of the "c" tokens look at the letter just before them. Right map: with a gate the idle rows are spread out, and the gate strip on the side shows the head switching on only for "c".</li>
+      <li>Tick "evict token 0". The plain head loses its blank wall and starts to output garbage at idle positions: the error jumps from about 0.03 to 1 or more. The gated head hardly notices.</li>
+      <li>Set the gate's learning speed to 1 and train again. Now the sink is back, gate or not. Both tricks silence the head, and whichever is learned first wins. A gate removes the <i>need</i> for a sink; it does not forbid one.</li>
+      <li>Set "how often there is work" to 0.5. The sink still forms. Even a head that works half of the time needs somewhere to look for the other half.</li>
+    </ul>
+  </div>
+  <div class="refs">References: G. Xiao et al., "Efficient streaming language models with attention sinks" (2023; ICLR 2024); E. Miller, "Attention is off by one" (blog, 2023); M. Sun et al., "Massive activations in large language models" (2024); T. Guo et al., "Active-dormant attention heads: mechanistically demystifying extreme-token phenomena in LLMs" (2024); Z. Qiu et al., "Gated attention for large language models: non-linearity, sparsity, and attention-sink-free", NeurIPS (2025).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="m0"></canvas></div>
+    <div class="viz"><canvas id="m1"></canvas></div>
+  </div>
+  <div class="cap" style="font-size:12.5px;color:var(--ink2);margin:4px 2px 8px">Attention in one test sequence: row = token that looks, column = token it looks at. "c" = copy the previous letter, 0 = first token. The narrow strip is the gate.</div>
+  <div class="row2">
+    <div class="viz"><canvas id="t"></canvas></div>
+    <div class="viz"><canvas id="e"></canvas></div>
+  </div>
+  <div id="leg"></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 14, D = 16, LET = 8, B = 16, MAX = 600, LS = "abcdefgh".replace("c", "x").split("");
+const ui = L.controls("#ctl", {
+  speed: { label: "gate's learning speed", min: 0, max: 10, step: 1, value: 4, fmt: (v) => (v ? v + "×" : "0 (frozen half open)") },
+  work: { label: "how often there is work", min: 0.05, max: 0.5, step: 0.05, value: 0.25 },
+  decay: { label: "weight decay", min: 0, max: 1, step: 0.1, value: 0.5 },
+  evict: { type: "check", label: "evict token 0 from the cache", value: false },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "New random start", onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k !== "evict") init(40); draw(); });
+let seed = 1, E, W, step, hist, R, shown, test;
+const F = (n) => new Float64Array(n);
+function makeBatch(R, n) { // tokens: 0 = first, 1 = copy, 2.. = letters
+  const X = [], T = F(n * N * D);
+  for (let b = 0; b < n; b++) { let prev = true; for (let i = 0; i < N; i++) { const l = 2 + R.int(LET), w = i > 1 && !prev && R.u() < ui.v.work; prev = i < 1 || w; X.push(i === 0 ? 0 : w ? 1 : l); if (w) for (let d = 0; d < D; d++) T[(b * N + i) * D + d] = E[X[b * N + i - 1]][d] / 2; } }
+  return { X, T, n };
+}
+function init(first = 120) {
+  const r = L.Random(40 + seed), Q = [];
+  while (Q.length < LET + 2) { let v = L.range(D).map(() => r.n()); Q.forEach((q) => { const p = L.dot(q, v); v = v.map((a, i) => a - p * q[i]); }); const nn = L.norm(v); Q.push(v.map((a) => a / nn)); }
+  E = Q.map((q) => q.map((a) => a * 4)); R = L.Random(90 + seed); step = 0; hist = [];
+  const g = (n, s) => Float64Array.from({ length: n }, () => (s ? r.n(0, s) : 0));
+  const q0 = g(D * D, 0.1), k0 = g(D * D, 0.1), v0 = g(D * D, 0.1);
+  W = [0, 1].map((gated) => { const p = { Q: q0.slice(), K: k0.slice(), V: v0.slice(), bias: F(N), gate: F(D), g0: F(1) }; return { gated, p, m: Object.fromEntries(Object.keys(p).map((k) => [k, F(p[k].length)])), s: Object.fromEntries(Object.keys(p).map((k) => [k, F(p[k].length)])) }; });
+  test = makeBatch(L.Random(7), 40); let b = 0, best = -1; // show a test sequence with enough work in it
+  for (let i = 0; i < test.n; i++) { const c = test.X.slice(i * N, i * N + N).filter((x) => x === 1).length; if (c > best && c <= 4) { best = c; b = i; } } shown = b; train(first);
+}
+function mul(x, M) { const n = x.length, y = F(n * D); for (let i = 0; i < n; i++) for (let k = 0; k < D; k++) { const a = x[i][k]; for (let j = 0; j < D; j++) y[i * D + j] += a * M[k * D + j]; } return y; }
+function run(w, data, evict, G) { // forward pass; with G also the gradients of the squared error
+  const { X, T } = data, p = w.p, x = X.map((t) => E[t]), q = mul(x, p.Q), k = mul(x, p.K), v = mul(x, p.V), n = X.length, sc = 1 / Math.sqrt(D), A = F(n * N), g = F(n).fill(1), err = F(N), y = F(D), gq = G && F(n * D), gk = G && F(n * D), gv = G && F(n * D);
+  for (let i = 0; i < n; i++) {
+    const b = i - (i % N), t = i % N; let mx = -1e9, z = 0;
+    for (let j = 0; j <= t; j++) { let s = p.bias[t - j]; for (let d = 0; d < D; d++) s += q[i * D + d] * k[(b + j) * D + d] * sc; if (evict && j === 0 && t > 0) s = -1e9; A[i * N + j] = s; mx = Math.max(mx, s); }
+    for (let j = 0; j <= t; j++) z += A[i * N + j] = Math.exp(A[i * N + j] - mx); y.fill(0);
+    for (let j = 0; j <= t; j++) { A[i * N + j] /= z; for (let d = 0; d < D; d++) y[d] += A[i * N + j] * v[(b + j) * D + d]; }
+    if (w.gated) { let s = p.g0[0]; for (let d = 0; d < D; d++) s += x[i][d] * p.gate[d]; g[i] = L.sigmoid(s); }
+    let slope = 0; const ge = F(D);
+    for (let d = 0; d < D; d++) { const e = g[i] * y[d] - T[i * D + d]; err[t] += e * e / data.n; ge[d] = 2 * e / n; slope += ge[d] * y[d]; ge[d] *= g[i]; }
+    if (!G) continue;
+    if (w.gated) { slope *= g[i] * (1 - g[i]); G.g0[0] += slope; for (let d = 0; d < D; d++) G.gate[d] += slope * x[i][d]; }
+    const ga = []; let m = 0; for (let j = 0; j <= t; j++) { let s = 0; for (let d = 0; d < D; d++) { s += ge[d] * v[(b + j) * D + d]; gv[(b + j) * D + d] += A[i * N + j] * ge[d]; } ga[j] = s; m += s * A[i * N + j]; }
+    for (let j = 0; j <= t; j++) { const s = A[i * N + j] * (ga[j] - m); G.bias[t - j] += s; for (let d = 0; d < D; d++) { gq[i * D + d] += s * sc * k[(b + j) * D + d]; gk[(b + j) * D + d] += s * sc * q[i * D + d]; } }
+  }
+  if (G) for (let i = 0; i < n; i++) for (let a = 0; a < D; a++) { const xa = x[i][a]; for (let d = 0; d < D; d++) { G.Q[a * D + d] += xa * gq[i * D + d]; G.K[a * D + d] += xa * gk[i * D + d]; G.V[a * D + d] += xa * gv[i * D + d]; } }
+  return { A, g, v, err };
+}
+function train(n) {
+  for (let it = 0; it < n && step < MAX; it++) { step++; const data = makeBatch(R, B), a = 1 - 0.9 ** step, b = 1 - 0.999 ** step;
+    W.forEach((w) => { const G = Object.fromEntries(Object.keys(w.p).map((k) => [k, F(w.p[k].length)])); run(w, data, false, G);
+      for (const k in G) { if (k[0] === "g" && !w.gated) continue; const lr = 0.02 * (k[0] === "g" ? ui.v.speed : 1), P = w.p[k]; for (let i = 0; i < P.length; i++) { const g = G[k][i]; w.m[k][i] = 0.9 * w.m[k][i] + 0.1 * g; w.s[k][i] = 0.999 * w.s[k][i] + 0.001 * g * g; P[i] = P[i] * (1 - 0.02 * ui.v.decay) - (lr * w.m[k][i] / a) / (Math.sqrt(w.s[k][i] / b) + 1e-8); } } });
+    if (step % 10 === 0 || step === 1) hist.push([step, ...W.map((w) => stats(w, false).sink)]); }
+}
+function stats(w, evict) { // averages over the 40 test sequences
+  const o = run(w, test, evict), X = test.X, idle = [], gi = [], gb = [], v0 = [], v1 = [];
+  for (let i = 0; i < X.length; i++) { const vn = Math.hypot(...o.v.subarray(i * D, i * D + D)); if (i % N === 0) { v0.push(vn); continue; } if (X[i] === 1) gb.push(o.g[i]); else { idle.push(o.A[i * N]); gi.push(o.g[i]); v1.push(vn); } }
+  return Object.assign(o, { sink: L.mean(idle), gi: L.mean(gi), gb: L.mean(gb), v0: L.mean(v0), v1: L.mean(v1), total: L.mean(Array.from(o.err)) });
+}
+const loop = L.loop(() => { if (step >= MAX) { seed++; init(1); } const t0 = performance.now(); do train(2); while (performance.now() - t0 < 25 && step < MAX); draw(); if (step >= MAX) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const M = [0, 1].map((i) => new L.Plot("#m" + i, { height: 300, xlim: [0, N + 1.6], ylim: [0, N], pad: { l: 20, r: 4, t: 22, b: 20 } }));
+const Pt = new L.Plot("#t", { height: 160, pad: { l: 40, r: 8, t: 22, b: 26 } }), Pe = new L.Plot("#e", { height: 160, pad: { l: 40, r: 8, t: 22, b: 26 } });
+[...M, Pt, Pe].forEach((p) => (p.ondraw = draw));
+function draw() {
+  const S = W.map((w) => stats(w, ui.v.evict)), S0 = W.map((w) => stats(w, false)), name = (t) => (t === 0 ? "0" : t === 1 ? "c" : LS[t - 2]), col = [L.col("s2"), L.col("s1")];
+  M.forEach((P, m) => {
+    const o = S[m], b = shown * N; P.clear(); P.text(["plain softmax", "with gate"][m], 20, 11, { px: true, size: 12.5, weight: 700, color: col[m] });
+    P.matrix(L.range(N).map((i) => L.range(N).map((j) => (j > i ? -1 : o.A[(b + i) * N + j]))), (v) => (v < 0 ? L.hex2rgb(L.col("surface")) : L.seq(Math.sqrt(v) * 0.95)), [0, 0, N, N]);
+    P.rect(0, 0, N, N, { fill: false, stroke: L.col("axis") }); if (ui.v.evict) { P.rect(0, 0, 1, N - 1, { color: L.col("s8"), alpha: 0.3 }); P.text("evicted", 1.2, 0.6, { size: 11, color: L.col("s8") }); }
+    for (let i = 0; i < N; i++) { const t = test.X[b + i], hot = t === 1; P.text(name(t), 0, N - i - 0.5, { dx: -6, align: "right", baseline: "middle", size: 11.5, weight: hot ? 800 : 400, color: hot ? L.col("s3") : L.col("ink") }); P.text(name(t), i + 0.5, 0, { dy: 11, align: "center", baseline: "middle", size: 11.5, weight: hot ? 800 : 400, color: hot ? L.col("s3") : L.col("ink") });
+      if (m) { P.rect(N + 0.5, N - i - 1, N + 1.5, N - i, { fill: L.rgbStr(L.seq(o.g[b + i])), alpha: 1, stroke: L.col("surface") }); } }
+    if (m) { P.rect(N + 0.5, 0, N + 1.5, N, { fill: false, stroke: L.col("axis") }); P.text("gate", P.pr, 11, { px: true, size: 11, color: L.col("ink2"), align: "right" }); }
+  });
+  Pt.setLimits([0, MAX], [0, 1.02]); Pt.clear().axes({ xlabel: "training step" }); Pt.text("attention on token 0 while idle", 6, 10, { px: true, size: 11.5, weight: 600 });
+  [0, 1].forEach((m) => Pt.line(hist.map((h) => h[0]), hist.map((h) => h[m + 1]), { color: col[m], width: 2.4 }));
+  const em = Math.max(0.5, ...S.flatMap((s) => Array.from(s.err))) * 1.1; Pe.setLimits([-0.6, N - 0.4], [0, em]); Pe.clear().axes({ xlabel: "position", xticks: [0, 3, 6, 9] }); Pe.text(ui.v.evict ? "error per position, token 0 evicted" : "error per position", 6, 10, { px: true, size: 11.5, weight: 600 });
+  [0, 1].forEach((m) => Pe.bars(L.range(N).map((i) => i + (m ? 0.2 : -0.2)), Array.from(S[m].err), 0.4, { color: col[m] }));
+  L.legend("#leg", [{ label: "plain softmax", color: col[0] }, { label: "with gate", color: col[1] }]);
+  L.readout("#ro", { step, "idle attention on token 0": `${L.pct(S0[0].sink, 0)} vs ${L.pct(S0[1].sink, 0)}`, "gate: idle / busy": `${L.fmt(S[1].gi, 2)} / ${L.fmt(S[1].gb, 2)}`, "plain: size of value 0 / letters": `${L.fmt(S0[0].v0, 2)} / ${L.fmt(S0[0].v1, 2)}`, "mean error, plain / gated": `${L.fmt(S[0].total, 2)} / ${L.fmt(S[1].total, 2)}` });
+}
+init(); draw();
+</script>
+</body></html>

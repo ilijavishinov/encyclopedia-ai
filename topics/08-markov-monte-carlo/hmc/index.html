@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hamiltonian Monte Carlo</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hmc">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Random-walk Metropolis takes small, aimless steps and wastes most of its time going back and forth. HMC turns the probability landscape upside down into a bowl (high probability = low valley) and flicks a frictionless marble in a random direction. Physics carries the marble a long way along the valley, following the shape of the distribution, before you record where it stopped. Long, well-aimed moves are still accepted almost every time.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Potential energy $U(\theta)=-\log p(\theta)$: probable regions are low valleys.</li>
+      <li>Draw a random momentum $\mathbf r\sim\mathcal N(0,I)$, a random flick.</li>
+      <li>Simulate frictionless motion for $L$ leapfrog steps of size $\varepsilon$, using the gradient $\nabla U$.</li>
+      <li>Accept the end point with probability $\min(1,e^{-\Delta H})$. Exact physics conserves energy, so acceptance is high; numerical error is what causes rejections.</li>
+    </ol>
+  </div>
+  <h2>From lattice QCD to Stan</h2>
+  <p>Duane, Kennedy, Pendleton and Roweth invented "hybrid Monte Carlo" in 1987 for lattice quantum chromodynamics. Radford Neal brought it into statistics and neural networks (1996). Hoffman and Gelman's No-U-Turn Sampler (NUTS, 2014) tunes the path length automatically and powers Stan, PyMC and NumPyro.</p>
+  $$H(\theta,\mathbf r)=U(\theta)+\tfrac12\|\mathbf r\|^2,\qquad U(\theta)=-\log\tilde p(\theta)$$
+  <span class="fx"><b>In words:</b> Total energy = potential energy (how improbable the position is) + kinetic energy (how fast the marble moves). The joint density $e^{-H}$ factorizes, so the position part is exactly the target distribution.<span class="sym">$\theta$ — position (the parameters); $\mathbf r$ — auxiliary momentum</span></span>
+  $$\mathbf r\leftarrow\mathbf r-\tfrac\varepsilon2\nabla U(\theta),\quad \theta\leftarrow\theta+\varepsilon\mathbf r,\quad \mathbf r\leftarrow\mathbf r-\tfrac\varepsilon2\nabla U(\theta)$$
+  <span class="fx"><b>In words:</b> The leapfrog integrator alternates half-kicks to the momentum (from the slope) with full drifts of the position. It is time-reversible and volume-preserving, the two properties that keep the sampler exact after the accept/reject correction.<span class="sym">$\varepsilon$ — step size; repeated $L$ times per proposal</span></span>
+  $$\alpha=\min\Big(1,\ \exp\big(H(\theta,\mathbf r)-H(\theta^*,\mathbf r^*)\big)\Big)$$
+  <span class="fx"><b>In words:</b> Accept the new point unless the numerical simulation gained energy. Small step sizes conserve energy well (acceptance near 1); large steps blow up (divergences).<span class="sym">$(\theta^*,\mathbf r^*)$ — the state at the end of the trajectory</span></span>
+  <h3>Why it scales</h3>
+  <p>To keep acceptance constant, random-walk Metropolis needs a step size that shrinks like $d^{-1/2}$ in $d$ dimensions, whereas HMC's shrinks only like $d^{-1/4}$. Gradients point it along curved ridges such as hierarchical "funnels". Diagnostics include divergent transitions, $\hat R$ and effective sample size.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Watch a trajectory (orange) sweep along the banana-shaped ridge. Compare with random-walk Metropolis (grey), which jitters in place.</li>
+      <li>Increase ε until trajectories fly off. Energy error grows and acceptance collapses.</li>
+      <li>Set L = 1. HMC becomes Langevin dynamics with small, slow moves.</li>
+    </ul>
+  </div>
+  <div class="refs">References: S. Duane, A. Kennedy, B. Pendleton & D. Roweth, "Hybrid Monte Carlo", <i>Phys. Lett. B</i> (1987); R. Neal, "MCMC using Hamiltonian dynamics" (2011); M. Hoffman & A. Gelman, "The No-U-Turn Sampler", <i>JMLR</i> (2014); M. Betancourt, "A conceptual introduction to HMC" (2017).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="e"></canvas><div class="cap">Energy H along the latest trajectory (flat = accurate simulation)</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+let th = [0, 0], samp = [], rw = [[0, 0]], traj = [], Hs = [], acc = 0, tot = 0, rwAcc = 0, rwTot = 0;
+const ui = L.controls("#ctl", {
+  target: { type: "select", label: "target", value: "banana", options: { banana: "banana (curved ridge)", gauss: "correlated Gaussian ρ=0.95", funnel: "Neal's funnel (2-D)" } },
+  eps: { label: "step size ε", min: 0.01, max: 0.6, step: 0.005, value: 0.12 },
+  Lp: { label: "leapfrog steps L", min: 1, max: 80, value: 25 },
+  btns: { type: "buttons", items: [{ label: "+1 proposal", onClick: () => { prop(); draw(); } }, { label: "▶ Run", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { reset(); draw(); } }] },
+}, () => { reset(); draw(); });
+function U(t) { const [x, y] = t; if (ui.v.target === "banana") return x * x / 8 + 2 * (y - 0.25 * x * x + 1) ** 2; if (ui.v.target === "gauss") { const r = 0.95; return (x * x - 2 * r * x * y + y * y) / (2 * (1 - r * r)); } return (y * y) / 4.5 + (x * x) / (2 * Math.exp(y)) + y / 2; }
+function gU(t) { const h = 1e-5; return [(U([t[0] + h, t[1]]) - U([t[0] - h, t[1]])) / (2 * h), (U([t[0], t[1] + h]) - U([t[0], t[1] - h])) / (2 * h)]; }
+function reset() { th = ui.v.target === "funnel" ? [0, 0] : [0, -1]; samp = []; rw = [th.slice()]; traj = []; Hs = []; acc = tot = rwAcc = rwTot = 0; }
+function prop() {
+  const eps = ui.v.eps, Lp = ui.v.Lp; let q = th.slice(), r = [L.R.n(), L.R.n()];
+  const H0 = U(q) + 0.5 * (r[0] ** 2 + r[1] ** 2); traj = [q.slice()]; Hs = [H0];
+  let g = gU(q);
+  for (let i = 0; i < Lp; i++) {
+    r = [r[0] - 0.5 * eps * g[0], r[1] - 0.5 * eps * g[1]]; q = [q[0] + eps * r[0], q[1] + eps * r[1]]; g = gU(q); r = [r[0] - 0.5 * eps * g[0], r[1] - 0.5 * eps * g[1]];
+    traj.push(q.slice()); const H = U(q) + 0.5 * (r[0] ** 2 + r[1] ** 2); Hs.push(H); if (!isFinite(H) || H - H0 > 1000) break;
+  }
+  const H1 = Hs[Hs.length - 1]; tot++;
+  if (isFinite(H1) && L.R.u() < Math.exp(H0 - H1)) { th = q; acc++; }
+  samp.push(th.slice());
+  // random-walk Metropolis with same number of gradient-equivalent steps
+  for (let i = 0; i < Lp; i++) { const c = rw[rw.length - 1], p = [c[0] + L.R.n(0, 0.25), c[1] + L.R.n(0, 0.25)]; rwTot++; if (L.R.u() < Math.exp(U(c) - U(p))) { rw.push(p); rwAcc++; } else rw.push(c.slice()); }
+  if (rw.length > 20000) rw.splice(0, rw.length - 20000);
+}
+let t0 = 0;
+const loop = L.loop((dt) => { t0 += dt; if (t0 > 0.12) { t0 = 0; prop(); draw(); } if (samp.length > 1500) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 380, xlim: [-5, 5], ylim: [-3.5, 4.5], equal: true, pad: { l: 30, b: 24 } });
+const Pe = new L.Plot("#e", { height: 140, xlim: [0, 80], ylim: [0, 1], pad: { l: 44, b: 26 } });
+P.ondraw = Pe.ondraw = draw;
+function draw() {
+  P.setLimits(ui.v.target === "funnel" ? [-6, 6] : [-5, 5], ui.v.target === "funnel" ? [-5, 5] : [-3.5, 4.5]);
+  P.clear();
+  const bg = L.hex2rgb(L.col("surface")), ac = L.hex2rgb(L.col("s1")), umin = ui.v.target === "funnel" ? U([0, -2]) : 0;
+  P.field((x, y) => L.mix(bg, ac, Math.exp(-(U([x, y]) - umin)) * 0.45), { res: 5 });
+  P.axes({ grid: false });
+  P.polyline(rw.slice(-25 * 40), { color: L.col("ink2"), width: 1, alpha: 0.5 });
+  P.points(samp.slice(-800), { color: L.col("s3"), r: 2.6, ring: false, alpha: 0.75 });
+  if (traj.length) { P.polyline(traj, { color: L.col("s2"), width: 2 }); P.points(traj, { color: L.col("s2"), r: 2, ring: false }); P.dot(traj[traj.length - 1][0], traj[traj.length - 1][1], { color: L.col("s2"), r: 5 }); }
+  P.dot(th[0], th[1], { color: L.col("ink"), r: 5 });
+  L.legend("#leg", [{ label: "HMC samples", color: L.col("s3"), kind: "dot" }, { label: "latest leapfrog trajectory", color: L.col("s2"), kind: "line" }, { label: "random-walk Metropolis path (same budget)", color: L.col("ink2"), kind: "line" }]);
+  if (Hs.length) { const lo = Math.min(...Hs), hi = Math.max(...Hs); Pe.setLimits([0, Math.max(10, Hs.length - 1)], [lo - 0.2 - (hi - lo) * 0.1, Math.min(hi, lo + 50) + 0.2]); }
+  Pe.clear().axes({ xlabel: "leapfrog step" }); if (Hs.length) Pe.line(L.range(Hs.length), Hs, { color: L.col("s2"), width: 2 });
+  L.readout("#ro", { "HMC proposals": tot, "HMC acceptance": tot ? L.pct(acc / tot, 0) : "—", "energy error |ΔH| (last)": Hs.length ? L.fmt(Math.abs(Hs[Hs.length - 1] - Hs[0]), 3) : "—", "RW-Metropolis acceptance": rwTot ? L.pct(rwAcc / rwTot, 0) : "—" });
+}
+reset(); for (let i = 0; i < 30; i++) prop(); draw();
+</script>
+</body></html>

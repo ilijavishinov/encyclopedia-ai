@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JEPA: predicting in representation space</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="jepa">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Cover part of a photo and ask what is behind the cover. A good answer is "the rest of the dog's head, facing left", not the exact position of every hair. A <b>Joint-Embedding Predictive Architecture</b> (JEPA) learns exactly that kind of answer. Instead of predicting the hidden pixels, as a masked autoencoder does, it predicts the hidden region's <i>embedding</i>, computed by the network itself. Pixels are full of detail that is either unpredictable (the exact hair texture) or predictable but irrelevant (the lighting gradient that continues across the image). A pixel loss must spend effort on all of it, weighted by how much pixel variance it carries. A latent loss lets the encoder choose features that can be predicted, and drop the rest. The price is a new risk: the easiest embedding to predict is a constant, so JEPAs need anti-collapse machinery.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Split an image into patches. Sample a large <b>context</b> block and several smaller <b>target</b> blocks (I-JEPA's multi-block masking).</li>
+      <li>A context encoder (a ViT) embeds only the visible context patches.</li>
+      <li>A target encoder, an exponential moving average of the context encoder, embeds the full image; the embeddings at the target positions are the targets, with stop-gradient.</li>
+      <li>A narrow predictor receives the context embeddings plus position tokens for each target location and predicts the target embeddings.</li>
+      <li>Minimise the distance between predictions and targets (L2 in I-JEPA, L1 in V-JEPA). No pixel decoder, no hand-made augmentations.</li>
+      <li>Use the encoder downstream: frozen with a linear or attentive probe, or as the world model of a planner (V-JEPA 2-AC).</li>
+    </ol>
+  </div>
+  <h2>LeCun (2022) → I-JEPA (2023) → V-JEPA (2024) → V-JEPA 2 (2025)</h2>
+  <p>In his 2022 position paper "A path towards autonomous machine intelligence", Yann LeCun argued that generative models waste their capacity on pixels and that machines should instead learn <b>world models</b> that predict in an abstract representation space, organised as an energy-based model: low energy when the representation of $y$ is compatible with that of $x$. Mahmoud Assran and colleagues at Meta built the image version, <b>I-JEPA</b> (CVPR 2023): it learned strong semantic features without data augmentation and with much less compute than MAE or iBOT. <b>V-JEPA</b> (Bardes et al., 2024) masked space-time tubes in video; <b>V-JEPA 2</b> (2025) pretrained on over a million hours of video and, with a small action-conditioned predictor trained on under 62 hours of robot video, planned zero-shot pick-and-place by searching for actions whose predicted embedding matches a goal image. data2vec (Baevski et al., 2022) predicts latent targets of a teacher in a similar way. LeJEPA (Balestriero & LeCun, 2025) replaces the EMA teacher and stop-gradient by a regulariser that pushes the embeddings towards an isotropic Gaussian.</p>
+  $$\mathcal L=\frac1M\sum_{i=1}^{M}\sum_{j\in B_i}\big\|\hat s_y(j)-s_y(j)\big\|_2^2,\qquad \hat s_y=g_\phi\big(s_x,\{m_j\}_{j\in B_i}\big),\quad s_y=f_{\bar\theta}(y)$$
+  <span class="fx"><b>In words:</b> The I-JEPA loss: for each of $M$ target blocks, the predictor $g_\phi$ looks at the context embedding $s_x$ and learned mask tokens $m_j$ that mark which positions to fill, and its outputs must match the target encoder's embeddings of those patches. The target encoder $f_{\bar\theta}$ is an EMA of the context encoder and gets no gradient.<span class="sym">$B_i$ — patch indices of target block $i$; $s_x$ — context embeddings; $s_y(j)$ — target embedding of patch $j$; $g_\phi$ — predictor; $\bar\theta$ — EMA weights</span></span>
+  $$E(x,y)=D\big(s_y,\;\mathrm{Pred}(s_x,z)\big)$$
+  <span class="fx"><b>In words:</b> LeCun's energy view. A compatibility score between an observed $x$ and a hidden $y$: encode both, predict $y$'s representation from $x$'s, measure the distance $D$. A latent variable $z$ can capture what $x$ cannot determine (which way the dog turns). Training must make the energy low for real pairs <i>and</i> prevent it from being low everywhere, which is the collapse problem in another guise.<span class="sym">$s_x, s_y$ — representations; $D$ — distance; $z$ — latent variable for the unpredictable part</span></span>
+  $$\min_{P}\ \mathbb E\,\big\|P\,s_x-s_y\big\|^2=\sum_{i=1}^{k}\big(1-\rho_i^2\big)\quad\text{when } \operatorname{Cov}(s_y)=I$$
+  <span class="fx"><b>In words:</b> Why a latent loss prefers predictable features (linear case, as in the lab). If the target embeddings are kept whitened, the best predictor leaves an error of $1-\rho_i^2$ per direction, where $\rho_i$ is the correlation between context and target along it. So the encoder picks the <i>most predictable</i> directions, no matter how loud they are in pixel space. A pixel-reconstruction loss instead counts squared pixel error, so it prefers directions with the most <i>predictable variance</i>: a loud, partly predictable texture beats a quiet but perfectly predictable object.<span class="sym">$P$ — linear predictor; $k$ — embedding size; $\rho_i$ — canonical correlation of direction $i$</span></span>
+  <h2>The toy</h2>
+  <p>Each "image" has 6 patches of 10 pixels. Every patch contains the same small <b>content</b> signal (2-D, depends on one of 4 classes: what we want to learn) plus a <b>texture</b> (3-D) that is partly shared across the image's patches and partly patch-specific, plus a little noise. One patch is the target; the other 5 are the context. Two linear models with the same 2-D code are trained online: a <b>pixel predictor</b> (code → decoder → the target patch's pixels, the masked-autoencoder way) and a <b>JEPA</b> (code of the context → predictor → code of the target, with the target codes kept whitened against collapse instead of the EMA teacher). The scatter plots show the codes of 400 held-out images (first two dimensions). A linear probe (linear discriminant analysis on half of them, tested on the other half) measures how well each code separates the classes, and a linear regression measures how much of the image's texture it holds (texture R²).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶. Within about 1,000 steps the JEPA code sorts the images into four class clusters (class probe above 99%, texture R² near 0). The pixel predictor's code is dominated by texture (R² about 0.5) and its class probe stays near 30%, hardly above chance (25%).</li>
+      <li>Lower the texture loudness to 0.3: the content now carries more pixel variance than the texture, and both codes find the classes (97–100%).</li>
+      <li>Set the texture sharing to 0: the texture becomes patch-specific noise that the context cannot predict, the pixel predictor ignores it too, and both probes reach 99%. Pixel targets are hurt by detail that is <i>predictable but irrelevant</i>, not by noise alone. At the other end, sharing 0.8 makes the texture almost as predictable as the content and the JEPA code starts holding texture as well (class probe about 80%, texture R² about 0.3; with "New random world" the probe is usually between 75% and 87%): a latent objective keeps whatever is predictable.</li>
+      <li>Back to sharing 0.4, and give both models a 5-D code: the pixel code now has room for texture and content, and its class probe recovers to about 99%. Real images contain far more irrelevant detail than any code can hold, which is the argument for predicting in latent space.</li>
+    </ul>
+  </div>
+  <div class="refs">References: Y. LeCun, "A path towards autonomous machine intelligence" (OpenReview, 2022); M. Assran et al., "Self-supervised learning from images with a joint-embedding predictive architecture" (CVPR 2023); A. Bardes et al., "Revisiting feature prediction for learning visual representations from video" (V-JEPA, 2024); M. Assran et al., "V-JEPA 2: self-supervised video models enable understanding, prediction and planning" (2025); A. Baevski et al., "data2vec" (ICML 2022); R. Balestriero & Y. LeCun, "LeJEPA: provable and scalable self-supervised learning without the heuristics" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="a"></canvas></div>
+    <div class="viz"><canvas id="b"></canvas></div>
+  </div>
+  <div id="leg1"></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const DP = 10, NPATCH = 6, NC = 4, NB = 32, NT = 400, MAXSTEP = 3000, LR = 0.01;
+let A, B, Sig, pix, jep, step, hist, rng, test, world = 2; // world: number of the random draw (patterns, data, starting weights)
+const ui = L.controls("#ctl", {
+  tex: { label: "texture loudness (std)", min: 0.2, max: 2.5, step: 0.1, value: 2 },
+  rho: { label: "texture shared across patches (predictable part)", min: 0, max: 0.8, step: 0.05, value: 0.4 },
+  k: { label: "code size k (both models)", min: 1, max: 5, step: 1, value: 2 },
+  btns: { type: "buttons", items: [{ label: "▶ Train both", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { init(); draw(); } }, { label: "New random world", onClick: () => { world++; init(); draw(); } }] },
+}, () => { init(); draw(); });
+const mat = (r, c, f) => L.range(r).map((i) => L.range(c).map((j) => f(i, j)));
+function image(R) { // returns { c, T (image texture), patches }
+  const c = R.int(NC), a = (2 * Math.PI * c) / NC + 0.4, z = [0.6 * Math.cos(a) + R.n(0, 0.12), 0.6 * Math.sin(a) + R.n(0, 0.12)];
+  const s = ui.v.tex, r = ui.v.rho, T = [R.n(0, s), R.n(0, s), R.n(0, s)];
+  const patches = L.range(NPATCH).map(() => { const t = T.map((v) => Math.sqrt(r) * v + Math.sqrt(1 - r) * R.n(0, s)); return L.range(DP).map((d) => A[d][0] * z[0] + A[d][1] * z[1] + L.sum(t.map((v, j) => B[d][j] * v)) + R.n(0, 0.1)); });
+  return { c, T, patches };
+}
+const meanv = (vs) => vs[0].map((_, d) => L.mean(vs.map((v) => v[d])));
+function adam(P) { return { P, m: P.map((r) => r.map(() => 0)), v: P.map((r) => r.map(() => 0)), t: 0 }; }
+function adamStep(o, G) { o.t++; for (let i = 0; i < o.P.length; i++) for (let j = 0; j < o.P[0].length; j++) { o.m[i][j] = 0.9 * o.m[i][j] + 0.1 * G[i][j]; o.v[i][j] = 0.999 * o.v[i][j] + 0.001 * G[i][j] ** 2; o.P[i][j] -= (LR * o.m[i][j] / (1 - 0.9 ** o.t)) / (Math.sqrt(o.v[i][j] / (1 - 0.999 ** o.t)) + 1e-8); } }
+function whiten(E) { // rescale E so that the codes of single patches have identity covariance (the toy's anti-collapse device)
+  const C = L.matmul(L.matmul(E, Sig), L.T(E)), ev = L.eigSym(C), k = E.length;
+  const W = mat(k, k, (i, j) => L.sum(L.range(k).map((q) => (ev.vectors[i][q] * ev.vectors[j][q]) / Math.sqrt(Math.max(1e-9, ev.values[q])))));
+  return L.matmul(W, E);
+}
+function init() {
+  const RA = L.Random(12 + 100 * world), unitCol = (M) => { const c = M[0].length; for (let j = 0; j < c; j++) { const n = Math.hypot(...M.map((r) => r[j])); M.forEach((r) => (r[j] /= n)); } return M; };
+  A = unitCol(mat(DP, 2, () => RA.n())); B = unitCol(mat(DP, 3, () => RA.n()));
+  const RS = L.Random(5 + 100 * world), sample = L.range(600).flatMap(() => image(RS).patches), mu = meanv(sample);
+  Sig = mat(DP, DP, (i, j) => L.mean(sample.map((p) => (p[i] - mu[i]) * (p[j] - mu[j]))));
+  const k = ui.v.k, RI = L.Random(8 + 100 * world), E0 = mat(k, DP, () => RI.n(0, 0.3));
+  pix = { E: adam(E0.map((r) => r.slice())), D: adam(mat(DP, k, () => RI.n(0, 0.3))) };
+  jep = { E: adam(whiten(E0.map((r) => r.slice()))), P: adam(L.eye(k).map((r) => r.map((v) => v * 0.5))) };
+  const RT = L.Random(77 + 100 * world); test = L.range(NT).map(() => image(RT)); rng = L.Random(3 + 100 * world); step = 0; hist = [];
+}
+function trainStep() {
+  const k = ui.v.k, gE = mat(k, DP, () => 0), gD = mat(DP, k, () => 0), gJ = mat(k, DP, () => 0), gP = mat(k, k, () => 0);
+  for (let b = 0; b < NB; b++) {
+    const im = image(rng), xt = im.patches[0], xc = meanv(im.patches.slice(1));
+    // pixel predictor: decode the context code into the target patch's pixels
+    const h = L.matvec(pix.E.P, xc), r = L.matvec(pix.D.P, h).map((v, d) => v - xt[d]), back = L.matvec(L.T(pix.D.P), r);
+    for (let d = 0; d < DP; d++) for (let q = 0; q < k; q++) { gD[d][q] += (2 * r[d] * h[q]) / NB; gE[q][d] += (2 * back[q] * xc[d]) / NB; }
+    // JEPA: predict the target's code (stop-gradient) from the context's code
+    const sx = L.matvec(jep.E.P, xc), sy = L.matvec(jep.E.P, xt), e = L.matvec(jep.P.P, sx).map((v, q) => v - sy[q]), bj = L.matvec(L.T(jep.P.P), e);
+    for (let q = 0; q < k; q++) { for (let p = 0; p < k; p++) gP[q][p] += (2 * e[q] * sx[p]) / NB; for (let d = 0; d < DP; d++) gJ[q][d] += (2 * bj[q] * xc[d]) / NB; } // context path only
+  }
+  adamStep(pix.E, gE); adamStep(pix.D, gD); adamStep(jep.E, gJ); adamStep(jep.P, gP);
+  const W = whiten(jep.E.P); jep.E.P.forEach((r, i) => r.forEach((_, j) => (r[j] = W[i][j])));
+}
+function evaluate(E) { // code of the whole image = encoder applied to the mean patch
+  const H = test.map((im) => L.matvec(E, meanv(im.patches))), k = E.length, half = NT >> 1;
+  // linear probe = linear discriminant analysis: class means + pooled within-class covariance (scale-invariant)
+  const mus = L.range(NC).map((c) => { const S = H.slice(0, half).filter((_, i) => test[i].c === c); return L.range(k).map((q) => L.mean(S.map((h) => h[q]))); });
+  const Sw = mat(k, k, (a, b) => L.mean(H.slice(0, half).map((h, i) => (h[a] - mus[test[i].c][a]) * (h[b] - mus[test[i].c][b]))) + (a === b ? 1e-9 : 0));
+  let ok = 0; for (let i = half; i < NT; i++) ok += L.argmin(mus.map((m) => { const d = m.map((v, q) => H[i][q] - v); return L.dot(d, L.solve(Sw, d)); })) === test[i].c;
+  // texture R^2: how much of the image-level texture a linear read-out of the code explains
+  const Hc = H.map((h) => [...h, 1]), G = mat(k + 1, k + 1, (i, j) => L.sum(Hc.map((h) => h[i] * h[j])) + (i === j ? 1e-6 : 0));
+  let r2 = 0; for (let j = 0; j < 3; j++) { const t = test.map((im) => im.T[j]), w = L.solve(G, L.range(k + 1).map((i) => L.sum(Hc.map((h, n) => h[i] * t[n])))), mt = L.mean(t); r2 += (1 - L.sum(Hc.map((h, n) => (L.dot(w, h) - t[n]) ** 2)) / L.sum(t.map((v) => (v - mt) ** 2))) / 3; }
+  return { H, acc: ok / (NT - half), r2 };
+}
+const loop = L.loop(() => { for (let i = 0; i < 20; i++) trainStep(); step += 20; draw(); if (step >= MAXSTEP) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train both", "⏸ Pause"]);
+const Pa = new L.Plot("#a", { height: 220, pad: { l: 8, r: 8, t: 20, b: 8 } }), Pb = new L.Plot("#b", { height: 220, pad: { l: 8, r: 8, t: 20, b: 8 } });
+const Pc = new L.Plot("#c", { height: 160, xlim: [0, MAXSTEP], ylim: [0, 1], pad: { l: 44, b: 28 } });
+Pa.ondraw = Pb.ondraw = Pc.ondraw = draw;
+const CC = ["s1", "s2", "s3", "s4"];
+function scatter(P, ev, title) {
+  const pts = ev.H.map((h) => [h[0], h.length > 1 ? h[1] : 0]), ext = (j) => { const v = pts.map((p) => p[j]), m = L.mean(v), s = L.std(v) || 1; return [m - 3 * s, m + 3 * s]; };
+  P.setLimits(ext(0), ext(1)); P.clear(); P.clip(true);
+  P.points(pts, { r: 2.8, colors: test.map((im) => L.col(CC[im.c])), ring: false, alpha: 0.85 }); P.clip(false);
+  P.text(title, P.pl, 10, { px: true, size: 11.5, color: L.col("ink2") });
+}
+function draw() {
+  const ep = evaluate(pix.E.P), ej = evaluate(jep.E.P);
+  if (!hist.length || hist[hist.length - 1][0] !== step) hist.push([step, ep.acc, ej.acc, ep.r2, ej.r2]);
+  scatter(Pa, ep, `pixel-predictor code (dims 1–2 of ${ui.v.k})`); scatter(Pb, ej, `JEPA code (dims 1–2 of ${ui.v.k})`);
+  L.legend("#leg1", L.range(NC).map((c) => ({ label: "class " + "ABCD"[c], color: L.col(CC[c]), kind: "dot" })));
+  Pc.clear().axes({ xlabel: "training step", ylabel: "class probe", yfmt: (v) => L.pct(v, 0), yticks: [0, 0.25, 0.5, 0.75, 1] });
+  Pc.hline(0.25, { color: L.col("neutral"), dash: [4, 4], width: 1 });
+  if (hist.length > 1) { const xs = hist.map((h) => h[0]); Pc.line(xs, hist.map((h) => h[1]), { color: L.col("s2"), width: 2.2 }); Pc.line(xs, hist.map((h) => h[2]), { color: L.col("s1"), width: 2.4 }); }
+  L.legend("#leg2", [{ label: "JEPA (latent prediction)", color: L.col("s1"), kind: "line" }, { label: "pixel prediction", color: L.col("s2"), kind: "line" }, { label: "chance", color: L.col("neutral"), kind: "dash" }]);
+  L.readout("#ro", { step, "class probe: pixel": L.pct(ep.acc), "class probe: JEPA": L.pct(ej.acc), "texture R²: pixel": ep.r2.toFixed(2), "texture R²: JEPA": ej.r2.toFixed(2) });
+}
+init(); draw();
+L.preview(ui.els.play, () => { for (let i = 0; i < 20; i++) trainStep(); step += 20; if (step % 60 === 0) draw(); /* draw() also records the curve */ return step < MAXSTEP; }, init, { draw });
+</script>
+</body></html>

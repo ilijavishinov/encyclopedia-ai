@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Autoencoders</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/nn.js"></script>
+</head>
+<body data-topic="autoencoder">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Force a network to squeeze its input through a narrow bottleneck and rebuild it on the other side. To succeed it must discover the few factors that really matter — like summarizing a face with a handful of numbers. The bottleneck code becomes a compact, learned representation.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Encoder: map input $\mathbf x$ to a small code $\mathbf z$.</li>
+      <li>Decoder: map $\mathbf z$ back to a reconstruction $\hat{\mathbf x}$.</li>
+      <li>Train both to minimize reconstruction error.</li>
+      <li>Use $\mathbf z$ for visualization, compression or anomaly detection (bad reconstructions = unusual inputs).</li>
+    </ol>
+  </div>
+  <h2>Learning to compress</h2>
+  <p>An <b>autoencoder</b> is trained to reproduce its own input through a narrow <b>bottleneck</b>. An encoder $f$ squeezes $\mathbf x$ into a short code $\mathbf z$, and a decoder $g$ reconstructs it:</p>
+  $$\mathbf z=f_\phi(\mathbf x)\in\mathbb R^{d},\qquad \hat{\mathbf x}=g_\theta(\mathbf z),\qquad \mathcal L=\frac1n\sum_i\|\mathbf x_i-\hat{\mathbf x}_i\|^2$$
+  <span class="fx"><b>In words:</b> The encoder compresses, the decoder reconstructs, and training minimizes the average squared reconstruction error.<span class="sym">$f_\phi$ — encoder; $g_\theta$ — decoder; $d$ — code size (bottleneck width)</span></span>
+  <p>No labels are needed, because the data is its own target. This is <b>self-supervised</b> learning. To reconstruct well through a small $d$, the network must discover the factors that actually vary in the data.</p>
+  <h3>Linear autoencoder = PCA</h3>
+  <p>With linear layers and squared error, the optimal autoencoder spans the same subspace as the top-$d$ principal components (Baldi & Hornik, 1989). Nonlinear encoders and decoders can learn <b>curved</b> manifolds, which PCA cannot.</p>
+  <h3>The lab: images of a moving blob</h3>
+  <p>Each training image is 12×12 = 144 pixels showing a Gaussian blob at some position $(u,v)$ with some size. The data looks 144-dimensional, but it really has only 2–3 degrees of freedom. A 2-dimensional bottleneck should recover something like position. The latent-space plot colours each code by the blob's true $u$ coordinate.</p>
+  <h3>Variants</h3>
+  <ul>
+    <li><b>Denoising AE</b> (Vincent et al., 2008): corrupt the input and reconstruct the clean version, which forces robust features.</li>
+    <li><b>Sparse AE</b>: penalize activations so that only a few code units fire.</li>
+    <li><b>Variational AE</b> (2013, see the VAE page): makes the latent space a probability distribution you can <i>sample</i> from.</li>
+  </ul>
+  <p>Hinton & Salakhutdinov's 2006 <i>Science</i> paper showed that deep autoencoders beat PCA at dimensionality reduction. It helped restart interest in deep networks. Today, latent diffusion models such as Stable Diffusion run diffusion inside an autoencoder's latent space.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Train with bottleneck 2. The latent map organizes itself so that nearby codes mean nearby blobs, and the colour gradient appears.</li>
+      <li>Drag the <b>white probe</b> in latent space to decode any code, including ones that were never seen. Some regions decode to blurry nonsense, which is the problem VAEs fix.</li>
+      <li>Try bottleneck 1. One number cannot capture both u and v, so the reconstruction error stays high.</li>
+    </ul>
+  </div>
+  <div class="refs">References: D. Rumelhart, G. Hinton & R. Williams (1986); P. Baldi & K. Hornik, <i>Neural Networks</i> 2 (1989); G. Hinton & R. Salakhutdinov, <i>Science</i> 313 (2006); P. Vincent et al., ICML (2008).</div>
+</article>
+<aside class="lab">
+  <div class="row2">
+    <div class="viz"><canvas id="z"></canvas><div class="cap">Latent codes z (colour = true blob x-position). Drag the white probe.</div></div>
+    <div class="viz"><canvas id="img"></canvas><div class="cap">Top: inputs → reconstructions. Bottom: decode(probe)</div></div>
+  </div>
+  <div class="viz"><canvas id="loss"></canvas><div class="cap">Reconstruction MSE vs epoch</div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const S = 12, D = S * S;
+let data = [], enc, dec, hist = [], epoch = 0, probe = [0, 0], zs = [];
+const ui = L.controls("#ctl", {
+  d: { label: "bottleneck size d", min: 1, max: 3, value: 2 },
+  hidden: { label: "hidden width", min: 8, max: 48, step: 4, value: 32 },
+  act: { type: "select", label: "activation", value: "tanh", options: { tanh: "tanh (nonlinear)", linear: "linear (≈ PCA)" } },
+  noise: { label: "denoising: input noise", min: 0, max: 0.5, step: 0.05, value: 0 },
+  lr: { label: "learning rate", min: 0.001, max: 0.02, step: 0.001, value: 0.005 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { build(); centerProbe(); draw(); } }] },
+}, (k) => { if (!["lr", "noise"].includes(k)) { build(); centerProbe(); } draw(); });
+function blob(u, v, s) { const img = []; for (let i = 0; i < S; i++) for (let j = 0; j < S; j++) img.push(Math.exp(-(((j - u) ** 2 + (i - v) ** 2) / (2 * s * s)))); return img; }
+for (let k = 0; k < 300; k++) { const u = 1.5 + L.R.u() * (S - 3), v = 1.5 + L.R.u() * (S - 3), s = 1 + L.R.u() * 0.8; data.push({ x: blob(u, v, s), u, v }); }
+function build() {
+  const R = L.Random(11), a = ui.v.act;
+  enc = new NN.Net([D, ui.v.hidden, ui.v.d], [a, "linear"], R);
+  dec = new NN.Net([ui.v.d, ui.v.hidden, D], [a, "sigmoid"], R);
+  hist = []; epoch = 0; zs = data.map((p) => enc.forward(p.x).slice());
+}
+function centerProbe() { probe = [L.mean(zs.map((z) => z[0])), ui.v.d > 1 ? L.mean(zs.map((z) => z[1])) : 0]; }
+function trainEpoch() {
+  const idx = L.R.shuffle(L.range(data.length));
+  let tot = 0;
+  for (let s = 0; s < idx.length; s += 16) {
+    for (const i of idx.slice(s, s + 16)) {
+      const x = data[i].x, xin = ui.v.noise ? x.map((v) => L.clamp(v + L.R.n(0, ui.v.noise), 0, 1)) : x;
+      const z = enc.forward(xin), xh = dec.forward(z);
+      const g = xh.map((v, k) => (2 * (v - x[k])) / D); tot += L.sum(xh.map((v, k) => (v - x[k]) ** 2)) / D;
+      const gz = dec.backward(g); enc.backward(gz);
+    }
+    enc.step(ui.v.lr); dec.step(ui.v.lr);
+  }
+  epoch++; hist.push(tot / data.length);
+  zs = data.map((p) => enc.forward(p.x).slice());
+}
+const loop = L.loop(() => { trainEpoch(); draw(); if (epoch > 600) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pz = new L.Plot("#z", { height: 270, pad: { l: 30, b: 22, t: 6, r: 6 } });
+const Pi = new L.Plot("#img", { height: 270, xlim: [0, 4], ylim: [0, 3], pad: { l: 2, r: 2, t: 2, b: 2 } });
+const Pl = new L.Plot("#loss", { height: 110, pad: { l: 50, b: 24 } });
+Pz.ondraw = Pi.ondraw = Pl.ondraw = draw;
+let dragging = false;
+Pz.interact({ down: (x, y) => { probe = [x, y]; dragging = true; draw(); return true; }, drag: (x, y) => { probe = [x, y]; draw(); }, up: () => (dragging = false) });
+function lim(v) { const lo = Math.min(...v), hi = Math.max(...v), p = (hi - lo) * 0.1 + 0.05; return [lo - p, hi + p]; }
+function draw() {
+  const d = ui.v.d;
+  const z0 = zs.map((z) => z[0]), z1 = d > 1 ? zs.map((z) => z[1]) : data.map((p) => p.v / S - 0.5);
+  if (!dragging) Pz.setLimits(lim(z0), lim(z1));
+  Pz.clear().axes({ grid: false });
+  Pz.points(zs.map((z, i) => [z0[i], z1[i]]), { colors: data.map((p) => L.rgbStr(L.seq(0.15 + 0.8 * (p.u - 1.5) / (S - 3)))), r: 3.2, ring: false });
+  if (d === 1) Pz.text("d=1: vertical axis = true v (not a latent)", Pz.xlim[0], Pz.ylim[1], { dx: 4, dy: 10, size: 10.5, color: L.col("ink2") });
+  Pz.dot(probe[0], probe[1], { color: "#ffffff", r: 7, stroke: L.col("ink"), ringWidth: 2 });
+  // images
+  Pi.clear();
+  const gray = (v) => { const g = L.clamp(v, 0, 1); return L.seq(g); };
+  const toM = (a) => L.range(S).map((i) => a.slice(i * S, i * S + S));
+  [0, 1, 2, 3].forEach((k) => {
+    const p = data[k * 37], xh = dec.forward(enc.forward(p.x));
+    Pi.matrix(toM(p.x), gray, [k + 0.06, 2.06, k + 0.94, 2.94]);
+    Pi.matrix(toM(xh), gray, [k + 0.06, 1.1, k + 0.94, 1.98]);
+  });
+  const zp = d === 1 ? [probe[0]] : d === 2 ? probe : [probe[0], probe[1], 0];
+  Pi.matrix(toM(dec.forward(zp)), gray, [1.5, 0.04, 2.5, 1.04]);
+  Pi.text("probe →", 1.45, 0.54, { align: "right", size: 11, color: L.col("ink2") });
+  Pl.setLimits([0, Math.max(30, hist.length)], [0, Math.max(0.02, ...hist.slice(0, 2), 0.01)]);
+  Pl.clear().axes({ yfmt: (v) => v.toFixed(3) });
+  if (hist.length) Pl.line(L.range(hist.length), hist, { color: L.col("s1"), width: 2 });
+  L.readout("#ro", { epoch, "recon MSE": hist.length ? L.fmt(hist[hist.length - 1], 4) : "–", "compression": `144 → ${d}`, "probe z": probe.map((v) => v.toFixed(2)).join(", ") });
+}
+build(); for (let i = 0; i < 25; i++) trainEpoch(); centerProbe(); draw();
+</script>
+</body></html>

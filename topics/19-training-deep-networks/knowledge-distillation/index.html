@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knowledge distillation</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="knowledge-distillation">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A big "teacher" model knows more than its top answer. When it looks at a picture of a 7, it might say "7: 90%, 1: 7%, 9: 2%". Those small probabilities, the <b>dark knowledge</b>, reveal which classes are similar and how uncertain each example is. A small "student" trained to match the teacher's full probability distribution, softened with a temperature so the small numbers become visible, learns much more per example than from hard 0/1 labels. That is how compact models (DistilBERT, Gemma, and many small LLMs distilled from frontier ones) get surprisingly close to their teachers.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>Train (or take) a large teacher model.</li>
+      <li>For each training input, compute the teacher's softened probabilities $\text{softmax}(z^T/\tau)$ with a temperature $\tau&gt;1$.</li>
+      <li>Train the student to match them (KL divergence), usually mixed with the normal hard-label loss.</li>
+      <li>For LLMs: train the student on the teacher's next-token distributions (logit distillation) or just on teacher-generated text (sequence-level distillation).</li>
+    </ol>
+  </div>
+  <h2>Buciluă et al. (2006), Hinton, Vinyals & Dean (2015)</h2>
+  <p>Model compression via a teacher's outputs was proposed by Buciluă, Caruana & Niculescu-Mizil. Hinton et al. introduced temperature and the name "distillation". DistilBERT (2019) kept 97% of BERT's performance at 60% of the size. Today it is central to LLMs: Gemma 2/3 and Llama 3.2 small models were trained with logit distillation from larger models, and DeepSeek-R1 "distilled" its reasoning into small Qwen and Llama models by fine-tuning on R1's outputs.</p>
+  $$p_i^{(\tau)}=\frac{\exp(z_i/\tau)}{\sum_j\exp(z_j/\tau)}$$
+  <span class="fx"><b>In words:</b> Temperature softmax. Dividing the logits by τ &gt; 1 flattens the distribution so small probabilities become visible; τ → ∞ makes it uniform, and τ = 1 is the usual softmax.<span class="sym">$z_i$ — logit for class $i$; $\tau$ — temperature</span></span>
+  $$\mathcal L=\alpha\,\tau^2\,\text{KL}\big(p^{T,(\tau)}\,\|\,p^{S,(\tau)}\big)+(1-\alpha)\,\text{CE}\big(y,\,p^{S,(1)}\big)$$
+  <span class="fx"><b>In words:</b> Mix "match the teacher's softened distribution" with "get the true label right". The $\tau^2$ factor keeps the soft-target gradients on the same scale as the hard-label gradients when τ changes.<span class="sym">$T,S$ — teacher, student; $\alpha$ — weight on the distillation term; CE — cross-entropy</span></span>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>With only 12 labelled examples, train the student on hard labels (α = 0), then on teacher soft targets (α = 1, τ = 3). Compare test accuracy: 69% against about 80%, close to the teacher's 82%. Soft targets carry much more information per example. ("New data": over 100 data sets, the middle half of the gains was 5 to 14 percentage points.)</li>
+      <li>Raise τ and watch the teacher's bars for the selected point flatten, revealing which other classes it considers plausible.</li>
+      <li>Set τ = 1 with α = 1: the student does just as well here, because this teacher is openly unsure about many points, so its answers are informative without softening. A teacher that puts 99.9% on one class would hide its dark knowledge at τ = 1; that is when a higher τ matters.</li>
+    </ul>
+  </div>
+  <div class="refs">References: C. Buciluă, R. Caruana & A. Niculescu-Mizil, "Model compression", KDD (2006); G. Hinton, O. Vinyals & J. Dean, "Distilling the knowledge in a neural network" (2015); V. Sanh et al., "DistilBERT" (2019); Gemma Team, "Gemma 2" (2024); DeepSeek-AI, "DeepSeek-R1" (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div class="cap">Student's decision regions. Ringed points = the few labelled examples used to train the student; click any point to inspect it.</div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const K = 4;
+let X = [], Y = [], pool = [], tr = [], te = [], teacher = null, stu = null, step = 0, sel = 0, dseed = 102;
+const ui = L.controls("#ctl", {
+  alpha: { label: "α (weight on teacher soft targets)", min: 0, max: 1, step: 0.05, value: 1 },
+  tau: { label: "temperature τ", min: 1, max: 10, step: 0.1, value: 3 },
+  ntr: { label: "labelled examples for the student", min: 4, max: 80, value: 12 },
+  btns: { type: "buttons", items: [{ label: "▶ Train student", primary: true, id: "play", onClick: () => {} }, { label: "Reset student", onClick: () => { initS(); draw(); } }, { label: "New data", onClick: () => { dseed++; gen(); split(); fitTeacher(); initS(); draw(); } }] },
+}, (k) => { if (k === "ntr") split(); initS(); draw(); });
+// RBF features
+const C = []; for (let a = 0; a < 7; a++) for (let b = 0; b < 7; b++) C.push([-1.5 + a * 0.5, -1.5 + b * 0.5]);
+const feat = (x) => C.map((c) => Math.exp(-((x[0] - c[0]) ** 2 + (x[1] - c[1]) ** 2) / 0.3)).concat([1]);
+const sm = (z, t = 1) => { const m = Math.max(...z), e = z.map((v) => Math.exp((v - m) / t)), s = L.sum(e); return e.map((v) => v / s); };
+function gen() { const R = L.Random(dseed), MU = [[-0.7, -0.6], [0.7, -0.6], [-0.2, 0.75], [0.55, 0.5]]; X = []; Y = []; for (let i = 0; i < 400; i++) { const k = i % K; X.push([MU[k][0] + R.n(0, 0.42), MU[k][1] + R.n(0, 0.42)]); Y.push(k); } }
+function split() { const R = L.Random(5), idx = R.shuffle(L.range(X.length)); pool = idx.slice(0, 200); tr = pool.slice(0, ui.v.ntr); te = idx.slice(200); } // the teacher learns from pool, the student from tr, both are tested on te
+function fitTeacher() { const F = feat([0, 0]).length; teacher = L.range(K).map(() => new Array(F).fill(0)); const Fs = pool.map((i) => feat(X[i])); for (let it = 0; it < 300; it++) { const g = teacher.map(() => new Array(F).fill(0)); Fs.forEach((f, i) => { const p = sm(teacher.map((w) => L.dot(w, f))); for (let k = 0; k < K; k++) { const d = p[k] - (Y[pool[i]] === k ? 1 : 0); for (let j = 0; j < F; j++) g[k][j] += d * f[j] / pool.length; } }); teacher.forEach((w, k) => w.forEach((_, j) => (w[j] -= 2 * (g[k][j] + 1e-3 * w[j])))); } }
+function initS() { stu = L.range(K).map(() => new Array(feat([0, 0]).length).fill(0)); step = 0; }
+const logits = (W, x) => W.map((w) => L.dot(w, feat(x)));
+function trainS() {
+  const F = stu[0].length, g = stu.map(() => new Array(F).fill(0)), a = ui.v.alpha, t = ui.v.tau;
+  tr.forEach((i) => { const f = feat(X[i]), zs = stu.map((w) => L.dot(w, f)), pt = sm(logits(teacher, X[i]), t), ps = sm(zs, t), p1 = sm(zs, 1);
+    for (let k = 0; k < K; k++) { const d = a * t * (ps[k] - pt[k]) + (1 - a) * (p1[k] - (Y[i] === k ? 1 : 0)); for (let j = 0; j < F; j++) g[k][j] += d * f[j] / tr.length; } });
+  stu.forEach((w, k) => w.forEach((_, j) => (w[j] -= 1.0 * (g[k][j] + 2e-3 * w[j]))));
+}
+const acc = (W) => L.mean(te.map((i) => +(L.argmax(logits(W, X[i])) === Y[i])));
+const loop = L.loop(() => { for (let k = 0; k < 10; k++) { trainS(); step++; } draw(); if (step >= 1500) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train student", "⏸ Pause"]);
+const P = new L.Plot("#p", { height: 300, xlim: [-2, 2], ylim: [-1.8, 2], equal: true, pad: { l: 30, b: 24 } });
+const Pb = new L.Plot("#b", { height: 150, xlim: [-0.6, K - 0.4], ylim: [0, 1], pad: { l: 40, b: 26 } });
+P.ondraw = Pb.ondraw = draw;
+P.interact({ click: (x, y) => { let b = 0, bd = 1e9; X.forEach((p, i) => { const d = (p[0] - x) ** 2 + (p[1] - y) ** 2; if (d < bd) { bd = d; b = i; } }); sel = b; draw(); } });
+const CS = ["s1", "s2", "s3", "s4"];
+function draw() {
+  const cols = CS.map((c) => L.hex2rgb(L.col(c))), bg = L.hex2rgb(L.col("surface"));
+  P.clear(); P.field((x, y) => { const p = sm(logits(stu, [x, y])), k = L.argmax(p); return L.mix(bg, cols[k], Math.min(0.5, (p[k] - 0.25) * 0.9)); }, { res: 6 }); P.axes({ grid: false });
+  P.points(te.map((i) => X[i]), { colors: te.map((i) => L.col(CS[Y[i]])), r: 2.6, alpha: 0.55 });
+  P.points(tr.map((i) => X[i]), { colors: tr.map((i) => L.col(CS[Y[i]])), r: 6, stroke: L.col("ink"), ringWidth: 2 });
+  P.marker(X[sel][0], X[sel][1], { r: 10 });
+  const pt = sm(logits(teacher, X[sel]), ui.v.tau), ps = sm(logits(stu, X[sel]), ui.v.tau);
+  Pb.clear().axes({ ylabel: `p (τ = ${ui.v.tau})`, xticks: L.range(K), xfmt: (v) => "class " + v });
+  Pb.bars(L.range(K).map((k) => k - 0.18), pt, 0.34, { colors: CS.map((c) => L.col(c)) }); Pb.bars(L.range(K).map((k) => k + 0.18), ps, 0.34, { color: L.col("neutral") });
+  L.legend("#leg", [{ label: "teacher's soft targets for the selected point (coloured)", color: L.col("s1") }, { label: "student", color: L.col("neutral") }]);
+  L.readout("#ro", { step, "teacher test accuracy (trained on 200 other pts)": L.pct(acc(teacher), 1), "student test accuracy": L.pct(acc(stu), 1), "student labelled examples": tr.length, "selected point's true class": Y[sel] });
+}
+gen(); split(); fitTeacher(); initS(); draw();
+L.preview(ui.els.play, () => { trainS(); step++; return step < 1500; }, initS, { draw });
+</script>
+</body></html>
