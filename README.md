@@ -1,7 +1,7 @@
 # Encyclopedia AI: the Interactive ML Atlas
 
 **799 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
-From Bernoulli's coin flips (1713) to GraphRAG, reasoning models and world models (2026).
+From coin flips (1713) to GraphRAG, reasoning models and world models (2026).
 
 ![A page of the atlas: plain-language intuition and formulas on the left, a live Gaussian process lab on the right](docs/page-dark.webp)
 
@@ -26,7 +26,7 @@ cd encyclopedia-ai
 xdg-open index.html          # macOS: open index.html   Windows: start index.html
 ```
 
-On the start page you can search all topics (press `/`), browse the timeline, or follow the learning path from area to area. On a page, **Alt + ← / →** goes to the previous or next topic, and the **Theme** button switches between light and dark.
+On the start page you can search all topics (press `/`), browse the timeline, or follow the learning path from area to area. On a page, **Alt + ← / →** goes to the previous or next topic, and the **Theme** button switches between auto, light, gray (one even grey, easy on the eyes) and dark. Names of researchers are hidden behind "a researcher": point at the words to see who it is, or press the **Names** button to show them all.
 
 ## Three centuries at a glance
 
@@ -116,9 +116,10 @@ assets/topics.js        register of all areas and topics
 assets/glossary.js      the terms behind the tooltips
 assets/lib.js           shared library: math, random numbers, plots, controls, animation
 assets/nn.js, tree.js   small neural networks and decision trees in plain JavaScript
-assets/style.css        layout, light and dark theme
+assets/style.css        layout, light, gray and dark theme
 assets/vendor/katex/    KaTeX, for the formulas
 tools/newpage.py        create a page and register it
+tools/names.py          hide the names of researchers (run after adding or changing a page)
 tools/add_glossary.py   add terms (edit_glossary.py changes them)
 tools/build_python.py   run the Python scripts and put their figure and output on the pages
 tools/typical.py        find example data that happens to be unusual

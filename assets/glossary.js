@@ -493,9 +493,9 @@
   G("harmonic mean", "The reciprocal of the average of reciprocals, 2/(1/a + 1/b) for two numbers. It is dominated by the smaller value, so both must be high for it to be high.", "precision-recall-f1");
   G("precision–recall curve|PR curve|precision-recall curve", "Precision plotted against recall as the threshold sweeps from strict to lenient. More informative than ROC when positives are rare.", "precision-recall-f1");
   G("Youden's J|Youden index", "Sensitivity + specificity − 1 = TPR − FPR: the height of an ROC point above the chance diagonal. Its maximum is a common default threshold.", "threshold-selection");
-  G("cost curve", "Drummond and Holte's plot of normalised expected cost against the \"probability cost\" of the positive class. Each threshold is a straight line; the lower envelope is the best achievable cost.", "threshold-selection");
+  G("cost curve", "<r-n n='Drummond and Holte&#39;s'>Researchers'</r-n> plot of normalised expected cost against the \"probability cost\" of the positive class. Each threshold is a straight line; the lower envelope is the best achievable cost.", "threshold-selection");
   G("Neyman–Pearson|Neyman-Pearson", "The decision approach that fixes one error rate (say the false positive rate) at an acceptable level and minimises the other.", "threshold-selection");
-  G("Wilson interval|Wilson score interval|Wilson bound", "A confidence interval for a proportion that behaves well for small samples and for proportions near 0 or 1 (Wilson, 1927).", "threshold-selection");
+  G("Wilson interval|Wilson score interval|Wilson bound", "A confidence interval for a proportion that behaves well for small samples and for proportions near 0 or 1 (<r-n n='Wilson'>a researcher</r-n>, 1927).", "threshold-selection");
 
   G("focal loss", "Cross-entropy multiplied by (1 − p)^γ, so examples the model already gets right contribute almost nothing and training focuses on the hard ones; introduced for object detection with extreme class imbalance.", "imbalanced-classification");
   G("0–1 loss|zero-one loss", "The loss that counts 1 for every wrong prediction and 0 for every right one; it is what accuracy measures, but its gradient is zero almost everywhere, so models train on smooth stand-ins.", "loss-functions");
@@ -603,16 +603,16 @@
   G("5×2 CV paired t-test|5x2cv", "Dietterich's test for comparing learning algorithms: five replications of 2-fold cross-validation combined into a t statistic with 5 degrees of freedom.", "model-comparison-tests");
   G("corrected resampled t-test|Nadeau–Bengio correction", "A t-test over repeated train/test splits whose variance is inflated by n_test/n_train, because overlapping training sets make the splits correlated.", "model-comparison-tests");
   G("paired test|paired comparison", "A test that compares two measurements on the same units (e.g. two models on the same examples) through their differences. Much more sensitive when the two are correlated.", "model-comparison-tests");
-  G("Friedman test", "Rank-based test for comparing several methods across several datasets; the standard first step in Demšar's procedure.", "model-comparison-tests");
+  G("Friedman test", "Rank-based test for comparing several methods across several datasets; the standard first step in <r-n n='Demšar'>a researcher</r-n>'s procedure.", "model-comparison-tests");
 
   G("benchmark|benchmarks", "A fixed set of test questions or tasks with an automatic grader, used to compare models under identical conditions.", "llm-benchmarks");
   G("benchmark saturation|saturated benchmark", "When top models score near a benchmark's ceiling, so it can no longer tell them apart and needs a harder successor.", "llm-benchmarks");
   G("data contamination|test-set contamination|benchmark contamination", "Test questions (or their answers) that leaked into a model's training data, inflating its benchmark score.", "llm-benchmarks");
-  G("MMLU", "Massive Multitask Language Understanding: about 14,000 four-option exam questions in 57 subjects (Hendrycks et al., 2020), saturated by frontier models around 2024.", "llm-benchmarks");
+  G("MMLU", "Massive Multitask Language Understanding: about 14,000 four-option exam questions in 57 subjects (<r-n n='Hendrycks et al.'>researchers</r-n>, 2020), saturated by frontier models around 2024.", "llm-benchmarks");
   G("GPQA|GPQA Diamond", "Graduate-level \"Google-proof\" science questions written by PhD experts (2023); the 198-question Diamond subset is a standard reasoning test.", "llm-benchmarks");
   G("SWE-bench|SWE-bench Verified", "Coding benchmark built from real GitHub issues: the model must write a patch that makes hidden unit tests pass.", "llm-benchmarks");
   G("Humanity's Last Exam", "2,500 expert-written questions across many fields (2025), built to be hard for frontier models.", "llm-benchmarks");
-  G("ARC-AGI", "Chollet's grid-puzzle benchmark: infer a new transformation rule from a few input-output examples.", "llm-benchmarks");
+  G("ARC-AGI", "<r-n n='Chollet'>A researcher</r-n>'s grid-puzzle benchmark: infer a new transformation rule from a few input-output examples.", "llm-benchmarks");
   G("guessing floor|chance level", "The score obtained by answering at random, e.g. 25% with four answer options.", "llm-benchmarks");
   G("clustered standard error|clustered standard errors|cluster-robust standard error|clustered SE", "A standard error that accounts for groups of related items (same passage or repository) succeeding or failing together; wider than the naive one.", "benchmark-error-bars");
   G("design effect", "How much clustering inflates the variance of a mean compared with independent samples: about 1 + (m − 1)ρ for clusters of size m.", "benchmark-error-bars");
@@ -633,7 +633,7 @@
   G("back-off|backoff", "In n-gram models, falling back on shorter contexts when the long context was seen too rarely.", "ngram");
 
   G("log loss|logarithmic score|log score", "The average of −ln(probability given to what actually happened). The same as cross-entropy or negative log-likelihood; punishes confident mistakes without limit.", "log-loss-brier");
-  G("Brier score", "Mean squared difference between predicted probabilities and the 0/1 outcomes. A bounded proper scoring rule from weather forecasting (Brier, 1950).", "log-loss-brier");
+  G("Brier score", "Mean squared difference between predicted probabilities and the 0/1 outcomes. A bounded proper scoring rule from weather forecasting (<r-n n='Brier'>a researcher</r-n>, 1950).", "log-loss-brier");
   G("proper scoring rule|scoring rule|strictly proper", "A way to grade probability forecasts under which reporting your true belief gives the best expected score, so there is no incentive to exaggerate or hedge. Log loss and the Brier score are proper.", "log-loss-brier");
   G("skill score|Brier skill score", "1 − score / reference score: the fraction of the reference forecast's error (usually \"the base rate for everyone\") that a model removes. Below 0 means worse than the reference.", "log-loss-brier");
   G("Murphy decomposition", "Splits the Brier score into reliability (calibration error) − resolution (how well forecasts separate cases) + uncertainty (variance of the outcome itself).", "log-loss-brier");
@@ -673,26 +673,26 @@
   G("NRMSE|normalized root mean squared error", "Root mean squared error divided by the standard deviation of the target: 0 is perfect, 1 is no better than predicting the mean.", "echo-state-networks");
   G("leak rate|leaky integrator", "How far a neuron moves toward its new input-driven value at each step; a small leak rate makes slow, smoothing neurons.", "echo-state-networks");
 
-  G("SimCLR", "Contrastive image pretraining (Chen et al., 2020): two augmented views of each image must identify each other among all other views in a large batch.", "simclr-moco");
-  G("MoCo|momentum contrast", "Contrastive pretraining (He et al., 2019) whose negatives come from a long queue of keys computed by a slowly updated copy of the encoder, so it needs no huge batch.", "simclr-moco");
+  G("SimCLR", "Contrastive image pretraining (<r-n n='Chen et al.'>researchers</r-n>, 2020): two augmented views of each image must identify each other among all other views in a large batch.", "simclr-moco");
+  G("MoCo|momentum contrast", "Contrastive pretraining (<r-n n='He et al.'>researchers</r-n>, 2019) whose negatives come from a long queue of keys computed by a slowly updated copy of the encoder, so it needs no huge batch.", "simclr-moco");
   G("projection head", "A small network placed on top of the backbone during self-supervised pretraining; the loss is applied to its output, and it is thrown away afterwards because the layer before it makes a better general representation.", "simclr-moco");
   G("instance discrimination", "A pretext task that treats every training image as its own class: recognise two augmented views of the same image among views of other images.", "simclr-moco");
   G("data augmentation|augmentation", "Random edits that should not change what an example means (crops, colour jitter, blur, noise). In self-supervised learning they define what the representation learns to ignore.", "data-augmentation");
   G("shortcut learning|shortcut", "When a model solves its training objective with an easy cue that is not the intended one (a colour, a watermark, a background) and fails where the cue is absent.", "simclr-moco");
   G("NT-Xent", "Normalised temperature-scaled cross-entropy: SimCLR's contrastive loss, a softmax over cosine similarities divided by a temperature, with the other view of the same image as the correct answer.", "simclr-moco");
   G("negative pair|negative example|negatives", "In contrastive learning, a pair of examples that should be pushed apart in embedding space (usually two different images), as opposed to the positive pair of two views of the same one.", "simclr-moco");
-  G("Barlow Twins", "Self-supervised method (Zbontar et al., 2021) that drives the cross-correlation matrix between the embeddings of two views towards the identity: features agree across views and are mutually decorrelated.", "barlow-vicreg");
-  G("VICReg", "Variance-Invariance-Covariance Regularization (Bardes, Ponce & LeCun, 2021): match two views' embeddings, keep each dimension's standard deviation above a threshold and decorrelate the dimensions.", "barlow-vicreg");
-  G("redundancy reduction", "Horace Barlow's principle that a good code makes its units statistically independent, so no unit repeats what another already says.", "barlow-vicreg");
+  G("Barlow Twins", "Self-supervised method (<r-n n='Zbontar et al.'>researchers</r-n>, 2021) that drives the cross-correlation matrix between the embeddings of two views towards the identity: features agree across views and are mutually decorrelated.", "barlow-vicreg");
+  G("VICReg", "Variance-Invariance-Covariance Regularization (<r-n n='Bardes, Ponce & LeCun'>researchers</r-n>, 2021): match two views' embeddings, keep each dimension's standard deviation above a threshold and decorrelate the dimensions.", "barlow-vicreg");
+  G("redundancy reduction", "<r-n n='Horace Barlow'>A researcher</r-n>'s principle that a good code makes its units statistically independent, so no unit repeats what another already says.", "barlow-vicreg");
   G("cross-correlation matrix|cross-correlation", "Matrix of correlations between every feature of one set of vectors and every feature of another, computed over a batch; the identity matrix means each feature matches its twin and nothing else.", "barlow-vicreg");
   G("representation collapse|complete collapse", "Failure of self-supervised learning where the encoder maps every input to (nearly) the same embedding, which trivially satisfies an invariance objective.", "representation-collapse");
   G("dimensional collapse", "Failure mode where embeddings still vary but only along a few directions, so most dimensions are redundant; seen as a covariance spectrum with few non-zero eigenvalues.", "representation-collapse");
   G("effective rank|RankMe", "Exponential of the entropy of the normalised singular values of a matrix: roughly how many directions it really uses. A label-free health check for learned embeddings.", "representation-collapse");
   G("stop-gradient|stop-grad", "Treating a quantity as a constant during backpropagation, so no gradient flows through it; used on the target branch of BYOL, SimSiam and JEPA.", "representation-collapse");
   G("Siamese network|Siamese", "Two copies of the same network (shared weights) applied to two inputs whose outputs are compared, e.g. two views of one image.", "siamese-metric-learning");
-  G("SimSiam", "Simple Siamese self-supervised learning (Chen & He, 2021): a predictor on one branch and stop-gradient on the other suffice to learn features without negatives or a momentum encoder.", "representation-collapse");
-  G("BYOL|bootstrap your own latent", "Self-supervised method (Grill et al., 2020): an online network with a predictor regresses a moving-average target network's embedding of another view, with no negative pairs.", "self-distillation");
-  G("DINO|DINOv2|DINOv3", "Self-distillation with no labels (Caron et al., 2021): a student matches a moving-average teacher's centred, sharpened softmax output on another view. DINOv2/v3 scale it into general-purpose frozen vision features.", "self-distillation");
+  G("SimSiam", "Simple Siamese self-supervised learning (<r-n n='Chen & He'>researchers</r-n>, 2021): a predictor on one branch and stop-gradient on the other suffice to learn features without negatives or a momentum encoder.", "representation-collapse");
+  G("BYOL|bootstrap your own latent", "Self-supervised method (<r-n n='Grill et al.'>researchers</r-n>, 2020): an online network with a predictor regresses a moving-average target network's embedding of another view, with no negative pairs.", "self-distillation");
+  G("DINO|DINOv2|DINOv3", "Self-distillation with no labels (<r-n n='Caron et al.'>researchers</r-n>, 2021): a student matches a moving-average teacher's centred, sharpened softmax output on another view. DINOv2/v3 scale it into general-purpose frozen vision features.", "self-distillation");
   G("self-distillation", "Training a network to match the outputs of a teacher that is a copy or moving average of itself, rather than a separate larger model.", "self-distillation");
   G("exponential moving average|EMA", "A running average that weights recent values more: new = m·old + (1 − m)·value. Used to smooth series, in optimiser moments, and to build slow teacher networks.", "self-distillation");
   G("teacher network|student network", "In distillation, the teacher produces target outputs and the student is trained to match them.", "knowledge-distillation");
@@ -743,7 +743,7 @@
   G("Nelder–Mead|Nelder-Mead|downhill simplex", "A derivative-free method that moves a triangle (simplex) of n+1 points downhill by reflecting, expanding, contracting or shrinking it.", "derivative-free-optimization");
   G("evolution strategy|evolution strategies|(1+1)-ES", "Optimizers that sample random perturbations around the current solution(s), keep the better ones, and adapt the size of the perturbations as they go.", "derivative-free-optimization");
   G("CMA-ES|covariance matrix adaptation", "Evolution strategy that samples from a Gaussian and adapts its full covariance matrix to the successful steps, learning the shape (inverse Hessian) of the problem from rankings alone.", "derivative-free-optimization");
-  G("1/5 success rule|one-fifth rule", "Rechenberg's step-size rule: enlarge the mutation step if more than about 1 in 5 trials improve, shrink it otherwise.", "derivative-free-optimization");
+  G("1/5 success rule|one-fifth rule", "<r-n n='Rechenberg'>A researcher</r-n>'s step-size rule: enlarge the mutation step if more than about 1 in 5 trials improve, shrink it otherwise.", "derivative-free-optimization");
   G("genetic algorithm|genetic algorithms", "Search heuristic that evolves a population of encoded solutions by fitness-based selection, crossover and mutation.", "genetic-algorithms");
   G("evolutionary algorithm|evolutionary computation", "The family of population-based optimizers inspired by natural evolution: genetic algorithms, evolution strategies, genetic programming and more.", "genetic-algorithms");
   G("crossover|recombination", "Making a child solution by combining pieces of two parents (e.g. cut both at one point and swap tails), so good building blocks can meet.", "genetic-algorithms");
@@ -752,7 +752,7 @@
   G("premature convergence", "When a population-based search loses its diversity and gets stuck on a mediocre solution before exploring enough.", "genetic-algorithms");
   G("elitism", "Copying the best individual(s) unchanged into the next generation so the best solution found is never lost.", "genetic-algorithms");
   G("fitness function", "The score a genetic or evolutionary algorithm maximizes; it decides who gets to reproduce.", "genetic-algorithms");
-  G("schema theorem|building block hypothesis", "Holland's argument that short, above-average gene patterns spread exponentially in a genetic algorithm's population.", "genetic-algorithms");
+  G("schema theorem|building block hypothesis", "<r-n n='Holland'>A researcher</r-n>'s argument that short, above-average gene patterns spread exponentially in a genetic algorithm's population.", "genetic-algorithms");
   G("no free lunch theorem|no-free-lunch", "Averaged over all possible problems, every search or learning algorithm performs equally well; an algorithm only wins by matching a problem's structure.", "no-free-lunch");
   G("particle swarm optimization|PSO|particle swarm", "Population optimizer in which particles fly through the search space, pulled towards their own best position and the swarm's best position.", "swarm-optimization");
   G("ant colony optimization|ACO|ant system", "Optimizer for routing-type problems in which artificial ants build solutions guided by pheromone trails that are reinforced on good solutions and evaporate over time.", "swarm-optimization");
@@ -787,12 +787,12 @@
   G("KS statistic|Kolmogorov–Smirnov statistic|Kolmogorov-Smirnov|KS test", "The largest vertical gap between two cumulative distribution functions. As a classifier metric: the maximum of TPR − FPR over all thresholds.", "ks-anderson-darling");
   G("Gini coefficient|accuracy ratio", "In credit scoring: 2·AUC − 1, the share of the possible improvement over random ordering a score achieves on the cumulative gains (CAP) curve. Not the same as Gini impurity in decision trees.", "lift-gain-ks");
   G("CAP curve|cumulative accuracy profile", "The credit-risk name for the cumulative gains chart: share of defaulters captured against share of the portfolio, sorted by risk score.", "lift-gain-ks");
-  G("decision curve analysis|decision curve|DCA", "Plotting a model's net benefit against the threshold probability at which one would act, compared with treating everyone and treating no one (Vickers & Elkin, 2006).", "decision-curve-analysis");
+  G("decision curve analysis|decision curve|DCA", "Plotting a model's net benefit against the threshold probability at which one would act, compared with treating everyone and treating no one (<r-n n='Vickers & Elkin'>researchers</r-n>, 2006).", "decision-curve-analysis");
   G("net benefit", "True positives per case minus false positives per case weighted by the odds p_t/(1 − p_t) of the threshold probability; the payoff of acting on a model's predictions.", "decision-curve-analysis");
   G("threshold probability", "The risk level at which a decision maker is indifferent between acting and not acting; its odds express how many unnecessary treatments one necessary treatment is worth.", "decision-curve-analysis");
-  G("DeLong test|DeLong's test", "A nonparametric test for the difference between two correlated ROC AUCs measured on the same cases, using the covariance of their placement values (DeLong et al., 1988).", "comparing-aucs");
+  G("DeLong test|DeLong's test", "A nonparametric test for the difference between two correlated ROC AUCs measured on the same cases, using the covariance of their placement values (<r-n n='DeLong et al.'>researchers</r-n>, 1988).", "comparing-aucs");
   G("Mann–Whitney U|Mann-Whitney|Wilcoxon rank-sum", "A rank test of whether values from one group tend to be larger than from another; its normalised statistic equals the ROC AUC.", "rank-tests");
-  G("placement value", "For one positive case, the share of negatives it is scored above (and vice versa for a negative). Averaging them gives the AUC; their variances give DeLong's standard error.", "comparing-aucs");
+  G("placement value", "For one positive case, the share of negatives it is scored above (and vice versa for a negative). Averaging them gives the AUC; their variances give <r-n n='DeLong'>a researcher</r-n>'s standard error.", "comparing-aucs");
 
   G("BLEU", "Machine-translation metric (2002): geometric mean of 1- to 4-gram precisions against reference translations, times a brevity penalty.", "text-overlap-metrics");
   G("ROUGE|ROUGE-L|ROUGE-1|ROUGE-2", "Summarization metrics (2004) based on n-gram recall (ROUGE-N) or the longest common subsequence (ROUGE-L) with a reference summary.", "text-overlap-metrics");
@@ -824,7 +824,7 @@
   G("active constraint|active set|binding constraint", "A constraint that holds with equality at the solution (the solution presses against it); inactive ones could be removed without changing the answer.", "lagrange-kkt");
   G("shadow price", "The value of one more unit of a constrained resource: the optimal dual variable (Lagrange multiplier) of that constraint.", "linear-programming");
   G("linear programming|linear program", "Optimizing a linear objective subject to linear inequality constraints; the optimum lies at a vertex of the feasible polytope.", "linear-programming");
-  G("simplex method", "Dantzig's LP algorithm: move from vertex to neighbouring vertex of the feasible polytope, always improving the objective, until no neighbour is better.", "linear-programming");
+  G("simplex method", "<r-n n='Dantzig'>A researcher</r-n>'s LP algorithm: move from vertex to neighbouring vertex of the feasible polytope, always improving the objective, until no neighbour is better.", "linear-programming");
   G("interior-point method|interior point method|barrier method|log barrier", "Optimization methods that stay strictly inside the feasible region using a barrier term (e.g. −log of the slack) and follow the central path to the optimum with Newton steps.", "linear-programming");
   G("central path", "The curve of minimizers of the barrier-augmented problem as the barrier weight shrinks; it leads from the analytic centre to the optimum.", "linear-programming");
   G("polytope", "A bounded region cut out by finitely many linear inequalities: a polygon in 2-D, a polyhedron in 3-D.", "linear-programming");
@@ -889,17 +889,17 @@
   G("neighbourhood (local search)|neighborhood structure|move neighbourhood", "The set of solutions reachable from the current one by a single move (e.g. one 2-opt exchange); it defines which solutions count as local optima.", "combinatorial-heuristics");
   G("nearest-neighbour heuristic|nearest-neighbour tour|nearest neighbor heuristic", "Greedy TSP construction: from the current city always travel to the closest unvisited one; fast but often 10–35% longer than optimal.", "combinatorial-heuristics");
 
-  G("Fleiss' kappa", "Chance-corrected agreement for any fixed number of raters per item (Fleiss, 1971): the share of agreeing rater pairs, compared with what independent raters with the same category frequencies would reach.", "annotator-agreement");
+  G("Fleiss' kappa", "Chance-corrected agreement for any fixed number of raters per item (<r-n n='Fleiss'>a researcher</r-n>, 1971): the share of agreeing rater pairs, compared with what independent raters with the same category frequencies would reach.", "annotator-agreement");
   G("label noise|noisy labels|label errors", "Wrong labels in training or test data, from annotator mistakes, ambiguity or spam. In a test set it caps the accuracy any model can be measured to have.", "annotator-agreement");
-  G("Dawid–Skene|Dawid-Skene", "An EM algorithm that estimates each annotator's error rates and each item's true label at the same time, so reliable annotators get more weight than careless ones (Dawid & Skene, 1979).", "annotator-agreement");
-  G("Condorcet's jury theorem|Condorcet jury theorem", "If independent voters are each right with probability above 1/2, the majority is right more often than any single voter, approaching certainty as voters are added (Condorcet, 1785).", "annotator-agreement");
+  G("Dawid–Skene|Dawid-Skene", "An EM algorithm that estimates each annotator's error rates and each item's true label at the same time, so reliable annotators get more weight than careless ones (<r-n n='Dawid & Skene'>researchers</r-n>, 1979).", "annotator-agreement");
+  G("Condorcet's jury theorem|Condorcet jury theorem", "If independent voters are each right with probability above 1/2, the majority is right more often than any single voter, approaching certainty as voters are added (<r-n n='Condorcet'>a researcher</r-n>, 1785).", "annotator-agreement");
   G("crowdsourcing|crowdsourced", "Collecting labels from many non-expert workers (e.g. on Mechanical Turk), usually with several workers per item and an aggregation step.", "annotator-agreement");
   G("slice evaluation|disaggregated evaluation|subgroup evaluation", "Reporting a model's metrics separately for subgroups of the data (sites, devices, languages, demographic groups) instead of one overall number.", "slice-evaluation");
-  G("hidden stratification", "A subgroup with much worse performance that is not marked by any column in the data, so it stays invisible in both the overall and the usual per-slice metrics (Oakden-Rayner et al., 2020).", "slice-evaluation");
+  G("hidden stratification", "A subgroup with much worse performance that is not marked by any column in the data, so it stays invisible in both the overall and the usual per-slice metrics (<r-n n='Oakden-Rayner et al.'>researchers</r-n>, 2020).", "slice-evaluation");
   G("Simpson's paradox", "A trend that appears in every subgroup reverses (or vanishes) when the groups are combined, because the groups have different sizes or mixes.", "simpsons-paradox");
   G("worst-group accuracy|worst-slice accuracy", "The accuracy on the subgroup where the model does worst; reported next to the average to expose failures on small groups.", "slice-evaluation");
   G("Bonferroni correction|Bonferroni", "Guarding against chance findings when running m tests by requiring each one to pass the stricter level α/m.", "slice-evaluation");
-  G("model card|model cards", "A short standardised report that ships with a model: intended use, training data, and performance broken down by relevant subgroups (Mitchell et al., 2019).", "slice-evaluation");
+  G("model card|model cards", "A short standardised report that ships with a model: intended use, training data, and performance broken down by relevant subgroups (<r-n n='Mitchell et al.'>researchers</r-n>, 2019).", "slice-evaluation");
 
   G("JEPA|joint-embedding predictive architecture|I-JEPA|V-JEPA", "Self-supervised architecture that predicts the embedding of a hidden part of the input (an image region, a video clip) from the embedding of the visible part, instead of predicting its pixels.", "jepa");
   G("masked autoencoder|masked image modelling|masked image modeling", "Self-supervised pretraining that hides most patches of an image and trains an encoder–decoder to reconstruct them; the encoder is then reused.", "mae");
@@ -915,15 +915,15 @@
   G("proximal operator|prox", "prox(v) = the point minimizing the penalty plus half the squared distance to v: a \"denoise toward the penalty\" step; for a convex set's indicator it is the projection.", "proximal-gradient");
   G("soft-thresholding|soft threshold", "The prox of the L1 norm: shrink a value toward zero by a fixed amount and set it to exactly zero if it would cross. Produces sparse solutions.", "proximal-gradient");
   G("ISTA|iterative shrinkage-thresholding", "Proximal gradient for L1 problems: a gradient step on the smooth loss followed by soft-thresholding; converges at rate O(1/k).", "proximal-gradient");
-  G("FISTA", "ISTA with Nesterov momentum (Beck & Teboulle, 2009); improves the rate to O(1/k²) at no extra cost per step.", "proximal-gradient");
+  G("FISTA", "ISTA with Nesterov momentum (<r-n n='Beck & Teboulle'>researchers</r-n>, 2009); improves the rate to O(1/k²) at no extra cost per step.", "proximal-gradient");
   G("Nesterov momentum|Nesterov acceleration|accelerated gradient", "Momentum that evaluates the gradient at an extrapolated point; achieves the optimal O(1/k²) rate for smooth convex problems.", "proximal-gradient");
   G("subgradient|subgradient method", "A generalization of the gradient for kinked convex functions (any slope of a supporting line); the subgradient method steps along it with shrinking step sizes and converges slowly.", "proximal-gradient");
   G("sparsity|sparse solution", "A solution in which most coordinates are exactly zero, e.g. from an L1 penalty; acts as automatic feature selection.", "proximal-gradient");
   G("compressed sensing", "Recovering a sparse signal from fewer linear measurements than unknowns, typically by L1-penalized least squares.", "proximal-gradient");
   G("coordinate descent", "Optimize one variable (or block) at a time while freezing the rest; each step is a cheap 1-D problem. Used by glmnet for the lasso and SMO for SVMs.", "coordinate-descent");
-  G("glmnet", "The R/Fortran package (Friedman, Hastie & Tibshirani) that fits lasso and elastic-net paths by cyclic coordinate descent with warm starts.", "coordinate-descent");
+  G("glmnet", "The R/Fortran package (<r-n n='Friedman, Hastie & Tibshirani'>researchers</r-n>) that fits lasso and elastic-net paths by cyclic coordinate descent with warm starts.", "coordinate-descent");
   G("Gauss–Southwell rule|greedy coordinate selection", "In coordinate descent, choose the coordinate whose update decreases the objective most (or with the largest gradient component).", "coordinate-descent");
-  G("SMO|sequential minimal optimization", "Platt's SVM training algorithm: repeatedly optimize just two dual variables at a time in closed form.", "coordinate-descent");
+  G("SMO|sequential minimal optimization", "<r-n n='Platt'>A researcher</r-n>'s SVM training algorithm: repeatedly optimize just two dual variables at a time in closed form.", "coordinate-descent");
   G("elastic net", "A regression penalty mixing L1 (sparsity) and L2 (grouping, stability) terms.", "coordinate-descent");
 
   G("golden set|golden dataset", "A curated set of representative inputs with known good outputs or grading rules, run on every change to an AI system.", "eval-driven-dev");
@@ -968,7 +968,7 @@
   G("K-factor", "The step size of Elo updates: how many points a single surprising result can move a rating.", "arena-elo");
   G("Chatbot Arena|LMArena", "Crowdsourced leaderboard where users vote between two anonymous models' answers; ratings are fitted with the Bradley–Terry model.", "arena-elo");
   G("bootstrap confidence interval|bootstrap interval", "An interval obtained by recomputing a statistic on many resamples (with replacement) of the data and taking percentiles.", "bootstrap");
-  G("MM algorithm", "Minorize–maximize: an iterative optimization that maximizes a simple surrogate at each step; Hunter's version fits Bradley–Terry strengths.", "arena-elo");
+  G("MM algorithm", "Minorize–maximize: an iterative optimization that maximizes a simple surrogate at each step; <r-n n='Hunter'>a researcher</r-n>'s version fits Bradley–Terry strengths.", "arena-elo");
   G("pass@k", "Share of problems solved by at least one of k sampled attempts; measures capability when outputs can be checked.", "pass-at-k");
   G("pass^k|pass hat k", "Share of problems solved by all k independent attempts; measures the reliability an agent needs.", "pass-at-k");
   G("HumanEval", "OpenAI's 164 hand-written Python programming problems with unit tests (2021), the benchmark that introduced the unbiased pass@k estimator.", "pass-at-k");
@@ -991,17 +991,17 @@
   G("context recall", "RAG metric: share of the facts a reference answer needs that appear somewhere in the retrieved context.", "rag-evaluation");
   G("faithfulness|groundedness", "Share of an answer's claims that are supported by the provided context; measures grounding, not truth.", "rag-evaluation");
   G("answer relevance", "RAG metric: whether the answer addresses the question asked, often measured by regenerating questions from the answer.", "rag-evaluation");
-  G("RAGAS", "Open-source framework (Es et al., 2023) that scores RAG pipelines with LLM-computed faithfulness, relevance and context metrics.", "rag-evaluation");
+  G("RAGAS", "Open-source framework (<r-n n='Es et al.'>researchers</r-n>, 2023) that scores RAG pipelines with LLM-computed faithfulness, relevance and context metrics.", "rag-evaluation");
   G("RAG triad", "Context relevance, groundedness and answer relevance: three checks that together localize RAG failures.", "rag-evaluation");
-  G("FActScore", "Fraction of the atomic facts in a long answer that a knowledge source supports (Min et al., 2023).", "hallucination-factuality");
+  G("FActScore", "Fraction of the atomic facts in a long answer that a knowledge source supports (<r-n n='Min et al.'>researchers</r-n>, 2023).", "hallucination-factuality");
   G("atomic fact", "A short, self-contained statement extracted from a longer answer so it can be checked on its own.", "hallucination-factuality");
-  G("SelfCheckGPT", "Hallucination detector that resamples the model and flags statements the samples do not agree with (Manakul et al., 2023).", "hallucination-factuality");
+  G("SelfCheckGPT", "Hallucination detector that resamples the model and flags statements the samples do not agree with (<r-n n='Manakul et al.'>researchers</r-n>, 2023).", "hallucination-factuality");
   G("intrinsic hallucination", "Generated content that contradicts the source or context.", "hallucination-factuality");
   G("extrinsic hallucination", "Generated content that cannot be verified from the source, whether true or not.", "hallucination-factuality");
   G("abstention|abstain", "Declining to answer (\"I don't know\") when confidence is too low; trades coverage for accuracy.", "hallucination-factuality");
-  G("TruthfulQA", "Benchmark of questions that some humans answer falsely due to misconceptions; tests whether models repeat them (Lin et al., 2021).", "hallucination-factuality");
+  G("TruthfulQA", "Benchmark of questions that some humans answer falsely due to misconceptions; tests whether models repeat them (<r-n n='Lin et al.'>researchers</r-n>, 2021).", "hallucination-factuality");
   G("verbalized confidence", "A confidence the model states in words or numbers (\"I'm 90% sure\"), as opposed to its token probabilities.", "llm-calibration");
-  G("P(IK)", "\"Probability that I know\": a model's own prediction of whether it can answer a question correctly (Kadavath et al., 2022).", "llm-calibration");
+  G("P(IK)", "\"Probability that I know\": a model's own prediction of whether it can answer a question correctly (<r-n n='Kadavath et al.'>researchers</r-n>, 2022).", "llm-calibration");
   G("selective prediction|selective accuracy", "Answering only when confidence exceeds a threshold; evaluated by accuracy versus coverage.", "llm-calibration");
 
   G("SVRG|stochastic variance reduced gradient", "A variance-reduced SGD method: each step corrects the stochastic gradient with the same example's gradient at a snapshot plus the snapshot's full gradient, giving linear convergence on finite sums.", "stochastic-optimization");
@@ -1026,23 +1026,23 @@
   G("probability simplex", "The set of vectors with nonnegative entries summing to 1, i.e. all probability distributions over a finite set; a triangle for three outcomes.", "mirror-descent");
   G("cumulative regret|regret bound|online regret", "In online learning and bandits, the total loss of the learner minus that of the best fixed choice in hindsight; good algorithms make it grow sublinearly in time.", "online-learning-regret");
   G("K-FAC|Kronecker-factored approximate curvature", "A practical natural-gradient method that approximates each layer's Fisher information by a Kronecker product of two small matrices that can be inverted cheaply.", "mirror-descent");
-  G("information geometry", "The study of families of probability distributions as curved spaces whose local metric is the Fisher information; developed by Amari and others.", "mirror-descent");
+  G("information geometry", "The study of families of probability distributions as curved spaces whose local metric is the Fisher information; developed by <r-n n='Amari and others'>researchers</r-n>.", "mirror-descent");
   G("online learning|online convex optimization|learning from expert advice", "Learning where data arrive one round at a time and the learner must act before seeing each loss; performance is measured by regret.", "online-learning-regret");
 
   G("world model|world models", "A learned model of how an environment evolves: given the current state (often a latent code) and an action, it predicts the next state and reward, so an agent can plan or train inside imagined rollouts instead of the real world.", "world-models");
-  G("Dreamer|DreamerV3", "Hafner et al.'s family of agents (2019-2023) that learn a recurrent latent world model from pixels and train an actor-critic entirely on imagined latent trajectories.", "world-models");
+  G("Dreamer|DreamerV3", "<r-n n='Hafner et al.&#39;s'>Researchers'</r-n> family of agents (2019-2023) that learn a recurrent latent world model from pixels and train an actor-critic entirely on imagined latent trajectories.", "world-models");
   G("MuZero", "DeepMind's 2019 agent that learns a latent model predicting only reward, value and policy (not observations) and plans with Monte Carlo tree search; it matched AlphaZero without being given the game rules.", "alphazero-muzero");
   G("model-predictive control|MPC", "Control by repeated short-horizon planning: at every step, optimise an action sequence through a model over the next H steps, execute only the first action, observe, and re-plan.", "world-models");
   G("cross-entropy method|CEM", "A sampling-based optimiser: draw candidate solutions from a Gaussian, keep the best few (the elites), refit the Gaussian to them, repeat. Widely used to plan action sequences in model-based RL.", "world-models");
   G("latent action|latent actions|latent action model", "An action label inferred without supervision from pairs of consecutive frames, as in Genie: a small discrete code that best explains what changed, which can then be used as a controller for a generated world.", "video-world-models");
   G("Genie", "DeepMind's 2024 generative interactive environment: a video model trained on unlabelled gameplay videos that learns latent actions and lets a user play the generated world frame by frame (Genie 2 and 3 extended it to 3D).", "video-world-models");
   G("GameNGen", "Google's 2024 diffusion model that simulates the game DOOM in real time, conditioned on past frames and player actions, showing that a neural network can serve as a game engine.", "video-world-models");
-  G("predictive coding", "A theory of cortical processing (Rao & Ballard 1999) in which higher areas send predictions of lower-level activity downward and only the prediction errors are sent upward; beliefs change until the precision-weighted errors balance.", "predictive-coding");
+  G("predictive coding", "A theory of cortical processing (<r-n n='Rao & Ballard'>researchers</r-n> 1999) in which higher areas send predictions of lower-level activity downward and only the prediction errors are sent upward; beliefs change until the precision-weighted errors balance.", "predictive-coding");
   G("prediction error|prediction errors", "The difference between an observed signal and the model's prediction of it; in predictive coding it is computed by dedicated error units and weighted by its precision (inverse variance).", "predictive-coding");
   G("variational free energy", "F[q] = E_q[ln q(v) - ln p(u,v)] = KL(q || posterior) - ln p(u): an upper bound on surprise (negative log evidence). Equal to the negative ELBO; minimising it performs approximate Bayesian inference.", "predictive-coding");
-  G("active inference", "Friston's extension of the free-energy principle to behaviour: agents act to make their sensory inputs match their predictions (minimising expected free energy), so perception and action share one objective.", "predictive-coding");
+  G("active inference", "<r-n n='Friston'>A researcher</r-n>'s extension of the free-energy principle to behaviour: agents act to make their sensory inputs match their predictions (minimising expected free energy), so perception and action share one objective.", "predictive-coding");
   G("Laplace approximation", "Approximating a posterior by a Gaussian centred on its mode (the MAP estimate), with variance from the curvature of the log posterior there.", "laplace-approximation");
-  G("Helmholtz machine", "Dayan, Hinton, Neal & Zemel's 1995 network with a top-down generative model and a bottom-up recognition model, trained by the wake-sleep algorithm to minimise a variational free energy; a precursor of the VAE.", "predictive-coding");
+  G("Helmholtz machine", "<r-n n='Dayan, Hinton, Neal & Zemel&#39;s'>Researchers'</r-n> 1995 network with a top-down generative model and a bottom-up recognition model, trained by the wake-sleep algorithm to minimise a variational free energy; a precursor of the VAE.", "predictive-coding");
 
   G("sample space", "The set of all possible outcomes of a random experiment, e.g. the 36 ordered results of rolling two dice.", "random-variables");
   G("point mass|probability atom", "A single value that has positive probability on its own, like \"exactly 0 mm of rain\"; the CDF jumps there.", "random-variables");
@@ -1103,7 +1103,7 @@
   G("mixup", "A data augmentation that trains on convex combinations of pairs of examples and their labels, with the mixing weight drawn from a Beta(α, α) distribution.", "label-smoothing-mixup");
   G("Glorot initialization|Xavier initialization|Glorot uniform", "Initialising a layer's weights with variance 2/(fan_in + fan_out), e.g. uniform on (−a, a) with a = √(6/(fan_in + fan_out)), to keep signal size stable across layers.", "uniform-beta");
   G("inverse-gamma distribution|inverse gamma|inverse-gamma", "The distribution of 1/X when X is gamma-distributed; positive with a heavy right tail, and the conjugate prior for a normal variance.", "gamma-inverse-gamma");
-  G("gamma function", "Euler's extension of the factorial to real numbers, Γ(k) = (k − 1)! for whole numbers; the normalising constant of the gamma distribution.", "gamma-inverse-gamma");
+  G("gamma function", "<r-n n='Euler'>A researcher</r-n>'s extension of the factorial to real numbers, Γ(k) = (k − 1)! for whole numbers; the normalising constant of the gamma distribution.", "gamma-inverse-gamma");
   G("Erlang distribution", "The gamma distribution with an integer shape k: the waiting time until the k-th event of a Poisson process.", "gamma-inverse-gamma");
   G("F distribution|F-distribution", "The distribution of a ratio of two independent chi-square variables, each divided by its degrees of freedom; used for comparing variances, in ANOVA and in regression F-tests.", "t-chi2-f");
   G("F-test", "A test that compares two variance estimates through their ratio, e.g. whether extra regression terms explain significantly more variance.", "t-chi2-f");
@@ -1127,7 +1127,7 @@
   G("characteristic function", "φ(t) = E[exp(itX)], the Fourier transform of a distribution; always exists, determines the distribution and turns sums of independent variables into products.", "characteristic-functions");
   G("inversion formula|Fourier inversion", "Recovering a density from its characteristic function with an inverse Fourier transform.", "characteristic-functions");
   G("Lévy continuity theorem|Lévy's continuity theorem", "Distributions converge exactly when their characteristic functions converge pointwise (to a function continuous at 0).", "characteristic-functions");
-  G("stable distribution|stable distributions|stable law", "A distribution whose sums of independent copies have the same shape after rescaling (normal, Cauchy, Lévy); the possible limits of sums.", "characteristic-functions");
+  G("stable distribution|stable distributions|stable law", "A distribution whose sums of independent copies have the same shape after rescaling (normal, <r-n n='Cauchy, Lévy'>researchers</r-n>); the possible limits of sums.", "characteristic-functions");
   G("Bochner's theorem", "A continuous function is a characteristic function exactly when it is positive-definite; the reason shift-invariant kernels can be approximated by random Fourier features.", "characteristic-functions");
   G("lattice distribution", "A discrete distribution living on equally spaced points; its characteristic function is periodic and does not decay.", "characteristic-functions");
   G("Gibbs phenomenon", "Overshooting ripples near a jump when a function is rebuilt from a truncated set of frequencies.", "characteristic-functions");
@@ -1153,7 +1153,7 @@
   G("birthday problem|birthday paradox", "In a group of just 23 people, two probably share a birthday; collisions become likely once the number of items reaches about the square root of the number of possible values.", "birthday-problem");
   G("birthday attack", "Finding two inputs with the same hash by trying about √(number of hash values) random inputs, so an n-bit hash gives only n/2 bits of collision resistance.", "birthday-problem");
   G("hash collision", "Two different items that receive the same hash value or bucket.", "birthday-problem");
-  G("law of truly large numbers", "With a large enough number of opportunities, any outrageous coincidence is likely to happen somewhere (Diaconis and Mosteller).", "birthday-problem");
+  G("law of truly large numbers", "With a large enough number of opportunities, any outrageous coincidence is likely to happen somewhere (<r-n n='Diaconis and Mosteller'>researchers</r-n>).", "birthday-problem");
   G("standardization (epidemiology)|direct standardization|adjustment formula", "Comparing groups at a common mix of strata, by averaging stratum-specific rates with the same weights; removes confounding by the strata.", "simpsons-paradox");
   G("stratification|stratify|stratified analysis", "Analysing data separately within levels (strata) of a third variable, then combining, to remove the influence of that variable.", "simpsons-paradox");
   G("back-door criterion|backdoor adjustment", "Pearl's rule for which variables to adjust for so that a conditional association equals a causal effect: block every non-causal path into the treatment, and never adjust for a consequence of the treatment.", "simpsons-paradox");
@@ -1285,7 +1285,7 @@
 
   G("regularization path|coefficient path", "The curves traced by every coefficient of a penalized regression as the penalty λ is varied from very large (all zero) to very small (no shrinkage).", "elastic-net");
   G("grouping effect", "Property of the elastic net: highly correlated features receive nearly equal coefficients, so they enter or leave the model together.", "elastic-net");
-  G("LARS|least angle regression", "An algorithm (Efron et al., 2004) that traces the exact, piecewise-linear lasso path by moving along directions equally correlated with all active features.", "elastic-net");
+  G("LARS|least angle regression", "An algorithm (<r-n n='Efron et al.'>researchers</r-n>, 2004) that traces the exact, piecewise-linear lasso path by moving along directions equally correlated with all active features.", "elastic-net");
   G("warm start|warm starts", "Starting an iterative solver from the solution of a similar problem (for example the previous penalty value) so that it converges in a few steps.", "elastic-net");
   G("one-standard-error rule|1SE rule", "Choose the simplest model whose cross-validation error is within one standard error of the best one.", "elastic-net");
   G("basis function|basis functions", "A fixed transformation of the input, such as a power, a bump or a step. A weighted sum of basis functions gives a curve that is still linear in its weights.", "polynomial-basis");
@@ -1327,7 +1327,7 @@
 
   G("ARIMA", "Forecasting model that differences a series until it is stationary and then predicts it from its own past values (AR) and past errors (MA).", "arima-sarima");
   G("SARIMA|seasonal ARIMA", "ARIMA with a second set of terms that look back whole seasons, e.g. 12 months.", "arima-sarima");
-  G("airline model", "SARIMA(0,1,1)(0,1,1)₁₂: the two-coefficient model Box and Jenkins fitted to monthly airline passengers, still a default for seasonal data.", "arima-sarima");
+  G("airline model", "SARIMA(0,1,1)(0,1,1)₁₂: the two-coefficient model <r-n n='Box and Jenkins'>researchers</r-n> fitted to monthly airline passengers, still a default for seasonal data.", "arima-sarima");
   G("backshift operator|backshift notation|lag operator", "Shorthand B for \"the previous value\": B y_t = y_{t−1}, so (1 − B) y_t is the latest change.", "arima-sarima");
   G("Box–Jenkins method|Box–Jenkins", "Modelling loop for time series: identify orders from plots, estimate coefficients, check that residuals are noise, repeat.", "arima-sarima");
   G("forecast horizon", "How many steps ahead a forecast looks; uncertainty normally grows with it.", "arima-sarima");
@@ -1390,7 +1390,7 @@
   G("volatility", "The typical size of a return's fluctuation: its standard deviation over a day or a year.", "garch-volatility");
   G("volatility clustering", "Large moves tend to be followed by large moves and calm days by calm days, even though the direction is unpredictable.", "garch-volatility");
   G("GARCH|GARCH(1,1)", "Model in which tomorrow's variance is a mix of a long-run level, today's squared surprise and today's variance.", "garch-volatility");
-  G("ARCH", "Engle's 1982 model in which the variance depends on recent squared shocks; GARCH adds feedback from past variance.", "garch-volatility");
+  G("ARCH", "<r-n n='Engle'>A researcher</r-n>'s 1982 model in which the variance depends on recent squared shocks; GARCH adds feedback from past variance.", "garch-volatility");
   G("leverage effect", "Stock volatility rises more after price falls than after equally large gains.", "garch-volatility");
   G("conditional variance", "The variance given what has happened so far; it can change every day even if the long-run variance is constant.", "garch-volatility");
   G("Value-at-Risk", "The loss that is exceeded only with a small probability, such as 5%, over a given period.", "garch-volatility");
@@ -1501,7 +1501,7 @@
   G("Grubbs' test|Grubbs test", "A test for one outlier in normal data: is the largest z-score bigger than chance allows for this sample size?", "outlier-rules");
   G("modified z-score|modified z-scores", "A z-score built from the median and the MAD instead of the mean and SD, so outliers cannot inflate the ruler; usually flagged above 3.5.", "outlier-rules");
   G("Tukey fences|Tukey's fences|IQR fences", "Limits 1.5 box lengths (IQR) beyond the quartiles; points outside are drawn individually in a box plot.", "outlier-rules");
-  G("generalized ESD|ESD test", "Rosner's procedure for testing up to a chosen number of outliers at once, which avoids masking.", "outlier-rules");
+  G("generalized ESD|ESD test", "<r-n n='Rosner'>A researcher</r-n>'s procedure for testing up to a chosen number of outliers at once, which avoids masking.", "outlier-rules");
   G("MCAR|missing completely at random", "Gaps that are unrelated to anything in the data, seen or unseen, like pages lost by accident.", "missing-data");
   G("MAR|missing at random", "Gaps that depend only on recorded columns, so they can be corrected by using those columns.", "missing-data");
   G("MNAR|missing not at random", "Gaps that depend on the hidden value itself (high earners hiding their income); the data alone cannot fix or even reveal this.", "missing-data");
@@ -1619,7 +1619,7 @@
   G("alternating least squares|ALS", "Fitting a product of unknown factors by solving for one factor at a time while the others are held fixed. Each step is an ordinary least-squares problem.", "implicit-feedback-als");
 
   G("forecast origin", "The date at which a forecast is made; only data up to that date may be used.", "forecast-evaluation");
-  G("M-competitions|M5 competition|M4 competition", "Series of public forecasting contests organised by Spyros Makridakis since 1982.", "forecast-evaluation");
+  G("M-competitions|M5 competition|M4 competition", "Series of public forecasting contests organised by <r-n n='Spyros Makridakis'>a researcher</r-n> since 1982.", "forecast-evaluation");
   G("forecast reconciliation|hierarchical reconciliation", "Adjusting separately made forecasts for parts and totals so that they add up, weighting each by its reliability.", "forecast-reconciliation");
   G("base forecasts|base forecast", "The separate forecasts for each series of a hierarchy before they are made consistent.", "forecast-reconciliation");
   G("summing matrix", "Table of zeros and ones that says which bottom-level series belong to each total.", "forecast-reconciliation");
@@ -1651,7 +1651,7 @@
   G("singular value thresholding", "Shrinking all singular values by a fixed amount and dropping those that would become negative. Yields a low-rank matrix.", "robust-pca");
 
   G("jackknife|leave-one-out estimate|leave-one-out estimates", "Recomputing an estimate with each observation left out in turn; the changes give its bias and standard error without any formula.", "jackknife");
-  G("pseudo-value|pseudo-values", "Tukey's per-observation contribution to an estimate, built from the full and the leave-one-out value; averaging them gives the bias-corrected estimate.", "jackknife");
+  G("pseudo-value|pseudo-values", "<r-n n='Tukey'>A researcher</r-n>'s per-observation contribution to an estimate, built from the full and the leave-one-out value; averaging them gives the bias-corrected estimate.", "jackknife");
   G("asymptotics|large-sample theory", "The study of how estimators behave as the sample size grows without limit, used as an approximation for real sample sizes.", "asymptotics");
   G("consistent estimator|consistency of an estimator", "An estimator that gets arbitrarily close to the true value, with probability approaching 1, as the sample grows.", "asymptotics");
   G("asymptotic normality|asymptotically normal", "The property that the error of an estimator, multiplied by √n, follows a normal distribution in large samples.", "asymptotics");
@@ -1731,18 +1731,18 @@
 
   G("data processing inequality", "If Z is computed from Y alone, Z cannot carry more information about X than Y does: processing can lose information but never create it.", "mutual-information");
   G("Miller–Madow correction|Miller–Madow", "A first-order fix for the upward bias of information estimates made from counts; it subtracts a term that grows with the number of occupied cells and shrinks with the sample size.", "mutual-information");
-  G("KSG estimator|KSG", "Nearest-neighbour estimator of mutual information for continuous data (Kraskov, Stögbauer, Grassberger): compares each point's neighbour distance in the plane with how crowded each axis is at that distance.", "mutual-information");
+  G("KSG estimator|KSG", "Nearest-neighbour estimator of mutual information for continuous data (<r-n n='Kraskov, Stögbauer, Grassberger'>researchers</r-n>): compares each point's neighbour distance in the plane with how crowded each axis is at that distance.", "mutual-information");
   G("MINE", "Mutual information neural estimation: a neural network trained to tell real pairs from shuffled ones, whose score gives a lower bound on mutual information.", "mutual-information");
   G("Huffman coding|Huffman code|Huffman tree|Huffman", "The optimal code that gives each symbol its own whole number of bits, built by repeatedly merging the two least likely symbols into a tree.", "huffman-arithmetic-coding");
-  G("source coding theorem", "Shannon's result that no lossless code can use fewer bits per symbol on average than the entropy of the source, and that codes exist that come arbitrarily close.", "huffman-arithmetic-coding");
+  G("source coding theorem", "<r-n n='Shannon'>A researcher</r-n>'s result that no lossless code can use fewer bits per symbol on average than the entropy of the source, and that codes exist that come arbitrarily close.", "huffman-arithmetic-coding");
   G("Kraft's inequality|Kraft inequality", "The length budget of any prefix-free code: the sum of 2^(−length) over all codewords cannot exceed 1.", "huffman-arithmetic-coding");
   G("prefix code|prefix-free code", "A code in which no codeword is the beginning of another, so a stream of bits can be decoded without separators.", "huffman-arithmetic-coding");
-  G("asymmetric numeral systems|ANS", "An entropy coder (Duda, 2009) with the compression of arithmetic coding at close to the speed of Huffman coding; used in Zstandard.", "huffman-arithmetic-coding");
+  G("asymmetric numeral systems|ANS", "An entropy coder (<r-n n='Duda'>a researcher</r-n>, 2009) with the compression of arithmetic coding at close to the speed of Huffman coding; used in Zstandard.", "huffman-arithmetic-coding");
   G("channel capacity", "The largest rate, in bits per use, at which a noisy channel can carry messages with as few errors as you like: the maximum mutual information between input and output.", "channel-capacity");
   G("noisy channel coding theorem|noisy channel theorem", "Shannon's theorem that below the channel capacity errors can be made vanishingly rare with long codes, while above it they cannot.", "channel-capacity");
   G("binary symmetric channel|BSC", "The simplest noisy channel: every transmitted bit is flipped independently with the same probability p.", "channel-capacity");
   G("error-correcting code|error-correcting codes", "A way of adding structured redundancy to a message so that the receiver can repair a limited number of transmission errors.", "channel-capacity");
-  G("Hamming (7,4)|Hamming code", "Hamming's 1950 code that protects 4 data bits with 3 check bits and can repair any single flipped bit among the 7.", "channel-capacity");
+  G("Hamming (7,4)|Hamming code", "<r-n n='Hamming'>A researcher</r-n>'s 1950 code that protects 4 data bits with 3 check bits and can repair any single flipped bit among the 7.", "channel-capacity");
   G("polar code|polar codes", "Error-correcting codes that transform many uses of a channel into nearly perfect and nearly useless ones, and send data only on the good ones; the first codes proven to reach capacity with fast decoding.", "channel-capacity");
   G("Shannon–Hartley law|Shannon–Hartley", "Capacity of a channel with Gaussian noise: bandwidth times log2(1 + signal power / noise power).", "channel-capacity");
 
@@ -1829,7 +1829,7 @@
   G("prototypical network|prototypical networks", "A few-shot classifier that represents each class by the mean of its embedded examples and picks the nearest one.", "few-shot-learning");
   G("rule learning|rule induction", "Learning a readable set or list of IF–THEN rules from data.", "rule-learning");
   G("separate and conquer|separate-and-conquer|sequential covering", "The rule-learning strategy of finding one good rule, removing the examples it covers, and repeating on the rest.", "rule-learning");
-  G("RIPPER", "A classic rule learner (Cohen, 1995) that grows rules greedily, prunes them on held-back data and optimises the resulting list.", "rule-learning");
+  G("RIPPER", "A classic rule learner (<r-n n='Cohen'>a researcher</r-n>, 1995) that grows rules greedily, prunes them on held-back data and optimises the resulting list.", "rule-learning");
   G("decision list|decision lists|rule list|rule lists", "An ordered list of IF–THEN rules in which the first matching rule decides.", "rule-learning");
   G("FOIL gain", "A score for adding a condition to a rule: the gain in purity (in bits) times the number of positive examples still covered.", "rule-learning");
 
@@ -1859,7 +1859,7 @@
   G("neighbourhood model|neighbourhood models", "A recommender that predicts directly from similar users or similar items, without learning latent factors.", "collaborative-filtering");
   G("significance weighting", "Shrinking a similarity towards zero when it is based on only a few common ratings, so lucky agreements do not count as strong evidence.", "collaborative-filtering");
   G("explicit feedback", "Opinions users state on purpose, such as star ratings or thumbs up/down.", "matrix-factorization");
-  G("BPR|Bayesian personalized ranking", "A training objective for recommenders that pushes the score of an item the user interacted with above the score of a random item they did not (Rendle et al., 2009).", "implicit-feedback-als");
+  G("BPR|Bayesian personalized ranking", "A training objective for recommenders that pushes the score of an item the user interacted with above the score of a random item they did not (<r-n n='Rendle et al.'>researchers</r-n>, 2009).", "implicit-feedback-als");
   G("popularity bias", "The tendency of recommenders to over-recommend already popular items, whose extra exposure then produces even more interactions with them.", "implicit-feedback-als");
   G("precision@5|precision@k|precision at k", "The share of the top k recommended items that are relevant.", "recommender-metrics");
   G("factorization machine|factorization machines", "A linear model plus all pairwise feature interactions, where the weight of a pair is the dot product of two learned vectors, so unseen pairs still get an estimate.", "factorization-machines");
@@ -1898,7 +1898,7 @@
   G("random subspace method|random subspace", "Giving every member of an ensemble only a random subset of the features, so that the members make different mistakes.", "extra-trees");
   G("stacking|stacked generalization", "Training a second model on the out-of-fold predictions of several base models, so that it learns how much to trust each of them.", "stacking-blending");
   G("blending", "Combining models with weights learned on one held-out part of the data: a simpler, less data-efficient form of stacking.", "stacking-blending");
-  G("Super Learner", "The stacking method of van der Laan, Polley and Hubbard (2007), with a proof that it does about as well as the best weighted combination in hindsight.", "stacking-blending");
+  G("Super Learner", "The stacking method of <r-n n='van der Laan, Polley and Hubbard'>researchers</r-n> (2007), with a proof that it does about as well as the best weighted combination in hindsight.", "stacking-blending");
   G("soft voting|soft vote", "Combining classifiers by averaging their predicted probabilities and choosing the largest average.", "voting-averaging");
   G("ambiguity decomposition", "The squared error of an averaged prediction equals the members' average error minus their spread around the average. Disagreement is what makes averaging pay.", "voting-averaging");
 
@@ -1917,7 +1917,7 @@
   G("information bottleneck", "Compress an input X into a summary T that is as small as possible (low I(X;T)) while staying informative about a target Y (high I(T;Y)).", "information-bottleneck");
   G("variational information bottleneck", "A neural-network version of the information bottleneck: a noisy hidden layer with a KL penalty on how much it says about the input.", "information-bottleneck");
   G("maximal correlation", "The largest correlation obtainable between any function of X and any function of Y; zero only if they are independent.", "information-bottleneck");
-  G("concentration theorem|entropy concentration", "Jaynes' result that almost all long sequences agreeing with given averages have frequencies very close to the maximum entropy distribution.", "maximum-entropy");
+  G("concentration theorem|entropy concentration", "<r-n n='Jaynes&#39;'>A researcher's</r-n> result that almost all long sequences agreeing with given averages have frequencies very close to the maximum entropy distribution.", "maximum-entropy");
 
   G("fuzzy c-means|FCM|fuzzy clustering", "k-means with graded memberships: each point is shared among all clusters, with shares that add up to 1.", "fuzzy-c-means");
   G("fuzzifier", "The exponent m in fuzzy c-means that sets how soft the cluster borders are: near 1 is hard assignment, large values share everything equally.", "fuzzy-c-means");
@@ -1939,7 +1939,7 @@
   G("averaged SGD|ASGD", "Stochastic gradient descent that predicts with the running average of its weights, which removes most of the step-to-step noise.", "sgd-classifiers");
   G("squared hinge loss|squared hinge", "The hinge loss squared: max(0, 1 − m)². Smooth, but its slope grows with the size of the mistake.", "sgd-classifiers");
   G("AdaGrad", "A gradient method that gives every weight its own step size, divided by the root of its accumulated squared gradients, so rarely updated weights take bigger steps.", "adaptive-optimizers");
-  G("Pegasos", "A stochastic sub-gradient solver for the linear SVM (Shalev-Shwartz et al., 2007).", "sgd-classifiers");
+  G("Pegasos", "A stochastic sub-gradient solver for the linear SVM (<r-n n='Shalev-Shwartz et al.'>researchers</r-n>, 2007).", "sgd-classifiers");
   G("SMOTE", "Synthetic minority over-sampling: creating new rare-class examples on the line between a rare example and one of its nearest rare neighbours.", "imbalanced-classification");
   G("oversampling|random oversampling", "Repeating (or synthesising) examples of the rare class until the classes are balanced.", "imbalanced-classification");
   G("undersampling|random undersampling", "Dropping examples of the common class until the classes are balanced.", "imbalanced-classification");
@@ -1965,9 +1965,9 @@
 
   G("parallel tempering|replica exchange|Metropolis-coupled MCMC", "Several MCMC chains run side by side on flattened versions of the target and occasionally swap their states, so that the chain on the real target can reach separate peaks.", "parallel-tempering");
   G("SMC sampler|SMC samplers|sequential Monte Carlo sampler", "A crowd of weighted particles that is moved step by step from an easy distribution to the target by reweighting, resampling and MCMC moves. Also estimates the normalising constant.", "parallel-tempering");
-  G("annealed importance sampling", "Importance sampling through a ladder of intermediate distributions (Neal 2001): the weight of each walker is the product of many small, tame weights instead of one wild one.", "parallel-tempering");
+  G("annealed importance sampling", "Importance sampling through a ladder of intermediate distributions (<r-n n='Neal'>a researcher</r-n> 2001): the weight of each walker is the product of many small, tame weights instead of one wild one.", "parallel-tempering");
   G("inverse temperature", "The exponent β that flattens a distribution: β = 1 is the original, β near 0 is almost flat (\"hot\").", "parallel-tempering");
-  G("reversible jump MCMC|reversible jump|RJMCMC", "MCMC that can also add or remove parameters, so the chain moves between models of different size and the time spent in each estimates its probability (Green 1995).", "reversible-jump");
+  G("reversible jump MCMC|reversible jump|RJMCMC", "MCMC that can also add or remove parameters, so the chain moves between models of different size and the time spent in each estimates its probability (<r-n n='Green'>a researcher</r-n> 1995).", "reversible-jump");
   G("birth–death move|birth-death move", "A pair of opposite proposals in reversible jump MCMC: birth adds a component to the model, death removes one.", "reversible-jump");
   G("dimension matching", "Rule of reversible jump MCMC: old parameters plus random numbers must have exactly as many dimensions as the new parameters, so that the two densities can be compared.", "reversible-jump");
   G("mixing time|mixing times", "Number of steps a Markov chain needs until its distribution is close to the long-run one, whatever the start.", "mixing-times");
@@ -1992,25 +1992,25 @@
   G("cross feature|crossed features|feature cross|cross-product transformation", "A feature that is 1 only when several categorical values occur together (user group 7 AND ad 12), so a linear model can memorise that combination.", "feature-crosses");
   G("click-through rate|CTR", "The share of impressions that get clicked, or the predicted probability of a click.", "deep-recommenders");
   G("sequential recommender|sequential recommenders|sequential recommendation", "A model that reads a user's interactions in order and predicts the next item, as a language model predicts the next word.", "sequential-recommenders");
-  G("SASRec", "Self-attentive sequential recommendation (Kang & McAuley, 2018): a small causal Transformer over item IDs that predicts the next item.", "sequential-recommenders");
+  G("SASRec", "Self-attentive sequential recommendation (<r-n n='Kang & McAuley'>researchers</r-n>, 2018): a small causal Transformer over item IDs that predicts the next item.", "sequential-recommenders");
   G("BERT4Rec", "A sequential recommender that learns by filling in randomly masked items of a user's history using both earlier and later items (2019).", "sequential-recommenders");
-  G("GRU4Rec", "A recurrent network for session-based recommendation (Hidasi et al., 2015).", "sequential-recommenders");
+  G("GRU4Rec", "A recurrent network for session-based recommendation (<r-n n='Hidasi et al.'>researchers</r-n>, 2015).", "sequential-recommenders");
   G("next-item prediction", "Predicting which item a user will interact with next from the ordered history so far.", "sequential-recommenders");
 
   G("learning to rank|LTR", "Training a model to put items in the right order for a query, instead of predicting a number or class for each item.", "learning-to-rank");
   G("NDCG|normalized discounted cumulative gain", "Quality of a ranked list: grade points, discounted by position, divided by the score of the perfect order. 1 is perfect.", "learning-to-rank");
   G("DCG|discounted cumulative gain", "Sum of the grade points of a ranked list, where lower positions count less (divided by the logarithm of the position).", "learning-to-rank");
-  G("RankNet", "Pairwise ranking: the score difference of two items gives the probability that one belongs above the other (Burges et al., 2005).", "learning-to-rank");
+  G("RankNet", "Pairwise ranking: the score difference of two items gives the probability that one belongs above the other (<r-n n='Burges et al.'>researchers</r-n>, 2005).", "learning-to-rank");
   G("LambdaRank", "RankNet whose pushes are multiplied by the change in NDCG that swapping the two items would cause.", "learning-to-rank");
   G("LambdaMART", "LambdaRank with boosted regression trees, the standard ranking method for tabular features.", "learning-to-rank");
   G("ListNet", "Listwise ranking: cross-entropy between the top-one probabilities given by the grades and by the scores.", "learning-to-rank");
-  G("RankSVM|ranking SVM", "A support vector machine trained on pairs of items to order them correctly (Joachims, 2002).", "learning-to-rank");
+  G("RankSVM|ranking SVM", "A support vector machine trained on pairs of items to order them correctly (<r-n n='Joachims'>a researcher</r-n>, 2002).", "learning-to-rank");
   G("generative classifier|generative classifiers", "A classifier that models what each class looks like, P(x given y), and then uses Bayes' theorem to get the class. Naive Bayes and LDA are examples.", "naive-bayes-vs-logistic");
   G("discriminative classifier|discriminative classifiers", "A classifier that models the boundary directly, P(y given x), without describing how the inputs are distributed. Logistic regression is an example.", "naive-bayes-vs-logistic");
   G("Gaussian naive Bayes", "Naive Bayes with a bell curve for every feature in every class.", "naive-bayes-vs-logistic");
 
   G("Bayesian neural network|Bayesian neural networks|BNN", "A neural network with a probability distribution over its weights instead of single values; predictions average over many plausible networks and their spread shows uncertainty.", "bayesian-neural-networks");
-  G("Bayes by Backprop", "Learning a mean and a variance for every network weight with backpropagation, by maximising a variational bound (Blundell et al., 2015).", "bayesian-neural-networks");
+  G("Bayes by Backprop", "Learning a mean and a variance for every network weight with backpropagation, by maximising a variational bound (<r-n n='Blundell et al.'>researchers</r-n>, 2015).", "bayesian-neural-networks");
   G("mean-field|mean-field approximation", "Approximating a joint distribution by a product of independent ones; simple and fast, but it ignores correlations and usually underestimates uncertainty.", "variational-inference");
   G("probabilistic programming|probabilistic program|probabilistic programs|PPL", "Writing a statistical model as a program with random choices and observed data, and leaving the inference to a general-purpose engine (Stan, PyMC, Pyro).", "probabilistic-programming");
   G("likelihood weighting", "Importance sampling with the prior as proposal: run the model forwards and weigh each run by how probable it makes the data.", "probabilistic-programming");
@@ -2071,19 +2071,19 @@
   G("cold start|cold-start problem|cold-start", "The difficulty of recommending a new item or serving a new user for whom there are no interactions yet.", "cold-start");
   G("content-based filtering|content-based recommender|content-based recommenders", "Recommending items whose features (words, tags, embeddings) resemble those of the items a user liked, without using other users.", "cold-start");
   G("hybrid recommender|hybrid recommenders", "A recommender that combines item or user features with interaction data.", "cold-start");
-  G("LightFM", "A hybrid recommender (Kula, 2015) in which the vector of an item or user is the sum of the learned vectors of its features.", "cold-start");
-  G("LinUCB", "Contextual bandit that scores each option by a linear prediction plus a bonus for uncertainty (Li et al., 2010, for news).", "contextual-bandits");
+  G("LightFM", "A hybrid recommender (<r-n n='Kula'>a researcher</r-n>, 2015) in which the vector of an item or user is the sum of the learned vectors of its features.", "cold-start");
+  G("LinUCB", "Contextual bandit that scores each option by a linear prediction plus a bonus for uncertainty (<r-n n='Li et al.'>researchers</r-n>, 2010, for news).", "contextual-bandits");
   G("recall@k|recall@10", "The share of all relevant items that made it into the top k of a ranked list.", "recommender-metrics");
   G("precision@10", "The share of the top 10 recommended items that are relevant.", "recommender-metrics");
   G("average precision|AP@k|mean average precision", "The average of the precision values at every position that holds a relevant item; its mean over users or queries is MAP.", "recommender-metrics");
   G("MRR|mean reciprocal rank|reciprocal rank", "The average of 1 / (rank of the first relevant item) over users or queries.", "recommender-metrics");
-  G("MMR|maximal marginal relevance", "Greedy re-ranking that picks the next item by its relevance minus its similarity to the items already chosen (Carbonell & Goldstein, 1998).", "recommender-metrics");
+  G("MMR|maximal marginal relevance", "Greedy re-ranking that picks the next item by its relevance minus its similarity to the items already chosen (<r-n n='Carbonell & Goldstein'>researchers</r-n>, 1998).", "recommender-metrics");
   G("intra-list diversity|ILD", "The average dissimilarity between all pairs of items in a recommended list.", "recommender-metrics");
   G("sampled metrics", "Ranking metrics computed against a small random sample of items instead of the full catalogue; they can reverse the order of models.", "recommender-metrics");
   G("generative recommendation|generative recommender|generative retrieval", "Recommending by generating the identifier of the next item token by token with a sequence model, instead of scoring items in an index.", "generative-recommendation");
   G("semantic ID|semantic IDs", "A short code of tokens for an item, derived from its content so that similar items share their first tokens.", "generative-recommendation");
   G("residual quantization|residual quantizer|RQ-VAE", "Encoding a vector by several codebooks in turn, each quantizing what the previous ones left over, which gives a coarse-to-fine code.", "generative-recommendation");
-  G("TIGER", "Recommender by Rajput et al. (2023) in which a Transformer generates the semantic ID of the next item.", "generative-recommendation");
+  G("TIGER", "Recommender by <r-n n='Rajput et al.'>researchers</r-n> (2023) in which a Transformer generates the semantic ID of the next item.", "generative-recommendation");
 
   G("lag feature|lag features|lagged value", "An earlier value of the series used as an input column, such as the demand 24 hours ago.", "time-features-lags");
   G("rolling mean|rolling average|rolling window|trailing window", "An average (or other summary) over the last w values, recomputed at every time step. It must end before the moment being predicted.", "time-features-lags");
@@ -2159,7 +2159,7 @@
   G("betweenness centrality|betweenness", "The share of shortest paths between other nodes that run through this one: high for bridges and brokers.", "centrality-measures");
   G("eigenvector centrality", "A score that is proportional to the sum of the neighbours' scores, so links to important nodes count more. It is the main eigenvector of the adjacency matrix.", "centrality-measures");
   G("Katz centrality|Katz index", "Counts all walks that end at a node, each extra step being worth less. It lies between degree and eigenvector centrality.", "centrality-measures");
-  G("HITS|hubs and authorities", "Kleinberg's ranking of linked pages: good hubs point to good authorities, and good authorities are listed by good hubs.", "hits-personalized-pagerank");
+  G("HITS|hubs and authorities", "<r-n n='Kleinberg'>A researcher</r-n>'s ranking of linked pages: good hubs point to good authorities, and good authorities are listed by good hubs.", "hits-personalized-pagerank");
   G("authority score", "In HITS: the sum of the hub scores of the pages that link to a page. High for pages with good content.", "hits-personalized-pagerank");
   G("hub score", "In HITS: the sum of the authority scores of the pages a page links to. High for good link lists.", "hits-personalized-pagerank");
   G("personalized PageRank|personalised PageRank|random walk with restart|topic-sensitive PageRank", "PageRank in which the surfer always restarts at chosen seed nodes. It ranks all nodes by how close and well connected they are to the seeds.", "hits-personalized-pagerank");
@@ -2175,7 +2175,7 @@
   G("Watts–Strogatz model|Watts–Strogatz", "A circle of nodes linked to their nearest neighbours, in which a few links are moved to random places: the standard model of a small world.", "small-world-networks");
   G("average path length", "The number of steps on the shortest route between two nodes, averaged over all pairs.", "small-world-networks");
   G("greedy routing|navigability", "Passing a message always to the neighbour nearest to the target, using local knowledge only. A network is navigable if this finds short routes.", "small-world-networks");
-  G("six degrees of separation", "The popular claim that any two people are linked by a chain of about six acquaintances; it goes back to Milgram's letter experiments.", "small-world-networks");
+  G("six degrees of separation", "The popular claim that any two people are linked by a chain of about six acquaintances; it goes back to <r-n n='Milgram'>a researcher</r-n>'s letter experiments.", "small-world-networks");
 
   G("embedding model|embedding models|text embedding model", "A neural network that turns a text, image or other item into one vector of numbers, trained so that items with similar meaning land close together.", "vector-search");
   G("locality-sensitive hashing|LSH|random hyperplanes", "Hash functions chosen so that near vectors often fall into the same bucket and far ones rarely, so a query only needs to be compared with its bucket mates.", "vector-search");
@@ -2193,18 +2193,18 @@
   G("ShEx|Shape Expressions", "A compact grammar-like language for describing and checking the shape of RDF data, used for Wikidata's entity schemas.", "shacl-validation");
   G("validation report", "The output of a SHACL validator: one entry per failure, naming the node, the property, the offending value and the severity.", "shacl-validation");
   G("focus node|focus nodes", "The node a shape is being checked against at the moment.", "shacl-validation");
-  G("PG-Schema", "A proposed schema language for property graphs (Angles et al., 2023).", "shacl-validation");
+  G("PG-Schema", "A proposed schema language for property graphs (<r-n n='Angles et al.'>researchers</r-n>, 2023).", "shacl-validation");
   G("competency question|competency questions", "A question the finished knowledge base must be able to answer. It sets the scope before the work and serves as a test afterwards.", "ontology-engineering");
   G("ontology engineering", "The craft and method of building ontologies: scoping with questions, reusing vocabularies and patterns, testing, documenting.", "ontology-engineering");
   G("ontology design pattern|ontology design patterns", "A small, tested solution to a recurring modelling problem, such as turning a job into a node of its own.", "ontology-engineering");
   G("n-ary relation|n-ary relations", "A fact that connects more than two things, e.g. person, employer and role. In a graph it is stored as a node of its own with one link per participant.", "ontology-engineering");
-  G("OntoClean", "Method by Guarino and Welty for checking is-a hierarchies with questions such as: can a thing stop being this without ceasing to exist?", "ontology-engineering");
+  G("OntoClean", "Method by <r-n n='Guarino and Welty'>researchers</r-n> for checking is-a hierarchies with questions such as: can a thing stop being this without ceasing to exist?", "ontology-engineering");
   G("ontology matching|ontology alignment|schema matching", "Finding which classes and properties of two vocabularies mean the same thing (or one is narrower than the other).", "ontology-matching");
-  G("similarity flooding", "Graph matching method (Melnik et al., 2002): two nodes become more similar when their neighbours are similar, repeated until the values settle.", "ontology-matching");
+  G("similarity flooding", "Graph matching method (<r-n n='Melnik et al.'>researchers</r-n>, 2002): two nodes become more similar when their neighbours are similar, repeated until the values settle.", "ontology-matching");
   G("reference alignment", "The list of correct correspondences between two ontologies, made by experts and used to score a matcher.", "ontology-matching");
   G("OAEI|Ontology Alignment Evaluation Initiative", "Yearly evaluation campaign for ontology matching systems, running since 2004.", "ontology-matching");
-  G("BERTMap", "Ontology matcher (He et al., 2022) that fine-tunes BERT on synonyms found inside the ontologies and then repairs the result logically.", "ontology-matching");
-  G("formal concept analysis|FCA", "Computing all natural concepts of an objects-by-attributes table and arranging them from general to specific (Wille, 1982).", "formal-concept-analysis");
+  G("BERTMap", "Ontology matcher (<r-n n='He et al.'>researchers</r-n>, 2022) that fine-tunes BERT on synonyms found inside the ontologies and then repairs the result logically.", "ontology-matching");
+  G("formal concept analysis|FCA", "Computing all natural concepts of an objects-by-attributes table and arranging them from general to specific (<r-n n='Wille'>a researcher</r-n>, 1982).", "formal-concept-analysis");
   G("formal concept|formal concepts", "A set of objects together with all attributes they share, such that no further object has all these attributes.", "formal-concept-analysis");
   G("concept lattice|concept lattices", "The diagram of all formal concepts of a table, from the most general at the top to the most specific at the bottom.", "formal-concept-analysis");
   G("closed itemset|closed itemsets", "A set of items to which nothing can be added without losing some of the transactions that contain it; the same thing as the intent of a formal concept.", "formal-concept-analysis");
@@ -2226,18 +2226,18 @@
   G("prize-collecting Steiner tree|PCST", "Find a connected piece of a graph that maximises the prizes of the included nodes minus the cost of the links used.", "gnn-retrieval");
 
   G("query rewriting|query expansion", "Letting a model rephrase, extend or split a question before searching, so that the search matches how the documents are written.", "query-rewriting");
-  G("HyDE|hypothetical document embeddings", "Searching with the embedding of an answer the LLM made up: invented facts, but the right kind of text to land near real answers (Gao et al., 2022).", "query-rewriting");
+  G("HyDE|hypothetical document embeddings", "Searching with the embedding of an answer the LLM made up: invented facts, but the right kind of text to land near real answers (<r-n n='Gao et al.'>researchers</r-n>, 2022).", "query-rewriting");
   G("multi-query retrieval|multi-query|RAG-Fusion", "Searching with several paraphrases of a question and merging the result lists.", "query-rewriting");
   G("step-back prompting|step-back question", "Asking a more general version of a question first and using its answer or search results as background.", "query-rewriting");
   G("query decomposition|question decomposition", "Splitting a question that needs several facts into sub-questions that are searched one by one.", "query-rewriting");
-  G("relevance feedback|pseudo-relevance feedback", "Moving a query towards documents that are known (or assumed) to be relevant, then searching again (Rocchio, 1971).", "query-rewriting");
+  G("relevance feedback|pseudo-relevance feedback", "Moving a query towards documents that are known (or assumed) to be relevant, then searching again (<r-n n='Rocchio'>a researcher</r-n>, 1971).", "query-rewriting");
   G("fixed-size chunking", "Cutting text every S words or tokens, usually with some overlap, without looking at its content.", "chunking-strategies");
   G("semantic chunking|TextTiling", "Cutting a document where the topic changes, found by comparing the text before and after each gap.", "chunking-strategies");
   G("parent–child retrieval|parent-child retrieval|small-to-big retrieval", "Searching over small pieces but giving the LLM the larger passage around the piece that matched.", "chunking-strategies");
   G("contextual retrieval|contextual chunking", "Adding a short description of a chunk's place in its document before embedding it, so that \"It opened in 1948\" still says what opened.", "chunking-strategies");
   G("late chunking", "Running the embedding model over the whole document first and averaging its token vectors per chunk afterwards, so that each chunk knows its surroundings.", "chunking-strategies");
   G("chunk overlap", "Text repeated at the end of one chunk and the start of the next, so that sentences cut in half are whole somewhere.", "chunking-strategies");
-  G("RAPTOR", "Retrieval over a tree built by repeatedly clustering chunks and letting an LLM summarise each cluster (Sarthi et al., 2024).", "hierarchical-retrieval");
+  G("RAPTOR", "Retrieval over a tree built by repeatedly clustering chunks and letting an LLM summarise each cluster (<r-n n='Sarthi et al.'>researchers</r-n>, 2024).", "hierarchical-retrieval");
   G("hierarchical retrieval|summary tree", "Retrieval over several levels of a document, such as chunks, section summaries and an overall summary.", "hierarchical-retrieval");
   G("collapsed tree|collapsed-tree search", "Searching all nodes of a summary tree in one pool, leaves and summaries together, and keeping the best matches.", "hierarchical-retrieval");
   G("tree traversal", "Searching a tree from the top down, following only the best matching branches at each level.", "hierarchical-retrieval");
@@ -2297,22 +2297,22 @@
   G("multi-hop question|multi-hop retrieval|multi-hop questions|multi-hop", "A question that needs a chain of facts, where the answer to one step is the search key for the next.", "multi-hop-retrieval");
   G("iterative retrieval", "Searching in rounds, with each new query written from what the previous rounds found.", "multi-hop-retrieval");
   G("bridge entity", "The name that links two facts in a multi-hop question, such as the designer in \"where was the designer of this bridge born?\".", "multi-hop-retrieval");
-  G("self-ask", "Prompting style in which the model writes explicit follow-up questions and answers them, often with a search engine, before the final answer (Press et al., 2022).", "multi-hop-retrieval");
-  G("IRCoT", "Interleaving retrieval with chain-of-thought: each new sentence of the reasoning is used as the next search query (Trivedi et al., 2022).", "multi-hop-retrieval");
+  G("self-ask", "Prompting style in which the model writes explicit follow-up questions and answers them, often with a search engine, before the final answer (<r-n n='Press et al.'>researchers</r-n>, 2022).", "multi-hop-retrieval");
+  G("IRCoT", "Interleaving retrieval with chain-of-thought: each new sentence of the reasoning is used as the next search query (<r-n n='Trivedi et al.'>researchers</r-n>, 2022).", "multi-hop-retrieval");
   G("compositionality gap", "Share of multi-step questions a model gets wrong although it answers every sub-question correctly.", "multi-hop-retrieval");
-  G("HotpotQA", "Benchmark of questions that need two Wikipedia articles to answer (Yang et al., 2018).", "multi-hop-retrieval");
-  G("Self-RAG", "A language model trained to emit reflection tokens that decide when to retrieve and judge passages and its own sentences (Asai et al., 2023).", "self-correcting-rag");
-  G("corrective RAG|CRAG", "RAG with a grader in front: good passages are used, bad ones replaced by a web search, doubtful ones combined with it (Yan et al., 2024).", "self-correcting-rag");
+  G("HotpotQA", "Benchmark of questions that need two Wikipedia articles to answer (<r-n n='Yang et al.'>researchers</r-n>, 2018).", "multi-hop-retrieval");
+  G("Self-RAG", "A language model trained to emit reflection tokens that decide when to retrieve and judge passages and its own sentences (<r-n n='Asai et al.'>researchers</r-n>, 2023).", "self-correcting-rag");
+  G("corrective RAG|CRAG", "RAG with a grader in front: good passages are used, bad ones replaced by a web search, doubtful ones combined with it (<r-n n='Yan et al.'>researchers</r-n>, 2024).", "self-correcting-rag");
   G("reflection token|reflection tokens", "Special tokens with which Self-RAG marks whether to retrieve, whether a passage is relevant and whether a sentence is supported.", "self-correcting-rag");
   G("retrieval grader|retrieval evaluator|relevance grader", "A model that scores how relevant a retrieved passage is to the question before it is used.", "self-correcting-rag");
   G("agentic RAG", "RAG in which the model decides itself whether, where and how often to search, instead of running one fixed search.", "agentic-rag");
   G("query routing|query router", "Choosing for each question which source or pipeline should handle it, such as documents, web, database or no search.", "agentic-rag");
-  G("Adaptive-RAG", "Sends each question to no retrieval, one search or a multi-step loop, chosen by a small classifier of its difficulty (Jeong et al., 2024).", "agentic-rag");
-  G("Search-R1", "Reinforcement learning that teaches an LLM to call a search engine while reasoning, rewarded only for the final answer (Jin et al., 2025).", "agentic-rag");
-  G("WebGPT", "GPT-3 fine-tuned to answer questions by using a text-based web browser (Nakano et al., 2021).", "agentic-rag");
+  G("Adaptive-RAG", "Sends each question to no retrieval, one search or a multi-step loop, chosen by a small classifier of its difficulty (<r-n n='Jeong et al.'>researchers</r-n>, 2024).", "agentic-rag");
+  G("Search-R1", "Reinforcement learning that teaches an LLM to call a search engine while reasoning, rewarded only for the final answer (<r-n n='Jin et al.'>researchers</r-n>, 2025).", "agentic-rag");
+  G("WebGPT", "GPT-3 fine-tuned to answer questions by using a text-based web browser (<r-n n='Nakano et al.'>researchers</r-n>, 2021).", "agentic-rag");
 
   G("hard negative|hard negatives", "A wrong answer that looks right, for example a passage on the same topic that does not answer the question. Training on these teaches a retriever the details.", "dense-retrieval");
-  G("dense passage retrieval|DPR", "The 2020 retriever of Karpukhin et al.: two BERT encoders trained with in-batch negatives and one BM25 hard negative per question, the first dense method to clearly beat BM25 in question answering.", "dense-retrieval");
+  G("dense passage retrieval|DPR", "The 2020 retriever of <r-n n='Karpukhin et al.'>researchers</r-n>: two BERT encoders trained with in-batch negatives and one BM25 hard negative per question, the first dense method to clearly beat BM25 in question answering.", "dense-retrieval");
   G("BEIR", "A benchmark of retrieval tasks from many domains, used to test how retrievers do on data they were not trained on.", "dense-retrieval");
   G("inverted index|posting list|posting lists", "The data structure of keyword search: for every word, the list of documents that contain it, with a weight. A query only reads the lists of its own words.", "learned-sparse-retrieval");
   G("SPLADE|learned sparse retrieval|learned sparse", "Retrieval with a neural model that turns a text into a short list of weighted vocabulary words, including related words the text never used, stored in a normal keyword index.", "learned-sparse-retrieval");
@@ -2333,7 +2333,7 @@
   G("domain and range", "For a relation in an ontology: the class its subjects belong to and the class its objects belong to.", "ontology-rag");
   G("schema-guided extraction", "Asking an LLM to extract facts only for a given list of classes and relations, instead of letting it invent names.", "ontology-rag");
 
-  G("GCN|graph convolutional network|graph convolutional networks", "The graph network of Kipf and Welling (2017): each layer averages a node with its neighbours, weighted by degree, then applies one learned matrix.", "gnn");
+  G("GCN|graph convolutional network|graph convolutional networks", "The graph network of <r-n n='Kipf and Welling'>researchers</r-n> (2017): each layer averages a node with its neighbours, weighted by degree, then applies one learned matrix.", "gnn");
   G("GraphSAGE", "A graph network that samples a fixed number of neighbours per node and learns a rule for combining them, so it also works for nodes that arrive later.", "graphsage-gat");
   G("GAT|graph attention network|graph attention networks", "A graph network that gives every neighbour a learned weight, computed from the features of both nodes with a softmax.", "graphsage-gat");
   G("GATv2|dynamic attention|static attention", "A corrected graph attention network. In the original GAT all nodes share one ranking of neighbours (static attention); in GATv2 each node can have its own (dynamic attention).", "graphsage-gat");
@@ -2350,11 +2350,11 @@
   G("information content", "How surprising a concept is: minus the logarithm of the chance that a random mention falls under it. The root of a taxonomy has 0 bits, rare concepts have many.", "taxonomy-similarity");
   G("lowest common ancestor|lowest common subsumer", "The most specific category in a hierarchy that contains both of two concepts.", "taxonomy-similarity");
   G("Wu–Palmer|Wu-Palmer similarity", "Similarity of two concepts in a tree: twice the depth of their lowest common ancestor divided by the sum of their own depths.", "taxonomy-similarity");
-  G("Resnik similarity|Resnik", "Similarity of two concepts measured as the information content of their lowest common ancestor (Resnik, 1995).", "taxonomy-similarity");
-  G("Lin similarity", "Shared information divided by total information of two concepts in a taxonomy; 1 only for identical concepts (Lin, 1998).", "taxonomy-similarity");
+  G("Resnik similarity|Resnik", "Similarity of two concepts measured as the information content of their lowest common ancestor (<r-n n='Resnik'>a researcher</r-n>, 1995).", "taxonomy-similarity");
+  G("Lin similarity", "Shared information divided by total information of two concepts in a taxonomy; 1 only for identical concepts (<r-n n='Lin'>a researcher</r-n>, 1998).", "taxonomy-similarity");
   G("semantic similarity", "How alike two meanings are. Similar things share a category (car, bicycle); related things merely go together (car, petrol).", "taxonomy-similarity");
   G("knowledge graph construction|triple extraction", "Turning text or tables into a graph of facts: finding entities and relations, merging duplicates, filtering doubtful facts.", "kg-construction");
-  G("Hearst pattern|Hearst patterns", "A phrase such as \"fruits such as apples\" that reveals an is-a relation in plain text (Hearst, 1992).", "kg-construction");
+  G("Hearst pattern|Hearst patterns", "A phrase such as \"fruits such as apples\" that reveals an is-a relation in plain text (<r-n n='Hearst'>a researcher</r-n>, 1992).", "kg-construction");
   G("distant supervision", "Creating training examples automatically by assuming that a sentence mentioning two linked entities expresses that link.", "kg-construction");
   G("coreference|coreference resolution", "Working out which expressions in a text refer to the same thing, for example who \"she\" is.", "kg-construction");
   G("canonicalisation|canonicalization|canonicalise", "Mapping different names of one entity, or different phrases for one relation, to a single agreed form.", "kg-construction");
@@ -2362,8 +2362,8 @@
   G("entity linking|entity disambiguation|named entity disambiguation", "Deciding which entry of a knowledge base a name in a text refers to.", "entity-linking");
   G("commonness", "The share of links with a given text that point to a given entity; the popularity of one meaning of a name.", "entity-linking");
   G("NIL mention|NIL mentions", "A name in a text whose entity is not in the knowledge base.", "entity-linking");
-  G("Milne–Witten relatedness|Milne–Witten", "Relatedness of two encyclopedia pages computed from how many pages link to both (Milne and Witten, 2008).", "entity-linking");
-  G("BLINK", "Entity linker by Wu et al. (2020): two text encoders fetch candidate entities from their descriptions, a slower model picks the best.", "entity-linking");
+  G("Milne–Witten relatedness|Milne–Witten", "Relatedness of two encyclopedia pages computed from how many pages link to both (<r-n n='Milne and Witten'>researchers</r-n>, 2008).", "entity-linking");
+  G("BLINK", "Entity linker by <r-n n='Wu et al.'>researchers</r-n> (2020): two text encoders fetch candidate entities from their descriptions, a slower model picks the best.", "entity-linking");
   G("entity resolution|record linkage|entity matching|deduplication of records", "Finding records that describe the same real-world person or thing although they share no common key.", "entity-resolution");
   G("Fellegi–Sunter|Fellegi–Sunter model", "Theory of record linkage (1969): add up log-likelihood ratios over the fields, link above one threshold, reject below another, review in between.", "entity-resolution");
   G("match weight|match weights", "The evidence, in bits, that two records belong together: the logarithm of how much likelier the observed agreement is in true pairs than in strangers.", "entity-resolution");
@@ -2376,17 +2376,17 @@
   G("listwise reranking|listwise reranker|RankGPT", "Letting a language model sort a whole window of passages in one call, instead of scoring each passage (pointwise) or comparing two at a time (pairwise).", "rerankers");
   G("rank fusion|CombSUM", "Merging the result lists of several search engines into one, by adding rescaled scores or by using only the positions.", "hybrid-search");
 
-  G("Leiden algorithm|Leiden", "Community detection method (Traag, Waltman and van Eck, 2019) that improves on Louvain: it guarantees that every community is connected, and it gives communities on several levels.", "leiden-algorithm");
+  G("Leiden algorithm|Leiden", "Community detection method (<r-n n='Traag, Waltman and van Eck'>researchers</r-n>, 2019) that improves on Louvain: it guarantees that every community is connected, and it gives communities on several levels.", "leiden-algorithm");
   G("community report|community reports|community summary|community summaries", "In GraphRAG, a short text written by an LLM about one group of closely linked entities. Broad questions are answered from these reports.", "graphrag");
   G("global search", "In GraphRAG, answering a question about the whole collection by asking every community report of one level and merging the best partial answers.", "graphrag");
   G("entity extraction", "Finding the people, places, organisations and things named in a text, today often with an LLM. In GraphRAG they become the nodes of the graph.", "graphrag");
   G("map-reduce", "Split the work into independent parts (map), then merge the partial results (reduce). GraphRAG answers broad questions this way, one report at a time.", "graphrag");
   G("LazyGraphRAG", "A GraphRAG variant from Microsoft Research (2024) that uses no LLM for indexing: it links noun phrases that occur together and lets the LLM judge chunks only when a question arrives.", "lazy-graphrag");
-  G("LightRAG", "A graph-based RAG method (Guo et al., 2024) without community reports. It searches for specific entities and for broader themes, and merges new documents into the existing graph.", "lazy-graphrag");
+  G("LightRAG", "A graph-based RAG method (<r-n n='Guo et al.'>researchers</r-n>, 2024) without community reports. It searches for specific entities and for broader themes, and merges new documents into the existing graph.", "lazy-graphrag");
   G("DRIFT search", "A GraphRAG search mode from Microsoft Research (2024): a first broad answer from community reports raises follow-up questions, which are answered by local searches.", "lazy-graphrag");
   G("relevance test budget", "In LazyGraphRAG, the number of times an LLM may be asked \"is this chunk relevant?\" for one question. It sets both cost and quality.", "lazy-graphrag");
   G("cache-augmented generation|CAG", "Putting all documents into the prompt once, storing the model's internal state (the KV cache), and reusing it for every question instead of searching.", "long-context-vs-rag");
-  G("Self-Route", "A method by Li et al. (2024): answer with RAG first, and read the full long context only if the model says the retrieved passages are not enough.", "long-context-vs-rag");
+  G("Self-Route", "A method by <r-n n='Li et al.'>researchers</r-n> (2024): answer with RAG first, and read the full long context only if the model says the retrieved passages are not enough.", "long-context-vs-rag");
 
   G("GraphRAG", "Retrieval-augmented generation on a graph of entities taken from the documents (Microsoft Research, 2024). Summaries of the graph's communities make it possible to answer questions about the whole collection.", "graphrag");
 
@@ -2450,10 +2450,10 @@
   G("foreign key|foreign keys", "A column whose value is the identifier of a row in another table, such as the department number of an employee.", "db-to-kg");
   G("semantic layer", "A shared file that defines what business terms such as \"customer\" or \"net revenue\" mean in the database and generates the SQL for them.", "db-to-kg");
   G("knowledge graph embedding|knowledge graph embeddings", "A learned vector for every entity and a movement (shift, stretch or turn) for every relation, used to guess missing facts.", "kg-embeddings");
-  G("TransE", "A knowledge graph embedding in which a relation is a shift: start point plus relation vector should land on the answer (Bordes et al., 2013).", "kg-embeddings");
+  G("TransE", "A knowledge graph embedding in which a relation is a shift: start point plus relation vector should land on the answer (<r-n n='Bordes et al.'>researchers</r-n>, 2013).", "kg-embeddings");
   G("DistMult", "A knowledge graph embedding that multiplies start, relation and answer coordinate by coordinate. It scores a fact and its reverse the same.", "kg-embeddings");
-  G("ComplEx", "A knowledge graph embedding like DistMult but with complex numbers, so that a relation can tell forward from backward (Trouillon et al., 2016).", "kg-embeddings");
-  G("RotatE", "A knowledge graph embedding in which a relation turns every complex coordinate by an angle (Sun et al., 2019).", "kg-embeddings");
+  G("ComplEx", "A knowledge graph embedding like DistMult but with complex numbers, so that a relation can tell forward from backward (<r-n n='Trouillon et al.'>researchers</r-n>, 2016).", "kg-embeddings");
+  G("RotatE", "A knowledge graph embedding in which a relation turns every complex coordinate by an angle (<r-n n='Sun et al.'>researchers</r-n>, 2019).", "kg-embeddings");
   G("RESCAL", "An early knowledge graph embedding (2011) that factorizes the stack of yes/no tables, one per relation, with a full matrix for each relation.", "kg-embeddings");
   G("symmetric relation|symmetric relations", "A relation that holds in both directions, such as \"married to\".", "kg-embeddings");
   G("hyperbolic space|hyperbolic geometry|hyperbolic plane", "A curved space in which the room at distance r grows exponentially, so that trees fit in without crowding.", "hyperbolic-box-embeddings");
@@ -2474,16 +2474,16 @@
 
   G("prompt engineering|prompt programming", "Writing and testing the text given to a language model so that only the intended reading of the task remains: instruction, format, examples, delimiters.", "prompt-engineering");
   G("system prompt", "Instructions placed before the conversation that set the rules for a language model application; users usually do not see them.", "prompt-engineering");
-  G("APE|Automatic Prompt Engineer|automatic prompt optimization", "Letting a language model write candidate instructions, scoring each on example cases and keeping the best (Zhou et al., 2022).", "prompt-engineering");
-  G("DSPy", "A framework in which you write a language model pipeline as a program and a compiler searches for the instructions and examples that score best on your metric (Khattab et al., 2023).", "prompt-engineering");
+  G("APE|Automatic Prompt Engineer|automatic prompt optimization", "Letting a language model write candidate instructions, scoring each on example cases and keeping the best (<r-n n='Zhou et al.'>researchers</r-n>, 2022).", "prompt-engineering");
+  G("DSPy", "A framework in which you write a language model pipeline as a program and a compiler searches for the instructions and examples that score best on your metric (<r-n n='Khattab et al.'>researchers</r-n>, 2023).", "prompt-engineering");
   G("delimiter|delimiters", "Marks such as tags or quotes that show where the data in a prompt begins and ends, so that it is not read as an instruction.", "prompt-engineering");
   G("chain-of-thought prompting|zero-shot chain of thought", "Asking a language model to write intermediate steps before the answer, through solved examples or a sentence like \"Let's think step by step\".", "chain-of-thought");
-  G("scratchpad|scratchpads", "Text in which a model writes intermediate results, so that later steps can read them instead of recomputing everything at once (Nye et al., 2021).", "chain-of-thought");
-  G("tree of thoughts|tree-of-thoughts|ToT", "Solving a problem by search: the model proposes several next thoughts, judges the partial solutions, keeps the best few and continues from them (Yao et al., 2023).", "tree-of-thoughts");
-  G("adaptive-consistency|adaptive consistency", "Sampling chains of thought only until one answer leads the vote clearly, so easy questions cost fewer samples (Aggarwal et al., 2023).", "tree-of-thoughts");
+  G("scratchpad|scratchpads", "Text in which a model writes intermediate results, so that later steps can read them instead of recomputing everything at once (<r-n n='Nye et al.'>researchers</r-n>, 2021).", "chain-of-thought");
+  G("tree of thoughts|tree-of-thoughts|ToT", "Solving a problem by search: the model proposes several next thoughts, judges the partial solutions, keeps the best few and continues from them (<r-n n='Yao et al.'>researchers</r-n>, 2023).", "tree-of-thoughts");
+  G("adaptive-consistency|adaptive consistency", "Sampling chains of thought only until one answer leads the vote clearly, so easy questions cost fewer samples (<r-n n='Aggarwal et al.'>researchers</r-n>, 2023).", "tree-of-thoughts");
   G("Game of 24", "A puzzle: combine four numbers with plus, minus, times and divide to get 24. A standard test for search with language models.", "tree-of-thoughts");
 
-  G("self-consistency|self-consistency decoding", "Sampling several chains of thought for the same question and returning the most frequent final answer (Wang et al., 2022).", "tree-of-thoughts");
+  G("self-consistency|self-consistency decoding", "Sampling several chains of thought for the same question and returning the most frequent final answer (<r-n n='Wang et al.'>researchers</r-n>, 2022).", "tree-of-thoughts");
 
   G("PAC learning|probably approximately correct|PAC-learned", "A definition of successful learning: with enough random examples, the learned rule has a small error (approximately correct) for all but a small share of unlucky samples (probably), whatever the data distribution.", "pac-learning");
   G("sample complexity", "The number of training examples needed to reach a given error with a given confidence.", "pac-learning");
@@ -2537,8 +2537,8 @@
   G("inductive logic programming|FOIL", "Learning if–then rules in logic from examples and background facts.", "kg-completion-rules");
   G("NBFNet|Neural Bellman–Ford Networks|Neural Bellman-Ford Networks", "A graph neural network that scores a possible link by combining all paths between the two entities, without a vector per entity.", "kg-completion-rules");
   G("AnyBURL", "A fast method that samples paths in a knowledge graph and turns them into rules, with more rules the longer it runs.", "kg-completion-rules");
-  G("Query2Box", "Answers multi-step questions on a knowledge graph by moving, widening and intersecting boxes in an embedding space (Ren et al., 2020).", "kg-logical-queries");
-  G("BetaE", "Answers multi-step questions with \"and\", \"or\" and \"not\" by describing sets of entities with Beta distributions (Ren & Leskovec, 2020).", "kg-logical-queries");
+  G("Query2Box", "Answers multi-step questions on a knowledge graph by moving, widening and intersecting boxes in an embedding space (<r-n n='Ren et al.'>researchers</r-n>, 2020).", "kg-logical-queries");
+  G("BetaE", "Answers multi-step questions with \"and\", \"or\" and \"not\" by describing sets of entities with Beta distributions (<r-n n='Ren & Leskovec'>researchers</r-n>, 2020).", "kg-logical-queries");
   G("t-norm|t-norms", "A fuzzy version of \"and\": combines two truth values between 0 and 1, for example by their product or their minimum.", "kg-logical-queries");
   G("Allen's interval algebra|interval algebra", "The 13 ways in which two periods can relate to each other (before, meets, overlaps, during and so on) and rules for combining them.", "temporal-knowledge-graphs");
 
@@ -2552,7 +2552,7 @@
   G("PGExplainer", "Trains one small network that produces explanation masks for all predictions of a graph network at once.", "explaining-gnns");
   G("SubgraphX", "Explains a graph network by searching for a small connected subgraph and scoring it with Shapley values.", "explaining-gnns");
   G("computation graph of a node", "All nodes and links within L hops of a node: everything an L-layer graph network can use for its prediction.", "explaining-gnns");
-  G("Nettack", "An attack on graph networks (Zügner et al., 2018) that flips a few links or features around one target node until it is misclassified, while the graph still looks normal.", "graph-adversarial-attacks");
+  G("Nettack", "An attack on graph networks (<r-n n='Zügner et al.'>researchers</r-n>, 2018) that flips a few links or features around one target node until it is misclassified, while the graph still looks normal.", "graph-adversarial-attacks");
   G("Metattack", "An attack that changes the graph before training so that every model trained on it performs badly.", "graph-adversarial-attacks");
   G("evasion attack|evasion attacks", "Manipulating the input of a finished model so that it gives a wrong answer. The opposite is poisoning, which manipulates the training data.", "graph-adversarial-attacks");
   G("adaptive attack|adaptive attacks|adaptive attacker", "An attack designed with knowledge of the defence. Only a defence that survives it can be called robust.", "graph-adversarial-attacks");
@@ -2579,7 +2579,7 @@
 
   G("counterfactual explanation|counterfactual explanations", "Explains a decision by the smallest change of the input that would have led to the other decision: \"with 5,000 more in savings you would have been approved\".", "counterfactual-explanations");
   G("recourse|algorithmic recourse", "The ability of a person to get a different decision from a model by changing things that are in their power.", "counterfactual-explanations");
-  G("DiCE", "Method and Python library (Mothilal et al., 2020) that returns several different counterfactual explanations for one case instead of only the closest one.", "counterfactual-explanations");
+  G("DiCE", "Method and Python library (<r-n n='Mothilal et al.'>researchers</r-n>, 2020) that returns several different counterfactual explanations for one case instead of only the closest one.", "counterfactual-explanations");
   G("saliency map|saliency maps", "An image that colours each input pixel by how strongly the model's score reacts to it, usually the absolute gradient.", "saliency-maps");
   G("SmoothGrad", "Averages the gradient map over many slightly noisy copies of the input to get a calmer saliency map.", "saliency-maps");
   G("Grad-CAM|class activation map|class activation mapping", "Heat map for a convolutional network: the feature maps of the last convolution, added up with weights that say how much each speaks for the chosen class. Blurry but readable.", "saliency-maps");
@@ -2602,9 +2602,9 @@
   G("episodic memory", "Memory of events: what happened when. In an agent, a log of past interactions.", "agent-memory");
   G("semantic memory", "Memory of facts detached from the moment they were learned, such as a user's job or preferences.", "agent-memory");
   G("procedural memory", "Memory of how to do something. In an agent: instructions, saved scripts or skills, and the model's weights.", "agent-memory");
-  G("generative agents", "Characters in a simulated town driven by a language model with a memory stream, reflection and planning (Park et al., 2023).", "agent-memory");
-  G("MemGPT", "An agent design that treats the context window like main memory and a database like a disk, with the model moving notes between them itself (Packer et al., 2023).", "agent-memory");
-  G("LongMemEval", "A benchmark (Wu et al., 2024) that asks chat assistants about facts from many past sessions, including updated facts, dates and things never said.", "agent-memory");
+  G("generative agents", "Characters in a simulated town driven by a language model with a memory stream, reflection and planning (<r-n n='Park et al.'>researchers</r-n>, 2023).", "agent-memory");
+  G("MemGPT", "An agent design that treats the context window like main memory and a database like a disk, with the model moving notes between them itself (<r-n n='Packer et al.'>researchers</r-n>, 2023).", "agent-memory");
+  G("LongMemEval", "A benchmark (<r-n n='Wu et al.'>researchers</r-n>, 2024) that asks chat assistants about facts from many past sessions, including updated facts, dates and things never said.", "agent-memory");
 
   G("Occam bound|Occam's bound", "A guarantee that a rule's true error is at most its training error plus a term that grows with the number of bits needed to describe the rule.", "occams-razor");
   G("Hedge algorithm (experts)", "An online learning method that splits its trust among experts and multiplies an expert's share by e^(−η·loss) after each round.", "online-learning-regret");
@@ -2623,12 +2623,12 @@
   G("relational entity graph", "The graph of a database: every row is a node, every foreign-key reference is a link, and rows carry time stamps.", "relational-deep-learning");
   G("RelBench", "A public benchmark for learning on relational databases: several real databases with prediction tasks and time-based splits.", "relational-deep-learning");
 
-  G("Markov logic|Markov logic network|Markov logic networks", "Logic in which every rule has a weight. A world that breaks a rule becomes less likely, not impossible (Richardson & Domingos, 2006).", "markov-logic-psl");
+  G("Markov logic|Markov logic network|Markov logic networks", "Logic in which every rule has a weight. A world that breaks a rule becomes less likely, not impossible (<r-n n='Richardson & Domingos'>researchers</r-n>, 2006).", "markov-logic-psl");
   G("probabilistic soft logic|PSL", "Weighted rules over statements that can be partly true, between 0 and 1. The best state is found by solving a convex problem.", "markov-logic-psl");
   G("distance to satisfaction", "In soft logic, how far a rule is from being fulfilled: the truth of its condition minus the truth of its conclusion, or 0.", "markov-logic-psl");
   G("neuro-symbolic|neurosymbolic", "Combining neural networks, which learn from examples, with logic or programs, which follow exact rules.", "neuro-symbolic-reasoning");
-  G("DeepProbLog", "A system that plugs neural networks into a probabilistic logic program and trains them through it (Manhaeve et al., 2018).", "neuro-symbolic-reasoning");
-  G("semantic loss", "An extra training penalty that is large when a network's outputs are unlikely to satisfy a given logical rule (Xu et al., 2018).", "neuro-symbolic-reasoning");
+  G("DeepProbLog", "A system that plugs neural networks into a probabilistic logic program and trains them through it (<r-n n='Manhaeve et al.'>researchers</r-n>, 2018).", "neuro-symbolic-reasoning");
+  G("semantic loss", "An extra training penalty that is large when a network's outputs are unlikely to satisfy a given logical rule (<r-n n='Xu et al.'>researchers</r-n>, 2018).", "neuro-symbolic-reasoning");
   G("reasoning shortcut|reasoning shortcuts", "A model gets the rule right with concepts that mean something else than intended, for example digits with swapped names.", "neuro-symbolic-reasoning");
   G("AlphaGeometry", "A system for olympiad geometry: a language model suggests extra points and lines, a symbolic engine does the proof (2024).", "neuro-symbolic-reasoning");
   G("filtered ranks|filtered rank", "Test rule for link prediction: other answers already known to be right are removed before the position of the hidden answer is counted.", "kg-quality-evaluation");
@@ -2665,18 +2665,18 @@
   G("GraphAny", "A graph foundation model for node classification: closed-form linear models per graph, mixed by a small pretrained attention network that looks only at how they agree.", "graph-foundation-models");
   G("ULTRA", "A foundation model for knowledge graphs: it builds relation vectors from a graph of how relations meet, so it can complete graphs with unseen relations.", "graph-foundation-models");
 
-  G("EGNN|E(n)-equivariant graph neural network", "Graph network for atoms or points in space (Satorras et al., 2021): messages see only distances, positions move along the connecting lines, so turning the input turns the output.", "equivariant-gnn");
-  G("SchNet|continuous-filter convolution", "Graph network for molecules (Schütt et al., 2017) that looks only at distances between atoms, described by a row of soft distance detectors.", "equivariant-gnn");
+  G("EGNN|E(n)-equivariant graph neural network", "Graph network for atoms or points in space (<r-n n='Satorras et al.'>researchers</r-n>, 2021): messages see only distances, positions move along the connecting lines, so turning the input turns the output.", "equivariant-gnn");
+  G("SchNet|continuous-filter convolution", "Graph network for molecules (<r-n n='Schütt et al.'>researchers</r-n>, 2017) that looks only at distances between atoms, described by a row of soft distance detectors.", "equivariant-gnn");
   G("NequIP|MACE|tensor field network", "Equivariant networks for atoms whose features are themselves arrows and higher shapes, not only plain numbers. Widely used to learn the forces in molecules and materials.", "equivariant-gnn");
   G("chirality|chiral", "Left- or right-handedness: a molecule and its mirror image have the same distances but cannot be turned into each other. Networks that treat mirror images alike cannot tell them apart.", "equivariant-gnn");
   G("graph autoencoder|GAE|graph autoencoders", "A graph network that gives each node a few numbers from which a simple decoder rebuilds the links. Pairs with a high score but no link are candidates for missing links.", "graph-autoencoders");
-  G("VGAE|variational graph autoencoder", "Graph autoencoder in which every node is a small cloud (mean and width) kept close to one standard cloud (Kipf & Welling, 2016).", "graph-autoencoders");
+  G("VGAE|variational graph autoencoder", "Graph autoencoder in which every node is a small cloud (mean and width) kept close to one standard cloud (<r-n n='Kipf & Welling'>researchers</r-n>, 2016).", "graph-autoencoders");
   G("inner-product decoder|inner product decoder", "Predicts a link when two node embeddings point the same way: the probability is the sigmoid of their inner product. It cannot express directions or two-sided graphs well.", "graph-autoencoders");
   G("posterior collapse", "Failure of variational autoencoders: the pull towards the standard distribution wins, every input gets the same cloud, and the code carries no information.", "graph-autoencoders");
-  G("Deep Graph Infomax|DGI", "Self-supervised learning on graphs (Veličković et al., 2019): tell real nodes from nodes with shuffled features by comparing each with a summary of the whole graph.", "graph-self-supervised");
+  G("Deep Graph Infomax|DGI", "Self-supervised learning on graphs (<r-n n='Veličković et al.'>researchers</r-n>, 2019): tell real nodes from nodes with shuffled features by comparing each with a summary of the whole graph.", "graph-self-supervised");
   G("GraphCL|GRACE|graph contrastive learning", "Damage a graph in two random ways and train the network to recognise what belongs together: whole graphs in GraphCL, single nodes in GRACE (both 2020).", "graph-self-supervised");
-  G("BGRL", "Self-supervised learning on graphs without negative pairs (Thakoor et al., 2022): one network predicts the output of its own slowly updated copy for another damaged view.", "graph-self-supervised");
-  G("GraphMAE", "Masked graph autoencoder (Hou et al., 2022): hide the features of many nodes and rebuild them from the neighbours, scored by a cosine error.", "graph-self-supervised");
+  G("BGRL", "Self-supervised learning on graphs without negative pairs (<r-n n='Thakoor et al.'>researchers</r-n>, 2022): one network predicts the output of its own slowly updated copy for another damaged view.", "graph-self-supervised");
+  G("GraphMAE", "Masked graph autoencoder (<r-n n='Hou et al.'>researchers</r-n>, 2022): hide the features of many nodes and rebuild them from the neighbours, scored by a cosine error.", "graph-self-supervised");
 
   G("shadow model|shadow models", "A copy of the attacked model that the attacker trains on own data. Because the attacker knows which rows it saw, it shows how a model behaves on members and on strangers.", "membership-inference");
   G("model inversion", "An attack that reconstructs an average training example of a class, such as a face, by searching for the input that makes the model most confident.", "membership-inference");
@@ -2723,27 +2723,27 @@
 
   G("offline reinforcement learning|offline RL|batch RL", "Learning a policy from a fixed log of past decisions, without any new interaction with the world.", "offline-rl");
   G("extrapolation error", "The made-up values a learned value function gives to actions that never occur in the data. Q-learning's maximum picks exactly the overrated ones.", "offline-rl");
-  G("conservative Q-learning|CQL", "Offline RL method that pushes down the values of actions that look good but are rare in the log, and pushes up logged actions (Kumar et al., 2020).", "offline-rl");
-  G("implicit Q-learning|IQL", "Offline RL method that never evaluates unseen actions: it estimates the value of good logged actions with an expectile (Kostrikov et al., 2021).", "offline-rl");
+  G("conservative Q-learning|CQL", "Offline RL method that pushes down the values of actions that look good but are rare in the log, and pushes up logged actions (<r-n n='Kumar et al.'>researchers</r-n>, 2020).", "offline-rl");
+  G("implicit Q-learning|IQL", "Offline RL method that never evaluates unseen actions: it estimates the value of good logged actions with an expectile (<r-n n='Kostrikov et al.'>researchers</r-n>, 2021).", "offline-rl");
   G("behaviour policy|behavior policy", "The policy that produced the data, which may differ from the policy being learned or evaluated.", "offline-rl");
   G("imitation learning", "Learning to act by copying demonstrations of an expert instead of maximising a reward.", "imitation-learning");
   G("behaviour cloning|behavior cloning", "The simplest imitation learning: predict the expert's action from the situation with ordinary supervised learning.", "imitation-learning");
-  G("DAgger|dataset aggregation", "Imitation learning in rounds: the learner acts, the expert labels the situations it got into, and the labels are added to the training data (Ross et al., 2011).", "imitation-learning");
+  G("DAgger|dataset aggregation", "Imitation learning in rounds: the learner acts, the expert labels the situations it got into, and the labels are added to the training data (<r-n n='Ross et al.'>researchers</r-n>, 2011).", "imitation-learning");
   G("action chunking", "Predicting several future actions at once and executing them together, which leaves fewer moments at which errors can pile up.", "imitation-learning");
-  G("Diffusion Policy", "A robot policy that generates its actions with a diffusion model, so it can represent several different good ways to act (Chi et al., 2023).", "imitation-learning");
+  G("Diffusion Policy", "A robot policy that generates its actions with a diffusion model, so it can represent several different good ways to act (<r-n n='Chi et al.'>researchers</r-n>, 2023).", "imitation-learning");
   G("inverse reinforcement learning|inverse RL|IRL", "Working out which reward somebody is maximising from the way they behave.", "inverse-rl");
   G("feature counts|feature count", "In inverse RL: how much of each feature (such as steps on grass) a route collects. A model with the same average counts as the expert earns the same reward.", "inverse-rl");
-  G("apprenticeship learning", "Finding a policy that performs as well as an expert by matching the expert's average features, without knowing the true reward (Abbeel and Ng, 2004).", "inverse-rl");
-  G("GAIL|generative adversarial imitation learning", "Imitation learning in which a discriminator learns to tell the expert from the learner, and its verdict serves as the reward (Ho and Ermon, 2016).", "inverse-rl");
+  G("apprenticeship learning", "Finding a policy that performs as well as an expert by matching the expert's average features, without knowing the true reward (<r-n n='Abbeel and Ng'>researchers</r-n>, 2004).", "inverse-rl");
+  G("GAIL|generative adversarial imitation learning", "Imitation learning in which a discriminator learns to tell the expert from the learner, and its verdict serves as the reward (<r-n n='Ho and Ermon'>researchers</r-n>, 2016).", "inverse-rl");
 
   G("truncated backpropagation through time|truncated BPTT", "Backpropagation through time that stops after a fixed number of steps back. It saves memory and time, but the network gets no learning signal about links longer than the window.", "bptt-gradient-clipping");
   G("global norm|global gradient norm", "The length of the gradient of all parameters stacked into one long vector. Clipping by global norm shrinks the whole vector and so keeps its direction.", "bptt-gradient-clipping");
   G("recurrent weights|recurrent weight", "The weights that connect a recurrent network's hidden state at one time step to its hidden state at the next.", "rnn-lstm");
-  G("RMSProp", "Optimizer that divides each gradient entry by the root of a fading average of its recent squares. Hinton proposed it in his 2012 online lectures; Adam is RMSProp with momentum and a start-up correction.", "adaptive-optimizers");
+  G("RMSProp", "Optimizer that divides each gradient entry by the root of a fading average of its recent squares. <r-n n='Hinton'>A researcher</r-n> proposed it in his 2012 online lectures; Adam is RMSProp with momentum and a start-up correction.", "adaptive-optimizers");
   G("adaptive optimizer|adaptive optimizers|adaptive gradient method", "An optimizer that sets a separate step size per weight (or per direction) from the sizes of past gradients, such as AdaGrad, RMSProp, Adam or Shampoo.", "adaptive-optimizers");
-  G("Lion optimizer", "Optimizer found by program search (Chen et al., 2023). It moves every weight by the same amount and uses only the sign of the momentum, so it stores one number per weight.", "adaptive-optimizers");
+  G("Lion optimizer", "Optimizer found by program search (<r-n n='Chen et al.'>researchers</r-n>, 2023). It moves every weight by the same amount and uses only the sign of the momentum, so it stores one number per weight.", "adaptive-optimizers");
   G("Shampoo", "Optimizer that treats a layer's weights as a matrix and rescales its gradient with a row matrix and a column matrix, so it can equalise directions that are not aligned with single weights.", "adaptive-optimizers");
-  G("SOAP optimizer|SOAP", "Optimizer (Vyas et al., 2024) that runs Adam in the eigenvector axes of Shampoo's row and column matrices.", "adaptive-optimizers");
+  G("SOAP optimizer|SOAP", "Optimizer (<r-n n='Vyas et al.'>researchers</r-n>, 2024) that runs Adam in the eigenvector axes of Shampoo's row and column matrices.", "adaptive-optimizers");
   G("decoupled weight decay", "Shrinking the weights a little in every step, separately from the adaptive rescaling of the gradient. It is what distinguishes AdamW from Adam with an L2 penalty.", "adaptive-optimizers");
   G("critical batch size|gradient noise scale", "The batch size beyond which extra examples hardly speed up training: roughly the variance of single-example gradients divided by the squared length of the average gradient.", "batch-size-scaling");
   G("square-root scaling rule|square-root rule", "Rule that multiplies the learning rate by √k when the batch grows k-fold; derived for Adam and RMSProp, whose steps are already divided by the gradient size.", "batch-size-scaling");
@@ -2781,13 +2781,13 @@
   G("hypernetwork|hypernetworks", "A neural network whose output is the set of weights of another network, usually computed from a description of the task.", "hypernetworks");
   G("main network|target network (hypernetworks)", "In a hypernetwork setup, the network that does the actual task with weights written by the hypernetwork; it has no trainable weights of its own.", "hypernetworks");
   G("fast weights|fast weight", "Weights that change during use, computed by another network or from recent activity, in contrast to slow weights that change only through training.", "hypernetworks");
-  G("Text-to-LoRA", "A hypernetwork (Charakorn et al., 2025) that reads a description of a task and writes a LoRA adapter for a language model in one pass.", "hypernetworks");
+  G("Text-to-LoRA", "A hypernetwork (<r-n n='Charakorn et al.'>researchers</r-n>, 2025) that reads a description of a task and writes a LoRA adapter for a language model in one pass.", "hypernetworks");
   G("memory-augmented network|memory-augmented neural network|memory-augmented networks", "A neural network with a separate table of memory that it reads from and writes to through learned, soft pointers.", "memory-augmented-networks");
-  G("Neural Turing Machine|Neural Turing Machines|NTM", "A controller network with read and write heads that move softly over an external memory, so that simple algorithms such as copying can be learned by gradient descent (Graves et al., 2014).", "memory-augmented-networks");
+  G("Neural Turing Machine|Neural Turing Machines|NTM", "A controller network with read and write heads that move softly over an external memory, so that simple algorithms such as copying can be learned by gradient descent (<r-n n='Graves et al.'>researchers</r-n>, 2014).", "memory-augmented-networks");
   G("Differentiable Neural Computer|DNC", "Successor of the Neural Turing Machine (2016) that can also allocate and free memory slots and follow the order in which they were written.", "memory-augmented-networks");
   G("content-based addressing|content addressing", "Finding a memory line by what it contains: compare a key with every line and turn the similarities into weights. The same operation as attention.", "memory-augmented-networks");
   G("location-based addressing", "Moving a memory pointer relative to where it was, for example one line further, regardless of what is stored there.", "memory-augmented-networks");
-  G("Memory Networks|Memory Network", "Networks that store facts in a list of memory vectors and read the relevant ones to answer a question (Weston et al., 2014).", "memory-augmented-networks");
+  G("Memory Networks|Memory Network", "Networks that store facts in a list of memory vectors and read the relevant ones to answer a question (<r-n n='Weston et al.'>researchers</r-n>, 2014).", "memory-augmented-networks");
   G("metric learning|distance metric learning", "Learning a distance from examples of what belongs together, so that similar items end up close even if they belong to classes never seen in training.", "siamese-metric-learning");
   G("contrastive loss", "A loss on pairs: matching pairs pay for being apart, non-matching pairs pay for being closer than a margin.", "siamese-metric-learning");
   G("semi-hard negative|semi-hard negatives|hard negative mining", "For triplet training: a non-matching example that is farther away than the match but still inside the margin. It gives a useful gradient without being a likely label error.", "siamese-metric-learning");
@@ -2797,8 +2797,8 @@
   G("image classification", "Assigning one label (or a probability for each label) to a whole picture, without saying where the object is.", "image-classification-pipeline");
   G("ImageNet", "A collection of millions of labelled photos (2009). Its yearly 1,000-class contest (ILSVRC, 2010–2017) was the main testing ground for image networks.", "image-classification-pipeline");
   G("train–serve skew|training-serving skew", "Input data being prepared differently in production than in training (other resizing, colour order, scaling), which lowers quality without any error message.", "image-classification-pipeline");
-  G("LeNet|LeNet-5", "LeCun's small convolutional network (1998) with about 60,000 weights that read handwritten digits on cheques.", "cnn-architectures");
-  G("AlexNet", "The 8-layer convolutional network (Krizhevsky, Sutskever & Hinton) that won ImageNet 2012 by a wide margin and started the deep-learning boom in vision.", "cnn-architectures");
+  G("LeNet|LeNet-5", "<r-n n='LeCun'>A researcher</r-n>'s small convolutional network (1998) with about 60,000 weights that read handwritten digits on cheques.", "cnn-architectures");
+  G("AlexNet", "The 8-layer convolutional network (<r-n n='Krizhevsky, Sutskever & Hinton'>researchers</r-n>) that won ImageNet 2012 by a wide margin and started the deep-learning boom in vision.", "cnn-architectures");
   G("VGG|VGG-16", "A plain network of 16–19 layers of 3×3 convolutions (Oxford, 2014). Simple and accurate but very expensive: 138 million weights.", "cnn-architectures");
   G("GoogLeNet|Inception network", "Google's 2014 network built from modules that run 1×1, 3×3 and 5×5 convolutions side by side; about 7 million weights.", "cnn-architectures");
   G("MobileNet", "A family of small networks for phones (2017) built from depthwise-separable convolutions.", "cnn-architectures");
@@ -2822,7 +2822,7 @@
 
   G("multi-agent reinforcement learning|multi-agent RL|MARL", "Several learners act in the same world at once, so each of them is part of the others' changing environment.", "multi-agent-rl");
   G("self-play", "Learning a game by playing against copies of yourself, current or old, so that the opponent is always about as strong as you.", "multi-agent-rl");
-  G("fictitious play", "Learning rule for games: always play the best answer to the opponent's average behaviour so far (Brown, 1951).", "multi-agent-rl");
+  G("fictitious play", "Learning rule for games: always play the best answer to the opponent's average behaviour so far (<r-n n='Brown'>a researcher</r-n>, 1951).", "multi-agent-rl");
   G("regret matching", "Play each action in proportion to how much you regret not having played it before. In two-player zero-sum games the average policies approach equilibrium.", "multi-agent-rl");
   G("Nash equilibrium|Nash equilibria", "A combination of policies in which no player can gain by changing only their own.", "multi-agent-rl");
   G("exploitability", "How much a perfect opponent could gain against your policy; zero exactly at an equilibrium.", "multi-agent-rl");
@@ -2859,9 +2859,9 @@
   G("QMDP", "Shortcut for hidden states: average the fully informed action values over the belief. It never pays for information.", "pomdp");
   G("decision transformer|decision transformers", "A causal transformer trained to predict logged actions from past states, actions and the return still to come; you steer it by asking for a high return.", "decision-transformer");
   G("return-to-go|returns-to-go", "The reward still to be collected from this step to the end of the episode.", "decision-transformer");
-  G("upside-down RL", "Reinforcement learning with the desired reward as an input of the policy instead of a predicted output (Schmidhuber, 2019).", "decision-transformer");
+  G("upside-down RL", "Reinforcement learning with the desired reward as an input of the policy instead of a predicted output (<r-n n='Schmidhuber'>a researcher</r-n>, 2019).", "decision-transformer");
   G("return-conditioned|outcome-conditioned", "A policy trained on logged actions together with the result they led to, and later asked for a good result.", "decision-transformer");
-  G("Trajectory Transformer", "Sequence model of states, actions and rewards that plans by beam search (Janner, Li & Levine, 2021).", "decision-transformer");
+  G("Trajectory Transformer", "Sequence model of states, actions and rewards that plans by beam search (<r-n n='Janner, Li & Levine'>researchers</r-n>, 2021).", "decision-transformer");
 
   G("multi-task learning", "Training one model on several tasks at once, so that the parts they share learn from all the data together.", "multi-task-learning");
   G("parameter sharing|hard parameter sharing|soft parameter sharing", "Letting several tasks use the same weights (hard sharing) or separate weights that are pulled towards each other (soft sharing).", "multi-task-learning");
@@ -2906,7 +2906,7 @@
   G("fully convolutional network|FCN", "A network with only convolutions and no fully connected layers, so it accepts any image size and outputs a map instead of a single answer.", "image-segmentation");
   G("U-Net", "Network that shrinks an image to gather context, enlarges it again, and passes the fine early maps across by skip connections. Standard for medical images and early diffusion models.", "image-segmentation");
   G("Dice loss|Dice score|Dice coefficient", "Overlap of two regions: twice the shared pixels divided by the sum of both sizes. As a loss it keeps small objects from being ignored.", "image-segmentation");
-  G("Mask R-CNN", "Box detector with an extra branch that draws a mask inside each detected box (He et al., 2017).", "image-segmentation");
+  G("Mask R-CNN", "Box detector with an extra branch that draws a mask inside each detected box (<r-n n='He et al.'>researchers</r-n>, 2017).", "image-segmentation");
   G("dilated convolution|atrous convolution", "Convolution whose filter taps are spread apart, so it sees a larger area without more weights or shrinking the map.", "image-segmentation");
   G("Segment Anything|Segment Anything Model", "Meta's promptable segmentation model (2023): click a point or draw a box, and it returns the mask of the object there, without knowing its name.", "segment-anything");
   G("promptable segmentation", "Segmentation where a click, a box or a phrase says which object is wanted, instead of a fixed list of classes.", "segment-anything");
@@ -2915,7 +2915,7 @@
   G("edge detection", "Finding the places in an image where brightness changes sharply, usually the outlines of objects.", "image-features");
   G("Canny|Canny edge detector", "Classic edge detector (1986): smooth, take gradients, keep only the ridge tops, and follow weak edges that touch strong ones.", "image-features");
   G("HOG|histogram of oriented gradients", "Description of an image by the edge directions in small tiles, normalised against changes of light. Famous for pedestrian detection (2005).", "image-features");
-  G("SIFT", "Scale-invariant feature transform: finds points that can be recognised again after zooming or turning, and gives each a 128-number fingerprint (Lowe, 1999/2004).", "image-features");
+  G("SIFT", "Scale-invariant feature transform: finds points that can be recognised again after zooming or turning, and gives each a 128-number fingerprint (<r-n n='Lowe'>a researcher</r-n>, 1999/2004).", "image-features");
   G("image keypoint|interest point", "A spot in an image that can be found again in another photo of the same scene, such as a corner or a blob.", "image-features");
   G("difference of Gaussians|DoG", "The image blurred a little more minus the image blurred a little less. It responds to blobs of one particular size.", "image-features");
   G("ratio test|Lowe's ratio test", "Accept a match only if the best candidate is clearly closer than the second best. Removes most wrong matches on repeated patterns.", "image-features");
@@ -2945,7 +2945,7 @@
   G("discriminative learning rates", "Giving each layer its own learning rate, smaller for early, general layers and larger for late, specialized ones.", "transfer-learning");
   G("gradual unfreezing", "Fine-tuning that first trains only the last layer and then adds one earlier layer after another.", "transfer-learning");
 
-  G("mixture density network|mixture density networks|MDN", "A neural network whose outputs are the weights, means and widths of a Gaussian mixture, so that it predicts a whole distribution of answers instead of one number (Bishop, 1994).", "mixture-density-networks");
+  G("mixture density network|mixture density networks|MDN", "A neural network whose outputs are the weights, means and widths of a Gaussian mixture, so that it predicts a whole distribution of answers instead of one number (<r-n n='Bishop'>a researcher</r-n>, 1994).", "mixture-density-networks");
   G("inverse problem|inverse problems", "Finding the causes from the effect, such as the joint angles that bring a robot hand to a given point. Often there are several correct answers, or none.", "mixture-density-networks");
   G("group-equivariant convolution|G-CNN|group-equivariant convolutional network", "A convolution that shares each filter not only over positions but also over turned (and mirrored) copies, so that turning the input turns the feature maps in a predictable way.", "equivariant-networks");
   G("steerable filter|steerable filters|steerable CNN|steerable CNNs", "Filters built from a few basis patterns such that the response at any angle can be computed from the responses of the basis. They extend equivariance from quarter turns to all rotations.", "equivariant-networks");
@@ -2953,11 +2953,11 @@
   G("cellular automaton|cellular automata", "A grid of cells that all update their state again and again by the same local rule, looking only at their neighbours. The Game of Life is the best-known example.", "neural-cellular-automata");
   G("neural cellular automaton|neural cellular automata", "A cellular automaton whose update rule is a small neural network trained by gradient descent, for example to grow a picture from one cell and repair it.", "neural-cellular-automata");
   G("Sobel filter|Sobel filters", "A fixed 3×3 filter that estimates how strongly the values change from left to right or from top to bottom; a classic edge detector.", "neural-cellular-automata");
-  G("Game of Life", "John Conway's cellular automaton (1970): a cell survives with two or three living neighbours and is born with exactly three. These rules already produce gliders, oscillators and even computers.", "neural-cellular-automata");
+  G("Game of Life", "<r-n n='John Conway'>A researcher</r-n>'s cellular automaton (1970): a cell survives with two or three living neighbours and is born with exactly three. These rules already produce gliders, oscillators and even computers.", "neural-cellular-automata");
   G("time constant|time constants", "How long a leaky system remembers: after one time constant, about 37% of the old value is left. Short means quick but nervous, long means calm but slow.", "liquid-neural-networks");
-  G("liquid neural network|liquid neural networks|liquid time-constant network|liquid time-constant networks|LTC network", "A continuous-time recurrent network in which the input and the state change the time constant of every neuron, so that its speed adapts after training too (Hasani et al., 2020).", "liquid-neural-networks");
-  G("CfC|closed-form continuous-time network|closed-form continuous-time networks", "A liquid neural network with an explicit formula for the state after any time gap, which avoids solving a differential equation step by step (Hasani et al., 2022).", "liquid-neural-networks");
-  G("neural circuit policy|neural circuit policies", "A very small, sparsely wired liquid controller modelled on the nervous system of a worm; 19 such neurons steered a car along a lane (Lechner et al., 2020).", "liquid-neural-networks");
+  G("liquid neural network|liquid neural networks|liquid time-constant network|liquid time-constant networks|LTC network", "A continuous-time recurrent network in which the input and the state change the time constant of every neuron, so that its speed adapts after training too (<r-n n='Hasani et al.'>researchers</r-n>, 2020).", "liquid-neural-networks");
+  G("CfC|closed-form continuous-time network|closed-form continuous-time networks", "A liquid neural network with an explicit formula for the state after any time gap, which avoids solving a differential equation step by step (<r-n n='Hasani et al.'>researchers</r-n>, 2022).", "liquid-neural-networks");
+  G("neural circuit policy|neural circuit policies", "A very small, sparsely wired liquid controller modelled on the nervous system of a worm; 19 such neurons steered a car along a lane (<r-n n='Lechner et al.'>researchers</r-n>, 2020).", "liquid-neural-networks");
 
   G("keypoint|keypoints|landmark detection", "A named point on an object, such as the left elbow or the corner of an eye, whose position a model should find in an image.", "pose-estimation");
   G("pose estimation|human pose estimation", "Finding the positions of body joints (shoulders, elbows, knees, …) in an image and connecting them into skeletons.", "pose-estimation");
@@ -2968,7 +2968,7 @@
   G("disparity map", "How many pixels a point jumps sideways between the left and the right image of a stereo camera. Near points jump far, distant ones hardly at all.", "stereo-depth");
   G("stereo matching|stereo vision|binocular stereo", "Finding for each pixel of the left image its partner in the right image; the shift between them gives the distance.", "stereo-depth");
   G("baseline distance|stereo baseline", "The distance between the two cameras of a stereo pair. A longer baseline measures far depths more precisely but makes matching harder.", "stereo-depth");
-  G("semi-global matching", "Stereo algorithm (Hirschmüller, 2005) that asks neighbouring pixels to agree, by dynamic programming along several straight lines through the image.", "stereo-depth");
+  G("semi-global matching", "Stereo algorithm (<r-n n='Hirschmüller'>a researcher</r-n>, 2005) that asks neighbouring pixels to agree, by dynamic programming along several straight lines through the image.", "stereo-depth");
   G("monocular depth estimation|monocular depth|relative depth", "Predicting distance from a single image with a trained network. Usually correct in order and proportion, but without absolute scale.", "stereo-depth");
   G("volume rendering", "Computing a pixel's colour by walking along its line of sight and adding up the colours met on the way, weighted by how much light still gets through.", "nerf");
   G("transmittance", "The fraction of light that is still left after travelling some distance through fog or another semi-transparent medium.", "nerf");
@@ -2979,7 +2979,7 @@
 
   G("stemming|stemmer|stemmers", "Cutting word endings by rule so that variants share one form: \"connected\" and \"connection\" both become \"connect\". The result need not be a real word.", "text-preprocessing");
   G("lemmatization|lemmatizer|lemmatizers|lemmatize", "Replacing each word by its dictionary form, e.g. \"mice\" by \"mouse\" and \"ran\" by \"run\". Slower than stemming but makes fewer mistakes.", "text-preprocessing");
-  G("Porter stemmer", "The classic English stemmer (Martin Porter, 1980): about 60 ending rules in five steps, each allowed only if enough of the word is left.", "text-preprocessing");
+  G("Porter stemmer", "The classic English stemmer (<r-n n='Martin Porter'>a researcher</r-n>, 1980): about 60 ending rules in five steps, each allowed only if enough of the word is left.", "text-preprocessing");
   G("over-stemming", "Merging words that should stay apart, e.g. \"organ\" and \"organization\". Searches then return wrong documents.", "text-preprocessing");
   G("under-stemming", "Leaving variants of the same word apart, e.g. \"mouse\" and \"mice\". Searches then miss documents.", "text-preprocessing");
   G("case folding|lowercasing", "Turning all letters into lowercase, so that \"Book\" and \"book\" count as the same word.", "text-preprocessing");
@@ -3007,7 +3007,7 @@
   G("parse tree|parse trees|constituency tree", "A tree that shows how the words of a sentence group into phrases and phrases into bigger phrases.", "parsing");
   G("dependency tree|dependency parsing|dependency parser", "Sentence structure drawn as arrows from each word to the words that depend on it, e.g. from a verb to its subject.", "parsing");
   G("context-free grammar|probabilistic context-free grammar|PCFG", "A set of rewriting rules such as \"a noun phrase is a determiner and a noun\". In the probabilistic version every rule has a probability.", "parsing");
-  G("CKY algorithm|CKY", "Finds all parses of a sentence by filling a triangular table from single words up to the whole sentence (Cocke, Kasami, Younger, 1960s).", "parsing");
+  G("CKY algorithm|CKY", "Finds all parses of a sentence by filling a triangular table from single words up to the whole sentence (<r-n n='Cocke, Kasami, Younger'>researchers</r-n>, 1960s).", "parsing");
   G("shift–reduce parser|shift-reduce parser|transition-based parser", "Builds a parse in one pass from left to right: push the next word onto a stack, or connect the items on top of it.", "parsing");
   G("PP attachment|attachment ambiguity", "The question which word a phrase belongs to: in \"saw the man with the telescope\", the seeing or the man.", "parsing");
   G("Catalan numbers", "The sequence 1, 2, 5, 14, 42, ... that counts, among many other things, the binary trees over a row of items.", "parsing");
@@ -3016,7 +3016,7 @@
   G("biaffine", "A score that is linear in each of two vectors, used to rate every possible head–dependent pair at once.", "parsing");
   G("sentiment analysis|opinion mining", "Deciding whether a text expresses a positive or a negative opinion.", "sentiment-analysis");
   G("sentiment lexicon", "A word list in which every word has a score, for example from very negative to very positive.", "sentiment-analysis");
-  G("VADER", "A word list with five grammar rules for judging the sentiment of short, informal texts (Hutto and Gilbert, 2014).", "sentiment-analysis");
+  G("VADER", "A word list with five grammar rules for judging the sentiment of short, informal texts (<r-n n='Hutto and Gilbert'>researchers</r-n>, 2014).", "sentiment-analysis");
   G("aspect-based sentiment analysis", "Finding what a text judges (battery, screen, price) and the opinion about each, instead of one overall mood.", "sentiment-analysis");
   G("latent semantic analysis|LSA|latent semantic indexing|LSI", "Squeezes a word-by-document table through a few dimensions with the SVD, so that words used in similar documents become similar.", "latent-semantic-analysis");
   G("term-document matrix|word-document matrix", "A table with one row per word and one column per document; the cells hold counts or weights.", "latent-semantic-analysis");
@@ -3041,7 +3041,7 @@
   G("super-resolution|image super-resolution", "Computing a larger, sharper image from a small one. The missing details are guessed from what sharp images usually look like.", "super-resolution");
   G("image restoration|deblurring|image denoising", "Undoing damage to an image, such as blur, noise or lost pixels, with knowledge of what intact images look like.", "super-resolution");
   G("bicubic interpolation|bicubic", "Enlarging an image by fitting smooth cubic curves through the pixels. Simple and never surprising, but blurry.", "super-resolution");
-  G("perception–distortion trade-off|perception-distortion tradeoff", "A restored image can be close to the truth on average or look realistic, but not both at their best (Blau & Michaeli, 2018).", "super-resolution");
+  G("perception–distortion trade-off|perception-distortion tradeoff", "A restored image can be close to the truth on average or look realistic, but not both at their best (<r-n n='Blau & Michaeli'>researchers</r-n>, 2018).", "super-resolution");
   G("back-projection", "Correcting a restored image step by step until damaging it again reproduces the input.", "super-resolution");
   G("3-D convolution|3D convolution|3-D CNN", "A convolution whose filter also extends over several frames (or slices), so it can respond to motion.", "video-models");
   G("tubelet|tubelets", "A small block of video, for example 2 frames × 16 × 16 pixels, that becomes one token of a video transformer.", "video-models");
@@ -3051,14 +3051,14 @@
 
   G("contextual embedding|contextualized embedding|contextual vector", "A word vector computed from the whole sentence, so the same word gets a different vector in every context. ELMo and BERT made them standard.", "contextual-embeddings");
   G("static embedding|static word vector|static vector", "One fixed vector per word, as in word2vec or GloVe: all meanings of \"bank\" share the same point.", "contextual-embeddings");
-  G("ELMo", "Embeddings from a language model (Peters et al., 2018): the hidden states of two LSTMs, one reading forward and one backward, used as word features.", "contextual-embeddings");
+  G("ELMo", "Embeddings from a language model (<r-n n='Peters et al.'>researchers</r-n>, 2018): the hidden states of two LSTMs, one reading forward and one backward, used as word features.", "contextual-embeddings");
   G("ModernBERT", "A 2024 redesign of BERT with rotary positions, faster attention, 8,192 tokens of context and more recent training data.", "contextual-embeddings");
   G("word sense disambiguation|word sense", "Deciding which meaning of an ambiguous word is meant in a given sentence, such as the bank of a river or the bank with the money.", "contextual-embeddings");
   G("noisy channel|noisy-channel model", "Treating the input as a garbled version of a hidden message: choose the message that is likely in itself and likely to be garbled into what you see.", "machine-translation");
   G("word alignment|alignment matrix", "Which word of a sentence corresponds to which word of its translation. Learned from sentence pairs without a dictionary.", "machine-translation");
-  G("IBM Model 1|IBM models", "The simplest statistical translation model (Brown et al., 1993): every foreign word comes from one of the English words, order ignored. Trained with EM.", "machine-translation");
+  G("IBM Model 1|IBM models", "The simplest statistical translation model (<r-n n='Brown et al.'>researchers</r-n>, 1993): every foreign word comes from one of the English words, order ignored. Trained with EM.", "machine-translation");
   G("parallel corpus|sentence pairs|parallel text", "A collection of texts with their translations, aligned sentence by sentence: the training data of machine translation.", "machine-translation");
-  G("phrase-based translation", "Statistical translation in chunks of a few words instead of single words (Koehn et al., 2003); the standard before neural networks.", "machine-translation");
+  G("phrase-based translation", "Statistical translation in chunks of a few words instead of single words (<r-n n='Koehn et al.'>researchers</r-n>, 2003); the standard before neural networks.", "machine-translation");
   G("extractive summarization|extractive summary", "Summarizing by copying the most important sentences unchanged.", "text-summarization");
   G("abstractive summarization|abstractive summary|abstractive", "Summarizing by writing new sentences. Compact and fluent, but able to state things the source never said.", "text-summarization");
   G("TextRank|LexRank", "Two 2004 methods that run PageRank on a network of sentences linked by similarity: a sentence is important if important sentences resemble it.", "text-summarization");
@@ -3077,11 +3077,11 @@
   G("extractive question answering|extractive QA|span extraction|reading comprehension", "Answering a question by marking the first and the last word of the answer in a given text, instead of writing new text.", "question-answering");
   G("SQuAD|SQuAD 2.0", "Stanford Question Answering Dataset (2016): over 100,000 questions whose answers are pieces of Wikipedia paragraphs. Version 2.0 (2018) added over 50,000 questions without an answer.", "question-answering");
   G("exact match|EM score", "The share of answers that equal the reference word for word, after removing articles, punctuation and capitals.", "question-answering");
-  G("distractor sentence|adversarial distractor", "A sentence added to a text that resembles the question but does not answer it, used to test whether a reader really understands (Jia and Liang, 2017).", "question-answering");
+  G("distractor sentence|adversarial distractor", "A sentence added to a text that resembles the question but does not answer it, used to test whether a reader really understands (<r-n n='Jia and Liang'>researchers</r-n>, 2017).", "question-answering");
   G("sentence embedding|sentence vector", "One vector for a whole sentence, placed so that sentences with similar meaning lie close together.", "sentence-embeddings");
-  G("Sentence-BERT|SBERT", "BERT fine-tuned on sentence pairs so that each sentence gets its own vector and can be compared by cosine (Reimers and Gurevych, 2019).", "sentence-embeddings");
+  G("Sentence-BERT|SBERT", "BERT fine-tuned on sentence pairs so that each sentence gets its own vector and can be compared by cosine (<r-n n='Reimers and Gurevych'>researchers</r-n>, 2019).", "sentence-embeddings");
   G("SimCSE", "Contrastive sentence encoder (2021): the same sentence passed twice through the network with different dropout serves as the positive pair.", "sentence-embeddings");
-  G("SIF|smooth inverse frequency", "A weight a/(a + p(w)) that turns down frequent words when averaging word vectors into a sentence vector (Arora et al., 2017).", "sentence-embeddings");
+  G("SIF|smooth inverse frequency", "A weight a/(a + p(w)) that turns down frequent words when averaging word vectors into a sentence vector (<r-n n='Arora et al.'>researchers</r-n>, 2017).", "sentence-embeddings");
   G("mean pooling|pooling of word vectors", "Averaging the vectors of all words to get one vector for the sentence.", "sentence-embeddings");
   G("MTEB", "Massive Text Embedding Benchmark (2023): a public ranking of text embedding models over retrieval, clustering, classification and other tasks.", "sentence-embeddings");
   G("topic segmentation|text segmentation", "Cutting a text at the places where it changes the subject.", "topic-segmentation-keywords");
@@ -3093,7 +3093,7 @@
 
   G("beam width", "How many partial sentences beam search keeps alive at every step; 1 is greedy decoding, larger values search more thoroughly and cost more.", "beam-search");
   G("length penalty|length normalization", "Dividing a sentence's log-probability by a function of its length, because every extra token lowers the total and short outputs would win otherwise.", "beam-search");
-  G("neural text degeneration", "The finding that maximizing probability makes language models dull and repetitive, while human text is full of less likely words (Holtzman et al., 2019).", "beam-search");
+  G("neural text degeneration", "The finding that maximizing probability makes language models dull and repetitive, while human text is full of less likely words (<r-n n='Holtzman et al.'>researchers</r-n>, 2019).", "beam-search");
   G("token mask|logit mask", "A list of 0s and 1s over the vocabulary that says which tokens are allowed next; the logits of the others are set to minus infinity.", "constrained-decoding");
   G("XGrammar|Outlines library|JSON mode", "Tools that make a language model's output follow a regular expression, grammar or JSON schema by blocking tokens that would break it.", "constrained-decoding");
   G("pushdown automaton|pushdown automata", "A finite-state machine with an extra stack as memory, which lets it check nested structures such as brackets inside brackets.", "constrained-decoding");
@@ -3106,11 +3106,11 @@
   G("multi-agent system|multi-agent systems|agent team", "Several AI agents, each with its own context and role, that work on one task together or against each other.", "multi-agent-systems");
   G("orchestrator–worker|orchestrator-worker|lead agent", "A team in which one agent splits the task, gives the parts to workers that run in parallel, and merges their reports.", "multi-agent-systems");
   G("subagent|subagents|sub-agent|sub-agents", "A helper agent that gets one part of a task and a fresh context window, and returns only a short report.", "multi-agent-systems");
-  G("multi-agent debate|multiagent debate", "Several copies of a model answer the same question, read each other's arguments and answer again (Du et al., 2023).", "multi-agent-systems");
-  G("contract net", "An early protocol for teams of programs (Smith, 1980): a manager announces tasks, other programs bid, and the best bidder gets the contract.", "multi-agent-systems");
+  G("multi-agent debate|multiagent debate", "Several copies of a model answer the same question, read each other's arguments and answer again (<r-n n='Du et al.'>researchers</r-n>, 2023).", "multi-agent-systems");
+  G("contract net", "An early protocol for teams of programs (<r-n n='Smith'>a researcher</r-n>, 1980): a manager announces tasks, other programs bid, and the best bidder gets the contract.", "multi-agent-systems");
   G("AutoGen|MetaGPT", "Frameworks from 2023 in which language model agents with different roles, such as programmer and tester, talk to each other to solve a task.", "multi-agent-systems");
-  G("Reflexion", "An agent that fails writes a short note about the cause and tries again with the note in its prompt; nothing is trained (Shinn et al., 2023).", "planning-reflection");
-  G("Self-Refine", "One model writes an answer, criticises it and revises it, for a few rounds (Madaan et al., 2023).", "planning-reflection");
+  G("Reflexion", "An agent that fails writes a short note about the cause and tries again with the note in its prompt; nothing is trained (<r-n n='Shinn et al.'>researchers</r-n>, 2023).", "planning-reflection");
+  G("Self-Refine", "One model writes an answer, criticises it and revises it, for a few rounds (<r-n n='Madaan et al.'>researchers</r-n>, 2023).", "planning-reflection");
   G("self-critique|self-correction", "A model judges and revises its own answer. Without feedback from outside it can make right answers wrong.", "planning-reflection");
   G("replanning", "Changing the rest of a plan as soon as a step has an unexpected result, instead of starting over.", "planning-reflection");
   G("plan-and-solve|plan-and-execute", "Asking a language model for a list of steps first and carrying them out afterwards.", "planning-reflection");
@@ -3119,10 +3119,10 @@
   G("computer use|computer-use agent|computer-use agents|GUI agent", "An agent that looks at screenshots and controls mouse and keyboard, so it can use programs made for people.", "computer-use-agents");
   G("browser agent|browser agents|web agent|web agents", "An agent that works on websites by clicking, typing and reading pages in a browser.", "computer-use-agents");
   G("accessibility tree", "The list of a screen's buttons, fields and texts with names and roles that screen readers use; agents can read it instead of pixels.", "computer-use-agents");
-  G("Set-of-Mark|set-of-marks", "Drawing numbers on the parts of a picture so that a model can answer with a number instead of a position (Yang et al., 2023).", "computer-use-agents");
-  G("Fitts's law", "Pointing takes longer, or misses more often, when the target is small or far away (Fitts, 1954).", "computer-use-agents");
+  G("Set-of-Mark|set-of-marks", "Drawing numbers on the parts of a picture so that a model can answer with a number instead of a position (<r-n n='Yang et al.'>researchers</r-n>, 2023).", "computer-use-agents");
+  G("Fitts's law", "Pointing takes longer, or misses more often, when the target is small or far away (<r-n n='Fitts'>a researcher</r-n>, 1954).", "computer-use-agents");
   G("OSWorld", "A benchmark of 369 tasks in real desktop programs. In the 2024 paper people solved about 72% and the best model 12%.", "computer-use-agents");
-  G("WebArena", "A benchmark of rebuilt websites (shop, forum, maps and more) where an agent must finish tasks in a browser (Zhou et al., 2023).", "computer-use-agents");
+  G("WebArena", "A benchmark of rebuilt websites (shop, forum, maps and more) where an agent must finish tasks in a browser (<r-n n='Zhou et al.'>researchers</r-n>, 2023).", "computer-use-agents");
 
   G("instruction tuning|instruction-tuned", "Supervised fine-tuning on many different tasks phrased as instructions, so that the model also follows instructions it has never seen.", "instruction-tuning");
   G("chat template", "The fixed format with special tokens that marks who is speaking and where each turn ends. Training and inference must use the same one.", "instruction-tuning");
@@ -3142,16 +3142,16 @@
   G("scheduled sampling", "Mixing some of the model's own outputs into the training input, so that it practises continuing from its own mistakes.", "next-token-prediction");
   G("cloze|cloze test|cloze procedure", "A fill-in-the-gap exercise: some words of a text are removed and have to be guessed from the rest.", "masked-language-modelling");
   G("mask rate|masking rate", "The share of tokens hidden during masked training. Too low gives few exercises, too high removes the clues.", "masked-language-modelling");
-  G("ELECTRA", "Pretraining method (Clark et al., 2020) in which the model decides for every token whether it is original or was replaced by a small generator.", "masked-language-modelling");
-  G("RoBERTa", "A longer and better tuned training of BERT (Liu et al., 2019), with new random masks every time a text is seen.", "masked-language-modelling");
+  G("ELECTRA", "Pretraining method (<r-n n='Clark et al.'>researchers</r-n>, 2020) in which the model decides for every token whether it is original or was replaced by a small generator.", "masked-language-modelling");
+  G("RoBERTa", "A longer and better tuned training of BERT (<r-n n='Liu et al.'>researchers</r-n>, 2019), with new random masks every time a text is seen.", "masked-language-modelling");
   G("Common Crawl", "A public archive of web pages, collected month by month since 2008; the raw material of most pretraining sets.", "pretraining-data-pipelines");
   G("FineWeb|FineWeb-Edu", "Open pretraining set of 15 trillion tokens made from 96 Common Crawl snapshots, with every filtering choice documented (2024). FineWeb-Edu is its most educational part.", "pretraining-data-pipelines");
   G("quality classifier|quality filter", "A small, fast model that scores web pages so that only the better ones are used for pretraining.", "pretraining-data-pipelines");
   G("effective tokens|effective number of tokens", "How much new text a training run is worth, after discounting repeated and useless tokens.", "pretraining-data-pipelines");
   G("data pipeline|data pipelines", "The chain of steps that turns raw collected data into a training set: extraction, rules, deduplication, quality filters, checks.", "pretraining-data-pipelines");
   G("data mixture|data mixtures|mixture of domains", "The shares of web text, code, math, books and so on in a model's training data.", "data-mixtures");
-  G("DoReMi", "Method that finds training-data shares with a small model: weights move to the domains where it lags most behind a reference model (Xie et al., 2023).", "data-mixtures");
-  G("RegMix", "Chooses training-data shares by training many tiny models on random mixtures and fitting a regression (Liu et al., 2024).", "data-mixtures");
+  G("DoReMi", "Method that finds training-data shares with a small model: weights move to the domains where it lags most behind a reference model (<r-n n='Xie et al.'>researchers</r-n>, 2023).", "data-mixtures");
+  G("RegMix", "Chooses training-data shares by training many tiny models on random mixtures and fitting a regression (<r-n n='Liu et al.'>researchers</r-n>, 2024).", "data-mixtures");
   G("mid-training", "A last, shorter part of pretraining with a falling learning rate and a richer choice of data, such as the best web pages, code and math.", "data-mixtures");
 
   G("arithmetic intensity|operational intensity", "How many calculations a program does per byte it fetches from memory. Low values mean the memory is the bottleneck, high values mean the processor is.", "roofline");
@@ -3198,7 +3198,7 @@
   G("prompt injection|prompt injections", "An attack in which text that an application reads, such as a mail or a web page, contains orders that the language model follows.", "prompt-injection");
   G("indirect prompt injection|indirect injection", "Prompt injection through foreign content that the model reads on behalf of a user, such as a website, instead of through the user's own input.", "prompt-injection");
   G("SQL injection", "An attack in which typed text is mistaken for database commands; prevented by sending commands and data separately.", "prompt-injection");
-  G("lethal trifecta", "Reading foreign text, seeing private data and being able to send something out: an AI agent with all three can be made to leak data (Willison, 2025).", "prompt-injection");
+  G("lethal trifecta", "Reading foreign text, seeing private data and being able to send something out: an AI agent with all three can be made to leak data (<r-n n='Willison'>a researcher</r-n>, 2025).", "prompt-injection");
   G("instruction hierarchy", "Training a language model to give more weight to the system prompt than to the user, and least to text from tools.", "prompt-injection");
   G("spotlighting|datamarking", "Marking foreign text in a prompt with special signs or an encoding, so that the model treats it as data and not as orders.", "prompt-injection");
   G("taint tracking", "Labelling data from untrusted sources and passing the label on to everything computed from it, so that risky actions can be blocked.", "prompt-injection");
@@ -3262,10 +3262,10 @@
   G("casting out nines", "An old check for calculations: compare remainders after division by 9, which are easy to get from the digit sums. It misses swapped digits.", "verifiers-process-supervision");
   G("generative verifier|GenRM", "A language model that first writes an argument about a solution and then says whether it is right; its probability of \"yes\" is the score.", "verifiers-process-supervision");
   G("best-first search", "Search that always continues from the most promising state found so far, wherever it lies in the tree.", "search-with-llms");
-  G("RAP|reasoning via planning", "Planning with a language model that plays both the player and the world, guided by Monte Carlo tree search (Hao et al., 2023).", "search-with-llms");
-  G("LATS|language agent tree search", "Monte Carlo tree search over the actions of a language-model agent, with the model as judge and written reflections after failures (Zhou et al., 2023).", "search-with-llms");
+  G("RAP|reasoning via planning", "Planning with a language model that plays both the player and the world, guided by Monte Carlo tree search (<r-n n='Hao et al.'>researchers</r-n>, 2023).", "search-with-llms");
+  G("LATS|language agent tree search", "Monte Carlo tree search over the actions of a language-model agent, with the model as judge and written reflections after failures (<r-n n='Zhou et al.'>researchers</r-n>, 2023).", "search-with-llms");
   G("FunSearch|AlphaEvolve", "Evolutionary search over programs: a language model rewrites good programs, a test scores them, and the best survive.", "search-with-llms");
-  G("budget forcing", "Steering how long a model thinks from outside: cut the thinking off at a maximum, or append \"Wait\" when it wants to stop too early (Muennighoff et al., 2025).", "thinking-budgets");
+  G("budget forcing", "Steering how long a model thinks from outside: cut the thinking off at a maximum, or append \"Wait\" when it wants to stop too early (<r-n n='Muennighoff et al.'>researchers</r-n>, 2025).", "thinking-budgets");
   G("thinking budget|thinking budgets|reasoning budget", "A limit on the number of tokens a reasoning model may spend on thinking before it answers.", "thinking-budgets");
   G("overthinking", "Spending much reasoning on a question that was already answered, which costs time and sometimes turns a right answer into a wrong one.", "thinking-budgets");
   G("drift-diffusion model|drift diffusion", "Model of decisions: noisy evidence adds up until it reaches a threshold. Stronger evidence means faster and more accurate decisions.", "thinking-budgets");
@@ -3296,7 +3296,7 @@
   G("extraction attack|data extraction attack", "Questioning a trained model so that it gives away pieces of its training data.", "memorization-contamination");
 
   G("probing classifier|probing classifiers|probe accuracy", "Small classifier trained on the hidden activations of a frozen network to test whether a property can be read from them.", "linear-probes");
-  G("control task", "A copy of a probing task with random but fixed labels. What a probe reaches there is pure memorising (Hewitt and Liang, 2019).", "linear-probes");
+  G("control task", "A copy of a probing task with random but fixed labels. What a probe reaches there is pure memorising (<r-n n='Hewitt and Liang'>researchers</r-n>, 2019).", "linear-probes");
   G("probe selectivity", "Accuracy of a probe on the real property minus its accuracy on random labels. High selectivity means the score is not just memorising.", "linear-probes");
   G("concept erasure|amnesic probing|LEACE", "Removing a property from activations, for example by making its class means equal, to test whether the network needs it.", "linear-probes");
   G("tuned lens", "A logit lens with a small learned affine translation for every layer, trained to predict the model's own final output.", "logit-lens");
@@ -3309,18 +3309,18 @@
   G("feature dimensionality", "How much of a hidden dimension a feature has for itself: 1 if alone, 1/2 if it shares with an opposite partner, 2/5 in a pentagon.", "superposition");
 
   G("latent reasoning|continuous thought|continuous thoughts|latent thoughts", "Thinking steps of a language model that stay inside the network as vectors instead of being written as words.", "latent-reasoning");
-  G("Coconut|chain of continuous thought", "Method that feeds the last hidden state of a language model back in as the next input, in place of a written word (Hao et al., 2024).", "latent-reasoning");
+  G("Coconut|chain of continuous thought", "Method that feeds the last hidden state of a language model back in as the next input, in place of a written word (<r-n n='Hao et al.'>researchers</r-n>, 2024).", "latent-reasoning");
   G("looped model|looped models|recurrent-depth model|looped transformer", "A network that applies the same block of layers several times. The number of loops can be chosen when the model is used.", "latent-reasoning");
-  G("Universal Transformer", "A transformer that applies one shared layer again and again instead of a stack of different layers (Dehghani et al., 2018).", "latent-reasoning");
-  G("Tiny Recursive Model|TRM", "A network with 7 million parameters that solves puzzles by improving its own draft answer in many small loops (Jolicoeur-Martineau, 2025).", "latent-reasoning");
+  G("Universal Transformer", "A transformer that applies one shared layer again and again instead of a stack of different layers (<r-n n='Dehghani et al.'>researchers</r-n>, 2018).", "latent-reasoning");
+  G("Tiny Recursive Model|TRM", "A network with 7 million parameters that solves puzzles by improving its own draft answer in many small loops (<r-n n='Jolicoeur-Martineau'>a researcher</r-n>, 2025).", "latent-reasoning");
   G("chain-of-thought faithfulness|CoT faithfulness|unfaithful reasoning", "Whether a written chain of thought shows what really led to the answer, or was only written to go with it.", "cot-faithfulness");
   G("post-hoc reasoning|post-hoc explanation|rationalisation", "Reasons that are found after the answer is already fixed. They can sound convincing without having had any influence.", "cot-faithfulness");
-  G("early answering|early-answering test", "Test of a chain of thought: cut it off after a few steps and see whether the answer is still the same (Lanham et al., 2023).", "cot-faithfulness");
+  G("early answering|early-answering test", "Test of a chain of thought: cut it off after a few steps and see whether the answer is still the same (<r-n n='Lanham et al.'>researchers</r-n>, 2023).", "cot-faithfulness");
   G("chain-of-thought monitoring|CoT monitoring|CoT monitorability|monitorability", "Reading the written thinking of a model, by people or by a second model, to notice mistakes or bad intentions early.", "cot-faithfulness");
   G("self-refinement", "A model writes an answer, criticises it and repairs it, for several rounds. It pays if more wrong answers are repaired than right ones spoiled.", "self-refinement");
   G("self-verification", "A model judges whether its own answer is right, without help from outside.", "self-refinement");
-  G("SCoRe", "Reinforcement learning that rewards a language model when its second attempt is better than its first (Kumar et al., 2024).", "self-refinement");
-  G("Chain-of-Verification|CoVe", "The model writes control questions about its draft, answers them without seeing the draft, and then revises it (Dhuliawala et al., 2023).", "self-refinement");
+  G("SCoRe", "Reinforcement learning that rewards a language model when its second attempt is better than its first (<r-n n='Kumar et al.'>researchers</r-n>, 2024).", "self-refinement");
+  G("Chain-of-Verification|CoVe", "The model writes control questions about its draft, answers them without seeing the draft, and then revises it (<r-n n='Dhuliawala et al.'>researchers</r-n>, 2023).", "self-refinement");
   G("graph colouring|graph coloring|map colouring", "Giving each node of a graph one of a few colours so that connected nodes differ. Hard to solve, easy to check.", "self-refinement");
 
   G("autoregressive image model|autoregressive image models|PixelCNN|PixelRNN|image GPT|iGPT", "A generative model that paints an image one pixel or token at a time, each predicted from everything painted so far, like a language model for pictures.", "autoregressive-image-models");
@@ -3332,7 +3332,7 @@
   G("probability-flow ODE|probability flow ODE", "The deterministic equation that moves points from noise to data so that the crowd has the same density at every time as the random diffusion process. Solving it gives noise-free sampling and exact likelihoods.", "score-sde");
   G("reverse SDE|reverse-time SDE", "The random process that runs a diffusion backwards from noise to data; its drift needs only the score of the noisy data.", "score-sde");
   G("variance preserving|variance exploding", "Two ways to add noise in diffusion models: shrink the data while adding noise so that the total variance stays 1 (preserving, as in DDPM), or keep the data and let the noise grow very large (exploding).", "score-sde");
-  G("NCSN|noise-conditional score network", "Song and Ermon's 2019 generative model: one network learns the score at many noise levels, and samples follow it from coarse to fine.", "score-sde");
+  G("NCSN|noise-conditional score network", "<r-n n='Song and Ermon&#39;s'>Researchers'</r-n> 2019 generative model: one network learns the score at many noise levels, and samples follow it from coarse to fine.", "score-sde");
   G("latent diffusion|latent diffusion model|LDM", "A diffusion model that works on the small code of an autoencoder instead of on pixels; the code is decoded into an image once at the end.", "latent-diffusion");
   G("Stable Diffusion", "The openly released text-to-image latent diffusion model of 2022: 512×512 images, 64×64×4 latents, a U-Net denoiser and a CLIP text encoder.", "latent-diffusion");
   G("latent scale factor|scale factor of the latents", "One constant that brings an autoencoder's latents to unit variance before noise is added (0.18215 in the first Stable Diffusion).", "latent-diffusion");
@@ -3346,10 +3346,10 @@
 
   G("DDIM|denoising diffusion implicit models", "Deterministic diffusion sampling: move straight towards the network's current guess of the clean image until the remaining noise has the next, lower level. Works with the same network as DDPM in far fewer steps.", "ddim-fast-samplers");
 
-  G("Mixture of Depths|Mixture-of-Depths|MoD", "A transformer in which each layer has a fixed number of seats. A small router chooses which tokens go through the layer; the others skip it unchanged (Raposo et al., 2024).", "mixture-of-depths");
+  G("Mixture of Depths|Mixture-of-Depths|MoD", "A transformer in which each layer has a fixed number of seats. A small router chooses which tokens go through the layer; the others skip it unchanged (<r-n n='Raposo et al.'>researchers</r-n>, 2024).", "mixture-of-depths");
   G("early exit|early exits|early-exit", "Stopping the computation for an input at the first layer whose output head is already confident enough.", "mixture-of-depths");
-  G("adaptive computation time|ACT", "Letting a network decide for each input how many processing steps it takes (Graves, 2016).", "mixture-of-depths");
-  G("Mixture-of-Recursions|MoR", "A transformer that applies one shared block several times, with a router that decides for each token how many rounds it gets (Bae et al., 2025).", "looped-transformers");
+  G("adaptive computation time|ACT", "Letting a network decide for each input how many processing steps it takes (<r-n n='Graves'>a researcher</r-n>, 2016).", "mixture-of-depths");
+  G("Mixture-of-Recursions|MoR", "A transformer that applies one shared block several times, with a router that decides for each token how many rounds it gets (<r-n n='Bae et al.'>researchers</r-n>, 2025).", "looped-transformers");
   G("weight sharing across layers|shared weights|tied layers", "Using the same parameters in several layers or rounds, so that depth no longer costs extra parameters.", "looped-transformers");
   G("Byte Latent Transformer|BLT|entropy patching", "A byte-level language model that groups bytes into patches wherever the next byte is hard to predict, and runs its big transformer once per patch (Meta, 2024).", "byte-level-models");
   G("MegaByte", "A byte-level model (Meta, 2023) that cuts text into patches of fixed length: a large model works across patches, a small one inside each patch.", "byte-level-models");
@@ -3390,7 +3390,7 @@
 
   G("activation patching|interchange intervention", "Copying a hidden state from one run of a model into another run and looking at how the answer changes. Shows where in the model the information sits.", "activation-patching");
 
-  G("Perceiver|Perceiver IO", "A transformer in which a small set of learned latent vectors reads an input of any size and kind with cross-attention, so that the cost grows only linearly with the input (Jaegle et al., DeepMind, 2021).", "perceiver");
+  G("Perceiver|Perceiver IO", "A transformer in which a small set of learned latent vectors reads an input of any size and kind with cross-attention, so that the cost grows only linearly with the input (<r-n n='Jaegle et al.'>researchers</r-n>, DeepMind, 2021).", "perceiver");
   G("resampler|Perceiver resampler", "A small attention module that condenses a variable number of features, e.g. image patches, into a fixed small number of tokens.", "perceiver");
   G("inducing points|inducing point", "A small set of learned points that stand in for a large data set, so that each element needs to be compared only with them.", "perceiver");
   G("native sparse attention|NSA", "DeepSeek's trainable sparse attention (2025): a window of recent tokens, short summaries of all blocks, and full reading of the best-scoring blocks.", "native-sparse-attention");
@@ -3520,7 +3520,7 @@
   G("content hash|fingerprint of the content", "A short code computed from the content of a file. Equal content gives an equal code; one changed letter gives a completely different one.", "data-versioning-lineage");
   G("data contract|data contracts", "A written and automatically checked promise by the supplier of data: which columns, types, units and ranges will arrive.", "data-versioning-lineage");
   G("model compression", "Making a trained model smaller or faster with little loss of accuracy, mostly by pruning, quantization or distillation.", "model-compression");
-  G("datasheet|datasheets", "A leaflet for a dataset: why and how it was collected, who is in it, who is missing, and what it should not be used for (Gebru et al., 2018).", "responsible-ai-documentation");
+  G("datasheet|datasheets", "A leaflet for a dataset: why and how it was collected, who is in it, who is missing, and what it should not be used for (<r-n n='Gebru et al.'>researchers</r-n>, 2018).", "responsible-ai-documentation");
 
   G("emulator|emulators", "A fast statistical stand-in for a slow simulator, trained on a few of its runs; a good one also reports where it is unsure.", "gp-emulators");
   G("surrogate model|surrogate models", "A cheap model used in place of an expensive simulator or experiment.", "gp-emulators");

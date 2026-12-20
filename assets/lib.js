@@ -27,11 +27,13 @@
   L.mix = (c1, c2, t) => c1.map((v, i) => v + (c2[i] - v) * t);
   L.isDark = () => document.documentElement.dataset.theme === "dark" ||
     (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+  L.isGray = () => document.documentElement.dataset.theme === "gray";
   // sequential blue ramp (t in [0,1]) light -> dark; in dark mode, dark -> light
   const SEQ = ["#f3f8fe", "#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"];
+  const SEQ_G = ["#a5adb8", "#93b0d0", "#7aa8db", "#559add", ...SEQ.slice(4)]; // gray theme: the low end is as dim as the panel
   const SEQ_D = ["#1c1f24", "#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"];
   L.seq = function (t) {
-    const ramp = (L.isDark() ? SEQ_D : SEQ).map(L.hex2rgb);
+    const ramp = (L.isDark() ? SEQ_D : L.isGray() ? SEQ_G : SEQ).map(L.hex2rgb);
     t = Math.max(0, Math.min(1, t)) * (ramp.length - 1);
     const i = Math.min(ramp.length - 2, Math.floor(t));
     return L.mix(ramp[i], ramp[i + 1], t - i);
@@ -70,6 +72,49 @@
   })();
 
   // ======================================================================
+  // Names of researchers: <r-n n="Geoffrey Hinton">a researcher</r-n> (written by tools/names.py).
+  // Hovering, focusing or tapping shows the name; the "Names" button shows all of them.
+  // ======================================================================
+  L.namesOn = () => localStorage.getItem("iml-names") === "show";
+  L.plainNames = (s) => String(s).replace(/<r-n n=(["'])(.*?)\1>[^<]*<\/r-n>/g, "$2").replace(/&#39;/g, "'"); // text with the real names, for searching
+  function drawName(el) {
+    const on = L.namesOn();
+    if (!on && el.dataset.label === undefined) return;
+    if (el.dataset.label === undefined) el.dataset.label = el.textContent;
+    el.textContent = on ? el.getAttribute("n") : el.dataset.label;
+  }
+  L.setNames = (on) => {
+    localStorage.setItem("iml-names", on ? "show" : "hide");
+    document.documentElement.classList.toggle("names-on", on);
+    document.querySelectorAll("r-n").forEach(drawName);
+    nameTip();
+  };
+  document.documentElement.classList.toggle("names-on", L.namesOn());
+  if (window.customElements && !customElements.get("r-n")) customElements.define("r-n", class extends HTMLElement {
+    connectedCallback() { this.tabIndex = L.namesOn() ? -1 : 0; if (document.readyState !== "loading") drawName(this); } // while the page loads the text is not there yet
+  });
+  // puts a tooltip under (or above) an element
+  function placeTip(tip, el) {
+    tip.style.display = "block";
+    const r = [...el.getClientRects()][0] || el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+    const x = Math.max(8 + window.scrollX, Math.min(r.left + window.scrollX + r.width / 2 - tw / 2, window.scrollX + document.documentElement.clientWidth - tw - 8));
+    let y = r.bottom + window.scrollY + 6; if (r.bottom + th + 12 > window.innerHeight) y = r.top + window.scrollY - th - 6;
+    tip.style.left = x + "px"; tip.style.top = y + "px";
+  }
+  let rtip = null;
+  function nameTip(el) {
+    if (!el || L.namesOn()) { if (rtip) rtip.style.display = "none"; return; }
+    if (!rtip) { rtip = document.createElement("div"); rtip.id = "rtip"; rtip.setAttribute("role", "tooltip"); document.body.appendChild(rtip); }
+    rtip.textContent = el.getAttribute("n");
+    placeTip(rtip, el);
+  }
+  const nameAt = (ev) => (ev.target.closest ? ev.target.closest("r-n") : null);
+  ["mouseover", "focusin", "click"].forEach((k) => document.addEventListener(k, (ev) => { const el = nameAt(ev); if (el) nameTip(el); else if (k === "click") nameTip(); }));
+  ["mouseout", "focusout"].forEach((k) => document.addEventListener(k, (ev) => { if (nameAt(ev)) nameTip(); }));
+  document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") nameTip(); });
+  document.addEventListener("DOMContentLoaded", () => { if (L.namesOn()) document.querySelectorAll("r-n").forEach(drawName); });
+
+  // ======================================================================
   // Page chrome: top bar, title block, prev/next, KaTeX
   // ======================================================================
   // Where things are: L.root = the site folder, L.url(slug) = the page of a topic (topics/<area folder>/<slug>/index.html)
@@ -88,19 +133,22 @@
 
     const bar = document.createElement("header");
     bar.className = "topbar";
-    const themeIcon = () => ("Theme: " + ({ dark: "dark", light: "light" }[document.documentElement.dataset.theme] || "auto"));
+    const themeIcon = () => ("Theme: " + (document.documentElement.dataset.theme || "auto"));
+    const namesText = () => "Names: " + (L.namesOn() ? "shown" : "hidden");
     bar.innerHTML = `<a class="brand" href="${root}index.html">Interactive <span>ML</span> Atlas</a>
       <span class="crumb">${topic ? "› " + CATS[topic.cat].name + " › " + topic.title : ""}</span>
       <span class="spacer"></span>
       <a class="navbtn" href="${root}checklist.html" title="Pick the topics you want built next">Wishlist</a><a class="navbtn" href="${root}glossary.html" title="All technical terms with definitions">Glossary</a>
       ${topic && idx > 0 ? `<a class="navbtn" href="${L.url(T[idx - 1].slug)}" title="${T[idx - 1].title}">← Prev</a>` : ""}
       ${topic && idx < T.length - 1 ? `<a class="navbtn" href="${L.url(T[idx + 1].slug)}" title="${T[idx + 1].title}">Next →</a>` : ""}
-      <button id="themeBtn" title="Toggle theme">${themeIcon()}</button>`;
+      <button id="namesBtn" title="Show or hide the names of researchers. While they are hidden, point at “a researcher” to see who it is.">${namesText()}</button>
+      <button id="themeBtn" title="Switch theme: auto, light, gray, dark">${themeIcon()}</button>`;
     document.body.prepend(bar);
+    bar.querySelector("#namesBtn").onclick = (e) => { L.setNames(!L.namesOn()); e.target.textContent = namesText(); };
     bar.querySelector("#themeBtn").onclick = (e) => {
-      const order = ["auto", "light", "dark"];
+      const order = ["auto", "light", "gray", "dark"];
       const cur = localStorage.getItem("iml-theme") || "auto";
-      L.setTheme(order[(order.indexOf(cur) + 1) % 3]);
+      L.setTheme(order[(order.indexOf(cur) + 1) % order.length]);
       e.target.textContent = themeIcon();
     };
 
@@ -118,6 +166,7 @@
       if (idx < T.length - 1) pager.innerHTML += `<a class="next" href="${L.url(T[idx + 1].slug)}"><div class="dir">Next →</div>${T[idx + 1].title}</a>`;
       document.body.appendChild(pager);
     }
+    const local = document.createElement("script"); local.src = root + "assets/local.js"; document.head.appendChild(local); // empty here: a place for additions kept on one computer
     document.addEventListener("keydown", (e) => {
       if (!topic || e.target.closest("input,textarea,select")) return;
       if (e.key === "ArrowLeft" && e.altKey && idx > 0) location.href = L.url(T[idx - 1].slug);
@@ -180,10 +229,11 @@
       <div class="cap">Run it from the project folder: <code>pip install -r requirements.txt</code> once, then <code>python ${L.dir(slug)}${slug}.py</code></div></div></div>`;
     const pre = sec.querySelector(".py-code pre"), btn = sec.querySelector("button");
     pre.innerHTML = code; sec.querySelector(".mono-out").textContent = out;
+    const source = () => { const c = pre.cloneNode(true); c.querySelectorAll("r-n").forEach((el) => (el.textContent = el.getAttribute("n"))); return c.textContent; }; // the script as in the file, with all names
     btn.onclick = () => {
       const done = (t) => { btn.textContent = t; setTimeout(() => (btn.textContent = "Copy"), 1500); };
       const select = () => { getSelection().selectAllChildren(pre); done("Selected: press Ctrl+C"); };
-      if (navigator.clipboard) navigator.clipboard.writeText(pre.textContent).then(() => done("Copied"), select); else select();
+      if (navigator.clipboard) navigator.clipboard.writeText(source()).then(() => done("Copied"), select); else select();
     };
     const layout = document.querySelector(".layout"), meta = document.querySelector(".topic-head .meta");
     if (layout) layout.after(sec);
@@ -207,7 +257,7 @@
     }));
     const alts = [...byVariant.keys()].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     const re = new RegExp("(?<![\\w\\-])(" + alts.join("|") + ")(?![\\w\\-])", "gi");
-    const SKIP = "h1,h2,h3,h4,a,code,pre,.katex,.refs,.term,button,script,style,input,textarea,select,label,.legend,.readout,.mono-out,canvas";
+    const SKIP = "r-n,h1,h2,h3,h4,a,code,pre,.katex,.refs,.term,button,script,style,input,textarea,select,label,.legend,.readout,.mono-out,canvas";
     const BLOCK = "p,li,td,th,dd,dt,.fx,.cap,div";
     const roots = root ? [root] : document.querySelectorAll(".lesson");
     roots.forEach((r) => {
@@ -238,11 +288,7 @@
       const e = G[+el.dataset.g], T = window.TOPICS || [], t = T.find((x) => x.slug === e.slug);
       tip.innerHTML = `<div class="gt-term">${e.names[0]}</div><div class="gt-def">${e.def}</div>` +
         (t && e.slug !== here ? `<a class="gt-link" href="${L.url(e.slug)}">Open page: ${t.title} →</a>` : t ? `<div class="gt-here">This page is about it.</div>` : "");
-      tip.style.display = "block";
-      const r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
-      let x = r.left + window.scrollX + r.width / 2 - tw / 2; x = Math.max(8 + window.scrollX, Math.min(x, window.scrollX + document.documentElement.clientWidth - tw - 8));
-      let y = r.bottom + window.scrollY + 6; if (r.bottom + th + 12 > window.innerHeight) y = r.top + window.scrollY - th - 6;
-      tip.style.left = x + "px"; tip.style.top = y + "px";
+      placeTip(tip, el);
     };
     const hide = () => { tip.style.display = "none"; };
     if (!L._gtipBound) {
