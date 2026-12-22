@@ -61,7 +61,7 @@ left.legend(ncols=2, loc="upper center")
 
 mu_grid, sigma_grid = np.meshgrid(np.linspace(-4, 4, 200), np.linspace(0.2, 4, 200))
 surface = log_likelihood(mu_grid, sigma_grid) - best       # 0 at the peak
-right.imshow(np.exp(surface / max(2, N / 8)), origin="lower", extent=(-4, 4, 0.2, 4), aspect="auto", vmin=0)
+right.imshow(np.exp(surface / 2), origin="lower", extent=(-4, 4, 0.2, 4), aspect="auto", vmin=0)
 right.plot(*path.T, color="C3", lw=2, label=f"gradient ascent, {len(path) - 1} steps")
 right.plot(MU, SIGMA, "o", mfc="none", mec="k", mew=2, ms=9, label="your guess")
 right.plot(mu_hat, sigma_hat, "x", color="C1", mew=2.5, ms=9, label="maximum")

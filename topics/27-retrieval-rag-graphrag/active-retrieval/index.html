@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Active retrieval: deciding when to look things up</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="active-retrieval" data-noterms="retrieval, moment">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A student writing an essay does not open the encyclopedia before every sentence, nor only once at the start. They write what they know and reach for the book when they notice "I am not sure of this date". <b>Active retrieval</b> gives a language model the same habit. Classic RAG retrieves once, with the question as the search query, and then writes the whole answer. For a long answer that touches many facts, that one search cannot cover them all, and searching before every sentence wastes time and can drag in passages that confuse the model about things it already knew.</p>
+  <p>The trick is to let the model judge itself. While writing, it drafts the next sentence. If every word of the draft came out with high probability, the sentence is kept. If some word was a shaky guess, the draft becomes a search query, passages are fetched, and the sentence is written again with them in view.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Retrieve with the question (optional), then let the model draft the next sentence $\hat s_j$.</li>
+    <li>Look at the token probabilities of the draft. If all are above a threshold $\theta$, accept it and go on.</li>
+    <li>Otherwise build a query from the draft: drop or mask the shaky words, or ask a question about them.</li>
+    <li>Retrieve passages with that query and regenerate sentence $j$ with them in the context.</li>
+    <li>Repeat until the answer is finished. Tune $\theta$ to trade answer quality against the number of searches.</li>
+  </ol>
+</div>
+<h2>Adaptive retrieval (2022) → FLARE (2023) → DRAGIN, Adaptive-RAG (2024)</h2>
+<p><r-n n="Alex Mallen and colleagues">Researchers</r-n> (2022, published at ACL 2023) built PopQA, a set of 14,000 questions about entities of very different popularity. Language models answered questions about famous entities well from memory and failed on the long tail, while retrieval helped mostly on the long tail and could even <i>hurt</i> on popular entities, because a misleading passage overrode correct knowledge. Their adaptive rule retrieved only for less popular entities, which was both cheaper and more accurate than always retrieving.</p>
+<p><r-n n="Zhengbao Jiang and colleagues">Researchers</r-n> (EMNLP 2023) made the decision inside the generation: <b>FLARE</b> (forward-looking active retrieval) drafts the upcoming sentence and retrieves when any token falls below a probability threshold, using the draft itself as the query, because it says what the model is <i>about</i> to need. Self-RAG (<r-n n="Akari Asai and colleagues">researchers</r-n>, 2023) instead trains the model to emit a special "retrieve" token. DRAGIN (<r-n n="Weihang Su and colleagues">researchers</r-n>, ACL 2024) scores each token by uncertainty, importance and influence on later tokens and builds the query from the model's attention, and Adaptive-RAG (<r-n n="Soyeong Jeong and colleagues">researchers</r-n>, NAACL 2024) lets a small classifier choose between no retrieval, one search and a multi-step loop before generation starts. For questions that need a chain of lookups see <a href="../../27-retrieval-rag-graphrag/multi-hop-retrieval/index.html">multi-hop retrieval</a>; for a model that critiques its own output, <a href="../../27-retrieval-rag-graphrag/self-correcting-rag/index.html">self-correcting RAG</a>.</p>
+$$\text{retrieve before sentence } j \iff \min_{t\,\in\,\hat s_j}\; p_\theta\!\left(w_t \mid x,\ s_{&lt;j},\ \hat w_{&lt;t}\right) &lt; \theta$$
+<span class="fx"><b>In words:</b> The model drafts the next sentence. If even one of its words was produced with low probability, the model is guessing somewhere, and that is the moment to look things up. A sentence of confident words is kept as it is.<span class="sym">$x$ — the question; $s_{&lt;j}$ — sentences already written; $\hat s_j$ — draft of sentence $j$ with tokens $\hat w_t$; $p_\theta$ — the model's probability; $\theta$ — threshold (0: never retrieve, 1: always)</span></span>
+$$q_j=\text{mask}\big(\hat s_j,\ \{t: p_\theta(\hat w_t)&lt;\beta\}\big),\qquad s_j=\text{LM}\big(x,\ \text{Retrieve}(q_j),\ s_{&lt;j}\big)$$
+<span class="fx"><b>In words:</b> The query is the draft with its doubtful words removed, so that a wrong guess ("born in 1962") does not steer the search towards wrong passages. The sentence is then rewritten with the passages found. Looking ahead at the draft finds what the next sentence needs, which the question or the previous sentence often do not say.<span class="sym">$q_j$ — search query; $\beta$ — masking threshold; $\text{Retrieve}$ — any retriever, e.g. BM25 or dense search</span></span>
+$$P(\text{correct}\mid\text{retrieve})=r+(1-r)\,k\,(1-m),\qquad P(\text{correct}\mid\text{no retrieval})=k$$
+<span class="fx"><b>In words:</b> The toy model in the lab. A search finds the needed fact with probability $r$. If it misses, the model can still answer from memory, unless the useless passage misleads it. Retrieval therefore pays off for facts the model does not know ($k=0$) and can cost accuracy on facts it does know ($k=1$) when the retriever is weak, exactly the pattern seen on PopQA.<span class="sym">$k$ — 1 if the model knows the fact, else 0; $r$ — retriever quality; $m$ — chance that a useless passage overrides correct knowledge (0.3 in the lab)</span></span>
+<h2>When it works and when it does not</h2>
+<p>Everything rests on <b>calibration</b>: low token probability must actually mean "I do not know this". Modern chat models, tuned with human feedback, are often over-confident, and a fluent wrong sentence can come out with high probability. Then the trigger stays silent exactly when it should fire. Token probabilities also flag harmless uncertainty (which of two synonyms to use), so FLARE-style systems retrieve more than necessary. Each retrieval also restarts the sentence, which adds latency. If the answers are short or every question needs fresh data anyway, plain retrieve-once RAG is simpler and just as good.</p>
+<p><b>About the data.</b> Simulated, not a real model: 400 answers of 8 sentences, each needing one fact. Whether the model knows a fact depends on a random "popularity"; the draft's lowest token probability is a noisy signal of that knowledge whose reliability is set by the calibration slider; a retrieval brings the fact with probability $r$. The accuracies are expected values under this model, not measurements of a real system.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Default (model knows 60% of the facts, retriever quality 0.8): never retrieving gives 59% correct sentences and retrieving before all 8 sentences 88%. A threshold of 0.5 needs only 3.2 searches per answer and reaches 91%, more than always retrieving, because it leaves the known facts alone.</li>
+    <li>Set calibration to 0: confidence is noise, and the blue curve falls onto the orange "retrieve at random" line. The adaptive rule is only as good as the model's sense of what it does not know.</li>
+    <li>Lower the retriever quality to 0.5: always retrieving now gives only 71%, while the threshold of 0.5 still gives 79%. A weak retriever is the strongest argument for retrieving less.</li>
+    <li>Raise "facts the model knows" to 90%: one search per answer reaches 97%, well above the 93% of retrieving all the time. Well-known topics need few lookups.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="Z. Jiang, F. F. Xu, L. Gao, Z. Sun, Q. Liu, J. Dwivedi-Yu, Y. Yang, J. Callan & G. Neubig">Researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2305.06983" target="_blank" rel="noopener">Active retrieval augmented generation</a>" (EMNLP, 2023, arXiv 2305.06983); <r-n n="A. Mallen, A. Asai, V. Zhong, R. Das, D. Khashabi & H. Hajishirzi">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2212.10511" target="_blank" rel="noopener">When not to trust language models: investigating effectiveness of parametric and non-parametric memories</a>" (ACL, 2023, arXiv 2212.10511); <r-n n="A. Asai, Z. Wu, Y. Wang, A. Sil & H. Hajishirzi">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2310.11511" target="_blank" rel="noopener">Self-RAG: learning to retrieve, generate, and critique through self-reflection</a>" (ICLR, 2024, arXiv 2310.11511); <r-n n="W. Su, Y. Tang, Q. Ai, Z. Wu & Y. Liu">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2403.10081" target="_blank" rel="noopener">DRAGIN: dynamic retrieval augmented generation based on the real-time information needs of large language models</a>" (ACL, 2024, arXiv 2403.10081); <r-n n="S. Jeong, J. Baek, S. Cho, S. J. Hwang & J. C. Park">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2403.14403" target="_blank" rel="noopener">Adaptive-RAG: learning to adapt retrieval-augmented large language models through question complexity</a>" (NAACL, 2024, arXiv 2403.14403).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const A = 400, S = 8, MISLED = 0.3, NS = A * S;
+const R = L.Random(1), z = Float64Array.from(L.range(NS), () => R.n()), noise = Float64Array.from(L.range(NS), () => R.n());
+const u = Float64Array.from(L.range(NS), () => R.u()), hitU = Float64Array.from(L.range(NS), () => R.u()), misU = Float64Array.from(L.range(NS), () => R.u());
+const tie = Float64Array.from(L.range(NS), () => R.u() * 0.5);
+let knows, conf, first = 0, cache = {};
+const ui = L.controls("#ctl", {
+  th: { label: "threshold θ: retrieve if draft confidence is below", min: 0, max: 1, step: 0.01, value: 0.5 },
+  cal: { label: "calibration (how well confidence tracks knowledge)", min: 0, max: 4, step: 0.1, value: 2 },
+  r: { label: "retriever quality r (finds the needed fact)", min: 0.3, max: 1, step: 0.05, value: 0.8 },
+  known: { label: "facts the model knows by heart", min: 0.2, max: 0.95, step: 0.05, value: 0.6, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "Next answers", primary: true, id: "next", onClick: () => { first = (first + 3) % A; draw(); } }] },
+}, (k) => { if (k === "cal" || k === "known") world(); draw(); });
+function world() {
+  let lo = -10, hi = 10, shift = 0; // shift that makes the average chance of knowing equal the slider
+  for (let it = 0; it < 50; it++) { shift = (lo + hi) / 2; let m = 0; for (let i = 0; i < NS; i++) m += L.sigmoid(shift + 1.5 * z[i]); if (m / NS < ui.v.known) lo = shift; else hi = shift; }
+  knows = new Uint8Array(NS); conf = new Float64Array(NS);
+  for (let i = 0; i < NS; i++) { knows[i] = u[i] < L.sigmoid(shift + 1.5 * z[i]) ? 1 : 0; conf[i] = L.sigmoid(ui.v.cal * (2 * knows[i] - 1) + noise[i]); }
+  cache = {};
+}
+const accRet = (k) => ui.v.r + (1 - ui.v.r) * k * (1 - MISLED);
+function accuracy(th) { let a = 0, n = 0; for (let i = 0; i < NS; i++) { if (conf[i] < th) { a += accRet(knows[i]); n++; } else a += knows[i]; } return [S * n / NS, a / NS]; }
+function curves() {
+  const key = ui.v.r; if (cache.key === key) return cache.c;
+  const byConf = L.linspace(0, 1, 101).map(accuracy), kmean = L.mean(Array.from(knows)), always = L.mean(Array.from(knows).map(accRet));
+  const byChance = [[0, kmean], [S, always]];
+  const order = L.range(NS).sort((a, b) => (knows[a] + tie[a]) - (knows[b] + tie[b])); // unknown facts first
+  const oracle = [[0, kmean]]; let acc = kmean * NS;
+  order.forEach((i, j) => { acc += accRet(knows[i]) - knows[i]; if ((j + 1) % 40 === 0) oracle.push([S * (j + 1) / NS, acc / NS]); });
+  cache = { key, c: { byConf, byChance, oracle, kmean, always } }; return cache.c;
+}
+const Pa = new L.Plot("#a", { height: 210, xlim: [-0.7, 23.7], ylim: [-0.2, 1.12], pad: { l: 48, b: 30 } });
+const Pc = new L.Plot("#c", { height: 270, xlim: [0, S], ylim: [0.2, 1], pad: { l: 52, b: 32 } });
+Pa.ondraw = Pc.ondraw = draw;
+function draw() {
+  const th = ui.v.th, C = curves(), [nr, acc] = accuracy(th);
+  Pa.clear().axes({ xlabel: `sentence (answers ${first + 1}–${first + 3}, 8 sentences each)`, ylabel: "draft confidence", xticks: [0, 8, 16], xfmt: (v) => v + 1, yticks: [0, 0.5, 1] });
+  [7.5, 15.5].forEach((x) => Pa.vline(x, { color: L.col("ink2"), width: 1, alpha: 0.5 }));
+  for (let j = 0; j < 24; j++) {
+    const i = first * S + j, k = knows[i], ret = conf[i] < th, ok = ret ? (hitU[i] < ui.v.r || (k && misU[i] > MISLED)) : k;
+    Pa.rect(j - 0.36, 0, j + 0.36, conf[i], { color: L.col(k ? "s3" : "s8"), alpha: 0.85 });
+    if (ret) Pa.text("▲", j, -0.1, { align: "center", size: 11, color: L.col("s1") });
+    Pa.text(ok ? "✓" : "✗", j, Math.min(1.06, conf[i] + 0.07), { align: "center", size: 11, weight: 700, color: L.col(ok ? "ink2" : "s8") });
+  }
+  Pa.hline(th, { color: L.col("ink"), dash: [5, 4], width: 1.5 });
+  L.legend("#leg1", [{ label: "model knows the fact", color: L.col("s3") }, { label: "model does not know it", color: L.col("s8") }, { label: "▲ retrieve first", color: L.col("s1"), kind: "dot" }, { label: "threshold θ", color: L.col("ink"), kind: "dash" }]);
+  const lo = Math.max(0, Math.min(C.kmean, ...C.byConf.map((p) => p[1])) - 0.05);
+  Pc.setLimits([0, S], [Math.floor(lo * 10) / 10, 1]);
+  Pc.clear().axes({ xlabel: "retrievals per answer (of 8 sentences)", ylabel: "correct sentences", yfmt: (v) => L.pct(v, 0) });
+  Pc.line(C.oracle.map((p) => p[0]), C.oracle.map((p) => p[1]), { color: L.col("ink2"), dash: [2, 4], width: 1.8 });
+  Pc.line(C.byChance.map((p) => p[0]), C.byChance.map((p) => p[1]), { color: L.col("s2"), width: 2.2 });
+  Pc.line(C.byConf.map((p) => p[0]), C.byConf.map((p) => p[1]), { color: L.col("s1"), width: 2.6 });
+  Pc.dot(0, C.kmean, { r: 5, color: L.col("s2") }); Pc.dot(S, C.always, { r: 5, color: L.col("s2") });
+  Pc.text("never", 0, C.kmean, { dx: 8, dy: 12, size: 11, color: L.col("ink2") }); Pc.text("always", S, C.always, { align: "right", dx: -8, dy: 14, size: 11, color: L.col("ink2") });
+  Pc.marker(nr, acc, { r: 8, color: L.col("ink"), width: 2 });
+  L.legend("#leg", [{ label: "retrieve when unsure (sweep of θ)", color: L.col("s1"), kind: "line" }, { label: "retrieve at random", color: L.col("s2"), kind: "line" }, { label: "oracle: knows what the model knows", color: L.col("ink2"), kind: "dash" }, { label: "current θ", color: L.col("ink"), kind: "dot" }]);
+  const best = C.byConf.reduce((a, b) => (b[1] > a[1] ? b : a));
+  L.readout("#ro", { "retrievals per answer": L.fmt(nr, 2), "correct sentences": L.pct(acc), "never retrieve": L.pct(C.kmean), "always retrieve (8)": L.pct(C.always), "best θ": `${L.pct(best[1])} at ${L.fmt(best[0], 1)} searches` });
+}
+world(); draw();
+</script>
+</body></html>

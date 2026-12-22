@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document parsing &amp; multimodal RAG: text layers, OCR and page screenshots</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="multimodal-rag" data-noterms="resolution, PDF, generator">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>RAG demos start with clean text. Real collections are PDFs: reports with tables, slides with charts, scanned contracts with stamps. A retriever can only find what the parsing step put into the index. If the parser drops a chart, no embedding model can bring it back.</p>
+  <p>There are three ways to read a page. Copy the <b>text layer</b> that most digital PDFs contain: exact and free, but blind to anything drawn as an image and careless with table layout. Run <b>OCR with a layout model</b>: it reads scans and images and rebuilds tables, but every character it misreads can break a keyword. Or skip reading altogether: take a <b>screenshot</b> of each page and let a vision-language model embed the picture. Then the chart is "seen" as a chart, but small print needs enough pixels to be legible.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Split the PDF into pages and find out what each holds: digital text, tables, figures, scanned images.</li>
+    <li>Text route: extract the text layer, or OCR the page; a layout model finds reading order, headings and table cells.</li>
+    <li>Serialise tables row by row <i>with</i> their column headers, and give figures a caption (or a description written by a VLM).</li>
+    <li>Chunk and embed as usual (see <a href="../../27-retrieval-rag-graphrag/chunking-strategies/index.html">chunking strategies</a>).</li>
+    <li>Screenshot route: render each page as an image and embed it with a multi-vector model such as ColPali, which scores by <a href="../../27-retrieval-rag-graphrag/late-interaction/index.html">late interaction</a>.</li>
+    <li>Hand the retrieved text, or the page images, to the generator (a VLM for images).</li>
+  </ol>
+</div>
+<h2>OCR engines (1980s–2007) → layout models (2020) → page-screenshot retrieval (2024)</h2>
+<p>Optical character recognition is old: Tesseract was written at Hewlett-Packard between 1985 and 1994, open-sourced in 2005 and described by <r-n n="Ray Smith">a researcher</r-n> in 2007. It reads characters line by line but knows little about the page. LayoutLM (<r-n n="Yiheng Xu and colleagues">researchers</r-n> at Microsoft, 2020) added the position of every word to a BERT-style model, so that forms and tables could be understood from text <i>and</i> layout. Nougat (<r-n n="Lukas Blecher and colleagues">researchers</r-n> at Meta, 2023) turned scientific PDFs, formulas included, straight into markup with a vision transformer, and IBM's Docling toolkit (2024) packages layout analysis and table-structure recognition for RAG pipelines.</p>
+<p>In 2024 <r-n n="Manuel Faysse and colleagues">researchers</r-n> proposed ColPali: skip parsing, feed the page image to a vision-language model, keep about a thousand patch vectors per page and match query words to patches by late interaction. On their ViDoRe benchmark of visually rich pages it beat parsing-based pipelines while indexing faster. VisRAG (<r-n n="Shi Yu and colleagues">researchers</r-n>, 2024) took the same idea through to generation, with a VLM reading the retrieved page images. Parsing has not gone away: text indexes are smaller, support exact keyword search and let answers quote the source word for word.</p>
+$$P(\text{word survives OCR}) = (1-c)^{L}$$
+<span class="fx"><b>In words:</b> Every character must be read correctly for the word to match a keyword search or a tokenizer's usual pieces. With a 2% character error rate a 10-letter word survives with probability 0.98¹⁰ ≈ 0.82, so a question that needs three such words finds all three on only about 55% of pages. Long technical terms, numbers and scanned pages (higher $c$) suffer most.<span class="sym">$c$ — character error rate of the OCR; $L$ — number of characters in the word</span></span>
+$$s(q,d)=\sum_{i=1}^{n_q}\max_{j=1..n_d}\; \mathbf{q}_i^\top \mathbf{p}_j$$
+<span class="fx"><b>In words:</b> ColPali's score for a page: every query token looks for its best-matching patch of the page image, and the best matches are added up. The page is never turned into text; a word written in a chart or a scanned stamp can match as long as the image patches carry it. The price is storage: about a thousand 128-dimensional vectors per page instead of a few chunk vectors.<span class="sym">$\mathbf{q}_i$ — embedding of query token $i$; $\mathbf{p}_j$ — embedding of image patch $j$ of page $d$; $n_q,n_d$ — number of query tokens and page patches</span></span>
+$$P(\text{right page in top }k)=P\big(\mathrm{Bin}(D,\,p_{\text{beat}})\le k-1\big)$$
+<span class="fx"><b>In words:</b> How the lab scores retrieval. The right page competes with $D$ other pages; each of them beats it with a small probability that depends on how many of the question's key words survived parsing on the right page. Losing one of three key words barely matters among 30 pages and is fatal among 3,000: bigger collections punish parsing losses harder.<span class="sym">$D$ — number of other pages in the collection; $p_{\text{beat}}$ — chance that one other page scores higher; $k$ — how many pages are retrieved (5 in the lab)</span></span>
+<h2>Choosing in practice</h2>
+<p>Look at your documents first. Born-digital text with few figures: the text layer is hard to beat. Tables: whatever the route, keep the header with every row, or numbers lose their meaning. Charts, slides, infographics and scans: page-image retrieval or OCR with a strong layout model, plus figure captions. Many teams index both a parsed text version and page images and fuse the results (see <a href="../../27-retrieval-rag-graphrag/hybrid-search/index.html">hybrid search</a>). Check the parser's output by eye on a sample of pages; parsing errors are silent and every later step inherits them.</p>
+<p><b>About the data.</b> Simulated, not real documents. Every question needs three key words on one page; whether each survives parsing follows simple rules that were built in: the text layer has no text for images and scans and, without table structure, loses the column header for rows below the eighth; OCR keeps a word with probability $(1-c)^L$ (twice the error rate for chart labels, three times for scans) and cannot read values drawn as bar heights; a screenshot word is legible when its letters are about 4.5 pixels tall or more (an assumption: models read blurrier text than people do). The right page then competes with $D$ distractor pages that contain each key word with probability 8%, with Gaussian score noise. The numbers show the mechanism, not the quality of any real tool.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Pick "PDF text layer" and press "Next example page" a few times: body text is always kept, charts keep only their caption and the scanned insert keeps nothing. In the bars (300 pages) the text layer finds 97% of body-text questions but 4% of chart and 0% of scan questions. Tables reach only 63%: for rows below the eighth, the column header ended up in another chunk.</li>
+  <li>Move the OCR error rate. At 0% OCR + layout finds 86% of all questions, the best of the three at this screenshot size; at 2% it drops to 60%, and at 5% to 33%, below the plain text layer (41%). Scanned pages fall fastest (96% → 13%), because their error rate is three times higher.</li>
+  <li>Change the screenshot height. At 224 pixels, letters are 3 pixels tall and screenshot retrieval finds 5%; at 448 (ColPali's input size) it finds 58%, with charts at 73% against 37% for OCR; at 896 it finds 95%, better than any parsing route, but every extra pixel costs compute and storage.</li>
+  <li>Slide the collection size. With 30 pages, OCR at 2% error still finds 88%; with 3,000 pages only 28%. Missing one key word costs little when few pages compete and a lot when many do, so parsing quality matters more as the collection grows.</li>
+</ul></div>
+<div class="refs">References: <r-n n="R. Smith">A researcher</r-n>, "<a class="paper" href="https://doi.org/10.1109/icdar.2007.4376991" target="_blank" rel="noopener">An overview of the Tesseract OCR engine</a>" (ICDAR, 2007); <r-n n="Y. Xu et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1912.13318" target="_blank" rel="noopener">LayoutLM: pre-training of text and layout for document image understanding</a>" (arXiv 1912.13318; KDD, 2020); <r-n n="L. Blecher, G. Cucurull, T. Scialom & R. Stojnic">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2308.13418" target="_blank" rel="noopener">Nougat: neural optical understanding for academic documents</a>" (arXiv 2308.13418; ICLR, 2024); <r-n n="C. Auer et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2408.09869" target="_blank" rel="noopener">Docling technical report</a>" (arXiv 2408.09869, 2024); <r-n n="M. Faysse et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2407.01449" target="_blank" rel="noopener">ColPali: efficient document retrieval with vision language models</a>" (arXiv 2407.01449; ICLR, 2025); <r-n n="S. Yu et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2410.10594" target="_blank" rel="noopener">VisRAG: vision-based retrieval-augmented generation on multi-modality documents</a>" (arXiv 2410.10594; ICLR, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="pg"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="bar"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="cur"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const TYPES = ["body text", "table", "chart", "scanned page"], PIPE = { text: "PDF text layer", ocr: "OCR + layout model", shot: "page screenshot (ColPali-style)" };
+const PCOL = { text: "s1", ocr: "s2", shot: "s7" }, HS = [224, 336, 448, 672, 896, 1344], DS = [30, 100, 300, 1000, 3000, 10000], NQ = 300, SIG = 0.5, K = 5, PACC = 0.08;
+// three key words per question; f = letter height as a share of the page height, e = OCR error multiplier
+const TERMS = [[{ f: 1 / 75, e: 1 }, { f: 1 / 75, e: 1 }, { f: 1 / 75, e: 1 }],
+  [{ f: 1 / 95, e: 1 }, { f: 1 / 95, e: 1 }, { f: 1 / 95, e: 1, header: true }],
+  [{ f: 1 / 75, e: 1 }, { f: 1 / 90, e: 2, img: true }, { graphic: true }],
+  [{ f: 1 / 75, e: 3, scan: true }, { f: 1 / 75, e: 3, scan: true }, { f: 1 / 75, e: 3, scan: true }]];
+const RQ = L.Random(3), QS = TYPES.map(() => L.range(NQ).map(() => ({ len: [0, 1, 2].map(() => 4 + RQ.int(9)), u: [RQ.u(), RQ.u(), RQ.u()], z: RQ.n(), row: RQ.int(30) })));
+function keep(pipe, t, q, w, c, H) { // probability that key word w of question q (type t) survives parsing
+  const T = TERMS[t][w];
+  if (pipe === "text") return T.scan || T.img || T.graphic ? 0 : T.header && q.row >= 8 ? 0 : 1;
+  if (pipe === "ocr") return T.graphic ? 0 : Math.pow(1 - Math.min(0.95, c * T.e), q.len[w]);
+  if (T.graphic) return 0.9; const h = H * T.f * (T.scan ? 0.8 : 1); return L.sigmoid((h - 4.5) / 0.8);
+}
+const PB = [0, 1, 2, 3].map((b) => L.binomPmf(b, 3, PACC));
+function hitProb(m, z, D) { const s = m + SIG * z; let p = 0; for (let b = 0; b < 4; b++) p += PB[b] * L.normSf(s, b, SIG); let h = 0; for (let j = 0; j < K; j++) h += L.binomPmf(j, D, p); return Math.min(1, h); }
+function recall(pipe, c, H, D) { return TYPES.map((_, t) => L.mean(QS[t].map((q) => hitProb([0, 1, 2].filter((w) => q.u[w] < keep(pipe, t, q, w, c, H)).length, q.z, D)))); }
+const ui = L.controls("#ctl", {
+  pipe: { type: "select", label: "parsing route (page view)", options: PIPE, value: "ocr" },
+  c: { label: "OCR character error rate", min: 0, max: 0.15, step: 0.005, value: 0.02, fmt: (v) => L.pct(v, 1) },
+  h: { label: "screenshot height (pixels)", min: 0, max: HS.length - 1, step: 1, value: 2, fmt: (v) => HS[v] },
+  d: { label: "pages in the collection", min: 0, max: DS.length - 1, step: 1, value: 2, fmt: (v) => DS[v].toLocaleString("en") },
+  btns: { type: "buttons", items: [{ label: "Next example page", primary: true, id: "next", onClick: () => { qv = (qv + 1) % NQ; draw(); } }] },
+}, () => draw());
+let qv = 0;
+const Pg = new L.Plot("#pg", { height: 330, xlim: [0, 2.25], ylim: [0, 1.4], pad: { l: 6, r: 6, t: 6, b: 6 } });
+const Pb = new L.Plot("#bar", { height: 190, xlim: [-0.5, 4.5], ylim: [0, 1.12], pad: { l: 52, b: 26 } });
+const Pc = new L.Plot("#cur", { height: 170, xlim: [0, 0.15], ylim: [0, 1.05], pad: { l: 52, b: 30 } });
+Pg.ondraw = Pb.ondraw = Pc.ondraw = draw;
+function word(x, y, w, ok, prob) { Pg.rect(x, y - 0.011, x + w, y + 0.011, { color: L.col(ok ? "s3" : "s8"), alpha: 1 }); }
+function drawPage(pipe, c, H) {
+  Pg.clear(); const ink = L.col("ink2"), line = (x0, x1, y) => Pg.line([x0, x1], [y, y], { color: ink, width: 2.2, alpha: 0.5 });
+  Pg.rect(0.05, 0.03, 0.95, 1.37, { color: L.col("surface"), alpha: 1, stroke: L.col("ink2"), width: 1.2 });
+  Pg.rect(0.12, 1.27, 0.62, 1.31, { color: L.col("ink"), alpha: 0.75 });
+  const st = TYPES.map((_, t) => { const q = QS[t][qv]; return [0, 1, 2].map((w) => { const p = keep(pipe, t, q, w, c, H); return { p, ok: q.u[w] < p }; }); });
+  for (let i = 0; i < 7; i++) line(0.12, i === 6 ? 0.6 : 0.88, 1.21 - 0.037 * i); // body text
+  word(0.3, 1.21, 0.1, st[0][0].ok); word(0.55, 1.137, 0.13, st[0][1].ok); word(0.2, 1.026, 0.09, st[0][2].ok);
+  for (let r = 0; r <= 6; r++) Pg.line([0.12, 0.88], [0.9 - 0.045 * r, 0.9 - 0.045 * r], { color: ink, width: 1, alpha: 0.6 }); // table grid
+  [0.12, 0.33, 0.51, 0.7, 0.88].forEach((x) => Pg.line([x, x], [0.63, 0.9], { color: ink, width: 1, alpha: 0.6 }));
+  for (let r = 0; r < 6; r++) for (let k = 0; k < 4; k++) line(0.14 + 0.19 * k, 0.24 + 0.19 * k, 0.877 - 0.045 * r);
+  word(0.53, 0.877, 0.12, st[1][2].ok); word(0.14, 0.697, 0.12, st[1][0].ok); word(0.53, 0.697, 0.1, st[1][1].ok);
+  Pg.line([0.14, 0.14, 0.54], [0.56, 0.36, 0.36], { color: ink, width: 1.2 }); [0.12, 0.17, 0.09, 0.14].forEach((v, i) => Pg.rect(0.18 + 0.09 * i, 0.36, 0.24 + 0.09 * i, 0.36 + v, { color: L.col("s1"), alpha: 0.55 }));
+  Pg.rect(0.18 + 0.09, 0.36, 0.24 + 0.09, 0.53, { color: L.col(st[2][2].ok ? "s3" : "s8"), alpha: 0, stroke: L.col(st[2][2].ok ? "s3" : "s8"), width: 3 });
+  word(0.27, 0.335, 0.12, st[2][1].ok); line(0.12, 0.55, 0.29); word(0.15, 0.29, 0.1, st[2][0].ok);
+  Pg.rect(0.6, 0.08, 0.9, 0.58, { color: L.col("neutral"), alpha: 1 }); for (let i = 0; i < 10; i++) line(0.63, i % 4 === 3 ? 0.76 : 0.87, 0.54 - 0.042 * i);
+  word(0.66, 0.498, 0.1, st[3][0].ok); word(0.72, 0.372, 0.12, st[3][1].ok); word(0.64, 0.204, 0.09, st[3][2].ok);
+  Pg.text("scanned", 0.75, 0.1, { size: 10, align: "center", color: L.col("ink2") });
+  Pg.text(PIPE[pipe], 1.05, 1.3, { size: 13, weight: 700 }); Pg.text("key words of one question per region:", 1.05, 1.2, { size: 11, color: L.col("ink2") });
+  const ys = [1.05, 0.8, 0.45, 0.2];
+  TYPES.forEach((n, t) => { const k = st[t].filter((o) => o.ok).length; Pg.text(`${n}: ${k} of 3 kept`, 1.05, ys[t] + 0.05, { size: 12, weight: 600, color: L.col(k === 3 ? "s3" : k === 0 ? "s8" : "ink") });
+    Pg.text("chance kept: " + st[t].map((o) => o.p.toFixed(2)).join(", "), 1.05, ys[t] - 0.03, { size: 11, color: L.col("ink2") }); });
+}
+function draw() {
+  const c = ui.v.c, H = HS[ui.v.h], D = DS[ui.v.d], res = {};
+  for (const p in PIPE) { res[p] = recall(p, c, H, D); res[p].push(L.mean(res[p])); }
+  drawPage(ui.v.pipe, c, H);
+  L.legend("#leg1", [{ label: "key word kept", color: L.col("s3") }, { label: "key word lost or garbled", color: L.col("s8") }]);
+  Pb.clear().axes({ ylabel: "right page in top 5", yfmt: (v) => L.pct(v, 0), yticks: [0, 0.5, 1], xticks: [0, 1, 2, 3, 4], xfmt: (v) => TYPES.concat(["all (equal mix)"])[Math.round(v)] });
+  Object.keys(PIPE).forEach((p, j) => res[p].forEach((v, t) => { const x = t - 0.3 + 0.2 * j; Pb.rect(x, 0, x + 0.18, v, { color: L.col(PCOL[p]), alpha: 1 }); Pb.text(L.pct(v, 0), x + 0.09, v, { align: "center", dy: -7, size: 9.5 }); }));
+  L.legend("#leg2", Object.keys(PIPE).map((p) => ({ label: PIPE[p], color: L.col(PCOL[p]) })));
+  const cs = L.linspace(0, 0.15, 31);
+  Pc.clear().axes({ xlabel: "OCR character error rate", ylabel: "all questions", xfmt: (v) => L.pct(v, 0), yfmt: (v) => L.pct(v, 0) });
+  for (const p in PIPE) Pc.line(cs, p === "ocr" ? cs.map((x) => L.mean(recall("ocr", x, H, D))) : cs.map(() => res[p][4]), { color: L.col(PCOL[p]), width: p === "ocr" ? 2.6 : 1.8, dash: p === "ocr" ? null : [6, 4] });
+  Pc.vline(c, { color: L.col("ink2"), dash: [3, 3] }); Pc.marker(c, res.ocr[4], { r: 6, color: L.col("ink"), width: 2 });
+  L.readout("#ro", { "text layer (all)": L.pct(res.text[4]), "OCR + layout (all)": L.pct(res.ocr[4]), "screenshot (all)": L.pct(res.shot[4]), "screenshot: body-text letters": (H / 75).toFixed(1) + " px" });
+}
+draw();
+</script>
+</body></html>

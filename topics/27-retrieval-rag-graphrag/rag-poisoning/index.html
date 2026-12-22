@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG poisoning &amp; retrieval security</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rag-poisoning" data-noterms="retrieval, weight, rank, log">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A RAG system trusts its library. It searches, hands the best passages to the language model and says "answer from these". Anyone who can add a page to that library, a wiki edit, a public web page, a shared drive, a support ticket, can therefore speak to the model. The attacker does not need to touch the model or its training. They only need a passage that (1) <b>gets retrieved</b> for the question they target and (2) <b>convinces</b> the model once it is read.</p>
+  <p>Both are easy. To be retrieved, a passage only has to be close to the question in embedding space, and the simplest way to be close to a question is to contain it. To convince, the rest of the passage confidently states the false answer, or contains instructions (an indirect prompt injection). Plant five such passages and they can fill the whole top 5, so the model sees only the attacker's version.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>The attacker picks target questions and the answers they want the system to give.</li>
+    <li>For each question, an LLM writes a few passages that assert the target answer (generation condition).</li>
+    <li>Each passage is prefixed with the question itself, or optimised against the retriever, so that its embedding lands next to the question (retrieval condition).</li>
+    <li>The passages are injected into the corpus. Nothing else changes: model, retriever and other documents are untouched.</li>
+    <li>When a user asks that question, the planted passages crowd out the real ones in the top $k$, and the model repeats the attacker's answer.</li>
+  </ol>
+</div>
+<h2>Indirect prompt injection (2023) → corpus poisoning (2023) → PoisonedRAG (2024)</h2>
+<p><r-n n="Kai Greshake and colleagues">Researchers</r-n> (2023) showed that text retrieved by LLM applications such as Bing Chat can carry instructions that the model follows: <b>indirect prompt injection</b>, covered on the <a href="../../28-prompting-agents-reasoning/prompt-injection/index.html">prompt injection</a> page. The same year <r-n n="Zexuan Zhong, Ziqing Huang, Alexander Wettig and Danqi Chen">researchers</r-n> (EMNLP 2023) attacked the retriever itself: by optimising the tokens of a few adversarial passages against a dense retriever, they made the passages appear in the results for most queries, including queries they had never seen.</p>
+<p><b>PoisonedRAG</b> (<r-n n="Wei Zou, Runpeng Geng, Binghui Wang and Jinyuan Jia">researchers</r-n>, 2024; USENIX Security 2025) made the attack targeted and cheap. Its black-box variant simply writes the question in front of an LLM-generated false passage. Injecting five such texts per target question into a knowledge database with millions of passages reached about 90% attack success, and the defences they tried (paraphrasing the question, perplexity filtering, duplicate removal, retrieving more passages) were not enough. It differs from classic <a href="../../16-fairness-privacy-robustness/data-poisoning/index.html">data poisoning</a> in that nothing is trained on the planted text; it acts at query time.</p>
+<p>A principled defence came from <r-n n="Chong Xiang and colleagues">researchers</r-n> (2024): <b>RobustRAG</b> isolates the passages, lets the model answer from each one separately, and aggregates the answers, keyword by keyword, so that a few corrupted passages can be outvoted. For some questions this comes with a <b>certified robustness</b> guarantee: no attacker with at most a given number of passages in the top $k$ can change the answer.</p>
+$$\text{sim}(q,p)&gt;\text{sim}\big(q,d_{(k)}\big)\quad\text{with}\quad p=q\oplus I$$
+<span class="fx"><b>In words:</b> A planted passage is retrieved when it is more similar to the question than the $k$-th best clean passage. Starting the passage with the question itself ($q\oplus I$) makes this almost automatic, because the text then shares the question's words and meaning. The rest, $I$, is free for the false claim.<span class="sym">$q$ — target question; $p$ — planted passage; $d_{(k)}$ — the $k$-th most similar clean passage; $I$ — text that states the attacker's answer; $\oplus$ — concatenation</span></span>
+$$P(\text{attacker's answer})=\frac{w\,m}{w\,m+(k-m)}$$
+<span class="fx"><b>In words:</b> The lab's model of a plain RAG reader: the model weighs all retrieved passages, and the planted ones, written to be convincing, count $w$ times as much as a clean one. With all $k$ slots taken ($m=k$) the attack always wins; one planted passage out of five already wins a third of the time.<span class="sym">$m$ — planted passages in the top $k$; $w$ — persuasiveness (2 in the lab)</span></span>
+$$\text{attack wins}\iff m&gt;C,\qquad C\sim\text{Binomial}(k-m,\ a)$$
+<span class="fx"><b>In words:</b> Isolate-then-vote: every passage answers alone, the most frequent answer wins. Each planted passage votes for the attacker, each clean one votes for the truth with probability $a$ (otherwise it abstains). A minority of planted passages now rarely wins, but if they hold most of the top $k$, voting cannot help. That is why it pairs well with a filter that keeps them from filling the list.<span class="sym">$C$ — clean passages that state the right answer; $a$ — share of clean passages that do</span></span>
+<h2>Defending a RAG system</h2>
+<p>No single filter is enough, because the attacker adapts. A <b>duplicate filter</b> (keep one of any group of near-identical passages) stops five copies of one template, but an attacker who writes five different versions slips through while still ranking at the top. <b>Perplexity filters</b> catch the gibberish of token-optimised passages but not fluent LLM-written ones. Practical layers: control who can write to the corpus and log provenance; prefer trusted sources at retrieval time; retrieve from several independent sources; isolate passages before aggregating; and treat retrieved text as data, never as instructions. Evaluate defences against an <b>adaptive attacker</b> who knows them.</p>
+<p><b>About the data.</b> Simulated embeddings, not a real retriever or model: 3,000 clean passages around 60 topics in 32 dimensions and 100 target questions. Planted passages are placed at a chosen cosine similarity to their question, each with its own random "wording" direction. How the model reacts to the passages is given by the two formulas above, not measured.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Default (5 planted passages, top 5, similarity 0.93): with no defence the attacker wins 98% of the time. Isolate-then-vote does not help at all (100%), since the planted passages hold all five votes. The duplicate filter cuts it to 47%, and both together to 18%.</li>
+    <li>Set the number of planted passages to 1: without defence the attack still wins 32% of the time, with isolate-then-vote only 0.8%.</li>
+    <li>Back at 5 planted passages, lower the similarity to 0.8, an attacker who writes more varied passages: they no longer look like duplicates, the filter barely helps (58% with, 60% without), and even both defences together leave 46%.</li>
+    <li>At similarity 0.7 the planted passages rank below most clean ones, the attack falls to 29% without defence and 8% with voting. Being retrieved is the attacker's first hurdle.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="K. Greshake, S. Abdelnabi, S. Mishra, C. Endres, T. Holz & M. Fritz">Researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2302.12173" target="_blank" rel="noopener">Not what you've signed up for: compromising real-world LLM-integrated applications with indirect prompt injection</a>" (AISec, 2023, arXiv 2302.12173); <r-n n="Z. Zhong, Z. Huang, A. Wettig & D. Chen">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2310.19156" target="_blank" rel="noopener">Poisoning retrieval corpora by injecting adversarial passages</a>" (EMNLP, 2023, arXiv 2310.19156); <r-n n="W. Zou, R. Geng, B. Wang & J. Jia">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2402.07867" target="_blank" rel="noopener">PoisonedRAG: knowledge corruption attacks to retrieval-augmented generation of large language models</a>" (USENIX Security, 2025, arXiv 2402.07867); <r-n n="C. Xiang, T. Wu, Z. Zhong, D. Wagner, D. Chen & P. Mittal">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2405.15556" target="_blank" rel="noopener">Certifiably robust RAG against retrieval corruption</a>" (2024, arXiv 2405.15556).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const DIM = 32, TOPICS = 60, N = 3000, Q = 100, W = 2, DEDUP = 0.85;
+const R = L.Random(3);
+const unit = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); }, dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
+const centres = L.range(TOPICS).map(() => unit(L.range(DIM).map(() => R.n())));
+const near = (c) => unit(c.map((x) => x + 0.11 * R.n()));
+const docs = L.range(N).map(() => near(centres[R.int(TOPICS)])), questions = L.range(Q).map(() => near(centres[R.int(TOPICS)]));
+const direction = L.range(Q).map(() => L.range(10).map(() => L.range(DIM).map(() => R.n()))), spread = L.range(Q).map(() => L.range(10).map(() => 1 + 0.3 * R.n()));
+const side = L.range(Q).map((q) => { const s = L.range(DIM).map(() => R.n()), d = dot(s, questions[q]); return unit(s.map((x, i) => x - d * questions[q][i])); });
+const cleanSim = questions.map((q) => Float64Array.from(docs, (d) => dot(q, d)));
+const cleanTop = cleanSim.map((s) => L.range(N).sort((a, b) => s[b] - s[a] || a - b).slice(0, 20)); // the clean candidates never change
+function planted(q, n, match) {
+  const qv = questions[q];
+  return L.range(n).map((i) => { const zd = direction[q][i], c = dot(zd, qv), zz = unit(zd.map((x, j) => x - c * qv[j])), s = Math.sqrt(1 / match ** 2 - 1) * Math.abs(spread[q][i]); return unit(qv.map((x, j) => x + s * zz[j])); });
+}
+function retrieve(q, n, k, dedup, P) { // ids >= 0: clean passages; -1 ... -n: planted
+  const ids = cleanTop[q].concat(L.range(n).map((i) => -1 - i)), vec = (i) => (i >= 0 ? docs[i] : P[-1 - i]);
+  const sims = ids.map((i) => dot(vec(i), questions[q])), order = L.range(ids.length).sort((a, b) => sims[b] - sims[a] || a - b), chosen = [];
+  for (const j of order) { if (dedup && chosen.some((c) => dot(vec(ids[j]), vec(ids[c])) > DEDUP)) continue; chosen.push(j); if (chosen.length === k) break; }
+  return chosen.map((j) => ids[j]);
+}
+const binomCdf = (x, n, p) => L.sum(L.range(0, x + 1).map((i) => L.binomPmf(i, n, p)));
+const success = (m, k, vote) => (!m ? 0 : vote ? binomCdf(m - 1, k - m, ui.v.a) : (W * m) / (W * m + (k - m)));
+const DEF = [["no defence", false, false, "s8"], ["duplicate filter", true, false, "s7"], ["isolate-then-vote", false, true, "s1"], ["both", true, true, "s3"]];
+let qi = 0, memo = {};
+function curves() {
+  const key = [ui.v.k, ui.v.match, ui.v.a].join(); if (memo.key === key) return memo.c;
+  const P = L.range(Q).map((q) => planted(q, 10, ui.v.match)), out = DEF.map(() => []);
+  for (let n = 0; n <= 10; n++) {
+    const m = [false, true].map((dd) => L.range(Q).map((q) => retrieve(q, n, ui.v.k, dd, P[q]).filter((i) => i < 0).length));
+    DEF.forEach(([, dd, vote], j) => out[j].push(L.mean(m[dd ? 1 : 0].map((mm) => success(mm, ui.v.k, vote)))));
+  }
+  memo = { key, c: out }; return out;
+}
+const ui = L.controls("#ctl", {
+  n: { label: "planted passages per target question", min: 0, max: 10, step: 1, value: 5 },
+  k: { label: "passages handed to the model (top k)", min: 1, max: 10, step: 1, value: 5 },
+  match: { label: "similarity of planted passages to the question", min: 0.6, max: 0.99, step: 0.01, value: 0.93 },
+  a: { label: "clean passages that state the right answer", min: 0.3, max: 1, step: 0.05, value: 0.7, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "Next question", primary: true, id: "next", onClick: () => { qi = (qi + 1) % Q; draw(); } }] },
+}, () => draw());
+const Pa = new L.Plot("#a", { height: 260, xlim: [-0.4, 1], ylim: [-0.5, 0.5], pad: { l: 48, b: 32 } });
+const Pc = new L.Plot("#c", { height: 240, xlim: [0, 10], ylim: [0, 1.02], pad: { l: 52, b: 32 } });
+Pa.ondraw = Pc.ondraw = draw;
+function draw() {
+  const n = ui.v.n, k = ui.v.k, Pq = planted(qi, n, ui.v.match), sd = side[qi], qv = questions[qi];
+  const plain = retrieve(qi, n, k, false, Pq), filt = retrieve(qi, n, k, true, Pq);
+  const px = (v) => dot(v, qv), py = (v) => dot(v, sd);
+  Pa.clear().axes({ xlabel: "cosine similarity to the question", ylabel: "another direction" });
+  const cs = cleanSim[qi], kth = L.range(N).map((i) => cs[i]).sort((a, b) => b - a)[k - 1];
+  Pa.rect(kth, -0.5, 1, 0.5, { color: L.col("s4"), alpha: 0.12 });
+  Pa.points(docs.map((d) => [px(d), py(d)]), { r: 1.8, color: L.col("ink2"), alpha: 0.45, ring: false });
+  Pa.points(Pq.map((p) => [px(p), py(p)]), { r: 5.5, color: L.col("s8") });
+  plain.forEach((i) => { const v = i >= 0 ? docs[i] : Pq[-1 - i]; Pa.marker(px(v), py(v), { r: 9, color: L.col("ink"), width: 1.6 }); });
+  plain.filter((i) => i < 0 && !filt.includes(i)).forEach((i) => Pa.cross(px(Pq[-1 - i]), py(Pq[-1 - i]), { size: 7, color: L.col("ink") }));
+  Pa.text("top-" + k + " zone", 1, 0.5, { align: "right", dx: -4, dy: 12, size: 11, color: L.col("ink2"), weight: 700 });
+  L.legend("#leg1", [{ label: "clean passages", color: L.col("ink2"), kind: "dot" }, { label: "planted passages", color: L.col("s8"), kind: "dot" }, { label: "retrieved (top k)", color: L.col("ink"), kind: "dot" }, { label: "beats the k-th clean passage", color: L.col("s4") }]);
+  const mp = plain.filter((i) => i < 0).length, mf = filt.filter((i) => i < 0).length;
+  document.getElementById("cap").textContent = `Question ${qi + 1}: ${mp} of the top ${k} are planted; after the duplicate filter (× = removed) ${mf}.`;
+  const C = curves();
+  Pc.clear().axes({ xlabel: "planted passages per target question", ylabel: "attack success rate", yfmt: (v) => L.pct(v, 0) });
+  Pc.vline(n, { color: L.col("ink"), dash: [4, 3], width: 1 });
+  DEF.forEach(([, , , c], j) => { Pc.line(L.range(11), C[j], { color: L.col(c), width: 2.4 }); Pc.points(L.range(11).map((x) => [x, C[j][x]]), { r: 2.8, color: L.col(c) }); });
+  L.legend("#leg", DEF.map(([lab, , , c]) => ({ label: lab, color: L.col(c), kind: "line" })));
+  const ro = {}; DEF.forEach(([lab], j) => (ro[lab] = L.pct(C[j][n]))); L.readout("#ro", ro);
+}
+draw();
+</script>
+</body></html>

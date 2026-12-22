@@ -288,7 +288,7 @@
   G("perceptron", "The original trainable artificial neuron (1958): a thresholded weighted sum.", "perceptron");
   G("multilayer perceptron|MLP|feed-forward network|feedforward network", "Fully connected layers stacked with nonlinear activations in between.", "mlp");
   G("hidden layer", "A layer between input and output whose values aren't directly observed.", "mlp");
-  G("weight|weights", "The learnable multipliers on a neuron's inputs.", "mlp");
+  G("weight|weights", "A number that says how much something counts in a sum, an average or a fit. In a neural network: the learnable multipliers on a neuron's inputs.", "mlp");
   G("bias term", "The learnable constant added to a neuron's weighted sum.", "perceptron");
   G("activation function|activation|nonlinearity", "The nonlinear function applied after each weighted sum (ReLU, tanh, GELU…); without it, deep nets collapse to linear models.", "activation-functions");
   G("ReLU", "max(0, x): the default activation since ~2010; cheap and avoids saturation for positive inputs.", "activation-functions");
@@ -1691,7 +1691,7 @@
   G("restricted isometry property", "A matrix has it if it nearly preserves the length of every sparse vector. Then sparse signals can be recovered from the measurements.", "compressed-sensing");
   G("phase transition", "A sudden change from almost certain failure to almost certain success (or between two states) when a parameter crosses a critical value.", "compressed-sensing");
 
-  G("global model|global forecasting model", "One model trained on many series together, instead of one model per series.", "deep-forecasting");
+  G("global model|global forecasting model", "One model trained on many series together, instead of one model per series.", "global-forecasting-models");
   G("N-BEATS", "Forecasting network of fully connected blocks: each block subtracts what it has explained from the history and adds its part to the forecast.", "deep-forecasting");
   G("DeepAR", "Recurrent network trained on many related series that outputs a probability distribution for each next value and samples future paths.", "deep-forecasting");
   G("PatchTST", "Transformer forecaster that reads a series in short patches instead of single time points.", "deep-forecasting");
@@ -2180,7 +2180,7 @@
   G("embedding model|embedding models|text embedding model", "A neural network that turns a text, image or other item into one vector of numbers, trained so that items with similar meaning land close together.", "vector-search");
   G("locality-sensitive hashing|LSH|random hyperplanes", "Hash functions chosen so that near vectors often fall into the same bucket and far ones rarely, so a query only needs to be compared with its bucket mates.", "vector-search");
   G("k-d tree|k-d trees|kd-tree", "A binary tree that splits space along one coordinate at a time. Fast for nearest neighbours in a few dimensions, no better than a full scan in many.", "vector-search");
-  G("Matryoshka embedding|Matryoshka embeddings", "Embeddings trained so that the first part of the vector (say 256 of 1,024 numbers) already works as a shorter embedding.", "vector-search");
+  G("Matryoshka embedding|Matryoshka embeddings", "Embeddings trained so that the first part of the vector (say 256 of 1,024 numbers) already works as a shorter embedding.", "embedding-compression");
   G("navigable small world|NSW|small-world graph", "A graph with mostly short and a few long links in which always stepping to the neighbour closest to the target reaches it in few hops.", "hnsw");
   G("skip list|skip lists", "A sorted linked list with random express lanes on top, so that a search can jump over most entries. HNSW is the same idea for vectors.", "hnsw");
   G("efSearch|efConstruction", "HNSW's candidate-list sizes: how many promising vectors the search remembers at query time, and while building the graph. Larger means better recall and more work.", "hnsw");
@@ -2233,7 +2233,7 @@
   G("relevance feedback|pseudo-relevance feedback", "Moving a query towards documents that are known (or assumed) to be relevant, then searching again (<r-n n='Rocchio'>a researcher</r-n>, 1971).", "query-rewriting");
   G("fixed-size chunking", "Cutting text every S words or tokens, usually with some overlap, without looking at its content.", "chunking-strategies");
   G("semantic chunking|TextTiling", "Cutting a document where the topic changes, found by comparing the text before and after each gap.", "chunking-strategies");
-  G("parent–child retrieval|parent-child retrieval|small-to-big retrieval", "Searching over small pieces but giving the LLM the larger passage around the piece that matched.", "chunking-strategies");
+  G("parent–child retrieval|parent-child retrieval|small-to-big retrieval", "Searching over small pieces but giving the LLM the larger passage around the piece that matched.", "small-to-big-retrieval");
   G("contextual retrieval|contextual chunking", "Adding a short description of a chunk's place in its document before embedding it, so that \"It opened in 1948\" still says what opened.", "chunking-strategies");
   G("late chunking", "Running the embedding model over the whole document first and averaging its token vectors per chunk afterwards, so that each chunk knows its surroundings.", "chunking-strategies");
   G("chunk overlap", "Text repeated at the end of one chunk and the start of the next, so that sentences cut in half are whole somewhere.", "chunking-strategies");
@@ -2311,7 +2311,7 @@
   G("Search-R1", "Reinforcement learning that teaches an LLM to call a search engine while reasoning, rewarded only for the final answer (<r-n n='Jin et al.'>researchers</r-n>, 2025).", "agentic-rag");
   G("WebGPT", "GPT-3 fine-tuned to answer questions by using a text-based web browser (<r-n n='Nakano et al.'>researchers</r-n>, 2021).", "agentic-rag");
 
-  G("hard negative|hard negatives", "A wrong answer that looks right, for example a passage on the same topic that does not answer the question. Training on these teaches a retriever the details.", "dense-retrieval");
+  G("hard negative|hard negatives", "A wrong answer that looks right, for example a passage on the same topic that does not answer the question. Training on these teaches a retriever the details.", "training-retrievers");
   G("dense passage retrieval|DPR", "The 2020 retriever of <r-n n='Karpukhin et al.'>researchers</r-n>: two BERT encoders trained with in-batch negatives and one BM25 hard negative per question, the first dense method to clearly beat BM25 in question answering.", "dense-retrieval");
   G("BEIR", "A benchmark of retrieval tasks from many domains, used to test how retrievers do on data they were not trained on.", "dense-retrieval");
   G("inverted index|posting list|posting lists", "The data structure of keyword search: for every word, the list of documents that contain it, with a weight. A query only reads the lists of its own words.", "learned-sparse-retrieval");
@@ -3489,7 +3489,7 @@
   G("batch deployment|batch prediction", "Computing predictions for everybody in advance, for example every night, and looking them up later.", "model-deployment");
   G("online deployment|online prediction|real-time prediction", "Running the model at the moment of the request, usually behind an API.", "model-deployment");
   G("ADWIN", "A window over a data stream that shrinks by itself when its older and newer parts differ too much (2007).", "drift-monitoring");
-  G("label delay|late labels", "The time until the true answer becomes known, such as whether a loan was paid back. Until then the real accuracy is invisible.", "drift-monitoring");
+  G("label delay|late labels", "The time until the true answer becomes known, such as whether a loan was paid back. Until then the real accuracy is invisible.", "model-monitoring");
 
   G("CTC|connectionist temporal classification", "A way to train a recognizer without marking when each letter was spoken: the probabilities of all possible timings of the text are added up.", "speech-recognition");
   G("blank symbol", "The extra CTC output that means \"nothing new in this frame\". It separates double letters and fills pauses.", "speech-recognition");
@@ -3576,6 +3576,85 @@
   G("molecular fingerprint|circular fingerprint|ECFP", "A molecule turned into counts of the small atom neighbourhoods it contains. The standard fixed description of a molecule.", "molecular-ml");
   G("scaffold split", "Testing a molecular model on whole chemical skeletons it has never seen, instead of on random molecules. Much harder, and much closer to how the model will be used.", "molecular-ml");
   G("activity cliff", "Two molecules that differ in one small detail but differ enormously in effect. Smooth models average such pairs away.", "molecular-ml");
+
+  G("retrieval-augmented language model|retrieval-augmented language models|retrieval-augmented LM", "A language model that looks up text in an external collection while it predicts, so that facts can live in a searchable store instead of only in the weights.", "retrieval-augmented-lms");
+  G("kNN-LM|nearest-neighbour language model", "A language model whose next-word prediction is mixed with a vote of the most similar stored contexts and the words that followed them.", "retrieval-augmented-lms");
+  G("datastore", "The searchable store of a retrieval-augmented model, for example every (context vector, next word) pair of a large text collection.", "retrieval-augmented-lms");
+  G("REALM", "Google's 2020 model that pretrains a masked language model together with a retriever, treating the retrieved document as a hidden variable.", "retrieval-augmented-lms");
+  G("RETRO", "DeepMind's 2021 language model that retrieves neighbours for every chunk of 64 tokens from a database of trillions of tokens and reads them through cross-attention.", "retrieval-augmented-lms");
+  G("REPLUG|In-Context RALM", "Retrieval with a frozen language model: retrieved passages are simply placed in front of the input, no change to the model.", "retrieval-augmented-lms");
+  G("auto-merging retriever|auto-merging retrieval", "A small-to-big variant: when many retrieved small chunks come from the same section, return the whole section instead.", "small-to-big-retrieval");
+  G("proposition indexing|propositions as retrieval units", "Indexing short, self-contained factual statements extracted from the text instead of fixed-length passages.", "small-to-big-retrieval");
+  G("prompt compression|context compression", "Shortening a long prompt, such as retrieved passages, by deleting unhelpful tokens or sentences or by summarising, to save cost and often improve answers.", "context-compression");
+  G("LLMLingua|LongLLMLingua", "Microsoft's prompt compressors (2023): a small language model scores tokens and predictable ones are deleted under a budget; the \"Long\" version also uses the question.", "context-compression");
+  G("RECOMP", "A 2023 method that compresses retrieved documents with a trained extractive or abstractive compressor before the language model reads them, and may return nothing.", "context-compression");
+  G("compression ratio", "Original length divided by compressed length; 4× keeps a quarter of the tokens.", "context-compression");
+  G("passage reordering|long-context reorder", "Arranging retrieved passages so the most relevant ones sit at the start and end of the prompt, where models attend most reliably.", "context-compression");
+  G("citation recall", "Share of an answer's statements that are fully supported by the passages they cite.", "rag-citations");
+  G("citation precision", "Share of citations that actually help support their statement, rather than merely sitting next to it.", "rag-citations");
+  G("ALCE", "A 2023 benchmark that automatically scores answers with citations for fluency, correctness and citation quality using an NLI model.", "rag-citations");
+  G("AIS|attributable to identified sources", "A standard for grounded text: a statement is attributable if a reader would agree that \"according to the source, …\" it holds.", "rag-citations");
+  G("post-hoc attribution|post-hoc citation", "Adding citations after an answer has been written, by searching for passages that support each statement.", "rag-citations");
+
+  G("sentence-window retrieval|sentence window retrieval", "Searching single sentences and returning each hit together with a few neighbouring sentences on both sides.", "small-to-big-retrieval");
+  G("parent document retriever|parent-document retrieval", "Searching small chunks but returning the larger parent chunk or document each one came from.", "small-to-big-retrieval");
+  G("Fusion-in-Decoder", "A reader that encodes each retrieved passage separately together with the question and lets one decoder attend to all of them at once.", "retrieval-augmented-lms");
+
+  G("OCR|optical character recognition", "Turning images of text (scans, photos, figures) into machine-readable characters; every misread letter can break a keyword match later.", "multimodal-rag");
+  G("text layer|PDF text layer", "The real characters stored inside a digital PDF, which can be copied out exactly; scanned pages and text drawn inside images have none.", "multimodal-rag");
+  G("document layout analysis|layout model|layout models", "A model that finds the parts of a page (headings, paragraphs, tables, figures, captions) and their reading order, so that parsed text keeps its structure.", "multimodal-rag");
+  G("LayoutLM", "A BERT-style model (2020) that reads the words of a scanned document together with their positions on the page, for forms, receipts and tables.", "multimodal-rag");
+  G("visual document retrieval|page-screenshot retrieval|screenshot retrieval", "Finding document pages by embedding images of the pages instead of extracted text, so tables, charts and scans are searched as they look.", "multimodal-rag");
+  G("VisRAG", "A RAG pipeline (2024) that retrieves document pages as images with a vision-language model and lets another one answer from those images.", "multimodal-rag");
+  G("Docling", "An open-source toolkit from IBM (2024) that converts PDFs and other documents into structured text, with models for layout analysis and table structure.", "multimodal-rag");
+  G("Nougat", "A vision transformer from Meta (2023) that turns pages of scientific PDFs, formulas included, into markup text.", "multimodal-rag");
+  G("filtered vector search|filtered search|metadata filter|metadata filters", "Nearest-neighbour search that only returns vectors whose stored attributes (date, language, owner) pass a condition.", "filtered-vector-search");
+  G("post-filtering|post-filter", "Searching the vector index as usual and then dropping results that fail the filter; returns too few results when the filter is strict.", "filtered-vector-search");
+  G("pre-filtering|pre-filter", "First selecting all vectors that pass a filter, then comparing the query with each of them: exact, and cheap only when few pass.", "filtered-vector-search");
+  G("filter selectivity", "The share of stored vectors that pass a search filter; it decides whether pre-filtering, post-filtering or filtered graph search is best.", "filtered-vector-search");
+  G("ACORN", "A filtered vector search method (2024) that walks an HNSW-style graph only through nodes that pass the filter and looks two links ahead so the walk does not get stuck.", "filtered-vector-search");
+  G("Filtered-DiskANN", "A graph index (2023) whose links are chosen using both vector distances and labels, so searches restricted to one label stay fast.", "filtered-vector-search");
+  G("semantic cache|semantic caching", "A cache in front of an LLM that returns a stored answer when a new question's embedding is close enough to an earlier question's.", "rag-caching");
+  G("GPTCache", "An open-source semantic cache for LLM applications (2023): embeds questions, looks up similar earlier ones and returns their stored answers.", "rag-caching");
+  G("CacheBlend", "A serving method (2024) that reuses the stored KV caches of retrieved chunks anywhere in the prompt and recomputes a small share of tokens to restore attention between chunks.", "rag-caching");
+  G("RAGCache", "A system (2024) that keeps the KV caches of frequently retrieved documents in a tree shared between requests, on GPU and in host memory.", "rag-caching");
+  G("KV-cache reuse|KV cache reuse", "Loading the stored keys and values of text the model has read before instead of recomputing them during prefill.", "rag-caching");
+
+  G("active retrieval|adaptive retrieval|dynamic retrieval", "Retrieving during generation only when the model needs it, for example when its confidence in the next sentence drops, instead of once before writing.", "active-retrieval");
+  G("FLARE|forward-looking active retrieval", "Active retrieval method (2023): the model drafts the next sentence and, if any word has low probability, uses the draft as a search query and rewrites the sentence with the passages found.", "active-retrieval");
+  G("DRAGIN", "Dynamic retrieval method (2024) that decides when to retrieve from each token's uncertainty and importance and builds the query from the model's attention.", "active-retrieval");
+  G("PopQA", "A question-answering dataset of 14,000 questions about entities of very different popularity, built to show that language models forget long-tail facts.", "active-retrieval");
+  G("RAG poisoning|knowledge poisoning|corpus poisoning", "Planting passages in the document collection of a retrieval system so that they are retrieved for chosen questions and make the model give the attacker's answer.", "rag-poisoning");
+  G("PoisonedRAG", "Targeted RAG poisoning attack (2024): a few LLM-written false passages, each starting with the target question so that it gets retrieved, are injected into the knowledge base.", "rag-poisoning");
+  G("RobustRAG|isolate-then-aggregate", "Defence against corrupted retrieval (2024): the model answers from each passage separately and the answers are aggregated, so a few bad passages can be outvoted, with certified guarantees for some questions.", "rag-poisoning");
+  G("binary quantization|binary embeddings|binary embedding", "Keeping only the sign of each embedding coordinate, one bit per dimension (32 times smaller than float32); vectors are then compared by Hamming distance.", "embedding-compression");
+  G("scalar quantization|int8 embeddings", "Storing each embedding coordinate in fewer bits, e.g. as one of 256 levels between that coordinate's minimum and maximum (int8).", "embedding-compression");
+  G("Hamming distance", "The number of positions in which two bit strings differ; for sign bits of embeddings it estimates the angle between the vectors.", "embedding-compression");
+  G("Matryoshka representation learning|MRL", "Training an embedding with the same loss applied to several prefixes, so that the first m dimensions on their own already form a usable shorter embedding.", "embedding-compression");
+  G("rescoring", "A second pass that recomputes the scores of a short candidate list with a more precise representation, e.g. the float query against binary-retrieved documents.", "embedding-compression");
+  G("contrastive retriever training|retriever training", "Training a dense retriever to give a question's relevant passage a higher similarity than the negatives in the same line-up, usually with an InfoNCE loss.", "training-retrievers");
+  G("ANCE", "Retriever training method (2020) that takes hard negatives from an index built with the retriever being trained and refreshes the index as training goes on.", "training-retrievers");
+  G("RocketQA", "Training recipe for dense retrievers (2021): negatives shared across GPUs, hard negatives filtered with a cross-encoder to remove unlabelled positives, and data augmentation.", "training-retrievers");
+  G("Margin-MSE", "Distillation loss for retrievers and rankers: the student copies the teacher's score difference between a relevant and a non-relevant passage.", "training-retrievers");
+  G("Contriever", "Dense retriever (2021) trained without labels, by treating two random crops of the same document as a matching pair.", "training-retrievers");
+
+  G("Binary Passage Retriever", "Dense retriever (2021) that learns binary codes for passages: Hamming search finds candidates, the continuous question vector reranks them; its index was about 30 times smaller than DPR's.", "embedding-compression");
+
+  G("synthetic queries|synthetic query generation", "Training pairs for a retriever made by letting a language model write a plausible question for each document.", "training-retrievers");
+  G("InPars", "Method (2022) that prompts a large language model with a few examples to write questions for documents and uses the best pairs to train retrieval models.", "training-retrievers");
+  G("GPL|generative pseudo labeling", "Domain adaptation for dense retrievers (2022): generated questions, mined hard negatives and cross-encoder scores as soft labels for Margin-MSE training.", "training-retrievers");
+  G("Promptagator", "Few-shot retriever training (2022): an LLM writes task-specific questions from eight examples, filtered by round-trip consistency.", "training-retrievers");
+
+  G("truth maintenance system|TMS|reason maintenance system|JTMS", "A module that stores the reasons behind every conclusion, so that conclusions can be withdrawn when a reason falls away.", "truth-maintenance-systems");
+  G("justification (TMS)|well-founded support", "A recorded link from reasons to a conclusion. Support is well-founded if it starts at assumptions and does not run in a circle.", "truth-maintenance-systems");
+  G("ATMS|assumption-based truth maintenance system", "A truth maintenance system that keeps, for each statement, all smallest sets of assumptions under which it holds.", "truth-maintenance-systems");
+  G("nogood", "A set of assumptions that leads to a contradiction and so cannot all be true together.", "truth-maintenance-systems");
+  G("dependency-directed backtracking", "After a contradiction, going straight back to a choice that caused it instead of undoing the latest choice.", "truth-maintenance-systems");
+  G("local forecasting model", "A forecasting model fitted to one time series only.", "global-forecasting-models");
+  G("data monitoring|data observability|data quality monitoring", "Measuring every data delivery (volume, freshness, missing values, duplicates, averages) and raising an alarm when it is unusual.", "data-monitoring");
+  G("data validation", "Checking that data have the expected columns, types and plausible values before they are used.", "data-monitoring");
+  G("data freshness", "How recently the data arrived or were updated, compared with when they were due.", "data-monitoring");
+  G("model monitoring", "Watching a model in use: its score, its confidence, results by group, speed and errors.", "model-monitoring");
 
   window.GLOSSARY = out;
 })();

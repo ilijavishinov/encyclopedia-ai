@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training retrievers: contrastive loss, in-batch &amp; hard negatives</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="training-retrievers" data-noterms="false negative, batch, reward, margin, rank">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A dense retriever is trained like a game of "spot the right card". Show it a question and a line-up of passages, one of which answers the question, and reward it for giving that one the highest similarity. The other passages are the <b>negatives</b>. The cheap trick is to use the other questions' passages from the same mini-batch as the line-up: they are already encoded, so a batch of 64 questions gives every question 63 negatives for free.</p>
+  <p>But the line-up decides what is learned. Random passages are usually about something else entirely; once the retriever can tell "football" from "chemistry", they are too easy and the loss stops teaching. To learn that "Who won the 2014 World Cup?" is not answered by a passage about the 2010 World Cup, the line-up must contain such <b>hard negatives</b>: passages on the same topic that do not answer. They are mined with BM25 or with the retriever itself. The catch: some mined "negatives" do answer the question, they were just never labelled. Training against those <b>false negatives</b> teaches the model to push away right answers.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Collect (question, relevant passage) pairs: labelled data, or pseudo-pairs such as title–body or two crops of one document.</li>
+    <li>Encode a batch of questions and their passages with two encoders (or one shared one) into normalised vectors.</li>
+    <li>Add mined hard negatives for each question: top BM25 hits or top hits of the current retriever that are not labelled relevant.</li>
+    <li>Compute all question–passage similarities, divide by a temperature $\tau$ and apply a softmax over the line-up; the loss is minus the log-probability of the right passage.</li>
+    <li>Update both encoders; every few thousand steps re-mine hard negatives with the improved model, and filter suspicious ones with a cross-encoder.</li>
+  </ol>
+</div>
+<h2>Siamese networks (1993) → DPR (2020) → ANCE, RocketQA (2020–21) → Contriever, E5 (2021–22)</h2>
+<p>Training two encoders to put matching pairs close goes back to the Siamese networks of <r-n n="Jane Bromley, Yann LeCun and colleagues">researchers</r-n> (1993) and to the InfoNCE loss of <r-n n="Aaron van den Oord, Yazhe Li and Oriol Vinyals">researchers</r-n> (2018). For text retrieval the turning point was <a href="../../27-retrieval-rag-graphrag/dense-retrieval/index.html">dense passage retrieval</a> (DPR) by <r-n n="Vladimir Karpukhin and colleagues">researchers</r-n> (EMNLP 2020): two BERT encoders, in-batch negatives plus one BM25 hard negative per question, and the first clear win of a dense retriever over BM25 in open-domain question answering.</p>
+<p><r-n n="Lee Xiong and colleagues">Researchers</r-n> (ANCE, 2020) mined negatives with the retriever being trained, from an index refreshed asynchronously, so the negatives stay hard as the model improves. <r-n n="Yingqi Qu and colleagues">Researchers</r-n> (RocketQA, NAACL 2021) found many unlabelled positives among such negatives on MS MARCO and removed them with a cross-encoder ("denoised hard negatives"), and enlarged the line-up with negatives shared across GPUs. <r-n n="Sebastian Hofstätter and colleagues">Researchers</r-n> (2020) let a cross-encoder teacher supply soft targets through the Margin-MSE loss. Without labels at all, Contriever (<r-n n="Gautier Izacard and colleagues">researchers</r-n>, 2021) used two random crops of a document as a positive pair, and E5 (<r-n n="Liang Wang and colleagues">researchers</r-n>, 2022) used web-scale weakly paired text; today's embedding models chain such pre-training with labelled fine-tuning and distillation.</p>
+<p>Where labelled pairs are missing, a language model can write them: <b>synthetic queries</b>. InPars (<r-n n="Luiz Bonifacio, Hugo Abonizio, Marzieh Fadaee and Rodrigo Nogueira">researchers</r-n>, 2022) prompted GPT-3 with a few examples to write a question for each document and kept the pairs the generator was most sure of. GPL (<r-n n="Kexin Wang, Nandan Thakur, Nils Reimers and Iryna Gurevych">researchers</r-n>, NAACL 2022) generates questions for the documents of a new domain, mines hard negatives for them and lets a cross-encoder score every pair for Margin-MSE training, so that a false negative gets a soft score instead of a wrong label. Promptagator (<r-n n="Zhuyun Dai and colleagues">researchers</r-n>, 2022) wrote task-specific questions from only eight examples and kept a question only if a retriever found its source document among the top results (round-trip consistency filtering).</p>
+$$\mathcal L(q)=-\log\frac{e^{\,s(q,d^+)/\tau}}{e^{\,s(q,d^+)/\tau}+\sum_{d^-\in\mathcal N(q)}e^{\,s(q,d^-)/\tau}},\qquad s(q,d)=\cos\big(E_Q(q),E_D(d)\big)$$
+<span class="fx"><b>In words:</b> The contrastive (InfoNCE) loss is a softmax classifier whose "classes" are the passages in the line-up: it wants the right passage to take almost all the probability. Its difficulty depends entirely on the negatives in $\mathcal N(q)$, the other passages of the batch plus any mined ones.<span class="sym">$q$ — question; $d^+$ — its relevant passage; $\mathcal N(q)$ — negatives; $E_Q,E_D$ — question and passage encoders; $\tau$ — temperature (typically 0.01–0.05; 0.05 in the lab)</span></span>
+$$\frac{\partial\mathcal L}{\partial s(q,d^-)}=\frac{p(d^-\mid q)}{\tau},\qquad p(d\mid q)=\operatorname{softmax}_{d}\big(s(q,d)/\tau\big)$$
+<span class="fx"><b>In words:</b> Each negative is pushed away with a force equal to the probability the model currently gives it. An easy negative that the model already rates near zero contributes nothing, so a line-up of easy negatives produces almost no learning signal once the topic is right. A hard negative keeps a large share and keeps the gradient alive. A low temperature sharpens the softmax and focuses the force on the hardest negatives present.<span class="sym">$p(d\mid q)$ — the softmax probability of passage $d$ in the line-up</span></span>
+$$\mathcal L_{\text{Margin-MSE}}=\Big(\big[s(q,d^+)-s(q,d^-)\big]-\big[t(q,d^+)-t(q,d^-)\big]\Big)^2$$
+<span class="fx"><b>In words:</b> Distillation from a cross-encoder teacher: instead of "this one right, those wrong", the student copies the teacher's <i>margin</i> between a positive and a negative. Margins avoid the problem that the two models' scores live on different scales, and a false negative that the teacher rates highly simply gets a small margin instead of a hard push.<span class="sym">$t$ — teacher score (a <a href="../../27-retrieval-rag-graphrag/rerankers/index.html">cross-encoder</a>); $s$ — student score</span></span>
+<h2>Practical notes</h2>
+<p>Bigger batches mean more negatives, which is why retrievers are trained on many GPUs at once and why tricks such as cross-device negatives and gradient caching exist. Hard negatives from the top of BM25 or the current model help, but the very top ranks are where unlabelled positives hide, so practitioners sample from ranks 10–100 rather than 1–10, or filter with a cross-encoder. Do not mine hard negatives from the evaluation collection's labelled positives, and watch for duplicates: two copies of the same passage make one of them a false negative. Evaluate on held-out questions with recall@k or nDCG, as in <a href="../../29-llm-evaluation-safety/rag-evaluation/index.html">RAG evaluation</a>.</p>
+<p><b>About the data.</b> Simulated: 1,000 "items" in 40 topics, each with two documents. Questions and documents are noisy linear views of a latent meaning made of a strong topic part and a weaker item part; the encoders are two linear maps to 16 dimensions. 120 items (3 per topic) are held out for testing. A "false negative" is the second document of the question's own item, labelled as a negative. Real encoders are deep networks, but the mechanism, which line-up gives which gradient, is the same. The effects below held for four other seeds; single curves wiggle by a few points.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>The grey dashed curve is always the previous run; on load it is batch 16 with in-batch negatives only, and the blue curve is the default with one hard negative per question. The blue run ends at 77% recall@1, the grey one at 71% (with four other random seeds: 71–74% against 67–71%).</li>
+    <li>Set 3 hard negatives (training restarts): at step 80 recall@1 is 69%, against 50% without hard negatives (other seeds: 66–70% against 49–60%). At the end the gap shrinks to a few points. In the heat map the hard negatives (h) take visible probability away from the positive: that is where the gradient comes from.</li>
+    <li>Keep 3 hard negatives and set the false negatives to 50%: the gain is gone (step 80: 50–57% over the five seeds), and the model ends about level with training without hard negatives. In the heat map the twin document (×) competes with the positive, and the loss tells the model to push a right answer away.</li>
+    <li>Batch 64 without hard negatives: more random negatives per question and four times as many questions per step. It learns fastest of all (76–81% at step 80, 83–84% at the end). Real training uses both, large batches and filtered hard negatives.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="J. Bromley, I. Guyon, Y. LeCun, E. Säckinger & R. Shah">Researchers</r-n>, "<a class="paper" href="https://doi.org/10.1142/9789812797926_0003" target="_blank" rel="noopener">Signature verification using a Siamese time delay neural network</a>" (NeurIPS, 1993); <r-n n="A. van den Oord, Y. Li & O. Vinyals">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1807.03748" target="_blank" rel="noopener">Representation learning with contrastive predictive coding</a>" (2018, arXiv 1807.03748); <r-n n="V. Karpukhin, B. Oğuz, S. Min, P. Lewis, L. Wu, S. Edunov, D. Chen & W. Yih">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2004.04906" target="_blank" rel="noopener">Dense passage retrieval for open-domain question answering</a>" (EMNLP, 2020, arXiv 2004.04906); <r-n n="L. Xiong, C. Xiong, Y. Li, K.-F. Tang, J. Liu, P. Bennett, J. Ahmed & A. Overwijk">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2007.00808" target="_blank" rel="noopener">Approximate nearest neighbor negative contrastive learning for dense text retrieval</a>" (ICLR, 2021, arXiv 2007.00808); <r-n n="Y. Qu et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2010.08191" target="_blank" rel="noopener">RocketQA: an optimized training approach to dense passage retrieval for open-domain question answering</a>" (NAACL, 2021, arXiv 2010.08191); <r-n n="S. Hofstätter, S. Althammer, M. Schröder, M. Sertkan & A. Hanbury">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2010.02666" target="_blank" rel="noopener">Improving efficient neural ranking models with cross-architecture knowledge distillation</a>" (2020, arXiv 2010.02666); <r-n n="G. Izacard et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2112.09118" target="_blank" rel="noopener">Unsupervised dense information retrieval with contrastive learning</a>" (Contriever, TMLR, 2022, arXiv 2112.09118); <r-n n="L. Wang et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2212.03533" target="_blank" rel="noopener">Text embeddings by weakly-supervised contrastive pre-training</a>" (E5, 2022, arXiv 2212.03533); <r-n n="L. Bonifacio, H. Abonizio, M. Fadaee & R. Nogueira">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2202.05144" target="_blank" rel="noopener">InPars: data augmentation for information retrieval using large language models</a>" (SIGIR, 2022, arXiv 2202.05144); <r-n n="K. Wang, N. Thakur, N. Reimers & I. Gurevych">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2112.07577" target="_blank" rel="noopener">GPL: generative pseudo labeling for unsupervised domain adaptation of dense retrieval</a>" (NAACL, 2022, arXiv 2112.07577); <r-n n="Z. Dai et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2209.11755" target="_blank" rel="noopener">Promptagator: few-shot dense retrieval from 8 examples</a>" (ICLR, 2023, arXiv 2209.11755).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="h"></canvas><div id="leg2"></div><div class="cap" id="cap"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const T = 40, M = 25, NI = T * M, D = 24, K = 16, ZD = 12, TAU = 0.05, LR = 0.003, STEPS = 400, EVERY = 20, BATCHES = [4, 8, 16, 32, 64];
+const W = L.Random(1);
+const z = L.range(NI).map(() => []), topicV = L.range(T).map(() => L.range(4).map(() => W.n(0, 3)));
+for (let i = 0; i < NI; i++) z[i] = topicV[Math.floor(i / M)].concat(L.range(8).map(() => W.n()));
+const Pq = L.range(ZD).map(() => L.range(D).map(() => W.n())), Pd = L.range(ZD).map((r) => (r < 4 ? Pq[r].slice() : L.range(D).map(() => W.n()))); // topic words look alike
+const lin = (zz, P) => L.range(D).map((j) => { let s = 0; for (let r = 0; r < ZD; r++) s += zz[r] * P[r][j]; return s; });
+const docs = L.range(2 * NI).map((d) => lin(z[d % NI], Pd).map((v) => v + W.n())); // two documents per item
+const test = L.range(T).flatMap((t) => [0, 1, 2].map((j) => t * M + j)), train = L.range(NI).filter((i) => i % M > 2);
+const query = (it, r) => lin(z[it], Pq).map((v) => v + r.n(0, 2)); // questions are noisier
+const R99 = L.Random(99), testItem = test.flatMap((i) => [i, i, i, i]), testQ = testItem.map((i) => query(i, R99));
+let Eq, Ed, m1, m2, step, hist, prev = null, R;
+const ui = L.controls("#ctl", {
+  b: { label: "batch size (questions per step)", min: 0, max: 4, step: 1, value: 2, fmt: (v) => BATCHES[v] },
+  hard: { label: "mined hard negatives per question", min: 0, max: 3, step: 1, value: 1 },
+  fn: { label: "false negatives among mined ones", min: 0, max: 0.5, step: 0.05, value: 0, fmt: (v) => L.pct(v, 0) },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { restart(); draw(); } }] },
+}, () => { restart(); draw(); });
+const enc = (x, E) => L.range(K).map((k) => { let s = 0; for (let j = 0; j < D; j++) s += x[j] * E[j][k]; return s; });
+const unitN = (v) => { const n = Math.hypot(...v); return [v.map((x) => x / n), n]; };
+let SEED = 1;
+function init() { R = L.Random(SEED); const g = () => L.range(D).map(() => L.range(K).map(() => R.n(0, 0.01))); Eq = g(); Ed = g(); const zz = () => L.range(D).map(() => new Float64Array(K)); m1 = [zz(), zz()]; m2 = [zz(), zz()]; step = 0; hist = [[0, recall()]]; }
+function restart() { if (hist && hist.length > 2) prev = { hist, label: `batch ${BATCHES[prevCfg.b]}, ${prevCfg.hard} hard, ${L.pct(prevCfg.fn, 0)} false` }; prevCfg = { ...ui.v }; init(); }
+let prevCfg = null;
+function recall() {
+  const de = docs.map((d) => unitN(enc(d, Ed))[0]); let hit = 0;
+  testQ.forEach((q, n) => { const qe = unitN(enc(q, Eq))[0]; let best = -2, bi = 0; for (let d = 0; d < de.length; d++) { const v = de[d]; let s = 0; for (let k = 0; k < K; k++) s += qe[k] * v[k]; if (s > best) { best = s; bi = d; } } if (bi % NI === testItem[n]) hit++; });
+  return hit / testQ.length;
+}
+function makeBatch(r, B, H, fn) {
+  const pool = train.slice(); for (let i = 0; i < B; i++) { const j = i + r.int(pool.length - i); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  const items = pool.slice(0, B), pos = items.map((i) => i + NI * r.int(2)), cand = pos.slice(), kind = pos.map(() => 0);
+  for (let h = 0; h < H; h++) items.forEach((it, i) => { const t = Math.floor(it / M), other = t * M + ((it % M) + 1 + r.int(M - 1)) % M; if (r.u() < fn) { cand.push((pos[i] + NI) % (2 * NI)); kind.push(2); } else { cand.push(other + NI * r.int(2)); kind.push(1); } });
+  return { items, cand, kind };
+}
+function softmaxRows(Uq, Ud) { return Uq.map((u) => L.softmax(Ud.map((v) => L.dot(u, v) / TAU))); }
+function trainStep() {
+  const B = BATCHES[ui.v.b], { items, cand } = makeBatch(R, B, ui.v.hard, ui.v.fn), Xq = items.map((i) => query(i, R)), Xd = cand.map((d) => docs[d]);
+  const eq = Xq.map((x) => unitN(enc(x, Eq))), ed = Xd.map((x) => unitN(enc(x, Ed))), Uq = eq.map((e) => e[0]), Ud = ed.map((e) => e[0]);
+  const G = softmaxRows(Uq, Ud).map((row, i) => row.map((p, j) => (p - (i === j ? 1 : 0)) / (B * TAU))); // dLoss/dcos
+  const gq = Uq.map((u, i) => { const g = L.range(K).map((k) => L.sum(Ud.map((v, j) => G[i][j] * v[k]))), a = L.dot(g, u); return g.map((x, k) => (x - a * u[k]) / eq[i][1]); });
+  const gd = Ud.map((v, j) => { const g = L.range(K).map((k) => L.sum(Uq.map((u, i) => G[i][j] * u[k]))), a = L.dot(g, v); return g.map((x, k) => (x - a * v[k]) / ed[j][1]); });
+  step++;
+  [[Eq, Xq, gq], [Ed, Xd, gd]].forEach(([E, X, g], w) => { for (let a = 0; a < D; a++) for (let k = 0; k < K; k++) { let s = 0; for (let n = 0; n < X.length; n++) s += X[n][a] * g[n][k]; m1[w][a][k] = 0.9 * m1[w][a][k] + 0.1 * s; m2[w][a][k] = 0.999 * m2[w][a][k] + 0.001 * s * s; E[a][k] -= (LR * (m1[w][a][k] / (1 - 0.9 ** step))) / (Math.sqrt(m2[w][a][k] / (1 - 0.999 ** step)) + 1e-8); } });
+  if (step % EVERY === 0) hist.push([step, recall()]);
+}
+const loop = L.loop(() => { for (let i = 0; i < 4 && step < STEPS; i++) trainStep(); draw(); if (step >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+const Pc = new L.Plot("#c", { height: 250, xlim: [0, STEPS], ylim: [0, 1], pad: { l: 52, b: 32 } });
+const Ph = new L.Plot("#h", { height: 230, xlim: [0, 1], ylim: [0, 1], pad: { l: 52, b: 32, t: 8 } });
+Pc.ondraw = Ph.ondraw = draw;
+function draw() {
+  Pc.clear().axes({ xlabel: "training step", ylabel: "recall@1, held-out questions", yfmt: (v) => L.pct(v, 0) });
+  if (prev) Pc.line(prev.hist.map((h) => h[0]), prev.hist.map((h) => h[1]), { color: L.col("ink2"), width: 1.8, dash: [5, 4] });
+  Pc.line(hist.map((h) => h[0]), hist.map((h) => h[1]), { color: L.col("s1"), width: 2.6 }); Pc.points(hist.map((h) => [h[0], h[1]]), { r: 2.5, color: L.col("s1") });
+  L.legend("#leg", [{ label: `this run: batch ${BATCHES[ui.v.b]}, ${ui.v.hard} hard, ${L.pct(ui.v.fn, 0)} false`, color: L.col("s1"), kind: "line" }].concat(prev ? [{ label: "previous run: " + prev.label, color: L.col("ink2"), kind: "dash" }] : []));
+  // heat map: 8 questions of one batch, softmax over its line-up
+  const r = L.Random(7), H = ui.v.hard, { items, cand, kind } = makeBatch(r, 8, H, ui.v.fn), Rq = L.Random(8);
+  const Uq = items.map((i) => unitN(enc(query(i, Rq), Eq))[0]), Ud = cand.map((d) => unitN(enc(docs[d], Ed))[0]), P = softmaxRows(Uq, Ud), nc = cand.length;
+  Ph.setLimits([0, nc], [0, 8]); Ph.clear().axes({ xlabel: H ? "line-up: 8 positives, then hard negatives" : "line-up: the 8 positives of the batch", ylabel: "question", xticks: [], yticks: [] });
+  Ph.matrix(P, (v) => L.seq(Math.sqrt(v)), [0, 0, nc, 8]);
+  for (let i = 0; i < 8; i++) { Ph.rect(i, 7 - i, i + 1, 8 - i, { stroke: L.col("s2"), width: 2.5, alpha: 0 }); for (let j = 8; j < nc; j++) if (j % 8 === i) Ph.text(kind[j] === 2 ? "×" : "h", j + 0.5, 7.5 - i, { align: "center", baseline: "middle", size: 12, weight: 700, color: L.col(kind[j] === 2 ? "s8" : "ink") }); }
+  L.legend("#leg2", [{ label: "positive", color: L.col("s2"), kind: "box" }, { label: "h = hard negative", color: L.col("ink"), kind: "dot" }, { label: "× = false negative (really relevant)", color: L.col("s8"), kind: "dot" }]);
+  const posShare = L.mean(P.map((row, i) => row[i])), hardShare = L.mean(P.map((row) => L.sum(row.slice(8)))), inShare = L.mean(P.map((row, i) => L.sum(row.slice(0, 8)) - row[i]));
+  document.getElementById("cap").textContent = `Cell colour: probability the model gives each passage (${L.isDark() ? "lighter" : "darker"} = more). On average the positive gets ${L.pct(posShare, 0)}, the other in-batch passages ${L.pct(inShare, 0)}, the hard negatives ${L.pct(hardShare, 0)}.`;
+  const at = (s) => (hist.find((h) => h[0] === s) || [0, NaN])[1];
+  L.readout("#ro", { step, "questions seen": (step * BATCHES[ui.v.b]).toLocaleString("en-US"), "recall@1 now": L.pct(hist[hist.length - 1][1]), "recall@1 at step 80": isNaN(at(80)) ? "–" : L.pct(at(80)), "positive's share in the heat map": L.pct(posShare, 0) });
+}
+prevCfg = { ...ui.v, hard: 0 }; ui.set("hard", 0, false); init();
+while (step < STEPS) trainStep();
+restart(); ui.set("hard", 1, false); prevCfg = { ...ui.v };
+init(); draw();
+L.preview(ui.els.play, () => { trainStep(); return step < STEPS; }, init, { draw });
+</script>
+</body></html>

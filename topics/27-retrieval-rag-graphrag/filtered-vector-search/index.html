@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Filtered vector search: pre-, post- and in-graph filtering</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="filtered-vector-search">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Most real searches come with conditions: "contracts similar to this one, <i>but only from 2024</i>", "help articles about this error, <i>in German, for product X</i>". A vector index is built to find the nearest neighbours, not the nearest neighbours that also pass a test. There are three obvious ways to add the condition, and each breaks in a different place.</p>
+  <p>Think of asking for the ten nearest Italian restaurants. <b>Post-filtering</b> asks for the 30 nearest restaurants of any kind and throws out the rest: if only one in twenty is Italian, you end up with one or two. <b>Pre-filtering</b> first lists every Italian restaurant and measures the distance to each: always right, but slow when the list is long. <b>In-graph filtering</b> walks the index's neighbour links but steps only on Italian restaurants: fast, until the Italian ones are so sparse that they no longer link to each other and the walk gets stuck.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Each stored vector carries metadata (date, language, owner, price). The query brings a filter, a yes/no test on that metadata.</li>
+    <li><b>Selectivity</b> $s$ is the share of vectors that pass. It decides which strategy works.</li>
+    <li>Post-filter: fetch $k' \gt k$ nearest neighbours from the normal index, keep those that pass. Needs $k'\approx k/s$.</li>
+    <li>Pre-filter: compute the distance to every passing vector (brute force). Costs $s\cdot N$ distances, exact.</li>
+    <li>In-graph: walk the <a href="../../27-retrieval-rag-graphrag/hnsw/index.html">HNSW</a>-style graph but visit only passing nodes. ACORN adds a look two links ahead so the walk can hop over nodes that fail.</li>
+    <li>Real systems switch: brute force below a selectivity threshold, graph search above it.</li>
+  </ol>
+</div>
+<h2>Database filters (2020) → Filtered-DiskANN (2023) → ACORN (2024)</h2>
+<p>Vector search grew up as pure geometry, but once vector databases served real applications, every query came with a <code>WHERE</code> clause. Alibaba's AnalyticDB-V (<r-n n="Chuangxian Wei and colleagues">researchers</r-n>, 2020) and Milvus (<r-n n="Jianguo Wang and colleagues">researchers</r-n>, 2021) chose per query between pre- and post-filtering with a cost model, as relational databases had done for decades. Filtered-DiskANN (<r-n n="Siddharth Gollapudi">a researcher</r-n>, Harsha Vardhan Simhadri and colleagues, 2023) built the labels into the graph itself, so that every label gets its own well-connected paths, which works when the filters are a known set of labels. ACORN (<r-n n="Liana Patel, Peter Kraft, Carlos Guestrin and Matei Zaharia">researchers</r-n>, 2024) handles arbitrary filters: it builds a denser HNSW graph and, during search, expands neighbours of neighbours, so that the subgraph of passing nodes stays connected. Weaviate, Qdrant and others now ship similar filter-aware traversal next to a brute-force fallback.</p>
+$$P(\text{post-filter returns } \lt k)=P\big(\mathrm{Bin}(k',s)\lt k\big),\qquad E[\text{kept}]=s\,k'$$
+<span class="fx"><b>In words:</b> If passing vectors are spread at random, each of the $k'$ fetched neighbours passes with probability $s$. To keep $k$ on average you must fetch $k/s$: 100 for $k=10$ at 10% selectivity, 1,000 at 1%. Worse, if the passing vectors sit <i>away</i> from the query (old documents when you ask about new topics), the nearest $k'$ contain almost none, however many you fetch.<span class="sym">$k$ — results wanted; $k'$ — neighbours fetched before filtering; $s$ — share of vectors that pass the filter</span></span>
+$$\text{cost}_{\text{pre}}=s\,N \qquad\text{vs.}\qquad \text{cost}_{\text{graph}}\approx \text{(steps)}\times\text{(neighbours per node)}$$
+<span class="fx"><b>In words:</b> Brute force over the passing vectors costs one distance per passing vector, so it gets <i>cheaper</i> as the filter gets stricter. Graph search costs roughly the same few hundred distances whatever $N$ is. The two lines cross at some selectivity; below it, brute force is both exact and faster.<span class="sym">$N$ — number of stored vectors; $s N$ — vectors that pass</span></span>
+$$\bar d_{\text{filtered}}\approx s\,\bar d, \qquad \bar d_{\text{two-hop}}\approx s\,\bar d^{\,2}$$
+<span class="fx"><b>In words:</b> In a graph where every node has about $\bar d$ links, a node that passes keeps only the links to other passing nodes, about $s\bar d$ of them. When that drops near 1, the passing nodes form small islands and a greedy walk cannot reach the right one. Looking two links ahead gives about $s\bar d^2$ candidates, so the walk stays connected down to a selectivity roughly $\bar d$ times smaller. This is the percolation idea behind ACORN.<span class="sym">$\bar d$ — average number of links per node; $s$ — selectivity</span></span>
+<h2>Choosing in practice</h2>
+<p>Estimate the selectivity before searching (databases keep statistics for this). Very strict filters (a single customer's documents, a narrow date range): pre-filter, or keep a separate index per tenant. Loose filters: post-filtering with generous over-fetching is fine. In between, use filter-aware graph search. Watch out for filters correlated with the query: post-filtering's recall can collapse to zero without any warning, because the system simply returns fewer results. Always check how many results came back. For <a href="../../27-retrieval-rag-graphrag/rag/index.html">RAG</a>, filters are also a security tool (only documents this user may read), so they must never be dropped to save time.</p>
+<p><b>About the data.</b> Simulated: 3,000 points in two dimensions, drawn from 14 clusters, with a navigable small-world graph standing in for HNSW (points inserted in random order, each linked both ways to its 8 nearest earlier points: about 16 links per node). Results are averaged over 40 queries. In four other random worlds (Python companion, seeds 1–4) the main effects held: at 10% selectivity the two-hop search kept 97–99% recall while "passing nodes only" fell to 1–9%; at 5% the two-hop search varied widely (8–97%), so treat its exact breaking point as luck of the draw. "Random" filters pass each point by coin flip; "away from the queries" passes the right-most points while queries come from the left half. Real embeddings have hundreds of dimensions, where graphs and distances behave less tidily, so the crossover points will differ.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Start at 10% selectivity with the two-hop search: 99% recall from about 130 distance computations. Switch to "passing nodes only": recall drops to 40%, and widening the beam to ef = 200 only lifts it to 42%. Each passing node keeps about 1.6 of its 16 links, so the passing nodes form islands, and no beam width crosses a gap.</li>
+  <li>Choose post-filter at 10%. Fetching 3 × 10 neighbours returns only 4 results on average (recall 40%); fetching 10 × 10 returns 9.6 (96%). At 1%, even 30 × 10 returns only 3.8.</li>
+  <li>Slide to 1%: pre-filtering is exact and needs only 35 distances, while two-hop search finds 19%. At 50% the picture flips: brute force needs 1,532 distances, two-hop search 351 for 100%. This crossover is why real systems pick the strategy by selectivity.</li>
+  <li>Set "away from the queries". Post-filtering now returns nothing at all up to 20% selectivity, even when fetching 30 × 10, and nobody is told. The in-graph searches, which start among the passing vectors, find 94–100%.</li>
+</ul></div>
+<div class="refs">References: <r-n n="C. Wei et al.">Researchers</r-n>, "<a class="paper" href="https://doi.org/10.14778/3415478.3415541" target="_blank" rel="noopener">AnalyticDB-V: a hybrid analytical engine towards query fusion for structured and unstructured data</a>" (VLDB, 2020); <r-n n="J. Wang et al.">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1145/3448016.3457550" target="_blank" rel="noopener">Milvus: a purpose-built vector data management system</a>" (SIGMOD, 2021); <r-n n="Y. Malkov & D. Yashunin">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1603.09320" target="_blank" rel="noopener">Efficient and robust approximate nearest neighbor search using hierarchical navigable small world graphs</a>" (arXiv 1603.09320; IEEE TPAMI, 2020); <r-n n="S. Gollapudi et al.">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1145/3543507.3583552" target="_blank" rel="noopener">Filtered-DiskANN: graph algorithms for approximate nearest neighbor search with filters</a>" (WWW, 2023, doi:10.1145/3543507.3583552); <r-n n="L. Patel, P. Kraft, C. Guestrin & M. Zaharia">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2403.04871" target="_blank" rel="noopener">ACORN: performant and predicate-agnostic search over vector embeddings and structured data</a>" (arXiv 2403.04871; SIGMOD, 2024, doi:10.1145/3654923).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="v"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="r"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="k"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 3000, M = 8, K = 10, NQ = 40, SEL = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1];
+const METH = { post: "post-filter", pre: "pre-filter (brute force)", sub: "in-graph, passing nodes only", two: "in-graph + two-hop (ACORN-style)" };
+const MCOL = { post: "s2", pre: "s7", sub: "s1", two: "s3" };
+// ---------- simulated vectors (2-D so we can see them) and a k-nearest-neighbour graph ----------
+const R = L.Random(5), X = new Float64Array(N), Y = new Float64Array(N), U = new Float64Array(N), UX = new Float64Array(N);
+const CL = L.range(14).map(() => [0.1 + 0.8 * R.u(), 0.1 + 0.8 * R.u(), 0.025 + 0.05 * R.u()]);
+for (let i = 0; i < N; i++) { const c = CL[R.int(CL.length)]; X[i] = c[0] + R.n(0, c[2]); Y[i] = c[1] + R.n(0, c[2]); U[i] = R.u(); }
+L.range(N).sort((a, b) => X[b] - X[a]).forEach((i, r) => (UX[i] = (r + 0.5) / N)); // "away" filter: the right-most share passes
+const PERM = R.shuffle(L.range(N)), ADJ = (() => { // NSW graph: insert points in random order, link each to its M nearest earlier points
+  const S = L.range(N).map(() => new Set());
+  for (let t = 1; t < N; t++) { const i = PERM[t], bd = [], bi = [];
+    for (let u = 0; u < t; u++) { const j = PERM[u], d = (X[i] - X[j]) ** 2 + (Y[i] - Y[j]) ** 2; if (bd.length === M && d >= bd[M - 1]) continue;
+      if (bd.length < M) { bd.push(d); bi.push(j); } else { bd[M - 1] = d; bi[M - 1] = j; }
+      for (let p = bd.length - 1; p > 0 && bd[p - 1] > bd[p]; p--) { [bd[p - 1], bd[p]] = [bd[p], bd[p - 1]]; [bi[p - 1], bi[p]] = [bi[p], bi[p - 1]]; } }
+    bi.forEach((j) => { S[i].add(j); S[j].add(i); }); }
+  return S.map((s) => Int32Array.from(s)); })();
+let ENTRY = 0; for (let i = 0; i < N; i++) if ((X[i] - 0.5) ** 2 + (Y[i] - 0.5) ** 2 < (X[ENTRY] - 0.5) ** 2 + (Y[ENTRY] - 0.5) ** 2) ENTRY = i;
+const RQ = L.Random(11), LEFT = L.range(N).filter((i) => UX[i] > 0.5);
+const QS = { random: L.range(NQ).map(() => { const i = RQ.int(N); return [X[i] + RQ.n(0, 0.02), Y[i] + RQ.n(0, 0.02)]; }), away: L.range(NQ).map(() => { const i = LEFT[RQ.int(LEFT.length)]; return [X[i] + RQ.n(0, 0.02), Y[i] + RQ.n(0, 0.02)]; }) };
+// ---------- greedy best-first search with a beam of width ef (the search inside HNSW) ----------
+const mark = new Int32Array(N); let stamp = 0;
+function ins(a, e) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m][0] < e[0]) lo = m + 1; else hi = m; } a.splice(lo, 0, e); }
+function search(q, ef, ok, how) { // how: "all" walks every node, "sub" only passing nodes, "two" passing nodes found up to two links away
+  stamp++; let nd = 0; const vis = [], dist = (i) => { nd++; vis.push(i); return (X[i] - q[0]) ** 2 + (Y[i] - q[1]) ** 2; };
+  const e = how === "all" ? ENTRY : PERM.find(ok); if (e === undefined) return { ids: [], nd, vis };
+  mark[e] = stamp; const d0 = dist(e), cand = [[d0, e]], res = [[d0, e]];
+  while (cand.length) { const [dc, c] = cand.shift(); if (res.length >= ef && dc > res[res.length - 1][0]) break; const nb = [];
+    for (const n of ADJ[c]) { if (mark[n] === stamp) continue; if (how === "all" || ok(n)) { mark[n] = stamp; nb.push(n); } else if (how === "two") for (const m of ADJ[n]) if (mark[m] !== stamp && ok(m)) { mark[m] = stamp; nb.push(m); } }
+    for (const n of nb) { const d = dist(n); if (res.length < ef || d < res[res.length - 1][0]) { ins(cand, [d, n]); ins(res, [d, n]); if (res.length > ef) res.pop(); } } }
+  return { ids: res.map((r) => r[1]), nd, vis };
+}
+function brute(q, ok) { const a = []; for (let i = 0; i < N; i++) if (ok(i)) a.push([(X[i] - q[0]) ** 2 + (Y[i] - q[1]) ** 2, i]); a.sort((x, y) => x[0] - y[0]); return { ids: a.slice(0, K).map((r) => r[1]), nd: a.length, vis: a.map((r) => r[1]) }; }
+function run(m, q, s) { const U0 = ui.v.corr === "away" ? UX : U, ok = (i) => U0[i] < s;
+  if (m === "pre") return brute(q, ok);
+  if (m === "post") { const kk = K * ui.v.over, r = search(q, Math.max(ui.v.ef, kk), ok, "all"); return { ...r, ids: r.ids.slice(0, kk).filter(ok).slice(0, K) }; }
+  const r = search(q, Math.max(ui.v.ef, K), ok, m); return { ...r, ids: r.ids.slice(0, K) };
+}
+const truthMemo = {};
+function truth(qi, s) { const key = [ui.v.corr, qi, s].join(); if (!truthMemo[key]) { const U0 = ui.v.corr === "away" ? UX : U; truthMemo[key] = brute(QS[ui.v.corr][qi], (i) => U0[i] < s).ids; } return truthMemo[key]; }
+const recall = (ids, t) => t.length ? ids.filter((i) => t.includes(i)).length / t.length : 1;
+let sweep = null, qi = 0;
+function doSweep() { sweep = {}; for (const m in METH) sweep[m] = SEL.map((s) => { let rc = 0, nd = 0, n = 0;
+  QS[ui.v.corr].forEach((q, j) => { const r = run(m, q, s); rc += recall(r.ids, truth(j, s)); nd += r.nd; n += r.ids.length; }); return { rc: rc / NQ, nd: nd / NQ, n: n / NQ }; }); }
+const ui = L.controls("#ctl", {
+  sel: { label: "selectivity (share that passes)", min: 0, max: SEL.length - 1, step: 1, value: 3, fmt: (v) => L.pct(SEL[v], 0) },
+  m: { type: "select", label: "strategy (upper plot)", options: METH, value: "two" },
+  corr: { type: "select", label: "which vectors pass", options: { random: "random (coin flip)", away: "away from the queries" }, value: "random" },
+  over: { label: "post-filter: fetch k × this many", min: 1, max: 30, step: 1, value: 3 },
+  ef: { label: "beam width ef", min: 10, max: 200, step: 10, value: 40 },
+  btns: { type: "buttons", items: [{ label: "Next query", primary: true, id: "next", onClick: () => { qi = (qi + 1) % NQ; draw(); } }] },
+}, (k) => { if (k !== "sel" && k !== "m") sweep = null; draw(); });
+const Pv = new L.Plot("#v", { height: 280, xlim: [0, 1], ylim: [0, 1], pad: { l: 40, b: 28 } });
+const lx = { xlim: [-2.1, 0.05], pad: { l: 58, b: 30 } }, Pr = new L.Plot("#r", { height: 170, ylim: [0, 1.05], ...lx }), Pk = new L.Plot("#k", { height: 170, ylim: [-0.15, 3.7], ...lx });
+Pv.ondraw = Pr.ondraw = Pk.ondraw = draw;
+const xt = { xticks: SEL.map(Math.log10), xfmt: (v) => L.pct(10 ** v, 0) };
+function draw() {
+  if (!sweep) doSweep(); const s = SEL[ui.v.sel], m = ui.v.m, q = QS[ui.v.corr][qi], r = run(m, q, s), t = truth(qi, s), U0 = ui.v.corr === "away" ? UX : U;
+  Pv.clear().axes({ xlabel: "dimension 1", ylabel: "dimension 2" }); const all = L.range(N);
+  Pv.points(all.filter((i) => U0[i] >= s).map((i) => [X[i], Y[i]]), { r: 1.6, color: L.col("ink2"), ring: false, alpha: 0.35 });
+  Pv.points(all.filter((i) => U0[i] < s).map((i) => [X[i], Y[i]]), { r: 2.6, color: L.col("s1"), ring: false, alpha: 0.8 });
+  Pv.points(r.vis.map((i) => [X[i], Y[i]]), { r: 2.2, color: L.col("s4"), ring: false });
+  t.forEach((i) => Pv.marker(X[i], Y[i], { r: 7, color: L.col("ink"), width: 1.6 })); r.ids.forEach((i) => Pv.dot(X[i], Y[i], { r: 4.2, color: L.col("s3") }));
+  Pv.cross(q[0], q[1], { size: 9, color: L.col("s8"), width: 3 });
+  L.legend("#leg1", [{ label: "passes the filter", color: L.col("s1"), kind: "dot" }, { label: "fails", color: L.col("ink2"), kind: "dot" }, { label: "distance computed", color: L.col("s4"), kind: "dot" }, { label: "returned", color: L.col("s3"), kind: "dot" }, { label: "true 10 nearest passing", color: L.col("ink"), kind: "line" }, { label: "query", color: L.col("s8"), kind: "dot" }]);
+  document.getElementById("cap").textContent = `Query ${qi + 1}, ${METH[m]}: ${r.ids.length} results, ${r.ids.filter((i) => t.includes(i)).length} of the true 10, ${r.nd} distances computed.`;
+  const lx2 = SEL.map(Math.log10);
+  Pr.clear().axes({ ylabel: "recall@10", yfmt: (v) => L.pct(v, 0), ...xt, xlabel: "selectivity" }); Pk.clear().axes({ ylabel: "distances / query", yticks: [0, 1, 2, 3], yfmt: (v) => (10 ** v).toLocaleString("en"), ...xt, xlabel: "selectivity (log scale)" });
+  for (const k in METH) { const c = L.col(MCOL[k]), w = k === m ? 3 : 1.6; Pr.line(lx2, sweep[k].map((o) => o.rc), { color: c, width: w }); Pk.line(lx2, sweep[k].map((o) => Math.log10(Math.max(o.nd, 1))), { color: c, width: w });
+    Pr.points(lx2.map((x, i) => [x, sweep[k][i].rc]), { r: 2.5, color: c, ring: false }); }
+  Pr.vline(Math.log10(s), { color: L.col("ink2"), dash: [4, 4] }); Pk.vline(Math.log10(s), { color: L.col("ink2"), dash: [4, 4] });
+  L.legend("#leg2", Object.keys(METH).map((k) => ({ label: METH[k], color: L.col(MCOL[k]), kind: "line" })));
+  const o = sweep[m][ui.v.sel];
+  L.readout("#ro", { "recall@10 (40 queries)": L.pct(o.rc), "distances per query": Math.round(o.nd), "results returned": o.n.toFixed(1) + " of 10", "vectors passing": Math.round(s * N) });
+}
+draw();
+</script>
+</body></html>

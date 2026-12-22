@@ -101,16 +101,30 @@
     let y = r.bottom + window.scrollY + 6; if (r.bottom + th + 12 > window.innerHeight) y = r.top + window.scrollY - th - 6;
     tip.style.left = x + "px"; tip.style.top = y + "px";
   }
-  let rtip = null;
+  let rtip = null, rtipHide = null;
+  function paperOf(el) { // in a reference list or under the title: the linked paper that follows the name
+    if (!el.closest(".refs, .topic-head .paper")) return null;
+    for (let n = el.nextSibling; n; n = n.nextSibling) {
+      if (n.nodeType === 1 && n.matches("r-n")) return null;
+      if (n.nodeType === 1 && n.matches("a.paper")) return n;
+      if (n.nodeType === 3 && n.textContent.includes(";")) return null;
+    }
+    return null;
+  }
   function nameTip(el) {
+    clearTimeout(rtipHide);
     if (!el || L.namesOn()) { if (rtip) rtip.style.display = "none"; return; }
-    if (!rtip) { rtip = document.createElement("div"); rtip.id = "rtip"; rtip.setAttribute("role", "tooltip"); document.body.appendChild(rtip); }
+    if (!rtip) { rtip = document.createElement("div"); rtip.id = "rtip"; rtip.setAttribute("role", "tooltip"); document.body.appendChild(rtip);
+      rtip.addEventListener("mouseover", () => clearTimeout(rtipHide)); rtip.addEventListener("mouseout", () => { rtipHide = setTimeout(nameTip, 250); }); }
     rtip.textContent = el.getAttribute("n");
+    const a = paperOf(el);
+    rtip.classList.toggle("has-link", !!a);
+    if (a) { const l = document.createElement("a"); l.href = a.href; l.target = "_blank"; l.rel = "noopener"; l.textContent = "Open the paper ↗"; rtip.append(document.createElement("br"), l); }
     placeTip(rtip, el);
   }
   const nameAt = (ev) => (ev.target.closest ? ev.target.closest("r-n") : null);
-  ["mouseover", "focusin", "click"].forEach((k) => document.addEventListener(k, (ev) => { const el = nameAt(ev); if (el) nameTip(el); else if (k === "click") nameTip(); }));
-  ["mouseout", "focusout"].forEach((k) => document.addEventListener(k, (ev) => { if (nameAt(ev)) nameTip(); }));
+  ["mouseover", "focusin", "click"].forEach((k) => document.addEventListener(k, (ev) => { const el = nameAt(ev); if (el) nameTip(el); else if (k === "click" && !(ev.target.closest && ev.target.closest("#rtip"))) nameTip(); }));
+  ["mouseout", "focusout"].forEach((k) => document.addEventListener(k, (ev) => { if (nameAt(ev)) { clearTimeout(rtipHide); rtipHide = setTimeout(nameTip, rtip && rtip.classList.contains("has-link") ? 250 : 0); } }));
   document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") nameTip(); });
   document.addEventListener("DOMContentLoaded", () => { if (L.namesOn()) document.querySelectorAll("r-n").forEach(drawName); });
 
@@ -158,7 +172,7 @@
       head.className = "topic-head";
       head.innerHTML = `<div class="meta"><span class="chip year">${topic.year}</span>
         <span class="chip">${CATS[topic.cat].name}</span><span>#${idx + 1} of ${T.length}</span></div>
-        <h1>${topic.title}</h1><div class="paper">${topic.who} — ${topic.paper}</div>`;
+        <h1>${topic.title}</h1><div class="paper">${topic.who} — ${topic.paperUrl ? `<a class="paper" href="${topic.paperUrl}" target="_blank" rel="noopener">${topic.paper}</a>` : topic.paper}</div>`;
       bar.after(head);
       const pager = document.createElement("nav");
       pager.className = "pager";
@@ -311,11 +325,27 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     if (document.body.dataset.topic || document.body.dataset.home || document.body.dataset.root) L.page();
+    if (document.body.dataset.topic) L.tryReset();
     document.querySelectorAll(".lesson, .lab").forEach((el) => L.renderMath(el));
     document.querySelectorAll(".tex-pending").forEach((el) => { el.outerHTML = L.tex(el.dataset.tex, el.dataset.display === "1"); });
     domReady = true;
     if (glossReady || window.GLOSSARY) L.linkTerms();
   });
+
+  // "Try this" steps build on each other. The reset button reloads the page (labs keep no settings,
+  // so a reload is exactly the start state) and comes back to the same scroll position.
+  L.tryReset = function () {
+    const key = "iml-reset-y", topic = document.body.dataset.topic, saved = sessionStorage.getItem(key);
+    if (saved && saved.startsWith(topic + "|")) { sessionStorage.removeItem(key); const y = +saved.split("|")[1]; window.addEventListener("load", () => setTimeout(() => window.scrollTo(0, y), 60)); }
+    document.querySelectorAll(".callout.try").forEach((box) => {
+      const b = document.createElement("button"); b.className = "btn try-reset"; b.type = "button"; b.textContent = "↺ Back to start";
+      b.title = "Put every control of the lab back to its starting value";
+      b.addEventListener("click", () => { sessionStorage.setItem(key, topic + "|" + Math.round(window.scrollY)); location.reload(); });
+      const note = document.createElement("div"); note.className = "try-note";
+      note.textContent = "The steps build on each other. If you jump around or see other numbers, press ↺ to start the lab fresh.";
+      const head = box.querySelector("b"); if (head) { head.before(b); head.after(note); } else box.prepend(b, note);
+    });
+  };
 
   // ======================================================================
   // Number formatting & small math helpers
@@ -909,6 +939,7 @@
       const V = [];
       for (let j = 0; j < ny; j++) { const row = []; const y = this.iy(this.pt + j * g); for (let i = 0; i < nx; i++) row.push(f(this.ix(this.pl + i * g), y)); V.push(row); }
       const c = this.ctx; c.save(); this._style(o);
+      const segs = [];
       for (const lv of [].concat(levels)) {
         c.beginPath();
         for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
@@ -919,10 +950,23 @@
           if ((b > 0) !== (e > 0)) pts.push([X0 + g, Y0 + g * (b / (b - e))]);
           if ((d > 0) !== (e > 0)) pts.push([X0 + g * (d / (d - e)), Y0 + g]);
           if ((a > 0) !== (d > 0)) pts.push([X0, Y0 + g * (a / (a - d))]);
-          if (pts.length >= 2) { c.moveTo(pts[0][0], pts[0][1]); c.lineTo(pts[1][0], pts[1][1]); }
-          if (pts.length === 4) { c.moveTo(pts[2][0], pts[2][1]); c.lineTo(pts[3][0], pts[3][1]); }
+          if (pts.length >= 2) segs.push([pts[0], pts[1]]);
+          if (pts.length === 4) segs.push([pts[2], pts[3]]);
         }
-        c.stroke();
+        if (!o.dash) { for (const [p, q] of segs) { c.moveTo(p[0], p[1]); c.lineTo(q[0], q[1]); } c.stroke(); segs.length = 0; continue; }
+        // dashed: join the cell pieces into long polylines, or every 6-px piece restarts the dash and looks solid
+        const key = (p) => Math.round(p[0] * 10) + "," + Math.round(p[1] * 10), at = new Map(), used = new Uint8Array(segs.length);
+        segs.forEach((s, k) => { for (const p of s) { const kk = key(p); if (!at.has(kk)) at.set(kk, []); at.get(kk).push(k); } });
+        const next = (p) => { for (const k of at.get(key(p)) || []) if (!used[k]) return k; return -1; };
+        for (let k0 = 0; k0 < segs.length; k0++) {
+          if (used[k0]) continue; used[k0] = 1; const line = [segs[k0][0], segs[k0][1]];
+          for (let end = 0; end < 2; end++) { // grow at the tail, then at the head
+            for (;;) { const tip = end ? line[0] : line[line.length - 1], k = next(tip); if (k < 0) break; used[k] = 1;
+              const s = segs[k], far = key(s[0]) === key(tip) ? s[1] : s[0]; if (end) line.unshift(far); else line.push(far); }
+          }
+          c.moveTo(line[0][0], line[0][1]); for (let i = 1; i < line.length; i++) c.lineTo(line[i][0], line[i][1]);
+        }
+        c.stroke(); segs.length = 0;
       }
       c.restore(); return this;
     }
@@ -1105,4 +1149,5 @@
     [btn, ...also].forEach((b) => b.addEventListener("click", () => { end(); if (fresh) { fresh = false; reset(); } }, true));
     root.addEventListener("click", (e) => { if (e.target.closest("button, canvas")) end(); }, true);
   };
+  // ======================================================================
 })();

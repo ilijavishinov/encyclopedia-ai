@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context compression &amp; ordering for RAG</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="context-compression" data-noterms="padding, rank, pruning, weight">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A retriever hands over twenty passages because it is unsure which one holds the answer. Usually one or two do; the rest is padding that costs money, time, and attention. Language models are also not equally attentive everywhere: they read the start and the end of a long prompt more reliably than the middle, like a student who skims the middle of a long chapter. Two cheap fixes follow. <b>Compress</b>: remove the text that does not help, either word by word or sentence by sentence. <b>Order</b>: put the most promising passages where the model looks hardest, at the start and the end.</p>
+  <p>The danger is obvious: a compressor that does not know the question can throw away exactly the sentence that was needed. The good compressors are therefore <i>question-aware</i>: they judge what to keep by its relation to the question, not just by how unusual a word is.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Retrieve $k$ passages as usual and choose a budget: how many tokens the model should read (compression ratio = original ÷ kept).</li>
+    <li><b>Token pruning</b> (LLMLingua): a small language model scores every token's surprisal $-\log p$; predictable tokens carry little information and are dropped first.</li>
+    <li><b>Question-aware pruning</b> (LongLLMLingua): first rank whole passages by their relevance to the question, then prune tokens, keeping those that matter for the question.</li>
+    <li><b>Extractive or abstractive compression</b> (RECOMP): a trained model picks the few sentences that help answer, or writes a short summary, and may return nothing when nothing helps.</li>
+    <li><b>Reorder</b> what is left so that the best passages sit at the beginning and the end of the context, the weakest in the middle.</li>
+  </ol>
+</div>
+<h2>Lost in the middle (2023) → LLMLingua, RECOMP, LongLLMLingua (2023) → LLMLingua-2 (2024)</h2>
+<p><r-n n="Nelson Liu, Kevin Lin, Percy Liang and colleagues">Researchers</r-n> (2023) moved the passage with the answer through a list of 20 retrieved documents and measured a U-shaped curve: accuracy was highest when the answer was first or last and lowest in the middle, sometimes lower than with no documents at all. <r-n n="Freda Shi and colleagues">Researchers</r-n> (2023) had already shown that irrelevant sentences in the prompt can distract a model from a problem it would otherwise solve. Both results point the same way: more context is not automatically better.</p>
+<p><r-n n="Huiqiang Jiang and colleagues">Researchers</r-n> at Microsoft built LLMLingua (2023), which deletes tokens a small model finds predictable, under a budget, and LongLLMLingua (2023), which adds the question: passages are ranked by how much they make the question likely, and token pruning is conditioned on the question. On NaturalQuestions they report better accuracy than the full prompt with about four times fewer tokens. <r-n n="Fangyuan Xu, Weijia Shi and Eunsol Choi's">Researchers'</r-n> RECOMP (2023) trains extractive and abstractive compressors that keep as little as 6% of the tokens. LLMLingua-2 (2024) turns compression into a token classification task learned from GPT-4 labels. Reordering is simpler still: frameworks such as LangChain ship a "long-context reorder" step that alternates the best passages between the two ends.</p>
+$$\text{ratio}=\frac{|\text{original prompt}|}{|\text{compressed prompt}|},\qquad \text{keep}(t)=\mathbb 1\big[\,s(t)\ \text{is among the top } |\text{prompt}|/\text{ratio}\,\big]$$
+<span class="fx"><b>In words:</b> Every method in the lab is a way of scoring tokens; the budget then keeps the best-scoring ones. Truncation scores by position in the retrieved list, LLMLingua by surprisal, the question-aware method by surprisal plus passage relevance, and the extractive method by the relevance of the whole sentence.<span class="sym">$s(t)$ — the method's score for token $t$; $|\cdot|$ — length in tokens</span></span>
+$$s_{\text{LLMLingua}}(t)=-\log p_{\text{small}}(x_t\mid x_{&lt;t}),\qquad s_{\text{Long}}(t)=-\log p_{\text{small}}(x_t\mid x_{&lt;t},\,q)\;+\;\beta\,r(\text{passage of }t,\,q)$$
+<span class="fx"><b>In words:</b> A word the small model could have guessed carries little new information, so it can go. Asking the small model with the question in view, and adding a bonus for passages related to the question, protects the words the answer depends on even when they are predictable in general.<span class="sym">$p_{\text{small}}$ — a small language model; $x_t$ — token $t$; $q$ — question; $r$ — passage relevance; $\beta$ — weight of the relevance bonus</span></span>
+$$P(\text{correct})\approx \underbrace{f^{2}}_{\text{evidence kept}}\cdot\underbrace{\big(1-m\cdot 4u(1-u)\big)}_{\text{lost in the middle}}\cdot\underbrace{e^{-n/4000}}_{\text{distraction}}$$
+<span class="fx"><b>In words:</b> The lab's answer model, not a law. The answer needs its key words: keeping a fraction $f$ of them gives a chance of about $f^2$. The middle of the prompt is read worst, with a dip of depth $m$ at $u=0.5$. Every extra token distracts a little. (A floor of 5% for lucky guesses is added.)<span class="sym">$f$ — share of key tokens kept; $u$ — where the evidence sits, 0 = start, 1 = end; $m$ — weakness for the middle; $n$ — prompt length in tokens</span></span>
+<h2>Pitfalls</h2>
+<p>Question-agnostic pruning is cheap but cannot know what matters; at high ratios it drops the answer. A dropped number or a lost "not" can turn a correct passage into a wrong one, and token-pruned text is hard for people to read, which matters if users check the sources (see <a href="../../27-retrieval-rag-graphrag/rag-citations/index.html">citations</a>). The compressor is one more model that can fail, and it costs time; it pays off for long contexts, repeated queries or expensive models. Newer long-context models show a flatter U, so measure your own model's position curve before you rely on reordering. Whether to retrieve at all, or to put everything into a long context, is discussed under <a href="../../27-retrieval-rag-graphrag/long-context-vs-rag/index.html">long context vs RAG</a>.</p>
+<p><b>About the data.</b> Simulated: 150 questions, each with 20 retrieved passages of 60 tokens, one of which contains the answer in 6 key tokens. Surprisal, the relevance scores of the small models and the retriever's ranking are random numbers with built-in signal. The answer model above is an assumption shaped after the published findings (a U-shaped position curve, distraction by length), so the lab shows the mechanisms and trade-offs, not the size of real gains. With four other random draws (Python companion, SEED = 1 to 4) the picture at 4× was the same: question-aware 75–79% and extraction 78–80% against 67–68% uncompressed and about 25% for surprisal pruning.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Without compression (ratio 1×) the model answers 68% of the questions. At 4× the question-aware method reaches 79% and sentence extraction 80%: shorter <i>and</i> better. Plain surprisal pruning falls to 24%, because it does not know the question and drops the answer's key tokens (orange outlines in the top plot).</li>
+    <li>Push the ratio to 20×: surprisal pruning keeps 7%, the question-aware method 51%, sentence extraction still 71%. Keeping whole relevant sentences is the most robust way to compress hard.</li>
+    <li>At 1×, set the order to "random (as stored)": accuracy drops from 68% to 58%, because the answer often lands in the middle. "Best at both ends" gives 71%. Set the weakness for the middle to 0 and the order stops mattering (75% for every order).</li>
+    <li>Lower the retriever quality to 0.5. Truncation at 4× falls from 71% to 34%, because the answer passage is often far down the list and gets cut off. The question-aware methods rank the passages themselves and keep 69–70%.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="N. F. Liu, K. Lin, J. Hewitt, A. Paranjape, M. Bevilacqua, F. Petroni & P. Liang">Researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2307.03172" target="_blank" rel="noopener">Lost in the middle: how language models use long contexts</a>" (TACL 2024, arXiv 2307.03172); <r-n n="F. Shi et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2302.00093" target="_blank" rel="noopener">Large language models can be easily distracted by irrelevant context</a>" (ICML 2023, arXiv 2302.00093); <r-n n="H. Jiang, Q. Wu, C.-Y. Lin, Y. Yang & L. Qiu">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2310.05736" target="_blank" rel="noopener">LLMLingua: compressing prompts for accelerated inference of large language models</a>" (EMNLP 2023, arXiv 2310.05736); <r-n n="H. Jiang et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2310.06839" target="_blank" rel="noopener">LongLLMLingua: accelerating and enhancing LLMs in long context scenarios via prompt compression</a>" (ACL 2024, arXiv 2310.06839); <r-n n="F. Xu, W. Shi & E. Choi">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2310.04408" target="_blank" rel="noopener">RECOMP: improving retrieval-augmented LMs with compression and selective augmentation</a>" (ICLR 2024, arXiv 2310.04408); <r-n n="Z. Pan et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2403.12968" target="_blank" rel="noopener">LLMLingua-2: data distillation for efficient and faithful task-agnostic prompt compression</a>" (Findings of ACL 2024, arXiv 2403.12968).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="p"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NP = 20, TP = 60, SL = 15, NT = NP * TP, NQ = 150, KEY = 6, RATIOS = [1, 1.5, 2, 3, 4, 6, 8, 10, 15, 20];
+const MT = { trunc: ["truncate (keep the first passages)", "s4"], ling: ["surprisal pruning (LLMLingua-style)", "s2"], qa: ["question-aware (LongLLMLingua-style)", "s1"], ext: ["extract sentences (RECOMP-style)", "s3"] };
+// one simulated world per question; passage 0 holds the answer (its retriever rank is decided by the scores)
+const R = L.Random(8), W = L.range(NQ).map(() => {
+  const ks = R.int(TP / SL), keyPos = R.shuffle(L.range(SL)).slice(0, KEY).map((j) => ks * SL + j), key = new Uint8Array(NT); keyPos.forEach((t) => (key[t] = 1));
+  const surp = Float32Array.from(L.range(NT), (t) => (key[t] ? 0.6 : 0) + R.exp(1)), zret = L.range(NP).map(() => R.n()), prel = L.range(NP).map((p) => (p === 0 ? 2 : 0) + R.n());
+  const srel = L.range(NT / SL).map((s) => (s === ks ? 2.5 : s < TP / SL ? 0.8 : 0) + R.n()), shuffle = R.shuffle(L.range(NP));
+  const rankBy = (score) => { const o = L.range(NT).sort((a, b) => score(b) - score(a)), r = new Uint16Array(NT); o.forEach((t, i) => (r[t] = i)); return r; };
+  return { key, ks, shuffle, zret, ling: rankBy((t) => surp[t]), qa: rankBy((t) => surp[t] + 1.0 * prel[(t / TP) | 0] + 0.8 * key[t]), ext: rankBy((t) => srel[(t / SL) | 0] - (t % SL) * 1e-6) };
+});
+const ui = L.controls("#ctl", {
+  ratio: { label: "compression ratio", min: 0, max: RATIOS.length - 1, step: 1, value: 4, fmt: (v) => RATIOS[v] + "×" },
+  mt: { type: "select", label: "method (top plot)", options: Object.fromEntries(Object.entries(MT).map(([k, v]) => [k, v[0]])), value: "qa" },
+  ord: { type: "select", label: "order of passages in the prompt", options: { rank: "retriever ranking, best first", rev: "reversed, best last", ends: "best at both ends", rnd: "random (as stored)" }, value: "rank" },
+  mid: { label: "weakness for the middle m", min: 0, max: 0.8, step: 0.05, value: 0.4, fmt: (v) => v.toFixed(2) },
+  ret: { label: "retriever quality", min: 0.5, max: 3, step: 0.1, value: 2, fmt: (v) => v.toFixed(1) },
+  btns: { type: "buttons", items: [{ label: "Next question", primary: true, onClick: () => { qi = (qi + 1) % NQ; draw(); } }] },
+}, () => draw());
+let qi = 0, memo = {};
+function prep(w) { // retriever order (depends on quality) and the prompt order of passages
+  const sc = w.zret.map((z, p) => z + (p === 0 ? ui.v.ret : 0)), rk = L.range(NP).sort((a, b) => sc[b] - sc[a]);
+  const ord = ui.v.ord === "rank" ? rk : ui.v.ord === "rev" ? rk.slice().reverse() : ui.v.ord === "rnd" ? w.shuffle : (() => { const a = [], b = []; rk.forEach((p, i) => (i % 2 ? b : a).push(p)); return a.concat(b.reverse()); })();
+  const pr = new Array(NP); rk.forEach((p, i) => (pr[p] = i)); const tr = new Uint16Array(NT); let i = 0; rk.forEach((p) => { for (let j = 0; j < TP; j++) tr[p * TP + j] = i++; });
+  return { ord, pr, gold: pr[0], trunc: tr };
+}
+function evalQ(w, P, m, rank) { // accuracy for one question given a ranking of tokens and the budget m
+  let kept = 0, before = -1, keys = 0;
+  for (const p of P.ord) for (let j = 0; j < TP; j++) { const t = p * TP + j; if (rank[t] >= m) continue; if (w.key[t]) { keys++; if (before < 0) before = kept; } kept++; }
+  const f = keys / KEY, u = before < 0 ? 0.5 : before / Math.max(1, kept - 1);
+  return { f, u, kept, acc: 0.05 + 0.95 * f * f * (1 - ui.v.mid * 4 * u * (1 - u)) * Math.exp(-kept / 4000) };
+}
+function curves() {
+  const key = [ui.v.ord, ui.v.mid, ui.v.ret].join(); if (memo.key === key) return memo.C;
+  const C = {}; Object.keys(MT).forEach((k) => (C[k] = RATIOS.map(() => 0)));
+  W.forEach((w) => { const P = prep(w); RATIOS.forEach((r, i) => { const m = Math.round(NT / r); Object.keys(MT).forEach((k) => { C[k][i] += evalQ(w, P, m, k === "trunc" ? P.trunc : w[k]).acc / NQ; }); }); });
+  memo = { key, C }; return C;
+}
+const Pp = new L.Plot("#p", { height: 270, xlim: [-9, TP], ylim: [-0.5, NP - 0.5], pad: { l: 6, r: 8, t: 20, b: 8 } });
+const Pc = new L.Plot("#c", { height: 230, xlim: [0, Math.log10(20)], ylim: [0, 1], pad: { l: 48, b: 30 } });
+Pp.ondraw = Pc.ondraw = draw;
+function draw() {
+  const C = curves(), w = W[qi], P = prep(w), m = Math.round(NT / RATIOS[ui.v.ratio]), rank = ui.v.mt === "trunc" ? P.trunc : w[ui.v.mt], res = evalQ(w, P, m, rank), col = L.col(MT[ui.v.mt][1]);
+  Pp.clear(); Pp.text("prompt, top to bottom (each row = one passage, each cell = one token)", TP / 2 - 4, NP - 0.5, { align: "center", dy: -10, size: 11.5, color: L.col("ink2") });
+  P.ord.forEach((p, row) => { const y = NP - 1 - row;
+    Pp.text((p === 0 ? "answer #" : "#") + (P.pr[p] + 1), -0.5, y, { align: "right", size: 10.5, weight: p === 0 ? 700 : 400, color: L.col(p === 0 ? "s2" : "ink2"), baseline: "middle" });
+    for (let j = 0; j < TP; j++) { const t = p * TP + j, keep = rank[t] < m, k = w.key[t];
+      Pp.rect(j + 0.08, y - 0.38, j + 0.92, y + 0.38, { color: k ? L.col("s2") : keep ? col : L.col("neutral"), alpha: keep ? 0.95 : k ? 0.25 : 0.45, stroke: k && !keep ? L.col("s2") : null, width: 1 }); }
+  });
+  L.legend("#leg1", [{ label: "kept token", color: col }, { label: "dropped", color: L.col("neutral") }, { label: "answer's key token (kept / dropped)", color: L.col("s2") }]);
+  document.getElementById("cap").textContent = `Question ${qi + 1}: the retriever ranked the answer passage #${P.gold + 1} of 20. ${res.kept} of ${NT} tokens kept, ${Math.round(res.f * KEY)} of ${KEY} key tokens; evidence sits at ${L.pct(res.u, 0)} of the prompt; chance of a correct answer ${L.pct(res.acc, 0)}.`;
+  const lx = RATIOS.map(Math.log10);
+  Pc.clear().axes({ xlabel: "compression ratio (log scale)", ylabel: "correct answers", yfmt: (v) => L.pct(v, 0), xticks: [1, 2, 4, 10, 20].map(Math.log10), xfmt: (v) => Math.round(10 ** v) + "×" });
+  Object.entries(MT).forEach(([k, [, c]]) => { Pc.line(lx, C[k], { color: L.col(c), width: k === ui.v.mt ? 3 : 1.8 }); Pc.points(lx.map((x, i) => [x, C[k][i]]), { r: k === ui.v.mt ? 3.5 : 2.5, color: L.col(c) }); });
+  Pc.vline(lx[ui.v.ratio], { color: L.col("ink"), dash: [3, 3], width: 1 });
+  L.legend("#leg2", Object.values(MT).map(([l, c]) => ({ label: l, color: L.col(c), kind: "line" })));
+  const i = ui.v.ratio;
+  L.readout("#ro", { "tokens in prompt": `${m} of ${NT}`, "correct: no compression": L.pct(C.trunc[0], 0), [`at ${RATIOS[i]}×: truncate`]: L.pct(C.trunc[i], 0), "surprisal": L.pct(C.ling[i], 0), "question-aware": L.pct(C.qa[i], 0), "extract": L.pct(C.ext[i], 0) });
+}
+draw();
+</script>
+</body></html>

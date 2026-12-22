@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Embedding compression: Matryoshka, int8 &amp; binary vectors</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="embedding-compression" data-noterms="precision, weight, BPR">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A typical text embedding has 1,024 numbers of 4 bytes each: 4 KB per passage, 40 GB for ten million passages, and every query has to touch a large part of it. Yet search only needs the <i>order</i> of the nearest passages, not exact similarities. So there are two ways to shrink a vector. Keep <b>fewer numbers</b>: train the model so that the first 64 or 256 dimensions already form a good embedding on their own, like the outer doll of a Matryoshka set holding the smaller ones. Or keep <b>fewer bits per number</b>: 256 levels (int8, 4× smaller) or just the sign (binary, 32× smaller).</p>
+  <p>Binary vectors look absurdly crude, yet with many dimensions they still work: two vectors that point in similar directions agree in the sign of most of their coordinates, and counting disagreeing bits (the Hamming distance) takes one CPU instruction per 64 dimensions. The few mistakes are repaired by a second pass: take the best few dozen binary hits and re-score them with the full-precision query.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Truncation: keep the first $m$ dimensions and re-normalise. This only works well for models trained with a Matryoshka loss.</li>
+    <li>int8: per dimension, map the range seen in a calibration set onto 256 levels; store one byte per dimension.</li>
+    <li>Binary: store $b_i=1$ if $x_i&gt;0$ else 0, packed 8 dimensions per byte; compare by Hamming distance.</li>
+    <li>Rescoring: fetch $R\times k$ binary candidates, then score them with the float query against their ±1 (or int8) vectors and keep the top $k$.</li>
+    <li>Measure on your own queries how many of the exact top results survive, and pick the smallest setting that is good enough.</li>
+  </ol>
+</div>
+<h2>Random hyperplanes (2002) → BPR (2021) → Matryoshka embeddings (2022) → binary + int8 rescoring (2024)</h2>
+<p><r-n n="Moses Charikar">A researcher</r-n> (2002) showed why sign bits preserve angles: for a random hyperplane through the origin, the chance that it separates two vectors is their angle divided by π, so the share of differing sign bits estimates the angle. This is the basis of SimHash and of <a href="../../27-retrieval-rag-graphrag/ivf-pq/index.html">locality-sensitive hashing</a>. <r-n n="Ikuya Yamada, Akari Asai and Hannaneh Hajishirzi">Researchers</r-n> (ACL 2021) built this into the training of a dense retriever: their Binary Passage Retriever (BPR) shrank the index of DPR from about 65 GB to 2 GB with no loss of accuracy on two question-answering benchmarks, using Hamming search followed by reranking with the continuous question vector.</p>
+<p><r-n n="Aditya Kusupati and colleagues">Researchers</r-n> (NeurIPS 2022) introduced <b>Matryoshka Representation Learning</b>: the training loss is applied to several prefixes of the embedding at once (say 64, 128, …, 2,048 dims), so every prefix becomes a usable embedding. On ImageNet they reported embeddings up to 14 times smaller at the same accuracy. Many current text embedding models are trained this way and let the user choose the length. In 2024 the Sentence Transformers and Hugging Face teams popularised combining binary search with rescoring by a float or int8 vector, reporting that most of the retrieval quality survives at a fraction of the memory and with large speed-ups. Product quantization, another route with learned codebooks, is covered under <a href="../../27-retrieval-rag-graphrag/ivf-pq/index.html">IVF-PQ</a>.</p>
+$$\mathcal L_{\text{MRL}}=\sum_{m\in\mathcal M} c_m\;\mathcal L\big(\,z_{1:m}\,\big),\qquad \mathcal M=\{64,128,\dots,d\}$$
+<span class="fx"><b>In words:</b> The same training loss (classification or contrastive) is computed on several prefixes of the embedding and added up. The first dimensions are punished most often, so they learn to carry the most important information, and later dimensions add detail. Without this loss, the information is spread over all dimensions and cutting any of them hurts.<span class="sym">$z_{1:m}$ — the first $m$ coordinates of the embedding; $c_m$ — weight of each length; $\mathcal L$ — the usual loss</span></span>
+$$x^{\text{int8}}_j=\operatorname{round}\!\Big(255\,\frac{x_j-\ell_j}{h_j-\ell_j}\Big)$$
+<span class="fx"><b>In words:</b> Scalar quantization: each dimension's range, measured on a calibration sample, is cut into 256 steps, and every value is stored as the number of its step. The rounding error is at most half a step, tiny compared with the differences that decide a ranking, which is why int8 is nearly lossless.<span class="sym">$\ell_j, h_j$ — smallest and largest value of dimension $j$ in the calibration set</span></span>
+$$P\big(\operatorname{sign}(u_j)\neq\operatorname{sign}(v_j)\big)=\frac{\angle(u,v)}{\pi}\quad\Rightarrow\quad \cos\angle(u,v)\approx\cos\!\Big(\pi\,\frac{\text{Hamming}(b_u,b_v)}{m}\Big)$$
+<span class="fx"><b>In words:</b> <r-n n="Charikar">A researcher</r-n>'s result for random directions: the more two vectors differ in angle, the more sign bits disagree. Counting disagreements over $m$ bits estimates the angle, with an error that shrinks like $1/\sqrt m$. That is why binary vectors need many dimensions, and why they lose more when a few dimensions carry most of the information: a sign bit cannot say how large a coordinate was.<span class="sym">$b_u$ — sign bits of $u$; $m$ — number of bits</span></span>
+$$\text{bytes per vector}=\begin{cases}4m&amp;\text{float32}\\ m&amp;\text{int8}\\ m/8&amp;\text{binary}\end{cases}$$
+<span class="fx"><b>In words:</b> Memory falls linearly with dimensions and with bits. A 1,024-dim float32 vector takes 4 KB; truncated to 256 dims and binarised it takes 32 bytes, 128 times less. Rescoring needs the float or int8 vectors only for a short list, so they can stay on disk.<span class="sym">$m$ — dimensions kept</span></span>
+<h2>Choosing a setting</h2>
+<p>int8 is the safe default: 4× smaller with almost no loss. Binary pays off for large collections and models with many dimensions (512 and more), always with rescoring. Truncation is free only for Matryoshka-trained models; check the model card. Two pitfalls: int8 ranges must be calibrated on data like yours, and recall should be measured against your own exact search, not trusted from a benchmark. Compression changes only the scoring of <a href="../../27-retrieval-rag-graphrag/vector-search/index.html">vector search</a>, so it combines with index structures such as <a href="../../27-retrieval-rag-graphrag/hnsw/index.html">HNSW</a>.</p>
+<p><b>About the data.</b> Simulated embeddings: 2,000 documents with 256 independent Gaussian coordinates, 100 queries that are noisy copies of one document each. The noise grows with the coordinate's index, so the first coordinates are the reliable ones, which is what a Matryoshka loss produces. "Not Matryoshka-trained" applies a random rotation (random signs plus a Hadamard transform) that spreads reliable and noisy parts evenly over all coordinates. Real models are not this tidy; the shapes of the curves held for four other seeds.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Default: binary at 64 dims needs 8 bytes per vector, 128 times less than float32 at 256 dims, and still has the exact nearest neighbour in its top 10 for 91 of 100 queries. Switch to binary+rescore: 96%.</li>
+    <li>Choose float32 and drag the dimensions down: Matryoshka-trained vectors keep 99% at 32 dims and 93% at 16. Now untick "Matryoshka-trained": at 16 dims only 10% are found, at 64 dims 80%. Truncating an ordinary model is a bad idea.</li>
+    <li>Without Matryoshka training, binary at the full 256 dims finds 87%, and rescoring the top 40 brings it to 96% for 32 bytes plus a short float rescoring list. Set the rescore depth to 1 (no rescoring) to see the difference.</li>
+    <li>Compare int8 with float32 at any setting: the two curves lie on top of each other, at a quarter of the memory.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="M. Charikar">A researcher</r-n>, "<a class="paper" href="https://doi.org/10.1145/509907.509965" target="_blank" rel="noopener">Similarity estimation techniques from rounding algorithms</a>" (STOC, 2002); <r-n n="I. Yamada, A. Asai & H. Hajishirzi">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2106.00882" target="_blank" rel="noopener">Efficient passage retrieval with hashing for open-domain question answering</a>" (ACL, 2021, arXiv 2106.00882); <r-n n="A. Kusupati, G. Bhatt, A. Rege, M. Wallingford, A. Sinha, V. Ramanujan, W. Howard-Snyder, K. Chen, S. Kakade, P. Jain & A. Farhadi">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2205.13147" target="_blank" rel="noopener">Matryoshka representation learning</a>" (NeurIPS, 2022, arXiv 2205.13147); <r-n n="A. Shakir, T. Aarsen & S. Lee">researchers</r-n>, "Binary and scalar embedding quantization for significantly faster &amp; cheaper retrieval" (Hugging Face blog, 2024); <r-n n="H. Jégou, M. Douze & C. Schmid">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1109/tpami.2010.57" target="_blank" rel="noopener">Product quantization for nearest neighbor search</a>" (IEEE TPAMI, 2011).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="s"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 2000, Q = 100, D = 256, TOP = 10, DIMS = [8, 16, 32, 64, 128, 256], METHODS = ["float32", "int8", "binary", "binary+rescore"], MCOL = ["s1", "s3", "s2", "s7"];
+const R = L.Random(2);
+const noise = Float64Array.from(L.range(D), (i) => Math.sqrt(i + 1)), nrm = Math.sqrt(L.mean(Array.from(noise, (v) => v * v)));
+for (let i = 0; i < D; i++) noise[i] *= 2.5 / nrm; // query noise grows with the dimension index
+const rawD = Float64Array.from(L.range(N * D), () => R.n()), rawQ = new Float64Array(Q * D);
+for (let q = 0; q < Q; q++) { const t = R.int(N); for (let i = 0; i < D; i++) rawQ[q * D + i] = rawD[t * D + i] + noise[i] * R.n(); }
+const signs = Float64Array.from(L.range(D), () => (R.u() < 0.5 ? -1 : 1));
+function rotate(X, n) { // random signs + fast Walsh–Hadamard transform: an orthogonal map that mixes all dims
+  const Y = new Float64Array(X.length);
+  for (let r = 0; r < n; r++) { const o = r * D; for (let i = 0; i < D; i++) Y[o + i] = X[o + i] * signs[i]; for (let h = 1; h < D; h *= 2) for (let i = 0; i < D; i += 2 * h) for (let j = i; j < i + h; j++) { const a = Y[o + j], b = Y[o + j + h]; Y[o + j] = a + b; Y[o + j + h] = a - b; } for (let i = 0; i < D; i++) Y[o + i] /= 16; }
+  return Y;
+}
+function normRows(X, n) { for (let r = 0; r < n; r++) { let s = 0; for (let i = 0; i < D; i++) s += X[r * D + i] ** 2; s = Math.sqrt(s); for (let i = 0; i < D; i++) X[r * D + i] /= s; } return X; }
+const pop = (x) => { x -= (x >>> 1) & 0x55555555; x = (x & 0x33333333) + ((x >>> 2) & 0x33333333); return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24; };
+function topk(score, k, cand) { const id = [], sc = []; const it = cand || L.range(score.length); for (const i of it) { const s = score[i]; if (id.length < k || s > sc[k - 1]) { let a = id.length; while (a > 0 && sc[a - 1] < s) a--; id.splice(a, 0, i); sc.splice(a, 0, s); if (id.length > k) { id.pop(); sc.pop(); } } } return id; }
+const bases = {};
+function basis(mrl) {
+  if (bases[mrl]) return bases[mrl];
+  const docs = normRows(mrl ? Float64Array.from(rawD) : rotate(rawD, N), N), qs = normRows(mrl ? Float64Array.from(rawQ) : rotate(rawQ, Q), Q);
+  const bits = (X, n) => { const B = new Uint32Array(n * 8); for (let r = 0; r < n; r++) for (let i = 0; i < D; i++) if (X[r * D + i] > 0) B[r * 8 + (i >> 5)] |= 1 << (i & 31); return B; };
+  const B = { docs, qs, bd: bits(docs, N), bq: bits(qs, Q), ham: {}, res: {} };
+  evalAll(B);
+  for (const m of DIMS) B.res["binary" + m] = evalBinary(B, m, 0);
+  return (bases[mrl] = B);
+}
+function prefixUnit(X, r, m) { let s = 0; for (let i = 0; i < m; i++) s += X[r * D + i] ** 2; s = Math.sqrt(s); return Float64Array.from(L.range(m), (i) => X[r * D + i] / s); }
+function prefixNorms(X, n) { // norms of the first m coordinates, for every m in DIMS
+  const out = new Float64Array(n * DIMS.length);
+  for (let r = 0; r < n; r++) { let s = 0, k = 0; for (let i = 0; i < D; i++) { s += X[r * D + i] ** 2; if (i + 1 === DIMS[k]) out[r * DIMS.length + k++] = Math.sqrt(s); } }
+  return out;
+}
+function evalAll(B) { // float32 for all lengths in one pass; then int8 per length
+  const nd = prefixNorms(B.docs, N), nq = prefixNorms(B.qs, Q), NM = DIMS.length, S = DIMS.map(() => new Float64Array(N)), hits = DIMS.map(() => 0), s0 = [];
+  B.nn = [];
+  for (let q = 0; q < Q; q++) {
+    for (let d = 0; d < N; d++) { let t = 0, k = 0; for (let i = 0; i < D; i++) { t += B.qs[q * D + i] * B.docs[d * D + i]; if (i + 1 === DIMS[k]) { S[k][d] = t / (nq[q * NM + k] * nd[d * NM + k]); k++; } } }
+    let best = -2, bi = 0; for (let d = 0; d < N; d++) if (S[NM - 1][d] > best) { best = S[NM - 1][d]; bi = d; }
+    B.nn.push(bi);
+    S.forEach((s, k) => { if (topk(s, TOP).includes(bi)) hits[k]++; if (q === 0) s0.push(Float64Array.from(s)); });
+  }
+  DIMS.forEach((m, k) => (B.res["float32" + m] = { hit: hits[k] / Q, s0: s0[k] }));
+  DIMS.forEach((m, k) => { // int8: 256 levels per dimension, range calibrated on the corpus
+    const V = new Float64Array(N * m), lo = new Float64Array(m).fill(Infinity), hi = new Float64Array(m).fill(-Infinity);
+    for (let d = 0; d < N; d++) for (let i = 0; i < m; i++) { const v = B.docs[d * D + i] / nd[d * NM + k]; V[d * m + i] = v; if (v < lo[i]) lo[i] = v; if (v > hi[i]) hi[i] = v; }
+    for (let d = 0; d < N; d++) for (let i = 0; i < m; i++) V[d * m + i] = lo[i] + (Math.round(((V[d * m + i] - lo[i]) / (hi[i] - lo[i])) * 255) / 255) * (hi[i] - lo[i]);
+    let hit = 0, z0 = null; const s = new Float64Array(N);
+    for (let q = 0; q < Q; q++) { const qn = nq[q * NM + k]; for (let d = 0; d < N; d++) { let t = 0; for (let i = 0; i < m; i++) t += B.qs[q * D + i] * V[d * m + i]; s[d] = t / qn; } if (q === 0) z0 = Float64Array.from(s); if (topk(s, TOP).includes(B.nn[q])) hit++; }
+    B.res["int8" + m] = { hit: hit / Q, s0: z0 };
+  });
+}
+function hamming(B, m) {
+  if (B.ham[m]) return B.ham[m];
+  const H = new Int16Array(Q * N), w = Math.ceil(m / 32), last = m % 32 ? (1 << m % 32) - 1 : 0xffffffff;
+  for (let q = 0; q < Q; q++) for (let d = 0; d < N; d++) { let h = 0; for (let j = 0; j < w; j++) { let x = (B.bq[q * 8 + j] ^ B.bd[d * 8 + j]) >>> 0; if (j === w - 1) x = (x & last) >>> 0; h += pop(x); } H[q * N + d] = h; }
+  return (B.ham[m] = H);
+}
+function candidates(B, m) { // Hamming top 100 of every query, best first (ties: lower index first)
+  const key = "c" + m; if (B[key]) return B[key];
+  const H = hamming(B, m);
+  return (B[key] = L.range(Q).map((q) => topk(Float64Array.from(L.range(N), (d) => -H[q * N + d]), 100)));
+}
+function evalBinary(B, m, rescore) {
+  const H = hamming(B, m), C = candidates(B, m); let hit = 0, s0 = null;
+  for (let q = 0; q < Q; q++) {
+    let found;
+    if (!rescore) found = C[q].slice(0, TOP);
+    else { const cand = C[q].slice(0, TOP * rescore), qv = prefixUnit(B.qs, q, m), r = new Float64Array(N).fill(-Infinity); for (const d of cand) { let t = 0; for (let i = 0; i < m; i++) t += (B.docs[d * D + i] > 0 ? qv[i] : -qv[i]); r[d] = t / Math.sqrt(m); } found = topk(r, TOP, cand.slice().sort((a, b) => a - b)); if (q === 0) s0 = r; }
+    if (q === 0 && !rescore) s0 = Float64Array.from(L.range(N), (d) => Math.cos((Math.PI * H[d]) / m));
+    if (found.includes(B.nn[q])) hit++;
+  }
+  return { hit: hit / Q, s0 };
+}
+const ui = L.controls("#ctl", {
+  dims: { label: "dimensions kept", min: 0, max: DIMS.length - 1, step: 1, value: 3, fmt: (v) => DIMS[v] },
+  prec: { type: "select", label: "precision", options: { float32: "float32 (4 bytes/dim)", int8: "int8 (1 byte/dim)", binary: "binary (1 bit/dim)", "binary+rescore": "binary + float rescoring" }, value: "binary" },
+  rescore: { label: "rescore depth (× 10 binary candidates)", min: 1, max: 10, step: 1, value: 4 },
+  mrl: { type: "check", label: "Matryoshka-trained (leading dims reliable)", value: true },
+}, () => draw());
+const bytes = (meth, m) => (meth === "float32" ? 4 * m : meth === "int8" ? m : m / 8);
+function result(B, meth, m) {
+  if (meth === "binary+rescore") { const key = "r" + m + "_" + ui.v.rescore; return B.res[key] || (B.res[key] = evalBinary(B, m, ui.v.rescore)); }
+  return B.res[meth + m];
+}
+const Pc = new L.Plot("#c", { height: 260, xlim: [0, 10], ylim: [0, 1.03], pad: { l: 52, b: 32 } });
+const Ps = new L.Plot("#s", { height: 230, xlim: [-0.4, 1], ylim: [-0.4, 1], pad: { l: 52, b: 32 } });
+Pc.ondraw = Ps.ondraw = draw;
+function draw() {
+  const B = basis(ui.v.mrl), m = DIMS[ui.v.dims], meth = ui.v.prec, cur = result(B, meth, m);
+  Pc.clear().axes({ xlabel: "bytes per vector (log scale)", ylabel: "exact neighbour in top 10", xticks: [0, 2, 4, 6, 8, 10], xfmt: (v) => 2 ** v, yfmt: (v) => L.pct(v, 0) });
+  METHODS.forEach((mt, j) => { const pts = DIMS.map((d) => [Math.log2(bytes(mt, d)), result(B, mt, d).hit]); Pc.line(pts.map((p) => p[0]), pts.map((p) => p[1]), { color: L.col(MCOL[j]), width: 2.2 }); Pc.points(pts, { r: 3.2, color: L.col(MCOL[j]) }); });
+  Pc.marker(Math.log2(bytes(meth, m)), cur.hit, { r: 9, color: L.col("ink"), width: 2 });
+  L.legend("#leg", METHODS.map((mt, j) => ({ label: mt + (mt === "binary+rescore" ? ` (top ${10 * ui.v.rescore})` : ""), color: L.col(MCOL[j]), kind: "line" })).concat([{ label: "current setting", color: L.col("ink"), kind: "dot" }]));
+  // scatter for query 1: exact cosine vs compressed score
+  const s0 = cur.s0;
+  const ex = Float64Array.from(L.range(N), (d) => { let t = 0; for (let i = 0; i < D; i++) t += B.qs[i] * B.docs[d * D + i]; return t; });
+  const shown = L.range(N).filter((d) => isFinite(s0[d])), ys = shown.map((d) => s0[d]), xs = shown.map((d) => ex[d]);
+  const yl = [Math.min(...ys), Math.max(...ys)], pad = (yl[1] - yl[0]) * 0.08 || 0.1, xl = [Math.min(...xs) - 0.02, Math.max(...ex) + 0.04];
+  Ps.setLimits(xl, [yl[0] - pad, yl[1] + pad]);
+  Ps.clear().axes({ xlabel: "exact cosine (float32, all 256 dims)", ylabel: meth === "binary" ? "cos(π·Hamming/m)" : meth === "binary+rescore" ? "rescored: q·sign(d)/√m" : "compressed cosine" });
+  const top = topk(s0, TOP);
+  Ps.points(shown.map((d) => [ex[d], s0[d]]), { r: 1.8, color: L.col("ink2"), alpha: 0.5, ring: false });
+  Ps.points(top.map((d) => [ex[d], s0[d]]), { r: 5, color: L.col("s1") });
+  Ps.marker(ex[B.nn[0]], s0[B.nn[0]], { r: 9, color: L.col("s2"), width: 2.4 });
+  L.legend("#leg2", [{ label: meth === "binary+rescore" ? "rescored candidates (query 1)" : "documents (query 1)", color: L.col("ink2"), kind: "dot" }, { label: "compressed top 10", color: L.col("s1"), kind: "dot" }, { label: "exact nearest neighbour", color: L.col("s2"), kind: "dot" }]);
+  const b = bytes(meth, m);
+  L.readout("#ro", { "bytes per vector": L.fmt(b, b < 1 ? 2 : 0), "smaller than float32·256": "×" + L.fmt(1024 / b, 0), "10 M documents": L.fmt((b * 1e7) / 1e9, b < 100 ? 2 : 1) + " GB", "exact neighbour in top 10": L.pct(cur.hit, 0) });
+}
+draw();
+setTimeout(() => basis(false), 400); // prepare the other basis in the background
+</script>
+</body></html>

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Semantic caching &amp; KV-cache reuse in RAG</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="rag-caching" data-noterms="hit">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A help desk hears the same questions all day, worded a hundred ways. A <b>semantic cache</b> remembers earlier questions with their answers; when a new question is close enough in meaning (its embedding is similar enough), it returns the stored answer without calling the language model. The danger is the look-alike: "How do I cancel my order?" and "How do I cancel my subscription?" are close in embedding space but need different answers. The similarity threshold trades saved calls against wrong answers.</p>
+  <p>The second trick works one level lower. Before answering, the model reads the retrieved chunks and builds their <a href="../../24-transformer-architectures/kv-cache/index.html">KV cache</a>; for long prompts this <i>prefill</i> dominates the waiting time. Popular chunks come back again and again, so why read them anew each time? Because a chunk's cache depends on what stood before it in the prompt. Reusing it unchanged means the chunks never "saw" each other. CacheBlend reuses the stored caches and recomputes only a small share of tokens, the ones whose values would change most.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Embed the incoming question and find the most similar earlier question in the cache.</li>
+    <li>If the cosine similarity is at least $\tau$, return the stored answer; otherwise run the full RAG pipeline and store the new pair.</li>
+    <li>For a miss, retrieve chunks. For each chunk, look up a stored KV cache (on GPU, in CPU memory or on disk).</li>
+    <li>Plain <a href="../../26-llm-inference-serving/prefix-caching/index.html">prefix caching</a> only helps for the identical start of the prompt (system prompt).</li>
+    <li>Chunk-level reuse: load each chunk's cache and fix positions; CacheBlend also recomputes a small share of the tokens (the authors found under 15% usually enough) to restore attention between chunks, while the next layers are still loading.</li>
+  </ol>
+</div>
+<h2>GPTCache (2023) → Prompt Cache (2023) → RAGCache and CacheBlend (2024)</h2>
+<p>Caching answers by meaning rather than by exact text became popular with LLM APIs in 2023: GPTCache (<r-n n="Fu Bang">a researcher</r-n>, Zilliz, 2023) put an embedding model and a vector store in front of the LLM. On the model side, Prompt Cache (In <r-n n="Gim and colleagues">researchers</r-n> at Yale, 2023) precomputed attention states for reusable prompt modules, such as documents, with a schema that keeps their positions valid. RAGCache (<r-n n="Chao Jin and colleagues">researchers</r-n>, 2024) organised the KV caches of retrieved documents in a tree shared across requests, which works when the same documents appear in the same order. CacheBlend (<r-n n="Jiayi Yao, Junchen Jiang and colleagues">researchers</r-n>, 2024) dropped the order requirement: it reuses each chunk's cache wherever it sits and selectively recomputes a small subset of tokens per layer, reporting 2.2–3.3× shorter time to first token than full prefill without noticeable quality loss.</p>
+$$\text{serve cached answer of } j^\ast=\arg\max_j \cos(\mathbf e_q,\mathbf e_j)\quad\text{if}\quad \cos(\mathbf e_q,\mathbf e_{j^\ast})\ge\tau$$
+<span class="fx"><b>In words:</b> Find the earlier question most similar to the new one; if the similarity clears the threshold, reuse its answer. There is no check that the two questions really mean the same: the embedding has to carry that, and look-alike questions with different answers are exactly what embeddings blur.<span class="sym">$\mathbf e_q$ — embedding of the new question; $\mathbf e_j$ — embedding of cached question $j$; $\tau$ — similarity threshold</span></span>
+$$\text{hit rate } h(\tau)=P(\cos^\ast\ge\tau),\qquad \text{wrong-answer rate } w(\tau)=P(\cos^\ast\ge\tau,\ \text{different meaning})$$
+<span class="fx"><b>In words:</b> Lowering the threshold saves more model calls, $h$ grows, but every extra hit may be a look-alike, so $w$ grows too. The useful range is where $h$ is already high and $w$ still tiny; if look-alikes are common, that range may not exist, and the cache should be narrowed (per product, per user) or switched off.<span class="sym">$\cos^\ast$ — similarity to the nearest cached question; $h$ — share of questions answered from the cache; $w$ — share answered wrongly from the cache</span></span>
+$$\text{KV bytes per token}=2\,n_{\text{layers}}\,n_{\text{kv}}\,d_{\text{head}}\,b,\qquad \text{TTFT}_{\text{blend}}\approx\max\!\Big(\frac{T\cdot\text{bytes}}{\text{bandwidth}},\ \frac{rT}{v}\Big)+\frac{q}{v}$$
+<span class="fx"><b>In words:</b> A Llama-3-8B-sized model stores 2 × 32 × 8 × 128 × 2 bytes = 128 KiB per token, so a 512-token chunk is 64 MiB. Loading it is much faster than recomputing it, and CacheBlend hides its recomputation of a fraction $r$ of the tokens behind the loading. Only the question itself must be computed from scratch.<span class="sym">$n_{\text{layers}}$ — layers; $n_{\text{kv}}$ — key/value heads; $d_{\text{head}}$ — size of one head; $b$ — bytes per number (2 for 16-bit); $T$ — chunk tokens; $r$ — share recomputed; $v$ — prefill speed in tokens per second; $q$ — question tokens</span></span>
+<h2>Pitfalls</h2>
+<p>A semantic cache returns <i>stale</i> answers when documents change, so give entries a lifetime and clear them when the index is updated. Never share a cache across users whose documents differ: a hit could leak another user's answer. Answers that depend on the user, the date or the conversation are not cacheable by question alone. Tune $\tau$ on real pairs of questions labelled same/different, separately per domain. For KV reuse, the cost is storage (gigabytes per thousand chunks) and complexity in the serving engine; the gain is largest for long prompts with popular documents. See also <a href="../../27-retrieval-rag-graphrag/long-context-vs-rag/index.html">long context vs. RAG</a> for caching a whole collection in the prompt.</p>
+<p><b>About the data.</b> The cache part is simulated: 200 question intents in a 32-dimensional embedding space with Zipf-like popularity, 1,500 questions in a stream, each a noisy paraphrase of its intent. A chosen share of intents has a look-alike twin (similarity 0.93 between the centres) that needs a different answer; that confusion is built in on purpose. The cache keeps every earlier question with its correct answer. In four other random streams (Python companion, seeds 1–4), τ = 0.88 answered 51–55% from the cache and 0.4–1.1% wrongly, so the one-in-a-hundred error rate below is typical, not a lucky draw. The timing part is a calculator, not a measurement: it assumes 10,000 prompt tokens per second of prefill, ignores attention's growth with prompt length, a 300-token system prompt, 512-token chunks, a 50-token question, 25 GB/s from CPU memory, 5 GB/s from SSD, and 15% recomputation for CacheBlend.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>At the start (τ = 0.88, 20% of intents with a look-alike), 53% of questions are answered from the cache and 0.53% are answered wrongly: about one cache answer in a hundred is wrong. Lower τ to 0.80: 73% from the cache, but 3.5% wrong, one cache answer in 21. The red bars just above 0.8 in the histogram are those look-alikes.</li>
+  <li>Set the look-alikes to 0%: the wrong-answer curve lies flat at zero for every threshold, and τ = 0.80 answers 74% safely. At 50% look-alikes, τ = 0.88 still answers 1.8% of all questions wrongly. How many look-alikes your users ask decides whether a semantic cache is safe at all.</li>
+  <li>Move "how differently people phrase" to 0.5: about 72% of questions are repeats, but at τ = 0.88 only 19% are recognised (at 0.3: 72%). Paraphrases spread out, so the same threshold catches far fewer; tune τ on your own question log, not on a number from a blog.</li>
+  <li>Lower plot, 5 chunks with caches in CPU memory: full prefill 291 ms, prefix caching 261 ms (only the system prompt is reused), reusing chunk caches as they are 18 ms, CacheBlend 43 ms. Switch to SSD: both reuse strategies take 72 ms, because loading is now the bottleneck and CacheBlend's recomputation hides behind it for free. This calculator ignores all overheads; the CacheBlend paper measured 2.2–3.3× shorter times to first token in a real engine, not the 6.7× shown here.</li>
+</ul></div>
+<div class="refs">References: <r-n n="F. Bang">A researcher</r-n>, "<a class="paper" href="https://doi.org/10.18653/v1/2023.nlposs-1.24" target="_blank" rel="noopener">GPTCache: an open-source semantic cache for LLM applications enabling faster answers and cost savings</a>" (NLP-OSS workshop, 2023); <r-n n="I. Gim et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2311.04934" target="_blank" rel="noopener">Prompt Cache: modular attention reuse for low-latency inference</a>" (arXiv 2311.04934; MLSys, 2024); <r-n n="C. Jin et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2404.12457" target="_blank" rel="noopener">RAGCache: efficient knowledge caching for retrieval-augmented generation</a>" (arXiv 2404.12457, 2024); <r-n n="J. Yao et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2405.16444" target="_blank" rel="noopener">CacheBlend: fast large language model serving for RAG with cached knowledge fusion</a>" (arXiv 2405.16444; EuroSys, 2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="h"></canvas><div id="leg1"></div></div>
+  <div class="viz"><canvas id="t"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="k"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const D = 32, NI = 600, NQ = 1500, TWIN = 0.93, TAUS = L.linspace(0.7, 1, 61);
+let sim, same, seen; // per question: similarity to the nearest earlier one, whether that one meant the same, whether the intent came before
+function unit(v) { const n = Math.hypot(...v); return v.map((x) => x / n); }
+function simulate() {
+  const R = L.Random(17), C = L.range(NI).map(() => unit(L.range(D).map(() => R.n()))), W = L.range(NI).map((i) => 1 / (i + 3));
+  const nt = Math.round(ui.v.twin * NI); for (let i = 0; i < nt; i++) { const c = C[i * Math.floor(NI / Math.max(nt, 1)) % NI], r = L.range(D).map(() => R.n()), d = L.dot(r, c); const o = unit(r.map((x, j) => x - d * c[j]));
+    C.push(c.map((x, j) => TWIN * x + Math.sqrt(1 - TWIN * TWIN) * o[j])); W.push(W[i * Math.floor(NI / Math.max(nt, 1)) % NI]); }
+  const tot = L.sum(W), P = W.map((w) => w / tot), s = ui.v.spread / Math.sqrt(D), QR = L.Random(29);
+  const it = new Int32Array(NQ), E = L.range(NQ).map((n) => { const i = QR.categorical(P); it[n] = i; return Float64Array.from(unit(C[i].map((x) => x + s * QR.n()))); });
+  sim = new Float64Array(NQ).fill(-1); same = new Uint8Array(NQ); seen = new Uint8Array(NQ); const met = new Set();
+  for (let n = 0; n < NQ; n++) { let b = -1, bj = -1; const e = E[n]; for (let j = 0; j < n; j++) { const f = E[j]; let d = 0; for (let k = 0; k < D; k++) d += e[k] * f[k]; if (d > b) { b = d; bj = j; } }
+    sim[n] = b; same[n] = bj >= 0 && it[bj] === it[n] ? 1 : 0; seen[n] = met.has(it[n]) ? 1 : 0; met.add(it[n]); }
+}
+function rates(tau) { let h = 0, w = 0; for (let n = 0; n < NQ; n++) if (sim[n] >= tau) { h++; if (!same[n]) w++; } return { h: h / NQ, w: w / NQ }; }
+// ---------- time to first token: a simple calculator ----------
+const V = 10000, SYS = 300, CH = 512, QT = 50, KVB = 2 * 32 * 8 * 128 * 2, BW = { gpu: Infinity, cpu: 25e9, ssd: 5e9 }, RR = 0.15;
+function ttft(k, where) { const T = k * CH, load = T * KVB / BW[where], q = QT / V;
+  return [["full prefill", (SYS + T) / V + q, 0], ["prefix cache", T / V + q, 0], ["reuse as-is", q, load], ["CacheBlend 15%", RR * T / V + q, Math.max(0, load - RR * T / V)]]; }
+const ui = L.controls("#ctl", {
+  tau: { label: "similarity threshold τ", min: 0.7, max: 1, step: 0.005, value: 0.88, fmt: (v) => v.toFixed(3) },
+  spread: { label: "how differently people phrase", min: 0.2, max: 0.8, step: 0.05, value: 0.4 },
+  twin: { label: "share of intents with a look-alike", min: 0, max: 0.5, step: 0.05, value: 0.2, fmt: (v) => L.pct(v, 0) },
+  k: { label: "retrieved chunks (lower plot)", min: 1, max: 20, step: 1, value: 5 },
+  where: { type: "select", label: "chunk caches stored in", options: { gpu: "GPU memory", cpu: "CPU memory (25 GB/s)", ssd: "SSD (5 GB/s)" }, value: "cpu" },
+}, (key) => { if (key === "spread" || key === "twin") simulate(); draw(); });
+const Ph = new L.Plot("#h", { height: 200, xlim: [0.5, 1], ylim: [0, 1], pad: { l: 52, b: 30 } });
+const Pt = new L.Plot("#t", { height: 200, xlim: [0.7, 1], ylim: [0, 1], pad: { l: 52, b: 30 } });
+const Pk = new L.Plot("#k", { height: 200, xlim: [-0.5, 3.5], ylim: [0, 1], pad: { l: 58, b: 26 } });
+Ph.ondraw = Pt.ondraw = Pk.ondraw = draw;
+function draw() {
+  const tau = ui.v.tau, bins = 50, hs = [L.histogram([], 0.5, 1, bins).counts, L.histogram([], 0.5, 1, bins).counts];
+  for (let n = 1; n < NQ; n++) { const b = Math.floor((sim[n] - 0.5) / 0.01); if (b >= 0 && b < bins) hs[same[n] ? 0 : 1][b]++; }
+  const top = Math.max(...hs[0].map((v, i) => v + hs[1][i])) * 1.1; Ph.setLimits([0.5, 1], [0, top]);
+  Ph.clear().axes({ xlabel: "similarity to the nearest earlier question", ylabel: "questions" });
+  for (let b = 0; b < bins; b++) { const x = 0.5 + 0.01 * b; Ph.rect(x + 0.001, 0, x + 0.009, hs[0][b], { color: L.col("s3"), alpha: 0.9 }); Ph.rect(x + 0.001, hs[0][b], x + 0.009, hs[0][b] + hs[1][b], { color: L.col("s8"), alpha: 0.9 }); }
+  Ph.vline(tau, { color: L.col("ink"), width: 2, dash: [5, 4] }); Ph.text("answered from cache →", tau, top * 0.93, { dx: 6, size: 11, color: L.col("ink") });
+  L.legend("#leg1", [{ label: "nearest earlier question meant the same", color: L.col("s3") }, { label: "it was a different question", color: L.col("s8") }]);
+  const RS = TAUS.map(rates), r = rates(tau), rep = L.mean(Array.from(seen));
+  Pt.clear().axes({ xlabel: "similarity threshold τ", ylabel: "share of all questions", yfmt: (v) => L.pct(v, 0) });
+  Pt.hline(rep, { color: L.col("ink2"), dash: [6, 4] }); Pt.line(TAUS, RS.map((o) => o.h), { color: L.col("s1"), width: 2.6 }); Pt.line(TAUS, RS.map((o) => o.h - o.w), { color: L.col("s3"), width: 1.8 }); Pt.line(TAUS, RS.map((o) => o.w), { color: L.col("s8"), width: 2.6 });
+  Pt.vline(tau, { color: L.col("ink"), dash: [3, 3] }); Pt.marker(tau, r.h, { r: 6, color: L.col("s1"), width: 2 }); Pt.marker(tau, r.w, { r: 6, color: L.col("s8"), width: 2 });
+  L.legend("#leg2", [{ label: "answered from cache", color: L.col("s1"), kind: "line" }, { label: "… correctly", color: L.col("s3"), kind: "line" }, { label: "… wrongly", color: L.col("s8"), kind: "line" }, { label: "repeat questions (upper limit)", color: L.col("ink2"), kind: "dash" }]);
+  const B = ttft(ui.v.k, ui.v.where), mx = Math.max(...B.map((b) => b[1] + b[2])); Pk.setLimits([-0.5, 3.5], [0, mx * 1.18 * 1000]);
+  Pk.clear().axes({ ylabel: "time to first token (ms)", xticks: [0, 1, 2, 3], xfmt: (v) => B[Math.round(v)][0] });
+  B.forEach(([, c, l], i) => { Pk.rect(i - 0.3, 0, i + 0.3, c * 1000, { color: L.col("s1"), alpha: 1 }); if (l > 0) Pk.rect(i - 0.3, c * 1000, i + 0.3, (c + l) * 1000, { color: L.col("s4"), alpha: 1 }); Pk.text(((c + l) * 1000).toFixed(0) + " ms", i, (c + l) * 1000, { align: "center", dy: -9, size: 11 }); });
+  L.legend("#leg3", [{ label: "computing (prefill)", color: L.col("s1") }, { label: "loading caches, not hidden behind computing", color: L.col("s4") }]);
+  L.readout("#ro", { "answered from cache": L.pct(r.h), "wrong answers": L.pct(r.w, 2), "precision of cache answers": L.pct(r.h ? 1 - r.w / r.h : 1), "KV cache of the chunks": (ui.v.k * CH * KVB / 2 ** 20).toFixed(0) + " MiB", "CacheBlend speed-up": (B[0][1] / (B[3][1] + B[3][2])).toFixed(1) + "×" });
+}
+simulate(); draw();
+</script>
+</body></html>

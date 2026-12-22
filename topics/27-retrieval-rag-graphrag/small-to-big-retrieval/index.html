@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Small-to-big retrieval: sentence windows &amp; parent documents</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="small-to-big-retrieval" data-noterms="rank, loss">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Chunk size pulls in two directions. For <b>finding</b>, small is better: the vector of one sentence is about one thing, so it matches a precise question sharply. A vector of a whole page is an average of many things, and the one sentence you need is diluted in it. For <b>answering</b>, big is better: the sentence "It opened in 1903" is useless if the language model cannot see which bridge "it" is.</p>
+  <p><b>Small-to-big retrieval</b> stops forcing one size on both jobs. The search index holds small units. Each small unit points to a bigger one: the sentences around it, the paragraph or section it came from, the whole document. Search finds the small unit, and the language model reads the big one. Like an index at the back of a book: the entry is a single word, but you go and read the whole page.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Split documents into small units (sentences, propositions or small chunks) and embed only those.</li>
+    <li>Store a link from each small unit to its context: a window of $\pm w$ neighbouring sentences, or the parent chunk of $C$ sentences.</li>
+    <li>At query time rank the small units by similarity to the question.</li>
+    <li>Replace each hit by its window or parent; merge overlaps and drop duplicates.</li>
+    <li>Fill the language model's budget with these expanded pieces in ranking order.</li>
+  </ol>
+</div>
+<h2>Retrieval granularity → parent documents and sentence windows (2023)</h2>
+<p>The question "which unit should we index?" is as old as passage retrieval. It became pressing with dense retrievers, which compress any text, long or short, into one vector. In 2023 the open-source frameworks turned the answer into named building blocks. <r-n n="LangChain">A researcher</r-n>'s <i>ParentDocumentRetriever</i> searches small chunks and returns their parent documents. <r-n n="LlamaIndex">A researcher</r-n>'s <i>sentence-window retrieval</i> searches single sentences and returns a window around them, and its <i>auto-merging retriever</i> replaces many hits from the same section by the section itself. <r-n n="Tong Chen and colleagues">Researchers</r-n> (Dense X Retrieval, 2023) measured the search side: indexing short self-contained statements, <b>propositions</b>, instead of 100-word passages improved recall, especially for retrievers that had not been trained on the target data.</p>
+<p>A close relative is <b>multi-vector indexing</b>: give each big unit several vectors (its sentences, a summary, questions it answers) and return the big unit when any of them matches. <a href="../../27-retrieval-rag-graphrag/late-interaction/index.html">Late interaction</a> (ColBERT) goes to the extreme of one vector per token. How to cut the pieces in the first place is the subject of <a href="../../27-retrieval-rag-graphrag/chunking-strategies/index.html">chunking strategies</a>; building summaries over many levels is <a href="../../27-retrieval-rag-graphrag/hierarchical-retrieval/index.html">hierarchical retrieval</a>.</p>
+$$\cos\!\big(q,\ \bar e_{\text{chunk}}\big)\;\approx\;\frac{\cos(q,e_a)}{\sqrt{C}}\qquad\text{for a chunk of }C\text{ unrelated sentences}$$
+<span class="fx"><b>In words:</b> Why big chunks are hard to find. A chunk's vector behaves like the average of its sentences. If only one sentence matches the question and the others point elsewhere, the average still contains that sentence's match but is $\sqrt C$ times less aligned with the question. Sentences of the same document share a topic, so the real loss is smaller than this worst case, but it grows with $C$.<span class="sym">$q$ — question vector; $e_a$ — vector of the answering sentence; $\bar e_{\text{chunk}}$ — vector of the whole chunk; $C$ — sentences per chunk</span></span>
+$$\text{read}(q)=\bigcup_{s\in\text{top}(q)}\{\,s-w,\ \dots,\ s+w\,\}\quad\text{until}\quad|\text{read}(q)|\le B$$
+<span class="fx"><b>In words:</b> Sentence-window retrieval: walk down the ranked list of sentences and add each hit together with $w$ neighbours on each side, merging what overlaps, as long as the total stays within the budget. The parent-document variant adds the hit's whole parent chunk instead.<span class="sym">$\text{top}(q)$ — sentences ranked by similarity; $w$ — window half-width; $B$ — how many sentences the language model may read</span></span>
+<h2>Trade-offs</h2>
+<p>The expansion is not free. Every hit now costs $2w+1$ or $C$ sentences of the budget, so fewer distinct places in the collection get read: if the search ranks a wrong sentence first, its whole window is wasted. Windows also stop at document boundaries, while some answers need context from much further away (the document's title, a definition three pages earlier); for those, attach a short description of the document to each unit (contextual chunking). Auto-merging and parent documents can return large blocks of text that the model then has to search again. A sensible default is sentences or small chunks in the index, a window of a few sentences, and a test set to tune $w$ and the budget.</p>
+<p><b>About the data.</b> Simulated: 30 documents of 24 sentences, each sentence a random 48-dimensional vector that shares a little of its document's topic. Every question is a noisy copy of one sentence's vector, and to be answered it also needs the sentence 0 to 5 places earlier (where the subject was named). A question counts as answered when both sentences are among those the language model reads. The search, the averaging into chunk vectors and the budget are real computations; the question structure is a built-in assumption. In five other random worlds (Python companion, SEED = 1 to 5) the order at the default settings was always the same: sentences alone (18–24%) &lt; big chunks (30–44%) &lt; window ±2 (47–56%) &lt; parent chunks (56–64%).</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>Defaults (budget 16 sentences, chunks of 6, window ±2): sentences alone answer 21% of the questions, because the sentence naming the subject is usually missing. Big chunks reach 37%, sentence windows 48%, sentence → parent chunk 62%.</li>
+    <li>Move the chunk size and watch the readout "first hit right": the best sentence is the answer sentence 97% of the time, the best chunk contains it 66% of the time at C = 2 and 37% at C = 12. Big chunks carry more context but are found less often, so they stay between 25% and 38% for every C. Parent chunks search with sharp sentences and climb to 80% at C = 12.</li>
+    <li>Set the window to 0: it is the same as sentences alone (21%). At ±5 it reaches 95%, because in this toy the subject is never more than 5 sentences back. In real documents there is no such limit.</li>
+    <li>Lower the budget to 8: parent chunks of 6 hardly lose (60%), big chunks drop to 23%. At C = 12 a big chunk no longer fits in the budget; the method then reads the single best chunk anyway. Press "Next question" to see which sentences each method reads.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="T. Chen et al.">Researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2312.06648" target="_blank" rel="noopener">Dense X retrieval: what retrieval granularity should we use?</a>" (EMNLP 2024, arXiv 2312.06648); <r-n n="LangChain">a researcher</r-n> documentation, "Parent document retriever" (2023); <r-n n="LlamaIndex">a researcher</r-n> documentation, "Sentence window retrieval" and "Auto-merging retriever" (2023); <r-n n="O. Khattab & M. Zaharia">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2004.12832" target="_blank" rel="noopener">ColBERT: efficient and effective passage search via contextualized late interaction over BERT</a>" (SIGIR 2020, arXiv 2004.12832); <r-n n="J. Callan">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1007/978-1-4471-2099-5_31" target="_blank" rel="noopener">Passage-level evidence in document retrieval</a>" (SIGIR, 1994).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="s"></canvas><div id="leg1"></div><div class="cap" id="cap"></div></div>
+  <div class="viz"><canvas id="c"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const DIM = 48, ND = 30, NS = 24, NQ = 200, CS = L.range(2, 13);
+const R = L.Random(3), rv = () => { const v = L.range(DIM).map(() => R.n()), n = Math.hypot(...v); return v.map((x) => x / n); };
+const unit = (v) => { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }, dot = (a, b) => { let s = 0; for (let i = 0; i < DIM; i++) s += a[i] * b[i]; return s; };
+// sentence j of document d: shared topic + own content
+const TOP = L.range(ND).map(rv), SEN = L.range(ND * NS).map((i) => { const x = rv(), t = TOP[Math.floor(i / NS)]; return unit(x.map((v, k) => 0.954 * v + 0.3 * t[k])); });
+// questions: aimed at sentence a, need sentence a - off as well
+const QS = L.range(NQ).map(() => { const d = R.int(ND), j = 3 + R.int(NS - 3), off = R.int(6), a = d * NS + j, own = SEN[a], noise = rv(); return { a, need: a - off, off, v: unit(own.map((v, k) => v + 0.2 * TOP[d][k] + 1.4 * noise[k])) }; });
+const SRANK = QS.map((q) => { const s = SEN.map((e) => dot(q.v, e)); return L.range(SEN.length).sort((x, y) => s[y] - s[x]); }); // sentences, best first
+const doc = (i) => Math.floor(i / NS), chunkOf = (i, C) => { const d = doc(i), j = i % NS, c0 = d * NS + Math.floor(j / C) * C; return L.range(c0, Math.min(c0 + C, (d + 1) * NS)); };
+const CHUNKS = {}; CS.forEach((C) => { const list = []; for (let d = 0; d < ND; d++) for (let j = 0; j < NS; j += C) { const ids = L.range(d * NS + j, Math.min(d * NS + j + C, (d + 1) * NS)), m = new Array(DIM).fill(0); ids.forEach((i) => SEN[i].forEach((v, k) => (m[k] += v))); list.push({ ids, e: unit(m) }); } CHUNKS[C] = list; });
+const CRANK = {}; CS.forEach((C) => { CRANK[C] = QS.map((q) => { const s = CHUNKS[C].map((c) => dot(q.v, c.e)); return L.range(s.length).sort((x, y) => s[y] - s[x]); }); });
+function read(qi, method, C, w, B) { // which sentences the LLM reads; hits = sentences/chunks that came straight from search
+  const set = new Set(), hits = new Set(), add = (ids, h) => { if (set.size && set.size + ids.filter((i) => !set.has(i)).length > B) return false; ids.forEach((i) => set.add(i)); h.forEach((i) => hits.add(i)); return true; };
+  if (method === "big") { for (const c of CRANK[C][qi]) { const ids = CHUNKS[C][c].ids; if (!add(ids, ids)) break; } }
+  else for (const s of SRANK[qi]) {
+    if (set.size >= B) break; if (set.has(s) && method !== "small") continue;
+    const ids = method === "small" ? [s] : method === "win" ? L.range(Math.max(doc(s) * NS, s - w), Math.min((doc(s) + 1) * NS, s + w + 1)) : chunkOf(s, C);
+    if (!add(ids, [s])) break;
+  }
+  return { set, hits };
+}
+const ok = (qi, r) => r.set.has(QS[qi].a) && r.set.has(QS[qi].need);
+const M = { small: ["sentences alone", "s4"], big: ["big chunks", "s2"], win: ["sentence window ±w", "s3"], par: ["sentence → parent chunk", "s1"] };
+const ui = L.controls("#ctl", {
+  B: { label: "budget: sentences the LLM reads", min: 8, max: 32, step: 1, value: 16 },
+  C: { label: "chunk size C (big & parent)", min: 2, max: 12, step: 1, value: 6 },
+  w: { label: "window ±w", min: 0, max: 5, step: 1, value: 2 },
+  btns: { type: "buttons", items: [{ label: "Next question", primary: true, onClick: () => { qi = (qi + 1) % NQ; draw(); } }] },
+}, () => draw());
+let qi = 2, memo = {};
+function rates() {
+  const key = ui.v.B + "," + ui.v.w; if (memo.key === key) return memo.r;
+  const rate = (m, C) => L.mean(L.range(NQ).map((q) => (ok(q, read(q, m, C, ui.v.w, ui.v.B)) ? 1 : 0)));
+  const r = { small: rate("small", 2), win: rate("win", 2), big: CS.map((C) => rate("big", C)), par: CS.map((C) => rate("par", C)) };
+  memo = { key, r }; return r;
+}
+const Ps = new L.Plot("#s", { height: 230, xlim: [-6.5, NS + 1.4], ylim: [-0.2, 4.2], pad: { l: 8, r: 8, t: 26, b: 22 } });
+const Pc = new L.Plot("#c", { height: 230, xlim: [1.5, 12.5], ylim: [0, 1.02], pad: { l: 48, b: 30 } });
+Ps.ondraw = Pc.ondraw = draw;
+function draw() {
+  const q = QS[qi], d = doc(q.a), r = rates(), C = ui.v.C;
+  Ps.clear(); Ps.text(`document ${d + 1}: its 24 sentences`, NS / 2, 4.2, { align: "center", dy: -14, size: 12, weight: 700, color: L.col("ink2") });
+  const notes = [];
+  Object.entries(M).forEach(([m, [name, col]], row) => {
+    const y = 3.5 - row, res = read(qi, m, C, ui.v.w, ui.v.B), other = [...res.set].filter((i) => doc(i) !== d).length;
+    Ps.text(name, -0.3, y, { align: "right", size: 11, color: L.col("ink"), baseline: "middle" });
+    for (let j = 0; j < NS; j++) { const i = d * NS + j, inSet = res.set.has(i), hit = res.hits.has(i);
+      Ps.rect(j + 0.06, y - 0.36, j + 0.94, y + 0.36, { color: inSet ? L.col(col) : L.col("neutral"), alpha: hit ? 1 : inSet ? 0.45 : 0.5 }); }
+    Ps.text(ok(qi, res) ? "✓" : "✗", NS - 0.1, y, { size: 13, weight: 700, color: L.col(ok(qi, res) ? "s3" : "s8"), dx: 6, baseline: "middle" });
+    notes.push(`${name}: ${other} of ${res.set.size} from other documents`);
+  });
+  [[q.a, "s8", "answer"], [q.need, "ink", "context"]].forEach(([i, c], k) => { const j = i % NS; Ps.rect(j + 0.02, -0.15 + k * 0.05, j + 0.98, 3.92 - k * 0.05, { fill: false, stroke: L.col(c), width: 2 }); });
+  L.legend("#leg1", [{ label: "found by search", color: L.col("s1") }, { label: "added as context", color: L.rgba(L.col("s1"), 0.45) }, { label: "answer sentence", color: L.col("s8"), kind: "line" }, { label: "sentence naming the subject", color: L.col("ink"), kind: "line" }]);
+  document.getElementById("cap").textContent = `Question ${qi + 1}: the subject is named ${q.off === 0 ? "in the answer sentence itself" : q.off + " sentence" + (q.off > 1 ? "s" : "") + " earlier"}. ` + notes.join("; ") + ".";
+  Pc.clear().axes({ xlabel: "chunk size C (sentences)", ylabel: "questions answered", yfmt: (v) => L.pct(v, 0), xticks: CS });
+  Pc.hline(r.small, { color: L.col("s4"), width: 2, dash: [5, 4] }); Pc.hline(r.win, { color: L.col("s3"), width: 2, dash: [5, 4] });
+  Pc.line(CS, r.big, { color: L.col("s2"), width: 2.4 }); Pc.line(CS, r.par, { color: L.col("s1"), width: 2.4 });
+  Pc.points(CS.map((c, i) => [c, r.big[i]]), { r: 3, color: L.col("s2") }); Pc.points(CS.map((c, i) => [c, r.par[i]]), { r: 3, color: L.col("s1") });
+  Pc.vline(C, { color: L.col("ink"), dash: [3, 3], width: 1 });
+  L.legend("#leg2", [{ label: "big chunks", color: L.col("s2"), kind: "line" }, { label: "sentence → parent chunk", color: L.col("s1"), kind: "line" }, { label: `sentence window ±${ui.v.w}`, color: L.col("s3"), kind: "dash" }, { label: "sentences alone", color: L.col("s4"), kind: "dash" }]);
+  const top1s = L.mean(QS.map((_, k) => (SRANK[k][0] === QS[k].a ? 1 : 0))), top1c = L.mean(QS.map((_, k) => (CHUNKS[C][CRANK[C][k][0]].ids.includes(QS[k].a) ? 1 : 0))), ci = C - 2;
+  L.readout("#ro", { "answered: sentences alone": L.pct(r.small, 0), "big chunks": L.pct(r.big[ci], 0), "window ±w": L.pct(r.win, 0), "parent chunk": L.pct(r.par[ci], 0), "first hit right: sentence / chunk": `${L.pct(top1s, 0)} / ${L.pct(top1c, 0)}`, "vectors in index: sentences / chunks": `${ND * NS} / ${CHUNKS[C].length}` });
+}
+draw();
+</script>
+</body></html>

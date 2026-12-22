@@ -47,7 +47,7 @@ def people(texts, who):
     for t in texts:
         m = re.search(r'class="refs"[^>]*>(.*?)</(?:p|div)>', t, re.S)
         for r in [m[1]] if m else []:
-            r = re.sub(QUOTED, '""', r)
+            r = re.sub(QUOTED, '""', re.sub(r"</?a\b[^>]*>", "", r))  # links first: their attributes contain quotation marks
             for a in re.finditer(rf"{INIT} ?({PART}?)({SURW})", r): sur[a[2]] += 1
             for a in re.finditer(rf"(?<![\w.] )({PART}?)({SURW}) et al", r): sur[a[2]] += 1
     for w in who:
@@ -154,7 +154,8 @@ class Marker:
         return "".join(out) + t[last:]
 
 
-SKIP = re.compile(r"<(script|style|title|code|pre|textarea|option|button)\b.*?</\1>|<!--.*?-->|\$\$.*?\$\$|\$[^$\n]+?\$|\\\(.*?\\\)|<[^>]+>", re.S)
+# a linked title is skipped together with its quotation marks, or the closing mark would seem to open the next title
+SKIP = re.compile(r"[\"“]?<a class=\"paper\"[^>]*>.*?</a>[\"”]?|<(script|style|title|code|pre|textarea|option|button)\b.*?</\1>|<!--.*?-->|\$\$.*?\$\$|\$[^$\n]+?\$|\\\(.*?\\\)|<[^>]+>", re.S)
 
 
 def mark_html(M, h):
