@@ -1150,4 +1150,172 @@
     root.addEventListener("click", (e) => { if (e.target.closest("button, canvas")) end(); }, true);
   };
   // ======================================================================
+  // Mechanism flow: a step-by-step animation of how the method runs.
+  // L.flow({ steps: [{ how, title, text, dur, draw(g, p) }], height, state })
+  //   how  — index of the matching <li> in .intuition ol.how (highlighted while the step plays; clicking the <li> jumps there)
+  //   draw — paints the whole picture of this step; p runs 0→1 over dur seconds and then stays at 1
+  // Placed in the lesson right after the intuition box. Uses the drawing kit `g` below, in CSS pixels.
+  // ======================================================================
+  L.flow = function (o) {
+    const steps = o.steps, n = steps.length;
+    const sec = document.createElement("section"); sec.className = "flow"; sec.tabIndex = 0;
+    sec.innerHTML = `<div class="flow-head"><b>${o.title || "Watch it run"}</b><span class="flow-count"></span></div>
+      <div class="flow-viz"><canvas></canvas></div>
+      <div class="flow-cap"><div class="flow-title"></div><div class="flow-text"></div></div>
+      <div class="flow-bar"><button class="btn flow-prev" type="button" title="Previous step (←)">◀</button><button class="btn primary flow-play" type="button">▶ Play</button><button class="btn flow-next" type="button" title="Next step (→)">▶|</button>
+      <div class="flow-dots"></div><select class="flow-speed" title="Speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div>`;
+    const anchor = o.after ? document.querySelector(o.after) : document.querySelector(".lesson .intuition");
+    if (anchor) anchor.after(sec); else (document.querySelector(".lesson") || document.body).prepend(sec);
+    const cv = sec.querySelector("canvas"), ctx = cv.getContext("2d");
+    const $ = (s) => sec.querySelector(s), dots = $(".flow-dots"), how = [...document.querySelectorAll(".intuition ol.how > li")];
+    steps.forEach((s, i) => { const d = document.createElement("button"); d.type = "button"; d.className = "flow-dot"; d.title = s.title; d.textContent = i + 1; d.onclick = () => go(i, true); dots.appendChild(d); });
+    how.forEach((li) => { const k = steps.findIndex((s) => s.how === how.indexOf(li)); if (k >= 0) { li.classList.add("flow-link"); li.title = "Show this step in the animation"; li.addEventListener("click", (e) => { if (!e.target.closest("a")) { go(k, true); sec.scrollIntoView({ block: "nearest", behavior: "smooth" }); } }); } });
+    const reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let i = 0, t = 0, playing = false, W = 0, H = 0, visible = true, raf = null, last = 0;
+    const g = L.flow.kit(ctx);
+    const size = () => { W = Math.max(260, cv.parentElement.clientWidth); H = Math.round(o.height ? (typeof o.height === "function" ? o.height(W) : o.height) : Math.min(420, Math.max(250, W * 0.5)));
+      const dpr = window.devicePixelRatio || 1; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); cv.style.height = H + "px"; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); g.W = W; g.H = H; };
+    const dur = (s) => (s.dur || 3);
+    const paint = () => {
+      const s = steps[i], p = reduce ? 1 : L.clamp(t / dur(s), 0, 1);
+      g.clear(); g.step = i; g.t = t;
+      try { s.draw(g, p, o.state); } catch (e) { console.error(e); }
+    };
+    const caption = () => {
+      const s = steps[i];
+      $(".flow-title").textContent = `${i + 1}. ${s.title}`;
+      const tx = $(".flow-text"); tx.innerHTML = s.text || ""; if (window.renderMathInElement) L.renderMath(tx);
+      $(".flow-count").textContent = `step ${i + 1} of ${n}`;
+      [...dots.children].forEach((d, k) => { d.classList.toggle("on", k === i); d.classList.toggle("done", k < i); });
+      how.forEach((li, k) => li.classList.toggle("flow-on", s.how === k));
+      sec.dispatchEvent(new CustomEvent("flowstep", { detail: i }));
+    };
+    const go = (k, stop) => { i = (k + n) % n; t = 0; if (stop) pause(); caption(); paint(); if (!stop && playing) kick(); };
+    const tick = (now) => {
+      raf = null; if (!playing || !visible) return;
+      const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016; last = now;
+      t += dt * +$(".flow-speed").value;
+      const s = steps[i];
+      if (once && t >= dur(s)) { t = dur(s); paint(); return pause(); }   // show(k): play one step, then hold
+      if (t >= dur(s) + (s.hold ?? 1.6)) { if (i < n - 1) { i++; t = 0; caption(); } else { t = dur(s); paint(); return pause(); } }
+      paint(); kick();
+    };
+    const kick = () => { if (raf === null) { last = 0; raf = requestAnimationFrame(tick); } };
+    let once = null; // set by show(k): called when that step has finished
+    const play = () => { once = null; if (i === n - 1 && t >= dur(steps[i])) go(0); playing = true; $(".flow-play").textContent = "⏸ Pause"; kick(); };
+    const pause = () => { playing = false; $(".flow-play").textContent = "▶ Play"; if (once) { const f = once; once = null; f(); } };
+    $(".flow-play").onclick = () => (playing ? pause() : play());
+    $(".flow-prev").onclick = () => go(i - 1, true);
+    $(".flow-next").onclick = () => { go(i + 1, true); };
+    sec.addEventListener("keydown", (e) => { if (e.key === "ArrowRight") { go(i + 1, true); e.preventDefault(); } if (e.key === "ArrowLeft") { go(i - 1, true); e.preventDefault(); } if (e.key === " ") { playing ? pause() : play(); e.preventDefault(); } });
+    if ("IntersectionObserver" in window) new IntersectionObserver((es) => { visible = es[0].isIntersecting; if (visible && playing) kick(); }).observe(sec);
+    new ResizeObserver(() => { size(); paint(); }).observe(cv.parentElement);
+    L.onTheme(() => { g.colors = {}; paint(); });
+    size(); t = dur(steps[0]); caption(); paint();   // opens on the finished picture of step 1
+    if (location.hash === "#autoplay") setTimeout(play, 200);
+    const fh = location.hash.match(/flow=(\d+)/); if (fh) { go(+fh[1] - 1, true); t = dur(steps[i]); paint(); if (/flowshot/.test(location.hash)) document.body.classList.add("flowshot"); else setTimeout(() => sec.scrollIntoView(), 50); }
+    const show = (k) => new Promise((done) => { go(k, true); once = done; playing = true; $(".flow-play").textContent = "⏸ Pause"; kick(); });
+    const api = { go: (k) => go(k, true), play, pause, show, redraw: paint, get step() { return i; }, get playing() { return playing; }, section: sec, title: o.title || "",
+      steps: steps.map((s) => ({ title: s.title, text: s.text || "", how: s.how })) };
+    (L.flow.all ||= []).push(api); document.dispatchEvent(new CustomEvent("flowready", { detail: api }));
+    return api;
+  };
+
+  // Drawing kit for flows: small, theme-aware primitives in CSS pixels.
+  L.flow.kit = function (ctx) {
+    const g = { ctx, W: 0, H: 0, colors: {} };
+    const C = (c) => (c == null ? L.col("ink") : /^(#|rgb|hsl)/.test(c) ? c : (g.colors[c] ||= L.col(c)));
+    g.c = C;
+    g.a = (c, a) => { c = C(c); return c[0] === "#" ? L.rgba(c, a) : c; };
+    g.clear = () => { ctx.clearRect(0, 0, g.W, g.H); };
+    g.ease = (p) => (p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2);
+    g.seg = (p, a, b) => g.ease(L.clamp((p - a) / (b - a), 0, 1));       // sub-progress of p inside [a, b]
+    g.lerp = (a, b, u) => a + (b - a) * u;
+    g.font = (size = 13, bold = false, mono = false) => (ctx.font = `${bold ? "650 " : ""}${size}px ${mono ? getComputedStyle(document.body).getPropertyValue("--mono") || "monospace" : getComputedStyle(document.body).getPropertyValue("--font") || "sans-serif"}`);
+    g.text = (x, y, s, { size = 13, color = "ink", align = "center", base = "middle", bold = false, mono = false, alpha = 1, max } = {}) => {
+      if (alpha <= 0) return; ctx.save(); ctx.globalAlpha = alpha; g.font(size, bold, mono); ctx.fillStyle = C(color); ctx.textAlign = align; ctx.textBaseline = base;
+      if (max) { let t = String(s); while (t.length > 2 && ctx.measureText(t).width > max) t = t.slice(0, -2); if (t !== String(s)) t = t.slice(0, -1) + "…"; s = t; }
+      ctx.fillText(s, x, y); ctx.restore();
+    };
+    g.wrap = (x, y, s, w, { size = 12, lh = 1.3, color = "ink", align = "left", alpha = 1, bold = false, mono = false, maxLines = 99 } = {}) => {
+      g.font(size, bold, mono); const words = String(s).split(/\s+/); const lines = []; let cur = "";
+      for (const wd of words) { const tr = cur ? cur + " " + wd : wd; if (ctx.measureText(tr).width > w && cur) { lines.push(cur); cur = wd; } else cur = tr; }
+      if (cur) lines.push(cur); lines.slice(0, maxLines).forEach((l, k) => g.text(x, y + k * size * lh, l, { size, color, align, base: "top", alpha, bold, mono }));
+      return Math.min(lines.length, maxLines) * size * lh;
+    };
+    g.rrect = (x, y, w, h, r = 8) => { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); };
+    // a labelled box; tone tints the fill with a series colour
+    g.box = (x, y, w, h, { tone = null, fill, stroke, text, sub, size = 13, alpha = 1, r = 8, dash, lw = 1.5, glow = 0, color = "ink", bold = true } = {}) => {
+      if (alpha <= 0) return; ctx.save(); ctx.globalAlpha = alpha;
+      if (glow > 0) { ctx.shadowColor = C(tone || "accent"); ctx.shadowBlur = 14 * glow; }
+      g.rrect(x, y, w, h, r); ctx.fillStyle = fill ? C(fill) : tone ? g.a(tone, L.isDark() ? 0.3 : 0.16) : C("surface"); ctx.fill(); ctx.shadowBlur = 0;
+      ctx.lineWidth = lw; ctx.strokeStyle = stroke ? C(stroke) : tone ? C(tone) : C("axis"); if (dash) ctx.setLineDash(dash); ctx.stroke(); ctx.restore();
+      if (text != null) g.text(x + w / 2, y + h / 2 - (sub ? size * 0.55 : 0), text, { size, bold, alpha, color, max: w - 8 });
+      if (sub != null) g.text(x + w / 2, y + h / 2 + size * 0.7, sub, { size: size - 2, color: "ink2", alpha, max: w - 8 });
+    };
+    g.chip = (x, y, s, { tone = "accent", size = 11.5, alpha = 1, align = "center", mono = false } = {}) => {
+      if (alpha <= 0) return; g.font(size, true, mono); const w = ctx.measureText(s).width + 12, h = size + 8;
+      const x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+      ctx.save(); ctx.globalAlpha = alpha; g.rrect(x0, y - h / 2, w, h, h / 2); ctx.fillStyle = C(tone); ctx.fill(); ctx.restore();
+      g.text(x0 + w / 2, y + 0.5, s, { size, bold: true, color: "#ffffff", alpha, mono }); return w;
+    };
+    g.dot = (x, y, r, { tone = "s1", fill, stroke, alpha = 1, lw = 1.5, label, lsize = 11, lcolor = "ink" } = {}) => {
+      if (alpha <= 0) return; ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(x, y, Math.max(0.5, r), 0, 2 * Math.PI);
+      ctx.fillStyle = fill ? C(fill) : C(tone); ctx.fill(); if (stroke) { ctx.lineWidth = lw; ctx.strokeStyle = C(stroke); ctx.stroke(); } ctx.restore();
+      if (label != null) g.text(x, y + r + lsize * 0.85, label, { size: lsize, color: lcolor, alpha });
+    };
+    g.ring = (x, y, r, { tone = "accent", alpha = 1, lw = 2, dash } = {}) => { if (alpha <= 0) return; ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.lineWidth = lw; ctx.strokeStyle = C(tone); if (dash) ctx.setLineDash(dash); ctx.stroke(); ctx.restore(); };
+    g.line = (pts, { color = "axis", lw = 1.5, alpha = 1, dash, close = false, fill } = {}) => {
+      if (alpha <= 0 || pts.length < 2) return; ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath(); pts.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); if (close) ctx.closePath();
+      if (fill) { ctx.fillStyle = C(fill); ctx.fill(); } ctx.lineWidth = lw; ctx.strokeStyle = C(color); if (dash) ctx.setLineDash(dash); ctx.lineJoin = "round"; ctx.stroke(); ctx.restore();
+    };
+    // arrow drawn up to fraction p of its length (bend > 0 curves it)
+    g.arrow = (x1, y1, x2, y2, { p = 1, color = "ink2", lw = 1.6, alpha = 1, bend = 0, head = 7, dash } = {}) => {
+      if (alpha <= 0 || p <= 0) return; const mx = (x1 + x2) / 2 - bend * (y2 - y1), my = (y1 + y2) / 2 + bend * (x2 - x1);
+      const pt = (u) => [(1 - u) ** 2 * x1 + 2 * (1 - u) * u * mx + u * u * x2, (1 - u) ** 2 * y1 + 2 * (1 - u) * u * my + u * u * y2];
+      const N = 24, pts = []; for (let k = 0; k <= N * p; k++) pts.push(pt(k / N)); pts.push(pt(p));
+      g.line(pts, { color, lw, alpha, dash });
+      const [ax, ay] = pt(p), [bx, by] = pt(Math.max(0, p - 0.04)), an = Math.atan2(ay - by, ax - bx);
+      ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = C(color); ctx.beginPath(); ctx.moveTo(ax, ay);
+      ctx.lineTo(ax - head * Math.cos(an - 0.45), ay - head * Math.sin(an - 0.45)); ctx.lineTo(ax - head * Math.cos(an + 0.45), ay - head * Math.sin(an + 0.45)); ctx.fill(); ctx.restore();
+      return pt;
+    };
+    // point at fraction u along a polyline
+    g.along = (pts, u) => {
+      const L2 = [0]; for (let k = 1; k < pts.length; k++) L2.push(L2[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+      const d = L.clamp(u, 0, 1) * L2[L2.length - 1]; let k = 1; while (k < pts.length - 1 && L2[k] < d) k++;
+      const f = (d - L2[k - 1]) / (L2[k] - L2[k - 1] || 1); return [g.lerp(pts[k - 1][0], pts[k][0], f), g.lerp(pts[k - 1][1], pts[k][1], f)];
+    };
+    // heat-map cells; v in [lo, hi]; hl = [[r, c], ...] outlined
+    g.matrix = (x, y, w, h, M, { lo, hi, tone = "s1", hl = [], labels = false, digits = 1, alpha = 1, diverge = false } = {}) => {
+      const R = M.length, Cn = M[0].length, cw = w / Cn, ch = h / R; const flat = M.flat(); lo ??= Math.min(...flat); hi ??= Math.max(...flat);
+      ctx.save(); ctx.globalAlpha = alpha;
+      for (let r = 0; r < R; r++) for (let c = 0; c < Cn; c++) {
+        const v = M[r][c]; let col;
+        if (diverge) { const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1, u = v / m; col = u >= 0 ? g.a("s1", Math.min(1, Math.abs(u)) * 0.85) : g.a("s2", Math.min(1, Math.abs(u)) * 0.85); }
+        else col = g.a(tone, 0.08 + 0.82 * L.clamp((v - lo) / (hi - lo || 1), 0, 1));
+        ctx.fillStyle = C("surface"); ctx.fillRect(x + c * cw, y + r * ch, cw, ch); ctx.fillStyle = col; ctx.fillRect(x + c * cw + 0.5, y + r * ch + 0.5, cw - 1, ch - 1);
+        if (labels && cw > 22 && ch > 13) g.text(x + (c + 0.5) * cw, y + (r + 0.5) * ch, (+v).toFixed(digits), { size: Math.min(11, ch * 0.6), color: "ink", mono: true });
+      }
+      ctx.lineWidth = 2; ctx.strokeStyle = C("ink"); hl.forEach(([r, c]) => ctx.strokeRect(x + c * cw + 1, y + r * ch + 1, cw - 2, ch - 2));
+      ctx.restore(); return { cw, ch, cell: (r, c) => [x + (c + 0.5) * cw, y + (r + 0.5) * ch] };
+    };
+    // vertical bars from a baseline; hl = index list emphasised
+    g.bars = (x, y, w, h, vals, { tone = "s1", max, hl = [], labels, alpha = 1, gap = 2, toneOf } = {}) => {
+      max ??= Math.max(...vals.map(Math.abs), 1e-9); const bw = w / vals.length;
+      vals.forEach((v, k) => {
+        const bh = (Math.abs(v) / max) * h, t = toneOf ? toneOf(k) : tone;
+        ctx.save(); ctx.globalAlpha = alpha * (hl.length && !hl.includes(k) ? 0.35 : 1); g.rrect(x + k * bw + gap / 2, y + h - bh, Math.max(1, bw - gap), bh, Math.min(4, bw / 3)); ctx.fillStyle = C(t); ctx.fill(); ctx.restore();
+        if (labels) g.text(x + (k + 0.5) * bw, y + h + 9, labels[k], { size: 10.5, color: "ink2", alpha, max: bw + 6 });
+      });
+    };
+    // document card with text lines; hl = [[lineIndex, tone]] shaded
+    g.doc = (x, y, w, h, title, { lines = 4, tone = "s1", alpha = 1, hl = [] } = {}) => {
+      g.box(x, y, w, h, { fill: "surface", stroke: "axis", alpha, r: 5, lw: 1 });
+      if (title) g.text(x + 6, y + 9, title, { size: 10.5, align: "left", bold: true, alpha, max: w - 10 });
+      for (let k = 0; k < lines; k++) { const yy = y + (title ? 20 : 8) + k * ((h - (title ? 26 : 14)) / lines), ln = (w - 12) * (k === lines - 1 ? 0.6 : 0.9);
+        const hh = hl.find((q) => q[0] === k); ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = hh ? g.a(hh[1], 0.75) : g.a("ink2", 0.28); ctx.fillRect(x + 6, yy, ln, 3); ctx.restore(); }
+    };
+    return g;
+  };
 })();

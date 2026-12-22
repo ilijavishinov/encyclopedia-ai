@@ -103,5 +103,86 @@ function draw() {
   L.readout("#ro", { "variance share PC1, PC2": `${L.pct(ev[0], 0)}, ${L.pct(ev[1], 0)}`, "best 1-D split on kernel PC1": acc, "best straight line, linear PCA": lineL, "best straight line, kernel PCA": lineK });
 }
 gen(); compute();
+// ---- mechanism flow: RBF kernel matrix, centring, eigenvectors and projecting a new point (lab's default rings) ----
+(() => {
+  const X0 = X.map((p) => p.slice()), y0 = y.slice(), n = X0.length, gam = 10 ** ui.v.gamma, kf = (a, b) => Math.exp(-gam * L.dist2(a, b));
+  const K = X0.map((a) => X0.map((b) => kf(a, b))), rm = K.map(L.mean), tm = L.mean(rm), Kc = K.map((r, i) => r.map((v, j) => v - rm[i] - rm[j] + tm));
+  const E = L.eigSym(Kc), ord = L.range(n).sort((a, b) => E.values[b] - E.values[a]), lam = ord.slice(0, 8).map((c) => E.values[c]);
+  const vec = [0, 1].map((q) => L.range(n).map((i) => E.vectors[i][ord[q]]));
+  const Z = L.range(n).map((i) => [0, 1].map((q) => vec[q][i] * Math.sqrt(Math.max(lam[q], 0))));
+  const rad = (i) => Math.hypot(...X0[i]), outer = L.mean(L.range(n).filter((i) => y0[i] === 1).map(rad)) > L.mean(L.range(n).filter((i) => y0[i] === 0).map(rad)) ? 1 : 0;
+  const ang = (i) => Math.atan2(X0[i][1], X0[i][0]), srt = L.range(n).sort((a, b) => (y0[a] - y0[b]) || (ang(a) - ang(b)));
+  const show = srt.filter((_, q) => q % 4 === 0), Ks = show.map((i) => show.map((j) => K[i][j])), Kcs = show.map((i) => show.map((j) => Kc[i][j]));
+  const pi = show[Math.floor(show.length * 0.75)];                                      // the highlighted training point
+  const ro = L.mean(L.range(n).filter((i) => y0[i] === outer).map(rad)), xs = [ro * Math.cos(1.1), ro * Math.sin(1.1)];  // a new point on the outer ring
+  const ks = X0.map((b) => kf(xs, b)), ksm = L.mean(ks), kt = ks.map((v, j) => v - ksm - rm[j] + tm);
+  const zs = [0, 1].map((q) => L.sum(kt.map((v, j) => v * vec[q][j])) / Math.sqrt(lam[q]));
+  const contrib = kt.map((v, j) => (v * vec[0][j]) / Math.sqrt(lam[0])), top = L.range(n).sort((a, b) => Math.abs(contrib[b]) - Math.abs(contrib[a])).slice(0, 6);
+  const split = (z) => { let best = 0; for (const t of z) { let a = 0; for (let i = 0; i < n; i++) a += (z[i] > t) === (y0[i] === 1); best = Math.max(best, a / n, 1 - a / n); } return best; };
+  const acc = [0, 1].map((q) => Math.round(100 * split(Z.map((z) => z[q]))));
+  const CL = ["s1", "s2", "s3"], tone = (i) => CL[y0[i]];
+  const lim = 1.3, box = (g) => { const s = Math.min(g.H - 40, g.W * 0.42); return [14, 28, s, s]; };
+  const at = (b, p) => [b[0] + ((p[0] + lim) / (2 * lim)) * b[2], b[1] + ((lim - p[1]) / (2 * lim)) * b[3]];
+  const frame = (g, b, t) => { g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(b[0], 14, t, { size: 12.5, align: "left", bold: true }); };
+  const zx = Z.map((z) => z[0]).concat([zs[0]]), zy = Z.map((z) => z[1]).concat([zs[1]]), zl = [Math.min(...zx), Math.max(...zx), Math.min(...zy), Math.max(...zy)];
+  const atZ = (b, z) => [b[0] + 8 + ((z[0] - zl[0]) / (zl[1] - zl[0])) * (b[2] - 16), b[1] + 8 + ((zl[3] - z[1]) / (zl[3] - zl[2])) * (b[3] - 16)];
+  const rx = (g) => box(g)[2] + 40;
+  const steps = [
+    { how: 0, title: "Kernel matrix: every pair's similarity", dur: 4.5,
+      text: `For all ${n} rings points, $K_{ij} = \\exp(-\\gamma\\lVert x_i - x_j\\rVert^2)$ with $\\gamma = ${gam.toFixed(1)}$. Left: the ringed point's row, shown as how strongly each other point lights up; only its close neighbours on the same ring have $K_{ij}$ near 1. Right: every 4th point, sorted by ring and angle.`,
+      draw(g, p) {
+        const b = box(g); frame(g, b, "input points");
+        X0.forEach((q, j) => { const [x, y] = at(b, q); g.dot(x, y, 3.2, { tone: tone(j), alpha: g.lerp(1, 0.12 + 0.88 * K[pi][j], g.seg(p, 0.1, 0.4)) }); });
+        const [px, py] = at(b, X0[pi]); g.ring(px, py, 8, { tone: "ink", lw: 2 });
+        const x = rx(g), s = Math.min(g.W - x - 14, g.H - 50), row = show.indexOf(pi), m = g.matrix(x, 28, s, s, Ks.map((r, i) => (i / Ks.length <= g.seg(p, 0.3, 1) ? r : r.map(() => 0))), { lo: 0, hi: 1, tone: "s4" });
+        g.text(x, 14, `K (${show.length}×${show.length} shown)`, { size: 12.5, align: "left", bold: true });
+        g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x, 28 + row * m.ch, s, m.ch); g.ctx.restore();
+        g.text(x, 36 + s, outer ? "inner ring | outer ring" : "outer ring | inner ring", { size: 11, align: "left", color: "ink2" });
+      } },
+    { how: 1, title: "Centre the kernel matrix", dur: 4,
+      text: `$\\tilde K_{ij} = K_{ij} - \\bar K_{i\\cdot} - \\bar K_{\\cdot j} + \\bar K_{\\cdot\\cdot}$. This is what subtracting the mean in the invisible feature space does to the inner products. Here the grand mean is $\\bar K_{\\cdot\\cdot} = ${tm.toFixed(3)}$; the row mean of the ringed point is ${rm[pi].toFixed(3)}.`,
+      draw(g, p) {
+        const s = Math.min(g.W * 0.4, g.H - 60), u = g.seg(p, 0.3, 0.8), m = Kcs.map((r, i) => r.map((v, j) => g.lerp(Ks[i][j], v, u)));
+        g.text(14, 14, "K", { size: 12.5, align: "left", bold: true }); g.matrix(14, 28, s, s, Ks, { lo: 0, hi: 1, tone: "s4" });
+        g.arrow(26 + s, 28 + s / 2, g.W - s - 26, 28 + s / 2, { p: g.seg(p, 0, 0.3) }); g.text(g.W / 2, 28 + s / 2 - 14, "− row − col + all", { size: 11.5, color: "ink2" });
+        g.text(g.W - s - 14, 14, u < 0.5 ? "centring…" : "centred K̃ (blue +, red −)", { size: 12.5, align: "left", bold: true }); g.matrix(g.W - s - 14, 28, s, s, m, { diverge: true, lo: -1, hi: 1 });
+        g.text(g.W / 2, g.H - 14, "rows and columns of K̃ now sum to zero", { size: 11.5, color: "ink2", alpha: u });
+      } },
+    { how: 2, title: "Top eigenvectors of K̃", dur: 4.5,
+      text: `Eigen-decompose $\\tilde K$. The eigenvalues (left, ${lam[0].toFixed(1)}, ${lam[1].toFixed(1)}, …) are $n$ times the variances along the feature-space principal axes. Each eigenvector $\\alpha$ has one entry per data point (right: $\\alpha_1$ over the sorted points): it is a recipe for the axis as a weighted mix of the lifted points.`,
+      draw(g, p) {
+        const w = g.W * 0.32, h = g.H - 80;
+        g.text(14, 14, "eigenvalues λ₁…λ₈", { size: 12.5, align: "left", bold: true });
+        g.bars(14, 34, w, h * g.seg(p, 0, 0.4) + 1e-3, lam.map((v) => Math.max(0, v)), { tone: "s4", hl: [0, 1], labels: lam.map((_, q) => String(q + 1)), max: lam[0] });
+        const x = w + 50, ww = g.W - x - 14, u = g.seg(p, 0.35, 1), mid = 34 + h / 2, mx = Math.max(...vec[0].map(Math.abs));
+        g.text(x, 14, "eigenvector α₁: one weight per point", { size: 12.5, align: "left", bold: true });
+        g.line([[x, mid], [x + ww, mid]], { color: "axis", lw: 1 });
+        srt.forEach((i, q) => { if (q / n > u) return; const bx = x + (q / n) * ww, hh = (vec[0][i] / mx) * (h / 2 - 6); g.ctx.fillStyle = g.c(tone(i)); g.ctx.fillRect(bx, Math.min(mid, mid - hh), Math.max(1, ww / n - 0.6), Math.abs(hh)); });
+        g.text(x, 40 + h, outer ? "inner-ring points" : "outer-ring points", { size: 11, align: "left", color: "s1" }); g.text(x + ww, 40 + h, outer ? "outer-ring points" : "inner-ring points", { size: 11, align: "right", color: "s2" });
+      } },
+    { how: 3, title: "Project a new point", dur: 5,
+      text: `A new point $x_*$ on the outer ring: compute its kernel to all ${n} training points, centre that row the same way, and weight it by $\\alpha_1/\\sqrt{\\lambda_1}$: $z_1 = \\sum_j \\alpha_{1j}\\,\\tilde k(x_*, x_j)/\\sqrt{\\lambda_1} = ${zs[0].toFixed(3)}$. Each term is weight × centred similarity: near neighbours on its ring ($\\tilde k > 0$) and points of the other ring ($\\tilde k < 0$, weight of opposite sign) both push $z_1$ the same way.`,
+      draw(g, p) {
+        const b = box(g); frame(g, b, "new point x*"); const [sx, sy] = at(b, xs), u = g.seg(p, 0, 0.35);
+        X0.forEach((q, j) => { const [x, y] = at(b, q); if (ks[j] > 0.05) g.line([[sx, sy], [g.lerp(sx, x, u), g.lerp(sy, y, u)]], { color: "ink2", lw: 0.4 + 2 * ks[j], alpha: 0.6 * ks[j] }); g.dot(x, y, 3, { tone: tone(j), alpha: 0.35 + 0.65 * ks[j] }); });
+        g.dot(sx, sy, 6, { tone: "accent", stroke: "ink" });
+        const x = rx(g); g.text(x, 14, "largest terms of z₁", { size: 12.5, align: "left", bold: true });
+        let acc = 0; top.forEach((j, q) => { const v = g.seg(p, 0.35 + q * 0.08, 0.45 + q * 0.08); acc += contrib[j] * (v > 0.5 ? 1 : 0);
+          g.text(x, 40 + q * 22, `α=${vec[0][j].toFixed(3)} · k̃=${kt[j].toFixed(3)}`, { size: 11.5, align: "left", mono: true, alpha: v });
+          g.text(g.W - 14, 40 + q * 22, (contrib[j] >= 0 ? "+" : "") + contrib[j].toFixed(3), { size: 11.5, align: "right", mono: true, bold: true, alpha: v }); });
+        g.text(x, 52 + 6 * 22, `… + ${n - 6} smaller terms`, { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 0.95) });
+        g.chip(x, 86 + 6 * 22, `z = (${zs[0].toFixed(3)}, ${zs[1].toFixed(3)})`, { tone: "accent", align: "left", alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 3, title: "All points in kernel-PC coordinates", dur: 4,
+      text: `Doing this for every point (for training points it is simply $\\sqrt{\\lambda_c}\\,\\alpha_{c i}$) moves the rings to their kernel-PC coordinates. One threshold separates the rings for ${acc[0]}% of points on PC 1 and ${acc[1]}% on PC 2. The new point lands among the outer ring.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.85), b1 = box(g), b2 = [rx(g), 28, g.W - rx(g) - 14, b1[3]];
+        frame(g, b1, "input space"); g.box(b2[0], b2[1], b2[2], b2[3], { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(b2[0], 14, "kernel PC 1 →, PC 2 ↑", { size: 12.5, align: "left", bold: true });
+        X0.forEach((q, j) => { const a = at(b1, q), c = atZ(b2, Z[j]); g.dot(a[0], a[1], 2.6, { tone: tone(j), alpha: 0.25 }); g.dot(g.lerp(a[0], c[0], u), g.lerp(a[1], c[1], u), 3.2, { tone: tone(j) }); });
+        const a = at(b1, xs), c = atZ(b2, zs); g.dot(g.lerp(a[0], c[0], u), g.lerp(a[1], c[1], u), 6, { tone: "accent", stroke: "ink" });
+      } },
+  ];
+  L.flow({ title: "Watch kernel PCA run: kernel matrix → centre → eigenvectors → projection", steps, height: (w) => Math.max(320, Math.min(400, w * 0.56)) });
+})();
 </script>
 </body></html>

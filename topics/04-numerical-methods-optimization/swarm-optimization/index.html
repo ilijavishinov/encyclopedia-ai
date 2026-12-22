@@ -149,5 +149,102 @@ function draw() {
 }
 initPSO(); initACO(); draw();
 
+// ---- mechanism flow: one PSO velocity update and the swarm, then ants building tours and the pheromone update ----
+(() => {
+  const Fr = FN.rast, f = Fr.f, lim = Fr.lim, NP = 20, IT = 40, R = L.Random(31);
+  const sim = (w, c1, c2, keepParts) => { const P = L.range(NP).map(() => { const x = [L.lerp(-lim, lim, R.u()), L.lerp(-lim, lim, R.u())]; return { x, v: [R.n(0, 0.3), R.n(0, 0.3)], p: x.slice(), pf: f(...x) }; });
+    let gb = P.reduce((a, b) => (b.pf < a.pf ? b : a)).p.slice(), gf = f(...gb); const S = [{ X: P.map((q) => q.x.slice()), Pb: P.map((q) => q.p.slice()), g: gb.slice(), gf }], parts = [];
+    for (let t = 0; t < IT; t++) { for (const q of P) { const r1 = [R.u(), R.u()], r2 = [R.u(), R.u()], v0 = q.v.slice(), x0 = q.x.slice(), p0 = q.p.slice(), g0 = gb.slice();
+        for (let d = 0; d < 2; d++) { q.v[d] = L.clamp(w * q.v[d] + c1 * r1[d] * (q.p[d] - q.x[d]) + c2 * r2[d] * (gb[d] - q.x[d]), -lim, lim); q.x[d] += q.v[d]; }
+        if (t === 0 && keepParts) parts.push({ x0, v0, p0, g0, in: v0.map((v) => w * v), co: [0, 1].map((d) => c1 * r1[d] * (p0[d] - x0[d])), so: [0, 1].map((d) => c2 * r2[d] * (g0[d] - x0[d])), v: q.v.slice() });
+        const fx = Math.abs(q.x[0]) > 3 * lim || Math.abs(q.x[1]) > 3 * lim ? Infinity : f(...q.x); if (fx < q.pf) { q.pf = fx; q.p = q.x.slice(); if (fx < gf) { gf = fx; gb = q.x.slice(); } } }
+      S.push({ X: P.map((q) => q.x.slice()), Pb: P.map((q) => q.p.slice()), g: gb.slice(), gf }); }
+    return { S, parts }; };
+  const A = sim(0.73, 1.5, 1.5, true), LO = sim(0.3, 1.5, 1.5), HI = sim(1.0, 1.5, 1.5);
+  const sprd = (X) => { const mx = L.mean(X.map((q) => q[0])), my = L.mean(X.map((q) => q[1])); return Math.sqrt(L.mean(X.map((q) => (q[0] - mx) ** 2 + (q[1] - my) ** 2))); };
+  const pk = A.parts.map((q, i) => [Math.hypot(q.g0[0] - q.x0[0], q.g0[1] - q.x0[1]), i]).sort((a, b) => b[0] - a[0])[3][1], Q = A.parts[pk];
+  const NG = 44, BG = L.range(NG).map((r) => L.range(NG).map((c) => Math.sqrt(f(-lim + ((c + 0.5) / NG) * 2 * lim, lim - ((r + 0.5) / NG) * 2 * lim) / Fr.top)));
+  // ---- ants ----
+  const Ct = CT, Dd = D, Opt = OPT, RA = L.Random(4), rho = 0.3, beta = 2, NA = 10, ROUNDS = 30, tl = (t) => L.sum(t.map((c, i) => Dd[c][t[(i + 1) % NC]]));
+  const nn = [0], left = new Set(L.range(NC).slice(1)); while (left.size) { const c = nn[nn.length - 1]; let b = -1; for (const j of left) if (b < 0 || Dd[c][j] < Dd[c][b]) b = j; nn.push(b); left.delete(b); }
+  let tau = L.range(NC).map(() => new Array(NC).fill(1 / (NC * tl(nn)))); const RD = [{ tau: tau.map((r) => r.slice()), best: null, bestLen: Infinity }]; let best = null, bestLen = Infinity, firstAnt = null, firstTours = null, evap0 = null;
+  for (let r = 0; r < ROUNDS; r++) {
+    const tours = L.range(NA).map((a) => { const t = [RA.int(NC)], vis = new Array(NC).fill(false); vis[t[0]] = true; const ch = [];
+      while (t.length < NC) { const i = t[t.length - 1], cand = L.range(NC).filter((j) => !vis[j]), w = cand.map((j) => tau[i][j] * (1 / Dd[i][j]) ** beta), j = cand[RA.categorical(w)]; if (r === 0 && a === 0) ch.push({ i, cand, pr: w.map((v) => v / L.sum(w)), j }); t.push(j); vis[j] = true; }
+      if (r === 0 && a === 0) firstAnt = { t, ch }; return t; });
+    tau = tau.map((row) => row.map((v) => v * (1 - rho))); if (r === 0) evap0 = tau.map((row) => row.slice());
+    const dep = (t, a) => t.forEach((c, i) => { const d = t[(i + 1) % NC]; tau[c][d] += a; tau[d][c] += a; });
+    tours.forEach((t) => { const l = tl(t); dep(t, 1 / l); if (l < bestLen - 1e-12) { bestLen = l; best = t; } }); dep(best, 1 / bestLen);
+    if (r === 0) firstTours = tours; RD.push({ tau: tau.map((row) => row.slice()), best, bestLen });
+  }
+  const sq = (g) => Math.min(g.H - 20, g.W * 0.56), side = (g) => { const s = sq(g); return { x: s + 28, w: g.W - s - 38 }; };
+  const mapP = (g, v) => { const s = sq(g); return [10 + ((v[0] + lim) / (2 * lim)) * s, 10 + ((lim - v[1]) / (2 * lim)) * s]; };
+  const plane = (g) => { const s = sq(g); g.matrix(10, 10, s, s, BG, { tone: "ink2", alpha: 0.4, lo: 0, hi: 1 }); g.ctx.save(); g.rrect(10, 10, s, s, 2); g.ctx.clip(); };
+  const unclip = (g) => g.ctx.restore();
+  const swarm = (g, st, { a = 1, pb = true } = {}) => { st.X.forEach((x, i) => { const q = mapP(g, x); if (pb) { const b = mapP(g, st.Pb[i]); g.dot(b[0], b[1], 2.5, { tone: "ink2", alpha: 0.7 * a }); } g.dot(q[0], q[1], 4, { tone: "s2", alpha: a }); });
+    const gq = mapP(g, st.g); g.text(gq[0], gq[1], "✚", { size: 15, color: "s8", bold: true }); };
+  const mapC = (g, c) => { const s = sq(g); return [10 + Ct[c][0] * s, 10 + (1 - Ct[c][1]) * s]; };
+  const cities = (g, hl = -1) => { const s = sq(g); g.box(10, 10, s, s, { fill: "surface", stroke: "axis", r: 4, lw: 1 }); };
+  const edges = (g, T, { a = 1 } = {}) => { let mx = 0; T.forEach((r) => r.forEach((v) => (mx = Math.max(mx, v)))); for (let i = 0; i < NC; i++) for (let j = i + 1; j < NC; j++) { const t = T[i][j] / mx; if (t > 0.05) g.line([mapC(g, i), mapC(g, j)], { color: "s1", lw: 0.5 + 7 * t, alpha: (0.15 + 0.6 * t) * a }); } };
+  const tour = (g, t, o) => g.line(t.concat([t[0]]).map((c) => mapC(g, c)), o);
+  const dots = (g) => { for (let c = 0; c < NC; c++) { const q = mapC(g, c); g.dot(q[0], q[1], 4.5, { tone: "ink" }); } };
+  const pt = (v) => `(${L.fmt(v[0], 2)}, ${L.fmt(v[1], 2)})`;
+  const steps = [
+    { how: 0, title: "PSO: scatter the swarm", dur: 3,
+      text: `${NP} particles at random positions on the lab's Rastrigin egg crate (darker = higher $f$; the minimum 0 is at the centre). Each remembers its personal best (gray dot, for now its start), and the swarm shares the best of them, the global best ✚ with $f=${L.fmt(A.S[0].gf, 2)}$.`,
+      draw(g, p) { plane(g); swarm(g, A.S[0], { a: g.seg(p, 0, 0.6) }); unclip(g); const s = side(g);
+        g.wrap(s.x, 20, `${NP} particles, inertia w = 0.73, c₁ = c₂ = 1.5`, s.w, { size: 12, bold: true }); g.chip(s.x, 70, `global best f = ${L.fmt(A.S[0].gf, 2)}`, { tone: "s8", align: "left", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 1, title: "One particle's velocity update", dur: 5,
+      text: `New velocity = inertia $w\\,v$ (gray) + random pull to its own best (cognitive, green) + random pull to the global best (social, red). Here the particle starts at its personal best, so the cognitive pull is zero on this first step. Then it moves by the new velocity (blue) and updates its bests if $f$ improved.`,
+      draw(g, p) { plane(g); swarm(g, A.S[0], { a: 0.25, pb: false }); const sc = 1, o = mapP(g, Q.x0), add = (a, b) => [a[0] + b[0], a[1] + b[1]];
+        const p1 = add(Q.x0, Q.in), p2 = add(p1, Q.co), p3 = add(p2, Q.so);
+        const ar = (a, b, tn, u, lw = 2.2) => { const A_ = mapP(g, a), B_ = mapP(g, b); if (Math.hypot(B_[0] - A_[0], B_[1] - A_[1]) > 2) g.arrow(A_[0], A_[1], B_[0], B_[1], { color: tn, lw, p: u }); };
+        ar(Q.x0, p1, "ink2", g.seg(p, 0.05, 0.25)); ar(p1, p2, "s3", g.seg(p, 0.25, 0.45)); ar(p2, p3, "s8", g.seg(p, 0.45, 0.65)); ar(Q.x0, add(Q.x0, Q.v), "s1", g.seg(p, 0.7, 0.9), 3);
+        g.dot(o[0], o[1], 5.5, { tone: "s2", stroke: "ink" }); const gq = mapP(g, Q.g0); g.text(gq[0], gq[1], "✚", { size: 15, color: "s8", bold: true }); unclip(g);
+        const s = side(g); [["x", pt(Q.x0), "ink"], ["w·v (inertia)", pt(Q.in), "ink2"], ["c₁r₁(p − x)", pt(Q.co), "s3"], ["c₂r₂(g − x)", pt(Q.so), "s8"], ["new v (sum)", pt(Q.v), "s1"]].forEach(([a, b, tn], k) => {
+          const u = g.seg(p, 0.05 + 0.17 * k, 0.2 + 0.17 * k); g.text(s.x, 24 + k * 36, a, { size: 11.5, align: "left", color: tn, bold: true, alpha: u }); g.text(s.x + s.w, 24 + k * 36 + 15, b, { size: 11.5, align: "right", mono: true, alpha: u }); }); } },
+    { how: 1, title: "Every particle, every iteration", dur: 5,
+      text: `All particles update the same way at once, then the bests are refreshed. The global best ✚ jumps whenever a particle finds a lower point: after ${IT} iterations $f=${L.fmt(A.S[IT].gf, 3)}$. Pulled between its own and the shared best, the swarm contracts around the deepest hole it has seen.`,
+      draw(g, p) { const k = Math.round(g.seg(p, 0, 0.95) * IT); plane(g);
+        for (let i = 0; i < NP; i++) { const tr = []; for (let t = Math.max(0, k - 4); t <= k; t++) tr.push(mapP(g, A.S[t].X[i])); g.line(tr, { color: "s2", lw: 1, alpha: 0.5 }); }
+        swarm(g, A.S[k]); unclip(g); const s = side(g);
+        g.text(s.x, 24, `iteration ${k}`, { size: 13, bold: true, align: "left" }); g.text(s.x, 48, `global best f = ${L.fmt(A.S[k].gf, 3)}`, { size: 12, align: "left", color: "s8" }); g.text(s.x, 70, `swarm spread = ${L.fmt(sprd(A.S[k].X), 2)}`, { size: 12, align: "left" });
+        const bx = s.x, by = 100, bw = s.w, bh = g.H - 140; g.line([[bx, by], [bx, by + bh], [bx + bw, by + bh]], { color: "axis" }); g.text(bx, by - 8, "best f (log)", { size: 11, color: "ink2", align: "left" });
+        g.line(A.S.slice(0, k + 1).map((st, t) => [bx + (t / IT) * bw, by + bh - ((Math.log10(st.gf + 1e-6) + 6) / 8) * bh]), { color: "s8", lw: 2 }); } },
+    { how: 2, title: "Inertia decides: collapse or keep exploring", dur: 4,
+      text: `Three swarms from the same kind of start, $w=0.3$, $0.73$ and $1.0$: small inertia lets the pulls win, and the spread collapses within a few iterations (best f ${L.fmt(LO.S[IT].gf, 2)}); with $w=1.0$ the particles keep swirling and the spread stays large (best f ${L.fmt(HI.S[IT].gf, 2)}).`,
+      draw(g, p) { const k = Math.round(g.seg(p, 0, 0.9) * IT), x0 = 50, w = g.W - 80, y0 = 30, h = g.H - 70, mxs = 5;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 2, 4].forEach((v) => g.text(x0 - 6, y0 + h - (v / mxs) * h, String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0, 14, "swarm spread per iteration", { size: 12, bold: true, align: "left" }); g.text(x0 + w, y0 + h + 14, `iteration (0–${IT}) →`, { size: 11, color: "ink2", align: "right" });
+        [[LO, "s3", "w = 0.3"], [A, "s2", "w = 0.73"], [HI, "s8", "w = 1.0"]].forEach(([Rn, tn, nm], j) => { g.line(Rn.S.slice(0, k + 1).map((st, t) => [x0 + (t / IT) * w, y0 + h - (Math.min(mxs, sprd(st.X)) / mxs) * h]), { color: tn, lw: 2.2 }); g.chip(x0 + w, y0 + 10 + j * 24, nm, { tone: tn, align: "right" }); }); } },
+    { how: 3, title: "ACO: an ant builds a tour city by city", dur: 5,
+      text: `The lab's ${NC} cities. From its current city an ant picks the next unvisited one with probability $\\propto\\tau_{ij}\\,(1/d_{ij})^{\\beta}$ with $\\beta=2$ (bars: the top candidates). In round 1 the pheromone $\\tau$ is still uniform, so closeness decides; the ant keeps going until every city is visited.`,
+      draw(g, p) { cities(g); const ch = firstAnt.ch, k = Math.min(5, 1 + Math.floor(g.seg(p, 0, 0.75) * 5)), t = firstAnt.t;
+        g.line(t.concat([t[0]]).map((c) => mapC(g, c)), { color: "s2", lw: 1.4, dash: [4, 4], alpha: g.seg(p, 0.8, 1) });
+        g.line(t.slice(0, k + 1).map((c) => mapC(g, c)), { color: "s2", lw: 2.4 }); const C = ch[Math.min(k, ch.length) - 1];
+        C.cand.forEach((j, m) => g.line([mapC(g, C.i), mapC(g, j)], { color: "s1", lw: 0.5 + 8 * C.pr[m], alpha: 0.3 + 0.6 * C.pr[m] }));
+        dots(g); const cq = mapC(g, C.i); g.ring(cq[0], cq[1], 9, { tone: "s2" });
+        const s = side(g), top = C.cand.map((j, m) => [C.pr[m], j]).sort((a, b) => b[0] - a[0]).slice(0, 5);
+        g.text(s.x, 20, `choice ${k} of ${ch.length}: at city ${C.i}`, { size: 12, bold: true, align: "left" });
+        top.forEach(([pr, j], m) => { const y = 44 + m * 26; g.text(s.x, y + 8, `→ ${j}`, { size: 11.5, align: "left", mono: true, bold: j === C.j }); g.box(s.x + 44, y, (s.w - 90) * pr, 16, { tone: j === C.j ? "s2" : "s1", r: 2, lw: 1 }); g.text(s.x + s.w, y + 8, L.pct(pr, 0), { size: 11, align: "right", mono: true }); });
+        g.text(s.x, 44 + 5 * 26 + 10, `chosen at random: ${C.j} (p = ${L.pct(C.pr[C.cand.indexOf(C.j)], 0)})`, { size: 12, bold: true, color: "s2", align: "left" });
+        g.wrap(s.x, 44 + 5 * 26 + 34, `… and so on for all ${ch.length} choices (dashed: the finished tour, L = ${L.fmt(tl(t), 3)})`, s.w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Evaporate, then deposit on the tours", dur: 5,
+      text: `After all ${NA} ants finish, every pheromone value is multiplied by $1-\\rho=${1 - rho}$ (edges fade), then each ant adds $1/L_k$ to the edges of its tour, so short tours give more. The best tour so far gets an extra deposit (orange).`,
+      draw(g, p) { cities(g); const u = g.seg(p, 0, 0.3), v = g.seg(p, 0.35, 0.85);
+        if (v <= 0) edges(g, RD[0].tau.map((r, i) => r.map((x, j) => g.lerp(x, evap0[i][j], u))), { a: 1 - 0.5 * u }); else edges(g, RD[1].tau, { a: v });
+        const k = Math.floor(v * NA); firstTours.slice(0, k).forEach((t) => tour(g, t, { color: "s4", lw: 1, alpha: 0.35 })); if (v > 0.95) tour(g, RD[1].best, { color: "s2", lw: 2.4 }); dots(g);
+        const s = side(g); g.text(s.x, 22, v <= 0 ? `evaporate: τ ← ${1 - rho}·τ` : `deposit: ${k} of ${NA} ants`, { size: 12.5, bold: true, align: "left" });
+        firstTours.slice(0, Math.max(k, 0)).forEach((t, m) => g.text(s.x, 48 + m * 17, `ant ${m + 1}: L = ${L.fmt(tl(t), 3)} → +${L.fmt(1 / tl(t), 3)}`, { size: 11, align: "left", mono: true })); } },
+    { how: 5, title: "Repeat: pheromone piles up on short tours", dur: 5,
+      text: `Round after round, evaporation forgets edges that no good tour uses and deposits reinforce the short ones, so the ants' choices concentrate. After ${ROUNDS} rounds the best tour has length ${L.fmt(RD[ROUNDS].bestLen, 3)}; the exact optimum (dashed, from the lab's Held–Karp solver) is ${L.fmt(Opt.len, 3)}.`,
+      draw(g, p) { cities(g); const r = Math.max(1, Math.round(g.seg(p, 0, 0.9) * ROUNDS)); edges(g, RD[r].tau); tour(g, Opt.tour, { color: "s3", lw: 1.6, dash: [5, 4] }); tour(g, RD[r].best, { color: "s2", lw: 2.4 }); dots(g);
+        const s = side(g); g.text(s.x, 22, `round ${r}`, { size: 13, bold: true, align: "left" }); g.text(s.x, 46, `best L = ${L.fmt(RD[r].bestLen, 3)}`, { size: 12, align: "left", color: "s2" }); g.text(s.x, 66, `optimum = ${L.fmt(Opt.len, 3)}`, { size: 12, align: "left", color: "s3" });
+        const bx = s.x, by = 96, bw = s.w, bh = g.H - 136, lo = Opt.len * 0.98, hi = RD[1].bestLen * 1.02, Y = (v) => by + bh - ((v - lo) / (hi - lo)) * bh;
+        g.line([[bx, by], [bx, by + bh], [bx + bw, by + bh]], { color: "axis" }); g.line([[bx, Y(Opt.len)], [bx + bw, Y(Opt.len)]], { color: "s3", dash: [4, 3] });
+        g.line(RD.slice(1, r + 1).map((d, t) => [bx + (t / (ROUNDS - 1)) * bw, Y(d.bestLen)]), { color: "s2", lw: 2 }); } },
+  ];
+  L.flow({ title: "Watch swarms run: PSO velocity updates, then ants and pheromone", steps, height: (w) => Math.max(320, Math.min(380, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -107,5 +107,71 @@ function draw() {
 function info() { const A = { pois: 4 - 2 * F.p.ll, nb: 6 - 2 * F.nb.ll, zip: 6 - 2 * F.zip.ll }, lo = Math.min(...Object.values(A)); return { "dispersion ratio φ̂ (Poisson ≈ 1)": L.fmt(F.phi, 2), "SE of β̂₁: Poisson / quasi / NB": `${L.fmt(F.p.se, 3)} / ${L.fmt(F.seQ, 3)} / ${L.fmt(F.nb.se, 3)}`, "β̂₁: Poisson / NB": `${L.fmt(F.p.b[1], 2)} / ${L.fmt(F.nb.b[1], 2)}`, "α̂ (NB), π̂ (ZIP)": `${F.nb.a.toFixed(2)}, ${F.zip.pi.toFixed(2)}`, "AIC above the best: Poisson / NB / ZIP": ["pois", "nb", "zip"].map((t) => L.fmt(A[t] - lo, 0)).join(" / "), "cases inside the shown range": L.pct(inside(ui.v.model), 0) }; }
 init(); draw();
 
+// ---- mechanism flow: Poisson IRLS, the dispersion check, quasi-Poisson, negative binomial and zero-inflation on one sample ----
+(() => {
+  const R = L.Random(77), n = 200, al = 1, b1 = 0.5, x = L.range(n).map(() => 4 * R.u()), y = x.map((v) => R.poisson(Math.exp(B0 + b1 * v) * R.gamma(1 / al, al)));
+  const Fz = fitAll(x, y), mP = (v) => mu(Fz.p.b, v), mN = (v) => mu(Fz.nb.b, v);
+  const TR = []; let b = [Math.log(L.mean(y) + 0.1), 0]; TR.push(b);
+  for (let it = 0; it < 8; it++) { let s0 = 0, s1 = 0, s2 = 0, g0 = 0, g1 = 0; for (let i = 0; i < n; i++) { const m = Math.exp(b[0] + b[1] * x[i]), r = y[i] - m; s0 += m; s1 += m * x[i]; s2 += m * x[i] * x[i]; g0 += r; g1 += r * x[i]; }
+    const d = s0 * s2 - s1 * s1; b = [b[0] + L.clamp((s2 * g0 - s1 * g1) / d, -2, 2), b[1] + L.clamp((s0 * g1 - s1 * g0) / d, -2, 2)]; TR.push(b); if (Math.abs(b[1] - TR[TR.length - 2][1]) < 1e-6) break; }
+  const pr = x.map((v, i) => (y[i] - mP(v)) ** 2 / mP(v)), ord = L.range(n).sort((a, c) => x[a] - x[c]), cum = []; let cs = 0; ord.forEach((i) => { cs += pr[i]; cum.push(cs); });
+  const lgA = L.linspace(-3.5, 1.5, 60), prof = lgA.map((l) => L.sum(x.map((v, i) => lpN(y[i], mN(v), Math.exp(l))))), pmx = Math.max(...prof);
+  const EM = []; { let pi = 0.3, bb = Fz.p.b; for (let r = 0; r < 40; r++) { const w = x.map((v, i) => (y[i] ? 1 : 1 - pi / (pi + (1 - pi) * Math.exp(-mu(bb, v))))), np = 1 - L.mean(w); bb = irls(x, y, 0, w, bb).b; EM.push(np); if (Math.abs(np - pi) < 1e-7) break; pi = np; } }
+  const zeros = [L.mean(y.map((v) => +(v === 0))), L.mean(x.map((v) => Math.exp(-mP(v)))), L.mean(x.map((v) => Math.exp(lpN(0, mN(v), Fz.nb.a)))), L.mean(x.map((v) => Fz.zip.pi + (1 - Fz.zip.pi) * Math.exp(-mu(Fz.zip.b, v))))];
+  const AIC = [4 - 2 * Fz.p.ll, 6 - 2 * Fz.nb.ll, 6 - 2 * Fz.zip.ll], best = Math.min(...AIC);
+  const top = Math.max(10, L.quantile(y.slice().sort((a, c) => a - c), 0.98) * 1.1), J = L.Random(3), jit = y.map(() => 0.5 * (J.u() - 0.5));
+  const box = (g) => ({ x: 40, y: 12, w: Math.round(g.W * 0.58) - 40, h: g.H - 40 });
+  function scat(g, { a = 0.6 } = {}) { const bx = box(g), X = (v) => bx.x + (v / 4) * bx.w, Y = (v) => bx.y + bx.h - (Math.min(v, top) / top) * bx.h;
+    g.line([[bx.x, bx.y], [bx.x, bx.y + bx.h], [bx.x + bx.w, bx.y + bx.h]], { color: "axis" }); [0, 2, 4].forEach((v) => g.text(X(v), bx.y + bx.h + 12, String(v), { size: 10.5, color: "ink2" }));
+    [0, Math.round(top / 2), Math.round(top)].forEach((v) => g.text(bx.x - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" })); g.text(bx.x + bx.w, bx.y + bx.h + 24, "x", { size: 11, color: "ink2", align: "right" });
+    x.forEach((v, i) => g.dot(X(v), Y(y[i] + jit[i]), 2.4, { tone: "s1", alpha: a })); return { bx, X, Y }; }
+  const curve = (g, S, fn, o) => g.line(L.range(41).map((k) => [S.X(k / 10), S.Y(fn(k / 10))]), o);
+  const band = (g, S, pmfFn, tn) => { const lo = [], hi = []; for (let k = 0; k <= 40; k++) { const v = k / 10; let c = 0, q = 0, a = -1; while (q < 300) { c += pmfFn(q, v); if (a < 0 && c >= 0.05) a = q; if (c >= 0.95) break; q++; } lo.push([S.X(v), S.Y(a - 0.4)]); hi.push([S.X(v), S.Y(q + 0.4)]); }
+    g.line(hi.concat(lo.reverse()), { color: tn, lw: 1, fill: g.a(tn, 0.18), close: true }); };
+  const side = (g) => { const bx = box(g); return { x: bx.x + bx.w + 20, w: g.W - bx.x - bx.w - 28 }; };
+  const rows = (g, list, y0 = 22, p = 1) => { const s = side(g); list.forEach(([a, v, tn], k) => { const u = g.seg(p, 0.1 + 0.12 * k, 0.25 + 0.12 * k); g.text(s.x, y0 + k * 22, a, { size: 11.5, align: "left", color: "ink2", alpha: u, max: s.w * 0.55 }); g.text(s.x + s.w, y0 + k * 22, v, { size: 11.5, align: "right", mono: true, bold: true, color: tn || "ink", alpha: u }); }); };
+  const steps = [
+    { how: 0, title: "Log link, fitted by reweighted least squares", dur: 5,
+      text: `${n} counts whose hidden rates differ from case to case (negative binomial, $\\alpha=1$, true $\\beta_1=0.5$). The Poisson model says $\\mu=e^{\\beta_0+\\beta_1x}$: always positive, and each unit of $x$ multiplies the mean by $e^{\\beta_1}$. It is fitted by iteratively reweighted least squares: start flat, then each Newton step reweights the points by $\\mu$ (${TR.length - 1} steps here).`,
+      draw(g, p) { const S = scat(g), k = Math.min(TR.length - 1, Math.floor(g.seg(p, 0, 0.9) * TR.length)), bb = TR[k];
+        for (let j = 0; j < k; j++) curve(g, S, (v) => mu(TR[j], v), { color: "s4", lw: 1, alpha: 0.3 }); curve(g, S, (v) => mu(bb, v), { color: "s4", lw: 3 });
+        rows(g, [["IRLS iteration", String(k)], ["β₀", L.fmt(bb[0], 3)], ["β₁", L.fmt(bb[1], 3), "s4"], ["e^β₁ (× per unit x)", L.fmt(Math.exp(bb[1]), 3)], ["μ at x = 1", L.fmt(mu(bb, 1), 2)], ["μ at x = 3", L.fmt(mu(bb, 3), 2)]]); } },
+    { how: 1, title: "Check the spread: Pearson statistic ÷ df", dur: 5,
+      text: `Poisson assumes variance = mean. For each case compute $(y-\\hat\\mu)^2/\\hat\\mu$ (red segments: the gaps), sum them over all ${n} cases and divide by $n-2$. Result $\\hat\\phi=${L.fmt(Fz.phi, 2)}$: the counts spread about ${L.fmt(Fz.phi, 1)}× more than Poisson allows, so overdispersion.`,
+      draw(g, p) { const S = scat(g, { a: 0.35 }), k = Math.max(1, Math.round(g.seg(p, 0, 0.85) * n)); curve(g, S, mP, { color: "s4", lw: 2.5 });
+        ord.slice(0, k).forEach((i) => g.line([[S.X(x[i]), S.Y(y[i] + jit[i])], [S.X(x[i]), S.Y(mP(x[i]))]], { color: "s8", lw: 1, alpha: 0.25 + 0.75 * Math.min(1, pr[i] / 10) }));
+        rows(g, [["cases summed", `${k} / ${n}`], ["Σ (y − μ)²/μ", L.fmt(cum[k - 1], 4)], ["÷ (n − 2)", L.fmt(cum[k - 1] / (n - 2), 3), "s8"]]);
+        const s = side(g); g.chip(s.x, 110, k === n ? `φ̂ = ${L.fmt(Fz.phi, 2)} ≫ 1` : "…", { tone: "s8", align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Quick repair: inflate the standard errors", dur: 4,
+      text: `Quasi-Poisson keeps $\\hat\\beta$ but multiplies its standard error by $\\sqrt{\\hat\\phi}=${L.fmt(Math.sqrt(Fz.phi), 2)}$. The 95% interval for $\\beta_1$ widens from ±${L.fmt(1.96 * Fz.p.se, 3)} to ±${L.fmt(1.96 * Fz.seQ, 3)}; only the wider one is honest about the noise (true $\\beta_1=0.5$).`,
+      draw(g, p) { const x0 = 60, w = g.W - 120, lo = 0, hi = 1, X = (v) => x0 + ((v - lo) / (hi - lo)) * w, y1 = g.H * 0.35, y2 = g.H * 0.62, bP = Fz.p.b[1], u = g.seg(p, 0.3, 0.8);
+        g.line([[x0, g.H - 40], [x0 + w, g.H - 40]], { color: "axis" }); [0, 0.25, 0.5, 0.75, 1].forEach((v) => g.text(X(v), g.H - 28, String(v), { size: 10.5, color: "ink2" }));
+        g.line([[X(0.5), 30], [X(0.5), g.H - 40]], { color: "ink", dash: [4, 4], lw: 1.2 }); g.text(X(0.5), 20, "true β₁ = 0.5", { size: 11.5 });
+        const ci = (yy, se, tn, nm, a) => { g.line([[X(bP - 1.96 * se), yy], [X(bP + 1.96 * se), yy]], { color: tn, lw: 5, alpha: a }); g.dot(X(bP), yy, 6, { tone: tn, alpha: a }); g.text(X(bP - 1.96 * se) - 8, yy, nm, { size: 12, bold: true, align: "right", color: tn, alpha: a }); };
+        ci(y1, Fz.p.se, "s4", "Poisson", 1); ci(y2, g.lerp(Fz.p.se, Fz.seQ, u), "s8", "quasi", g.seg(p, 0.1, 0.3)); } },
+    { how: 3, title: "Full repair: negative binomial estimates α", dur: 5,
+      text: `The negative binomial adds a gamma-distributed hidden rate, so variance $=\\mu+\\alpha\\mu^2$. Its fit alternates IRLS for $\\beta$ with a 1-D search for the $\\alpha$ that maximises the likelihood (curve; peak at $\\hat\\alpha=${Fz.nb.a.toFixed(2)}$, true 1). Its 90% band (purple) now covers the data; the Poisson band (narrow, amber) does not.`,
+      draw(g, p) { const S = scat(g, { a: 0.5 }), u = g.seg(p, 0.5, 0.9);
+        band(g, S, (q, v) => Math.exp(lpP(q, mP(v))), "s4"); if (u > 0) { g.ctx.save(); g.ctx.globalAlpha = u; band(g, S, (q, v) => Math.exp(lpN(q, mN(v), Fz.nb.a)), "s7"); g.ctx.restore(); }
+        curve(g, S, mN, { color: "s7", lw: 2.5, alpha: u });
+        const s = side(g), py = 40, ph = 110, X = (l) => s.x + ((l + 3.5) / 5) * s.w, pr0 = Math.min(...prof), Y = (v) => py + ph - ((v - pr0) / (pmx - pr0)) * ph;
+        g.text(s.x, 22, "log-likelihood vs α", { size: 11.5, bold: true, align: "left" }); g.line([[s.x, py + ph], [s.x + s.w, py + ph]], { color: "axis" });
+        [0.1, 1, 4].forEach((a) => g.text(X(Math.log(a)), py + ph + 12, String(a), { size: 10.5, color: "ink2" }));
+        const k = Math.max(2, Math.round(g.seg(p, 0, 0.5) * lgA.length)); g.line(lgA.slice(0, k).map((l, i) => [X(l), Y(prof[i])]), { color: "s7", lw: 2 });
+        g.dot(X(Math.log(Fz.nb.a)), Y(pmx), 5, { tone: "s7", alpha: g.seg(p, 0.45, 0.55) });
+        rows(g, [["α̂", Fz.nb.a.toFixed(2), "s7"], ["β̂₁ (NB)", L.fmt(Fz.nb.b[1], 3)], ["SE (NB)", L.fmt(Fz.nb.se, 3)]], py + ph + 40, u); } },
+    { how: 4, title: "Zero-inflation and the final choice", dur: 5,
+      text: `A zero-inflated Poisson says a share $\\pi$ of cases can only be 0. EM alternates: give each zero a weight "how likely is it a structural zero?", then refit; $\\pi$ settles at ${Fz.zip.pi.toFixed(2)}. Compare the predicted share of zeros with the data (${L.pct(zeros[0], 0)}) and AIC: here the negative binomial wins (true model), AIC gaps ${AIC.map((a) => L.fmt(a - best, 0)).join(" / ")}.`,
+      draw(g, p) { const x0 = 40, w = g.W * 0.45, y0 = 30, h = g.H - 80, k = Math.max(1, Math.round(g.seg(p, 0, 0.4) * EM.length));
+        g.text(x0, 16, "EM: share of structural zeros π", { size: 11.5, bold: true, align: "left" }); g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+        g.line(EM.slice(0, k).map((v, i) => [x0 + (i / Math.max(1, EM.length - 1)) * w, y0 + h - (v / 0.6) * h]), { color: "s3", lw: 2.2 }); [0, 0.3, 0.6].forEach((v) => g.text(x0 - 5, y0 + h - (v / 0.6) * h, String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w, y0 + h + 12, `EM iterations (${EM.length}) →`, { size: 10.5, color: "ink2", align: "right" });
+        const bx = x0 + w + 50, bw = g.W - bx - 16, u = g.seg(p, 0.45, 0.8);
+        g.text(bx, 16, "share of zeros", { size: 11.5, bold: true, align: "left" }); g.bars(bx, y0, bw, h, zeros.map((v) => v * u), { max: Math.max(...zeros) * 1.15, labels: ["data", "Pois", "NB", "ZIP"], toneOf: (i) => ["s1", "s4", "s7", "s3"][i] });
+        zeros.forEach((v, i) => g.text(bx + (i + 0.5) * (bw / 4), y0 + h - (v / (Math.max(...zeros) * 1.15)) * h - 9, L.pct(v, 0), { size: 11, alpha: u }));
+        ["Poisson", "NB", "ZIP"].forEach((nm, i) => g.chip(bx + (i + 1.5) * (bw / 4), g.H - 14, `ΔAIC ${L.fmt(AIC[i] - best, 0)}`, { tone: ["s4", "s7", "s3"][i], size: 10.5, alpha: g.seg(p, 0.8, 1) })); } },
+  ];
+  L.flow({ title: "Watch count models get fitted and checked, step by step", steps, height: (w) => Math.max(300, Math.min(360, w * 0.56)) });
+})();
 </script>
 </body></html>

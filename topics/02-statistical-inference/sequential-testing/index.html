@@ -120,5 +120,97 @@ function draw() {
   L.readout("#ro", { [d === 0 ? "false discoveries" : "power (discoveries)"]: L.pct(S.rate) + (ex === null ? "" : ` (exact ${L.pct(ex)})`), "one look at n = 400": L.pct(fix), "average n": Math.round(S.en), "longest run": Math.max(...S.ns) >= CAP ? "≥ " + CAP : Math.max(...S.ns), ...(d > 0 ? { "average estimate if stopped for effect": `${L.fmt(S.est, 3)} (true ${L.fmt(d, 2)})` } : {}), ...(sp ? {} : { "critical |z| at first / last look": `${L.fmt(S.bd[0] / Math.sqrt(S.g), 2)} / ${L.fmt(S.bd[K - 1] / Math.sqrt(NMAX), 2)}` }) });
 }
 init(); draw();
+// ---- mechanism flow: one data stream checked by a group sequential design and by the SPRT ----
+(() => {
+  const K = 5, G = NMAX / K, dl = D1, cP = constant("poc", K), bP = shape("poc", cP, K).map((b) => b * Math.sqrt(G));
+  const nv = cross(shape("naive", 1.96, K)), pc = cross(shape("poc", cP, K));
+  const walk = (sd, d, n) => { const R = L.Random(sd), xs = [0]; for (let i = 1; i <= n; i++) xs.push(xs[i - 1] + d + R.n()); return xs; };
+  // pick streams that tell the story: an effect stopped at look 2 or 3 by Pocock, a null stream rejected by naive peeking but not by Pocock
+  let sE = 1; for (; sE < 300; sE++) { const w = walk(sE, dl, NMAX), hit = L.range(K).findIndex((k) => Math.abs(w[(k + 1) * G]) >= bP[k]); if (hit === 1 || hit === 2) break; }
+  const WE = walk(sE, dl, 1200), hitE = L.range(K).findIndex((k) => Math.abs(WE[(k + 1) * G]) >= bP[k]);
+  let s0 = 1; for (; s0 < 400; s0++) { const w = walk(1000 + s0, 0, NMAX), nh = L.range(K).findIndex((k) => Math.abs(w[(k + 1) * G]) >= 1.96 * Math.sqrt((k + 1) * G)); if (nh >= 0 && L.range(K).every((k) => Math.abs(w[(k + 1) * G]) < bP[k])) break; }
+  const W0 = walk(1000 + s0, 0, 1200), nh0 = L.range(K).findIndex((k) => Math.abs(W0[(k + 1) * G]) >= 1.96 * Math.sqrt((k + 1) * G));
+  const up = (n) => UP + n * dl / 2, dn = (n) => DN + n * dl / 2;
+  const sprt = (w) => { for (let n = 1; n < w.length; n++) { if (w[n] >= up(n)) return [n, 1]; if (w[n] <= dn(n)) return [n, -1]; } return [w.length - 1, 0]; };
+  const [nE, hE] = sprt(WE), [n0, h0] = sprt(W0);
+  // bias of the estimate: 4000 Pocock trials with δ = 0.15, grouped by the look at which they stopped for success
+  const RB = L.Random(77), sum = new Array(K).fill(0), cnt = new Array(K).fill(0);
+  for (let s = 0; s < 4000; s++) { let x = 0; for (let k = 0; k < K; k++) { x += G * dl + Math.sqrt(G) * RB.n(); if (x >= bP[k]) { sum[k] += x / ((k + 1) * G); cnt[k]++; break; } } }
+  const est = sum.map((s, k) => (cnt[k] ? s / cnt[k] : 0));
+  const area = (g) => ({ x: 44, y: 14, w: g.W * 0.64 - 44, h: g.H - 44 });
+  function axes(g, xmax, ylo, yhi) {
+    const a = area(g), X = (n) => a.x + (n / xmax) * a.w, Y = (v) => a.y + (1 - (v - ylo) / (yhi - ylo)) * a.h;
+    g.line([[a.x, a.y], [a.x, a.y + a.h], [a.x + a.w, a.y + a.h]], { color: "axis", lw: 1 }); g.line([[a.x, Y(0)], [a.x + a.w, Y(0)]], { color: "grid", lw: 1 });
+    for (let n = 0; n <= xmax; n += xmax / 4) g.text(X(n), a.y + a.h + 12, String(n), { size: 10.5, color: "ink2" });
+    g.text(a.x + a.w / 2, g.H - 8, "observations so far, n", { size: 10.5, color: "ink2" });
+    [ylo, 0, yhi].forEach((v) => g.text(a.x - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" })); g.text(a.x + 6, a.y + 4, "running sum", { size: 10.5, color: "ink2", align: "left" });
+    return { X, Y, a };
+  }
+  const path = (g, A, w, upto, tone, lw = 1.6, alpha = 1) => { const pts = []; for (let n = 0; n <= upto; n += 2) pts.push([A.X(n), A.Y(w[n])]); pts.push([A.X(upto), A.Y(w[upto])]); g.line(pts, { color: tone, lw, alpha }); };
+  const looks = (g, A, b, tone, { r = 3.5, alpha = 1 } = {}) => b.forEach((v, k) => [1, -1].forEach((s) => g.dot(A.X((k + 1) * G), A.Y(s * v), r, { tone, alpha })));
+  const sx = (g) => g.W * 0.64 + 14, sw = (g) => g.W * 0.36 - 24;
+  const steps = [
+    { how: 0, title: "Add up the evidence as it arrives", dur: 4,
+      text: `Each observation is the difference between the two arms, in standard-deviation units. Its running sum is a random walk: around zero if there is no effect (grey), drifting upward by $\\delta = ${dl}$ per observation if there is (red).`,
+      draw(g, p) { const A = axes(g, NMAX, -50, 80), n = Math.round(g.seg(p, 0, 0.9) * NMAX);
+        g.line([[A.X(0), A.Y(0)], [A.X(NMAX), A.Y(dl * NMAX)]], { color: "s8", dash: [3, 4], lw: 1, alpha: 0.6 });
+        path(g, A, W0, n, "ink2"); path(g, A, WE, n, "s8", 2); const x = sx(g), w = sw(g);
+        g.text(x, 26, `n = ${n}`, { size: 13, bold: true, align: "left", mono: true });
+        g.text(x, 52, `effect stream: ${WE[n].toFixed(1)}`, { size: 12, align: "left", color: "s8", mono: true, max: w });
+        g.text(x, 74, `null stream:   ${W0[n].toFixed(1)}`, { size: 12, align: "left", color: "ink2", mono: true, max: w });
+        g.wrap(x, 100, `dashed: expected drift n·δ = ${(dl * n).toFixed(0)}`, w, { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "Fix the boundary before looking", dur: 4,
+      text: `With ${K} looks, using $|z| \\ge 1.96$ at each look gives an overall false-alarm rate of ${L.pct(nv.total, 1)}, not 5%. The Pocock boundary raises the bar to $|z| \\ge ${cP.toFixed(2)}$ at every look so that all looks together give 5%.`,
+      draw(g, p) { const A = axes(g, NMAX, -50, 80), u = g.seg(p, 0.35, 0.75);
+        looks(g, A, L.range(K).map((k) => 1.96 * Math.sqrt((k + 1) * G)), "s4", { alpha: 1 - 0.6 * u });
+        looks(g, A, bP, "ink", { alpha: u, r: 4 });
+        [1, -1].forEach((s) => g.line(L.range(41).map((i) => { const n = G + i * (NMAX - G) / 40; return [A.X(n), A.Y(s * cP * Math.sqrt(n))]; }), { color: "ink", dash: [5, 4], lw: 1.3, alpha: u }));
+        const x = sx(g), w = sw(g), bh = g.H * 0.3;
+        g.text(x, 22, "false alarms at each look", { size: 12, bold: true, align: "left", max: w });
+        g.bars(x, 36, w * 0.48, bh, nv.each, { tone: "s4", max: 0.06, labels: L.range(K).map((k) => String(k + 1)) });
+        g.bars(x + w * 0.52, 36, w * 0.48, bh, pc.each, { tone: "ink", max: 0.06, labels: L.range(K).map((k) => String(k + 1)), alpha: u });
+        g.text(x + w * 0.24, bh + 66, `1.96: ${L.pct(nv.total, 1)}`, { size: 11.5, color: "s4", bold: true });
+        g.text(x + w * 0.76, bh + 66, `${cP.toFixed(2)}: ${L.pct(pc.total, 1)}`, { size: 11.5, bold: true, alpha: u }); } },
+    { how: 2, title: "Group sequential: check at 5 planned looks", dur: 5,
+      text: `The data are only judged at $n = ${G}, ${2 * G}, \\dots, ${NMAX}$. At each look $z = S_n/\\sqrt n$ is compared with ${cP.toFixed(2)}. Peeking with 1.96 would have rejected the null stream at look ${nh0 + 1}, a false alarm; the Pocock bar holds.`,
+      draw(g, p) { const A = axes(g, NMAX, -50, 80), n = Math.round(g.seg(p, 0, 0.92) * NMAX), last = Math.floor(n / G);
+        looks(g, A, bP, "ink"); path(g, A, W0, n, "ink2"); path(g, A, WE, Math.min(n, (hitE + 1) * G), "s8", 2);
+        const x = sx(g), w = sw(g); g.text(x, 22, "look   z(effect)  z(null)", { size: 11.5, bold: true, align: "left", mono: true, max: w });
+        for (let k = 0; k < Math.min(last, K); k++) { const m = (k + 1) * G, ze = WE[m] / Math.sqrt(m), z0 = W0[m] / Math.sqrt(m), stopE = k >= hitE;
+          g.text(x, 44 + 20 * k, `${String(k + 1).padStart(3)}   ${k > hitE ? "  stopped" : ze.toFixed(2).padStart(7)}   ${z0.toFixed(2).padStart(6)}`, { size: 11.5, mono: true, align: "left", max: w, color: k === hitE ? "s8" : "ink", bold: k === hitE });
+          if (Math.abs(z0) >= 1.96) g.text(x + w, 44 + 20 * k, "1.96!", { size: 10.5, color: "s4", align: "right", bold: true }); }
+        if (last > hitE) { const m = (hitE + 1) * G; g.ring(A.X(m), A.Y(WE[m]), 9, { tone: "s8", lw: 2.5 }); } } },
+    { how: 2, title: "SPRT: check after every observation", dur: 5,
+      text: `The SPRT compares the likelihood of the data under $\\delta = ${dl}$ and under $\\delta = 0$ after every single observation. In terms of the running sum its two lines are $S_n = ${UP.toFixed(1)} + ${(dl / 2).toFixed(3)}\\,n$ (stop: effect) and $S_n = ${DN.toFixed(1)} + ${(dl / 2).toFixed(3)}\\,n$ (stop: no effect).`,
+      draw(g, p) { const xm = NMAX, A = axes(g, xm, -40, 80), n = Math.round(g.seg(p, 0.05, 0.92) * xm);
+        g.line([[A.X(0), A.Y(up(0))], [A.X(xm), A.Y(up(xm))]], { color: "ink", lw: 2 }); g.line([[A.X(0), A.Y(dn(0))], [A.X(xm), A.Y(dn(xm))]], { color: "ink", lw: 2 });
+        path(g, A, WE, Math.min(n, nE), "s8", 2); path(g, A, W0, Math.min(n, n0), "s1", 1.6);
+        if (n >= nE) g.ring(A.X(nE), A.Y(WE[nE]), 8, { tone: "s8", lw: 2.5 }); if (n >= n0) g.ring(A.X(n0), A.Y(W0[n0]), 8, { tone: "s1", lw: 2.5 });
+        const x = sx(g), w = sw(g), m = Math.min(n, nE), llr = dl * WE[m] - m * dl * dl / 2;
+        g.text(x, 22, "log likelihood ratio", { size: 12, bold: true, align: "left", max: w });
+        g.text(x, 44, `δ·S − n·δ²/2 = ${llr.toFixed(2)}`, { size: 11.5, mono: true, align: "left", color: "s8", max: w });
+        g.text(x, 66, `stop for effect at ${Math.log((1 - BE) / AL).toFixed(2)}`, { size: 11.5, align: "left", max: w });
+        g.text(x, 86, `give up at ${Math.log(BE / (1 - AL)).toFixed(2)}`, { size: 11.5, align: "left", max: w });
+        g.text(x, 116, n >= nE ? `effect stream: stop, n = ${nE}` : "", { size: 12, bold: true, align: "left", color: "s8", max: w });
+        g.text(x, 138, n >= n0 ? `null stream: give up, n = ${n0}` : "", { size: 12, bold: true, align: "left", color: "s1", max: w }); } },
+    { how: 3, title: "Stop at the first crossing", dur: 3.5,
+      text: `Both designs stop as soon as a line is crossed: the group design at look ${hitE + 1} (n = ${(hitE + 1) * G}), the SPRT at n = ${nE}, ${hE === 1 ? "both rejecting the null" : ""}. The SPRT's lower line also lets the null stream stop early (n = ${n0}) instead of running to ${NMAX}.`,
+      draw(g, p) { const A = axes(g, NMAX, -50, 80), x = sx(g), w = sw(g), u = g.seg(p, 0.2, 0.6), mE = (hitE + 1) * G;
+        looks(g, A, bP, "ink", { alpha: 0.5 }); path(g, A, WE, mE, "s8", 2); g.ring(A.X(mE), A.Y(WE[mE]), 9, { tone: "s8", lw: 2.5 });
+        g.line([[A.X(0), A.Y(up(0))], [A.X(NMAX), A.Y(up(NMAX))]], { color: "ink2", lw: 1.2, alpha: u }); g.line([[A.X(0), A.Y(dn(0))], [A.X(NMAX), A.Y(dn(NMAX))]], { color: "ink2", lw: 1.2, alpha: u });
+        if (nE <= NMAX) g.dot(A.X(nE), A.Y(WE[nE]), 5, { tone: "s8", alpha: u }); if (n0 <= NMAX) g.dot(A.X(n0), A.Y(W0[n0]), 5, { tone: "s1", alpha: u });
+        g.bars(x, 40, w, g.H * 0.4, [NMAX, mE, nE, n0], { toneOf: (k) => ["ink2", "s8", "s8", "s1"][k], max: Math.max(NMAX, nE, n0), labels: ["fixed", "Pocock", "SPRT", "SPRT null"] });
+        g.text(x, 22, "observations used", { size: 12, bold: true, align: "left", max: w });
+        [NMAX, mE, nE, n0].forEach((v, k) => g.text(x + (k + 0.5) * w / 4, 34, String(v), { size: 10.5, mono: true })); } },
+    { how: 4, title: "Early stops overestimate the effect", dur: 4,
+      text: `In 4000 such trials with true $\\delta = ${dl}$, the ones stopped at look 1 report on average $\\hat\\delta = ${est[0].toFixed(3)}$: to cross the bar that early, the data had to be lucky. Later stops are closer to the truth.`,
+      draw(g, p) { const a = { x: 96, y: 24, w: g.W - 120, h: g.H - 70 }, mx = Math.max(...est) * 1.15, u = g.seg(p, 0, 0.7);
+        g.bars(a.x, a.y, a.w, a.h, est.map((v) => v * u), { tone: "s8", max: mx, labels: est.map((_, k) => `look ${k + 1} (${cnt[k]} trials)`) });
+        const yT = a.y + a.h * (1 - dl / mx); g.line([[a.x, yT], [a.x + a.w, yT]], { color: "ink", dash: [5, 4], lw: 1.5 }); g.text(a.x - 6, yT, `true δ = ${dl}`, { size: 11.5, align: "right", bold: true });
+        est.forEach((v, k) => g.text(a.x + (k + 0.5) * a.w / K, a.y + a.h * (1 - v * u / mx) - 9, (v * u).toFixed(3), { size: 11, mono: true, alpha: g.seg(p, 0.6, 0.9) }));
+        g.text(a.x, 12, "average estimate S/n among trials stopped for success", { size: 12, bold: true, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch sequential testing run: one boundary, checked as data arrive", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

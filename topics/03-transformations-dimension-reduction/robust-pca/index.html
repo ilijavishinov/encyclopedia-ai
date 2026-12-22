@@ -92,5 +92,88 @@ function draw() {
   L.readout("#ro", { "background error: robust PCA": L.pct(err(ADM.L), 2), "ordinary PCA": L.pct(err(pca.O), 2), "rank found / true": `${ADM.rank} / ${ui.v.rank}`, "pixels flagged as errors / truly wrong": `${L.pct(nz / D.length, 1)} / ${L.pct(tr / D.length, 1)}`, "iteration": ADM.it });
 }
 gen(); solve(); draw();
+// ---- mechanism flow: the ADMM split D = L + S on the lab's hallway video, iteration by iteration ----
+(() => {
+  const t0 = ui.v.t - 1, nrm = fro(D); let l1 = 0; for (const v of D) l1 += Math.abs(v);
+  const st = { L: zeros(), S: zeros(), Y: zeros(), mu: (M * N) / (4 * l1), lam: ui.v.lam / Math.sqrt(Math.max(M, N)) }, snaps = [], keepAt = [1, 3, 10, 30];
+  let first = null, it = 0, res = 1;
+  while (it < 250 && res > 3e-5) {
+    const T = zeros(); for (let i = 0; i < T.length; i++) T[i] = D[i] - st.S[i] + st.Y[i] / st.mu;
+    const q = svdShrink(T, (s) => Math.max(0, s - 1 / st.mu)); st.L = q.O; let r = 0; const pre = it === 0 ? zeros() : null;
+    for (let i = 0; i < T.length; i++) { const m = D[i] - st.L[i] + st.Y[i] / st.mu; if (pre) pre[i] = m; st.S[i] = Math.sign(m) * Math.max(0, Math.abs(m) - st.lam / st.mu); const g = D[i] - st.L[i] - st.S[i]; st.Y[i] += st.mu * g; r += g * g; }
+    res = Math.sqrt(r) / nrm; it++;
+    if (it === 1) first = { s: q.s, th: 1 / st.mu, rank: q.rank, pre, S: st.S.slice(), L: st.L.slice(), sth: st.lam / st.mu };
+    if (keepAt.includes(it)) snaps.push({ it, L: st.L.slice(), S: st.S.slice(), res, rank: q.rank });
+    st.mu *= 1.015;
+  }
+  snaps.push({ it, L: st.L.slice(), S: st.S.slice(), res, rank: svdShrink(st.L, () => 0).s.filter((v) => v > 1e-6 * nrm).length });
+  const sD = pca.s, sB = sol.s0, nuc = (s) => L.sum(s), l1S = (() => { let s = 0; for (let i = 0; i < D.length; i++) s += Math.abs(D[i] - B0[i]); return s; })();
+  const fr = (A, t = t0) => L.range(H).map((y) => L.range(W).map((x) => A[(y * W + x) * N + t]));
+  const tile = (g, x, y, w, A, { diverge = false, title, t = t0, alpha = 1 } = {}) => { const h = (w * H) / W; g.matrix(x, y, w, h, fr(A, t), diverge ? { diverge: true, lo: -0.8, hi: 0.8, alpha } : { lo: 0, hi: 1, tone: "ink", alpha }); g.box(x, y, w, h, { fill: "rgba(0,0,0,0)", stroke: "axis", lw: 1, r: 1, alpha }); if (title) g.text(x + w / 2, y - 9, title, { size: 11.5, bold: true, alpha }); return h; };
+  const frames = [2, 12, 22, 32].map((t) => Math.min(N - 1, t));
+  const lg = (v) => Math.log10(Math.max(v, 1e-3));
+  const sbars = (g, x, y, w, h, list) => { const K = 16, top = lg(sD[0]) + 0.2, bw = w / K, Y = (v) => y + h - ((lg(v) + 2) / (top + 2)) * h;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+    list.forEach(([s, tone, fw, alpha = 1]) => s.slice(0, K).forEach((v, i) => { if (v <= 0.01) return; const yy = Y(v); g.box(x + i * bw + (bw * (1 - fw)) / 2, yy, bw * fw, y + h - yy, { fill: tone, stroke: tone, r: 1, alpha, lw: 0.5 }); }));
+    return Y; };
+  const steps = [
+    { how: 0, title: "Video as a matrix: D = L + S", dur: 4.5,
+      text: `Each of the ${N} frames (${H}×${W} pixels) becomes one column of $D$ (${M}×${N}). The background barely changes, so its columns are nearly copies: low rank. The walker and the ${L.pct(ui.v.cor, 0)} corrupted pixels touch few entries: sparse. Goal: split $D$ into $L$ (background) + $S$ (everything else) without knowing which pixels are which.`,
+      draw(g, p) {
+        const w = Math.min(140, (g.W * 0.52 - 40) / 2), th = (w * H) / W; frames.forEach((t, q) => { const a = g.seg(p, q * 0.12, q * 0.12 + 0.25); tile(g, 14 + (q % 2) * (w + 12), 30 + Math.floor(q / 2) * (th + 24), w, D, { t, title: `frame ${t + 1}`, alpha: a }); });
+        const x = g.W * 0.55, mw = g.W - x - 14, mh = g.H - 70; g.text(x, 14, `D: ${M} pixels × ${N} frames (every 4th row)`, { size: 12.5, align: "left", bold: true });
+        g.matrix(x, 28, mw, mh, L.range(M).filter((pp) => pp % 4 === 0).map((pp) => L.range(N).map((t) => (t / N <= g.seg(p, 0.3, 0.9) ? D[pp * N + t] : 0))), { lo: 0, hi: 1, tone: "ink" });
+        g.wrap(14, 64 + 2 * th, "Read down a column of D to get one frame. Rows are pixels: most keep their shade in every frame.", g.W * 0.52 - 30, { size: 12, color: "ink2", alpha: g.seg(p, 0.6, 1) });
+      } },
+    { how: 1, title: "Convex stand-ins: Σ singular values and Σ |entries|", dur: 4.5,
+      text: `Minimising rank and the number of non-zeros directly is intractable. Robust PCA minimises $\\lVert L\\rVert_* + \\lambda\\lVert S\\rVert_1$ instead: the sum of singular values and the sum of absolute values. For the true background only ${sB.filter((v) => v > 0.01).length} singular values are non-zero (rings); the video's ${N} are all non-zero (grey) because the walker and noise add a little to each.`,
+      draw(g, p) {
+        const x = 30, w = g.W * 0.55, h = g.H - 80;
+        g.text(14, 14, "singular values (log scale), first 16", { size: 12.5, align: "left", bold: true });
+        const Y = sbars(g, x, 34, w, h, [[sD, "ink2", 0.8, 0.35 * g.seg(p, 0, 0.4)]]); const bw = w / 16;
+        sB.slice(0, 16).forEach((v, i) => { if (v > 0.01) g.ring(x + (i + 0.5) * bw, Y(v), 5, { tone: "ink", alpha: g.seg(p, 0.4, 0.7) }); });
+        const tx = x + w + 24; g.text(tx, 40, `‖D‖* = ${nuc(sD).toFixed(1)}`, { size: 12.5, align: "left", mono: true, alpha: g.seg(p, 0.2, 0.5) });
+        g.text(tx, 64, `‖L_true‖* = ${nuc(sB).toFixed(1)}`, { size: 12.5, align: "left", mono: true, alpha: g.seg(p, 0.4, 0.7) });
+        g.text(tx, 88, `‖S_true‖₁ = ${l1S.toFixed(0)}`, { size: 12.5, align: "left", mono: true, alpha: g.seg(p, 0.6, 0.9) });
+        g.text(tx, 112, `λ = ${st.lam.toFixed(4)}`, { size: 12.5, align: "left", mono: true, alpha: g.seg(p, 0.6, 0.9) });
+        g.wrap(tx, 136, "λ = 1/√max(m, n) balances the two terms.", g.W - tx - 12, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 2, title: "Update L: SVD, shrink every singular value", dur: 4.5,
+      text: `Iteration 1: take $D - S + Y/\\mu$, compute its singular values (grey) and subtract the same amount $1/\\mu = ${first.th.toFixed(2)}$ from each; any that would go negative become 0. Only ${first.rank} of ${N} survive (blue) in this first round; once $S$ has absorbed the walker and the noise, the same kind of cut leaves just ${snaps[snaps.length - 1].rank}.`,
+      draw(g, p) {
+        const x = 30, w = g.W * 0.55, h = g.H - 80, u = g.seg(p, 0.3, 0.8);
+        g.text(14, 14, "singular values of D − S + Y/μ → shrunk (linear)", { size: 12.5, align: "left", bold: true });
+        const sh = first.s.map((v) => Math.max(0, v - first.th * u)), K = 16, bw = w / K, mx = first.s[0] * 1.05, Y = (v) => 34 + h - (v / mx) * h;
+        g.line([[x, 34 + h], [x + w, 34 + h]], { color: "axis", lw: 1 });
+        first.s.slice(0, K).forEach((v, i) => { g.box(x + i * bw + bw * 0.1, Y(v), bw * 0.8, 34 + h - Y(v), { fill: "ink2", stroke: "ink2", r: 1, alpha: 0.3, lw: 0.5 }); if (sh[i] > 0) g.box(x + i * bw + bw * 0.28, Y(sh[i]), bw * 0.44, 34 + h - Y(sh[i]), { fill: "s1", stroke: "s1", r: 1, lw: 0.5 }); });
+        g.text(x + w, 44, `largest = ${first.s[0].toFixed(1)}, 16th = ${first.s[15].toFixed(2)}`, { size: 11, color: "ink2", align: "right" });
+        g.line([[x, Y(first.th)], [x + w, Y(first.th)]], { color: "bad", lw: 1.4, dash: [5, 4], alpha: g.seg(p, 0.1, 0.3) });
+        const tx = x + w + 30, tw = Math.min(140, g.W - tx - 14); tile(g, tx, 34, tw, first.L, { title: `L, frame ${t0 + 1}`, alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 3, title: "Update S: shrink every entry towards zero", dur: 4.5,
+      text: `Then take $D - L + Y/\\mu$ and soft-threshold each of its ${M * N} entries by $\\lambda/\\mu = ${first.sth.toFixed(3)}$: entries smaller than that become exactly 0, larger ones move towards 0. What survives is where the frame disagrees strongly with the background: the walker and the corrupted pixels (blue brighter, orange darker).`,
+      draw(g, p) {
+        const w = Math.min(210, (g.W - 160) / 2), x1 = 14, x2 = x1 + w + 120, y = 40, u = g.seg(p, 0.35, 0.8);
+        tile(g, x1, y, w, first.pre, { diverge: true, title: "D − L + Y/μ" });
+        const fx = x1 + w + 16, fw = 88, fh = 88, fy = y + 20; g.box(fx, fy, fw, fh, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+        const th = 0.25; g.line([[fx, fy + fh], [fx + fw / 2 - th * fw / 2, fy + fh / 2], [fx + fw / 2 + th * fw / 2, fy + fh / 2], [fx + fw, fy]], { color: "s4", lw: 2 });
+        g.text(fx + fw / 2, fy + fh + 12, "soft threshold", { size: 11, color: "ink2" });
+        g.arrow(fx + fw + 4, y + 50, x2 - 8, y + 50, { p: g.seg(p, 0.2, 0.4) });
+        const mixed = first.S.map((v, i) => g.lerp(first.pre[i], v, u)); tile(g, x2, y, w, mixed, { diverge: true, title: u > 0.5 ? "S" : "shrinking…" });
+        let nz = 0; for (const v of first.S) nz += v !== 0; g.text(x2, y + (w * H) / W + 22, `non-zero after: ${L.pct(nz / first.S.length, 1)} of entries`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 4, title: "Running tally Y, then repeat", dur: 6,
+      text: `$Y \\leftarrow Y + \\mu(D - L - S)$ remembers how far $L + S$ still is from $D$ and pushes the next updates to close the gap; $\\mu$ grows slowly. Shown for frame ${t0 + 1} after ${snaps.map((s) => s.it).join(", ")} iterations: the walker leaves $L$ and moves into $S$, and $\\lVert D - L - S\\rVert/\\lVert D\\rVert$ falls to ${snaps[snaps.length - 1].res.toExponential(1)}.`,
+      draw(g, p) {
+        const k = Math.min(snaps.length - 1, Math.floor(p * snaps.length * 1.02)), sn = snaps[k], w = Math.min(210, (g.W - 80) / 3), y = 40;
+        tile(g, 14, y, w, D, { title: "D (frame)" }); g.text(14 + w + 10, y + (w * H) / W / 2, "=", { size: 18, bold: true });
+        tile(g, 34 + w, y, w, sn.L, { title: `L after ${sn.it}` }); g.text(34 + 2 * w + 10, y + (w * H) / W / 2, "+", { size: 18, bold: true });
+        tile(g, 54 + 2 * w, y, w, sn.S, { diverge: true, title: `S after ${sn.it}` });
+        const yy = y + (w * H) / W + 30; g.text(14, yy, `iteration ${sn.it}:  rank(L) = ${sn.rank},  ‖D − L − S‖/‖D‖ = ${sn.res.toExponential(2)}`, { size: 12.5, align: "left", bold: true, mono: true, max: g.W - 28 });
+        snaps.forEach((s, q) => g.chip(14 + q * 90, yy + 30, `it ${s.it}`, { tone: q === k ? "accent" : "axis", align: "left" }));
+      } },
+  ];
+  L.flow({ title: "Watch robust PCA run: D = L + S by alternating shrinkage", steps, height: (w) => Math.max(300, Math.min(380, w * 0.54)) });
+})();
 </script>
 </body></html>

@@ -118,5 +118,72 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { tabuStep(); return tabu.it < ITER; }, initTabu, { draw });
+// ---- mechanism flow: nearest neighbour, 2-opt local search and tabu search on a small 12-city instance ----
+(() => {
+  const M = 12, TEN = 5, TI = 24;
+  function solve(seed) {
+    const R = L.Random(seed), P = L.range(M).map(() => [0.05 + 0.9 * R.u(), 0.05 + 0.9 * R.u()]), D = P.map((a) => P.map((b) => Math.hypot(a[0] - b[0], a[1] - b[1])));
+    const ln = (t) => L.sum(t.map((c, i) => D[c][t[(i + 1) % M]])), ek = (a, b) => (a < b ? a * 100 + b : b * 100 + a);
+    const moves = (t) => { const out = []; for (let i = 0; i < M - 1; i++) for (let j = i + 2; j < M; j++) { if (i === 0 && j === M - 1) continue; const a = t[i], b = t[i + 1], c = t[j], d = t[(j + 1) % M];
+      out.push({ i, j, dl: D[a][c] + D[b][d] - D[a][b] - D[c][d], rem: [[a, b], [c, d]], add: [[a, c], [b, d]] }); } return out; };
+    const app = (t, m) => { const s = t.slice(); let a = m.i + 1, b = m.j; while (a < b) { [s[a], s[b]] = [s[b], s[a]]; a++; b--; } return s; };
+    const nn = [0], left = new Set(L.range(1, M)); while (left.size) { const c = nn[nn.length - 1]; let b = -1; for (const j of left) if (b < 0 || D[c][j] < D[c][b]) b = j; nn.push(b); left.delete(b); }
+    const ls = [{ t: nn, m: null }]; for (;;) { const t = ls[ls.length - 1].t, mv = moves(t).sort((x, y) => x.dl - y.dl)[0]; if (mv.dl > -1e-10) break; ls.push({ t: app(t, mv), m: mv, before: t }); }
+    const loc = ls[ls.length - 1].t, tb = [{ t: loc, len: ln(loc), best: ln(loc), ban: [] }]; let cur = loc, best = loc, bl = ln(loc); const ban = new Map();
+    for (let it = 1; it <= TI; it++) { const L0 = ln(cur); let pick = null, asp = false, skipped = 0;
+      for (const m of moves(cur).sort((x, y) => x.dl - y.dl)) { const tab = m.add.some(([a, b]) => (ban.get(ek(a, b)) || 0) >= it); if (tab && L0 + m.dl >= bl - 1e-12) { skipped++; continue; } pick = m; asp = tab; break; }
+      if (!pick) break; const before = cur; cur = app(cur, pick); pick.rem.forEach(([a, b]) => ban.set(ek(a, b), it + TEN)); const l = ln(cur); if (l < bl - 1e-12) { bl = l; best = cur; }
+      tb.push({ t: cur, before, m: pick, len: l, best: bl, asp, skipped, ban: [...ban].filter(([, e]) => e > it).map(([k, e]) => [Math.floor(k / 100), k % 100, e - it]), bestT: best }); }
+    return { P, D, ln, nn, ls, tb, nM: moves(nn).length, moves, gain: ln(loc) - bl };
+  }
+  let S = null; for (let s = 1; s < 300 && !S; s++) { const r = solve(s); if (r.gain > 0.02 && r.ls.length > 3) S = r; } if (!S) S = solve(1);
+  const { P, ln, nn, ls, tb } = S, loc = ls[ls.length - 1].t, f3 = (z) => z.toFixed(3);
+  const sq = (g) => { const s = Math.min(g.H - 16, g.W * 0.5); return { x: 8, y: (g.H - s) / 2, s }; };
+  function map(g, tour, { start = false, upto = M + 1, rem = [], add = [], u = 1, ghost = null, best = null } = {}) {
+    const b = sq(g), X = (c) => [b.x + P[c][0] * b.s, b.y + (1 - P[c][1]) * b.s]; g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "grid", lw: 1, r: 4 });
+    const has = (E, a, c) => E.some(([x, y]) => (x === a && y === c) || (x === c && y === a));
+    if (ghost) ghost.forEach((c, i) => { if (i < M) g.line([X(c), X(ghost[(i + 1) % M])], { color: "ink2", lw: 1, dash: [3, 3], alpha: 0.5 }); });
+    if (best) best.forEach((c, i) => g.line([X(c), X(best[(i + 1) % M])], { color: "s1", lw: 5, alpha: 0.18 }));
+    for (let i = 0; i < Math.min(upto, M); i++) { const a = tour[i], c = tour[(i + 1) % M]; if (i === M - 1 && upto < M + 1) continue; const r = has(rem, a, c);
+      g.line([X(a), X(c)], { color: r ? "bad" : "s7", lw: r ? 2.5 : 2, dash: r ? [5, 4] : null, alpha: r ? 1 - 0.6 * u : 1 }); }
+    add.forEach(([a, c]) => { const [p, q] = [X(a), X(c)]; g.line([p, [g.lerp(p[0], q[0], u), g.lerp(p[1], q[1], u)]], { color: "good", lw: 3 }); });
+    P.forEach((_, c) => g.dot(...X(c), 4.5, { tone: "ink" })); if (start) g.ring(...X(tour[0]), 8, { tone: "accent" });
+    return X;
+  }
+  const rx = (g) => sq(g).x + sq(g).s + 20, info = (g, k, s, o = {}) => g.text(rx(g), 22 + k * 21, s, { size: 12, align: "left", ...o, max: g.W - rx(g) - 10 });
+  function chart(g, k, u) { const x0 = rx(g) + 30, w = g.W - x0 - 14, y0 = 150, h = g.H - y0 - 30, all = tb.map((q) => q.len), lo = Math.min(...all) * 0.98, hi = Math.max(...all) * 1.02, X = (i) => x0 + (i / TI) * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); g.line([[x0, y0], [x0, y0 + h]], { color: "axis" }); g.text(x0 + w / 2, y0 + h + 14, "tabu iteration", { size: 10.5, color: "ink2" }); g.text(x0 - 4, y0 - 8, "length", { size: 10.5, color: "ink2", align: "left" });
+    const q = tb.slice(0, k + 1); g.line(q.map((z, i) => [X(i), Y(z.len)]), { color: "s7", lw: 1.6 }); g.line(q.map((z, i) => [X(i), Y(z.best)]), { color: "s1", lw: 2.4 }); g.dot(X(k), Y(tb[k].len), 3.5, { tone: "s7" }); }
+  const tabuDraw = (k, u) => (g) => { const z = tb[k]; map(g, z.before || z.t, { rem: z.m ? z.m.rem : [], add: z.m ? z.m.add : [], u, best: z.bestT });
+    info(g, 0, `iteration ${k}: move Δ = ${z.m ? (z.m.dl >= 0 ? "+" : "") + f3(z.m.dl) : "–"}${z.asp ? " (tabu, but aspiration)" : ""}`, { bold: true, color: z.m && z.m.dl > 0 ? "bad" : "good" });
+    info(g, 1, `current ${f3(z.len)} · best ${f3(z.best)}`); info(g, 2, `tabu (edge: iterations left): ${z.ban.map(([a, b, e]) => `${a}–${b}:${e}`).join("  ") || "–"}`, { size: 11, color: "ink2", mono: true });
+    if (z.skipped) info(g, 3, `${z.skipped} better move${z.skipped > 1 ? "s were" : " was"} skipped as tabu`, { size: 11.5, color: "s4" }); chart(g, k, u); };
+  const firstWorse = Math.max(1, tb.findIndex((z, i) => i > 0 && z.m.dl > 0)), bestIt = tb.findIndex((z) => z.best === tb[tb.length - 1].best);
+  const steps = [
+    { how: 0, title: "Construct: nearest neighbour", dur: 4.5,
+      text: `Start at city 0 (ringed) and always go to the closest unvisited city, then return home. Fast and greedy: the last legs are long, because the near cities were used up early. Length ${f3(ln(nn))}.`,
+      draw(g, p) { const k = Math.min(M + 1, Math.floor(p * (M + 1.5))); map(g, nn, { upto: k, start: true }); info(g, 0, `cities visited: ${Math.min(k + 1, M)} of ${M}`, { bold: true }); if (k > M) info(g, 1, `tour length ${f3(ln(nn))}`); } },
+    { how: 1, title: "Neighbourhood: one 2-opt move", dur: 4,
+      text: `A 2-opt move deletes two edges (red) and reconnects the two paths the other way (green), which reverses the segment in between. A tour of ${M} cities has $n(n-3)/2 = ${S.nM}$ such neighbours; the move shown is the best of them, Δ = ${f3(ls[1].m.dl)}.`,
+      draw(g, p) { const m = ls[1].m; map(g, nn, { rem: m.rem, add: m.add, u: g.seg(p, 0.2, 0.8) }); const sorted = S.moves(nn).map((q) => q.dl).sort((a, b) => a - b), x0 = rx(g), w = g.W - x0 - 14, y0 = 70, h = g.H - 110, mx = Math.max(...sorted.map(Math.abs));
+        info(g, 0, `all ${S.nM} 2-opt moves, sorted by Δ length`, { bold: true }); sorted.forEach((d, i) => { const bw = w / sorted.length, y = y0 + h / 2; g.box(x0 + i * bw, d < 0 ? y : y - (d / mx) * h / 2, Math.max(1, bw - 1), Math.abs(d / mx) * h / 2, { fill: d < 0 ? "good" : "ink2", stroke: d < 0 ? "good" : "ink2", r: 0, lw: 0.5, alpha: i ? 0.7 : 1 }); });
+        g.text(x0, y0 + h + 14, `${sorted.filter((d) => d < -1e-10).length} improve (below the line)`, { size: 11, align: "left", color: "good" }); } },
+    { how: 2, title: "Local search: best improving move until none is left", dur: 1.6 * (ls.length - 1) + 1,
+      text: `Apply the best improving move, recompute all moves, repeat. After ${ls.length - 1} moves no 2-opt move shortens the tour: ${f3(ln(nn))} → ${f3(ln(loc))}. This is a local optimum for 2-opt, not necessarily the shortest tour.`,
+      draw(g, p) { const f = p * (ls.length - 1 + 0.6), k = Math.min(ls.length - 1, Math.floor(f) + 1), u = g.seg(f - Math.floor(f), 0, 0.7), z = ls[k], done = f >= ls.length - 1;
+        if (done) map(g, z.t); else map(g, z.before, { rem: z.m.rem, add: z.m.add, u });
+        info(g, 0, done ? "no improving move left" : `move ${k}: Δ = ${f3(z.m.dl)}`, { bold: true, color: done ? "s3" : "good" }); ls.slice(0, k + 1).forEach((q, i) => info(g, 1 + i, `${i ? "after move " + i : "start"}: ${f3(ln(q.t))}`, { size: 11.5, mono: true, color: i === k ? "ink" : "ink2" })); } },
+    { how: 3, title: "Tabu search: accept the best move even if it is worse", dur: 4.5,
+      text: `At the local optimum every move is uphill. Tabu search takes the best one anyway (Δ = ${f3(tb[firstWorse].m.dl)}) and puts the two deleted edges on a tabu list for $t = ${TEN}$ iterations, so the next step cannot simply undo it. Blue shadow: best tour so far.`,
+      draw: (g, p) => tabuDraw(firstWorse, g.seg(p, 0.2, 0.8))(g) },
+    { how: 3, title: `Iterations 1–${tb.length - 1}: wander, remember the best`, dur: 7,
+      text: `Each iteration takes the best non-tabu move. Current length (purple) goes up and down; best (blue) only falls. Here the walk finds a tour ${f3(S.gain)} shorter than the local optimum at iteration ${bestIt}.`,
+      draw(g, p) { const f = 1 + p * (tb.length - 1.01), k = Math.floor(f); tabuDraw(Math.min(tb.length - 1, k), g.seg(f - k, 0, 0.6))(g); } },
+    { how: 4, title: "Aspiration and the result", dur: 4,
+      text: `A tabu move is still allowed if it would beat the best tour so far (aspiration)${tb.some((z) => z.asp) ? `; it happened ${tb.filter((z) => z.asp).length} time(s) here` : ""}. At the end the best tour is returned: ${f3(ln(nn))} (nearest neighbour) → ${f3(ln(loc))} (2-opt) → ${f3(tb[tb.length - 1].best)} (tabu).`,
+      draw(g, p) { const bt = tb[tb.length - 1].bestT; map(g, bt, { ghost: loc }); info(g, 0, "best tour found", { bold: true, color: "s1" }); info(g, 1, `nearest neighbour: ${f3(ln(nn))}`, { mono: true, size: 11.5 }); info(g, 2, `+ 2-opt local search: ${f3(ln(loc))}`, { mono: true, size: 11.5 }); info(g, 3, `+ tabu search: ${f3(ln(bt))}`, { mono: true, size: 11.5, bold: true }); info(g, 5, "dashed: the 2-opt local optimum", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch the heuristics run: construct, improve, escape", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

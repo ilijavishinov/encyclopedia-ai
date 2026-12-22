@@ -113,5 +113,55 @@ function draw() {
 reset(); draw();
 L.preview(ui.els.play, () => { step(); return t < 3000; }, reset, { draw });
 
+// ---- mechanism flow: the lab's four default arms; one shared history, three decision rules, then Thompson sampling running ----
+(() => {
+  const MU = [0.3, 0.5, 0.55, 0.4], TONE = ["s1", "s2", "s3", "s4"], R = L.Random(26), EPS = 0.1;
+  const hist = [], s = [0, 0, 0, 0], n = [0, 0, 0, 0];
+  for (let k = 0; k < 20; k++) { const a = k < 8 ? k % 4 : L.argmax(n.map((m, i) => s[i] / m + 1e-9 * i)), r = R.u() < MU[a] ? 1 : 0; s[a] += r; n[a]++; hist.push({ a, r, s: s.slice(), n: n.slice() }); }
+  const t0 = 20, avg = n.map((m, i) => s[i] / m), greedy = L.argmax(avg), bonus = n.map((m) => Math.sqrt((2 * Math.log(t0 + 1)) / m)), ucb = avg.map((v, i) => v + bonus[i]), uPick = L.argmax(ucb);
+  const draws = n.map((m, i) => R.beta(1 + s[i], 1 + m - s[i])), tPick = L.argmax(draws);
+  const TS = [{ s: s.slice(), n: n.slice() }]; { const ss = s.slice(), nn = n.slice(); for (let k = 0; k < 480; k++) { const a = L.argmax(nn.map((m, i) => R.beta(1 + ss[i], 1 + m - ss[i]))), r = R.u() < MU[a] ? 1 : 0; ss[a] += r; nn[a]++; TS.push({ s: ss.slice(), n: nn.slice() }); } }
+  const fin = TS[TS.length - 1], lb = (a, b) => L.lgamma(a) + L.lgamma(b) - L.lgamma(a + b);
+  const col = (g, i) => 50 + (i + 0.5) * ((g.W - 60) / 4), top = 86, bot = (g) => g.H - 54, Y = (g, v) => top + (bot(g) - top) * (1 - v);
+  function frame(g, sel = -1, glow = 0) { const bw = Math.min(110, (g.W - 60) / 4 - 16);
+    for (let i = 0; i < 4; i++) { const x = col(g, i); g.box(x - bw / 2, 10, bw, 46, { tone: TONE[i], text: `arm ${i + 1}`, size: 12.5, glow: i === sel ? glow : 0, lw: i === sel ? 3 : 1.5 }); }
+    g.line([[44, Y(g, 0)], [44, Y(g, 1)]], { color: "axis" }); [0, 0.5, 1].forEach((v) => g.text(38, Y(g, v), v, { size: 10.5, color: "ink2", align: "right" }));
+    g.ctx.save(); g.ctx.translate(14, Y(g, 0.5)); g.ctx.rotate(-Math.PI / 2); g.text(0, 0, "payout probability", { size: 10.5, color: "ink2" }); g.ctx.restore(); g.line([[44, Y(g, 0)], [g.W - 10, Y(g, 0)]], { color: "axis" }); }
+  function table(g, S, N, a = 1) { for (let i = 0; i < 4; i++) { const x = col(g, i); g.text(x, bot(g) + 16, `${S[i]} wins / ${N[i]} pulls`, { size: 11, color: "ink2", alpha: a });
+      g.text(x, bot(g) + 33, N[i] ? `avg ${(S[i] / N[i]).toFixed(2)}` : "avg –", { size: 11.5, bold: true, mono: true, alpha: a }); } }
+  function avgBars(g, S, N, a = 1) { for (let i = 0; i < 4; i++) { if (!N[i]) continue; const x = col(g, i), v = S[i] / N[i]; g.box(x - 16, Y(g, v), 32, Y(g, 0) - Y(g, v), { tone: TONE[i], r: 3, lw: 1, alpha: a }); } }
+  function violin(g, i, a, b, o = {}) { const x = col(g, i), w = Math.min(46, (g.W - 60) / 8 - 6), vs = L.linspace(0.003, 0.997, 120), d = vs.map((v) => Math.exp((a - 1) * Math.log(v) + (b - 1) * Math.log(1 - v) - lb(a, b))), m = Math.max(...d);
+    g.line([...vs.map((v, k) => [x + (w * d[k]) / m, Y(g, v)]), ...vs.slice().reverse().map((v, k) => [x - (w * d[vs.length - 1 - k]) / m, Y(g, v)])], { color: TONE[i], fill: g.a(TONE[i], 0.25), close: true, lw: 1.5, alpha: o.alpha ?? 1 }); }
+  const truth = (g, a = 1) => MU.forEach((m, i) => { const x = col(g, i); g.line([[x - 30, Y(g, m)], [x + 30, Y(g, m)]], { color: "ink", dash: [4, 3], lw: 1.4, alpha: a }); });
+  const steps = [
+    { how: 0, title: "Bookkeeping: pulls and wins per arm", dur: 5,
+      text: `Four machines with unknown payout probabilities (the lab's defaults: 0.30, 0.50, 0.55, 0.40). A player pulls each arm twice, then keeps pulling the arm with the best average. After every pull, that arm's count and average are updated. After 20 pulls: ${n.map((m, i) => `${s[i]}/${m}`).join(", ")}.`,
+      draw(g, p) { const k = Math.min(19, Math.floor(p * 20)), h = hist[k], f = (p * 20) - k; frame(g, h.a, 1);
+        g.chip(col(g, h.a), 70, h.r ? "win: 1" : "no win: 0", { tone: h.r ? "good" : "bad", alpha: g.seg(f, 0.1, 0.5) });
+        const S0 = f > 0.5 ? h.s : k ? hist[k - 1].s : [0, 0, 0, 0], N0 = f > 0.5 ? h.n : k ? hist[k - 1].n : [0, 0, 0, 0]; avgBars(g, S0, N0); table(g, S0, N0);
+        g.text(8, bot(g) + 24, `pull ${k + 1}/20`, { size: 11, align: "left", color: "ink2", bold: true }); } },
+    { how: 1, title: "ε-greedy: mostly the best average, sometimes a random arm", dur: 4,
+      text: `With probability $1 - \\varepsilon = 0.9$ take the best average (arm ${greedy + 1}, ${avg[greedy].toFixed(2)}); with probability $\\varepsilon = 0.1$ pick any arm at random. So the next pull goes to arm ${greedy + 1} with probability 0.925 and to each other arm with 0.025, however promising it might be.`,
+      draw(g, p) { frame(g, greedy, g.seg(p, 0.3, 0.6)); avgBars(g, s, n); table(g, s, n); truth(g, 0);
+        for (let i = 0; i < 4; i++) g.chip(col(g, i), 70, `p = ${i === greedy ? (1 - EPS + EPS / 4).toFixed(3) : (EPS / 4).toFixed(3)}`, { tone: i === greedy ? "accent" : "ink2", alpha: g.seg(p, 0.35 + 0.08 * i, 0.5 + 0.08 * i) }); } },
+    { how: 2, title: "UCB: average plus a bonus for being uncertain", dur: 4.5,
+      text: `Each arm gets an optimistic bound: average $+\\sqrt{2\\ln(t+1)/n}$ with $t = 20$. Rarely pulled arms get a big bonus. Bounds: ${ucb.map((v) => v.toFixed(2)).join(", ")}. The highest is arm ${uPick + 1}, so UCB pulls it${uPick !== greedy ? ", not the greedy choice" : ""}.`,
+      draw(g, p) { frame(g, uPick, g.seg(p, 0.75, 1)); avgBars(g, s, n, 0.8); table(g, s, n);
+        for (let i = 0; i < 4; i++) { const x = col(g, i), u = g.seg(p, 0.1 + 0.1 * i, 0.4 + 0.1 * i), v0 = avg[i], v1 = v0 + bonus[i] * u, yy = Math.max(Y(g, Math.min(1.12, v1)), 66);
+          g.line([[x, Y(g, v0)], [x, yy]], { color: TONE[i], lw: 3 }); g.line([[x - 10, yy], [x + 10, yy]], { color: TONE[i], lw: 3 });
+          g.text(x + 14, yy + 2, v1 > 1.12 ? `${ucb[i].toFixed(2)} ↑` : ucb[i].toFixed(2), { size: 11.5, bold: true, align: "left", alpha: u > 0.95 ? 1 : 0 }); } } },
+    { how: 3, title: "Thompson: draw a plausible payout per arm, pull the highest", dur: 4.5,
+      text: `Each arm's belief is a Beta(1 + wins, 1 + losses) posterior (the violins). Draw one value from each: ${draws.map((v) => v.toFixed(2)).join(", ")}. Arm ${tPick + 1} drew the highest, so it is pulled. Uncertain arms have wide violins and sometimes win the draw: exploration happens in proportion to the chance of being best.`,
+      draw(g, p) { frame(g, tPick, g.seg(p, 0.75, 1)); table(g, s, n);
+        for (let i = 0; i < 4; i++) { violin(g, i, 1 + s[i], 1 + n[i] - s[i], { alpha: g.seg(p, 0, 0.3) }); const u = g.seg(p, 0.35 + 0.08 * i, 0.5 + 0.08 * i), x = col(g, i);
+          g.dot(x, Y(g, draws[i]), 6, { tone: TONE[i], stroke: "ink", alpha: u }); g.text(x + 10, Y(g, draws[i]), draws[i].toFixed(2), { size: 11.5, bold: true, align: "left", alpha: u }); } } },
+    { how: 3, title: "Keep going: beliefs sharpen and pulls concentrate on the best arm", dur: 5.5,
+      text: `480 more Thompson pulls. Each result updates one Beta posterior; the violins narrow around the true payouts (dashed). Pulls drift to arm 3 (true 0.55): after 500 pulls it has ${fin.n[2]} of them, while the clearly bad arm 1 stopped at ${fin.n[0]}.`,
+      draw(g, p) { const k = Math.min(TS.length - 1, Math.round(g.seg(p, 0, 0.9) * (TS.length - 1))), st = TS[k]; frame(g); truth(g);
+        for (let i = 0; i < 4; i++) violin(g, i, 1 + st.s[i], 1 + st.n[i] - st.s[i]); table(g, st.s, st.n);
+        g.text(8, bot(g) + 24, `pull ${20 + k}/500`, { size: 11, align: "left", color: "ink2", bold: true }); } },
+  ];
+  L.flow({ title: "Watch a bandit decide: bookkeeping, ε-greedy, UCB, Thompson sampling", steps, height: (w) => Math.max(330, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

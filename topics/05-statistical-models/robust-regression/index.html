@@ -97,5 +97,60 @@ function draw() {
   L.readout("#ro", Object.fromEntries(lines.map(([b, lab]) => [lab + " slope", L.fmt(b[1], 3)]).concat([["true slope", "0.6"], ["RANSAC inliers", rs.inl + " / " + all.length]])));
 }
 gen(); draw();
+// ---- mechanism flow: Huber IRLS on the lab's first data set (40 points + 8 outliers in y), then Tukey ----
+(() => {
+  const A = pts.concat(extra), n = A.length, no = pts.length, dl = 1.345, cT = 4.685;
+  const hubW = (u) => (Math.abs(u) <= dl ? 1 : dl / Math.abs(u)), tukW = (u) => (Math.abs(u) < cT ? (1 - (u / cT) ** 2) ** 2 : 0);
+  const run = (wf, b0, its) => { const H = [{ b: b0 }]; let b = b0; for (let it = 0; it < its; it++) { const r = A.map((p) => p[1] - b[0] - b[1] * p[0]), s = L.quantile(r.map(Math.abs).sort((a, c) => a - c), 0.5) / 0.6745 || 1e-6, w = r.map((v) => wf(v / s)); Object.assign(H[it], { r, s, w }); b = wls(A, w); H.push({ b }); } return H; };
+  const ols = wls(A, A.map(() => 1)), HB = run(hubW, ols, 12), hb = HB[HB.length - 1].b, TK = run(tukW, hb, 8), tk = TK[TK.length - 1].b;
+  const r0 = HB[0].r, s0 = HB[0].s, mad = s0 * 0.6745, srt = r0.map(Math.abs).sort((a, b) => a - b);
+  const sc = (g, { w = null, sticks = null, lines = [] } = {}) => {
+    const x0 = 12, y0 = 12, ww = g.W * 0.58, hh = g.H - 24, X = (v) => x0 + 6 + ((v + 0.5) / 12) * (ww - 12), Y = (v) => y0 + hh - 6 - ((v + 2) / 12) * (hh - 12);
+    g.box(x0, y0, ww, hh, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    lines.forEach(([b, o]) => g.line([[X(-0.5), Y(b[0] - 0.5 * b[1])], [X(11.5), Y(b[0] + 11.5 * b[1])]], o));
+    if (sticks) A.forEach((p, i) => g.line([[X(p[0]), Y(p[1])], [X(p[0]), Y(sticks[0] + sticks[1] * p[0])]], { color: i < no ? "s1" : "bad", lw: 1.1, alpha: 0.6 }));
+    A.forEach((p, i) => g.dot(X(p[0]), Y(p[1]), w ? 1.5 + 3.5 * w[i] : i < no ? 3.6 : 5, { tone: i < no ? "s1" : "bad", alpha: w ? 0.25 + 0.75 * w[i] : 1 }));
+    return { X, Y };
+  };
+  const R = (g) => { const x = g.W * 0.58 + 24; return { x, w: g.W - x - 12 }; };
+  const wplot = (g, wf, H, title, tone) => { const P2 = R(g), y0 = 12, h = g.H - 24, U = 6, Xu = (u) => P2.x + 6 + ((u + U) / (2 * U)) * (P2.w - 12), Yw = (w) => y0 + h - 22 - w * (h - 52);
+    g.box(P2.x, y0, P2.w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(P2.x + 6, y0 + 11, title, { size: 11.5, align: "left", bold: true, max: P2.w - 12 });
+    g.line(L.linspace(-U, U, 121).map((u) => [Xu(u), Yw(wf(u))]), { color: tone, lw: 2.2 }); g.line([[Xu(-U), Yw(0)], [Xu(U), Yw(0)]], { color: "axis", lw: 1 });
+    A.forEach((p, i) => { const u = L.clamp(H.r[i] / H.s, -U, U); g.dot(Xu(u), Yw(H.w[i]), 3.2, { tone: i < no ? "s1" : "bad", alpha: 0.8 }); });
+    g.text(P2.x + P2.w / 2, y0 + h - 8, "scaled residual u = r / s", { size: 10.5, color: "ink2" }); };
+  const steps = [
+    { how: 0, title: "Start with ordinary least squares", dur: 3,
+      text: `${no} ordinary points (blue) and ${n - no} outliers high in $y$ (red), the lab's first data set. Least squares gives every point the same say, so the outliers pull the line up: slope ${ols[1].toFixed(3)} (true 0.6).`,
+      draw(g, p) { sc(g, { lines: [[[1, 0.6], { color: "ink", lw: 1, dash: [1, 3] }], [ols, { color: "ink2", lw: 2.4, dash: [6, 4], alpha: g.seg(p, 0.2, 0.7) }]] });
+        const P2 = R(g); g.text(P2.x, 40, "OLS line", { size: 13, bold: true, align: "left" }); g.text(P2.x, 64, `intercept ${ols[0].toFixed(2)}`, { size: 12, align: "left", mono: true }); g.text(P2.x, 86, `slope ${ols[1].toFixed(3)}`, { size: 12, align: "left", mono: true }); g.text(P2.x, 110, "true: 1 + 0.6·x (dotted)", { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 1, title: "Residuals and a robust scale (MAD)", dur: 4,
+      text: `Every point's residual from the current line. The scale is not the standard deviation (outliers inflate it) but the median absolute residual: MAD $=${mad.toFixed(2)}$, so $s=\\text{MAD}/0.6745=${s0.toFixed(2)}$.`,
+      draw(g, p) { sc(g, { lines: [[ols, { color: "ink2", lw: 2, dash: [6, 4] }]], sticks: ols });
+        const P2 = R(g), y0 = 12, h = g.H - 24, u = g.seg(p, 0.1, 0.7); g.box(P2.x, y0, P2.w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(P2.x + 6, y0 + 11, "|residuals|, sorted", { size: 11.5, align: "left", bold: true });
+        const mx = srt[n - 1], bw = (P2.w - 12) / n, Y = (v) => y0 + h - 12 - (v / mx) * (h - 40);
+        srt.forEach((v, k) => { if (k / n > u) return; g.ctx.fillStyle = g.c(k === Math.floor(n / 2) ? "s2" : "axis"); g.ctx.fillRect(P2.x + 6 + k * bw, Y(v), Math.max(1, bw - 1), y0 + h - 12 - Y(v)); });
+        const um = g.seg(p, 0.7, 0.9); g.line([[P2.x + 6, Y(mad)], [P2.x + P2.w - 6, Y(mad)]], { color: "s2", lw: 1.5, dash: [4, 3], alpha: um }); g.chip(P2.x + 10, Y(mad) - 14, `median = ${mad.toFixed(2)}`, { tone: "s2", align: "left", alpha: um }); } },
+    { how: 2, title: "Huber weights: full weight inside δ, less outside", dur: 4,
+      text: `Each scaled residual $u=r/s$ gets the weight $\\min(1,\\delta/|u|)$ with $\\delta=${dl}$. Most ordinary points keep weight 1; the outliers drop to ${Math.min(...HB[0].w.slice(no)).toFixed(2)}–${Math.max(...HB[0].w.slice(no)).toFixed(2)}. Dot size and opacity on the left show the weights.`,
+      draw(g, p) { const u = g.seg(p, 0.2, 0.8); sc(g, { lines: [[ols, { color: "ink2", lw: 2, dash: [6, 4] }]], w: HB[0].w.map((w) => g.lerp(1, w, u)) }); wplot(g, hubW, HB[0], "Huber weight w(u)", "s2"); } },
+    { how: 3, title: "Refit by weighted least squares", dur: 3.5,
+      text: `Minimising $\\sum w_i r_i^2$ with these weights gives a new line, with slope ${ols[1].toFixed(3)} → ${HB[1].b[1].toFixed(3)}. The outliers still pull, but less.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.8), b = [g.lerp(ols[0], HB[1].b[0], u), g.lerp(ols[1], HB[1].b[1], u)];
+        sc(g, { lines: [[ols, { color: "ink2", lw: 1.6, dash: [6, 4], alpha: 0.6 }], [b, { color: "s2", lw: 2.8 }]], w: HB[0].w });
+        const P2 = R(g); g.text(P2.x, 40, "iteration 1", { size: 13, bold: true, align: "left" }); g.text(P2.x, 66, `slope ${b[1].toFixed(3)}`, { size: 12.5, align: "left", mono: true }); g.text(P2.x, 90, `intercept ${b[0].toFixed(2)}`, { size: 12.5, align: "left", mono: true }); } },
+    { how: 3, title: "Repeat: new residuals, new weights, new line", dur: 5,
+      text: `Each round recomputes residuals, $s$ and weights from the latest line, then refits. After ${HB.length - 1} rounds the weights have settled and the Huber slope is ${hb[1].toFixed(3)}. The slope per round is listed on the right.`,
+      draw(g, p) { const K = HB.length - 1, k = Math.min(K, 1 + Math.floor(g.seg(p, 0, 0.9) * K)), H = HB[Math.min(k, K - 1)];
+        sc(g, { lines: [[ols, { color: "ink2", lw: 1.4, dash: [6, 4], alpha: 0.5 }], ...HB.slice(1, k).map((h) => [h.b, { color: "s2", lw: 1, alpha: 0.25 }]), [HB[k].b, { color: "s2", lw: 2.8 }]], w: H.w });
+        const P2 = R(g); g.text(P2.x, 26, "slope by round", { size: 12.5, bold: true, align: "left" });
+        HB.slice(0, Math.min(k + 1, 9)).forEach((h, j) => g.text(P2.x, 50 + j * 21, `${j === 0 ? "OLS" : "round " + j}: ${h.b[1].toFixed(3)}`, { size: 12, align: "left", mono: true, color: j === k ? "s2" : "ink" }));
+        if (k > 8) g.text(P2.x, 50 + 9 * 21, `… round ${k}: ${HB[k].b[1].toFixed(3)}`, { size: 12, align: "left", mono: true, color: "s2" }); } },
+    { how: 2, title: "Tukey bisquare: outliers get weight exactly 0", dur: 4.5,
+      text: `Starting from the Huber line, the bisquare weight $(1-(u/c)^2)^2$ with $c=${cT}$ falls to 0 beyond $|u|=c$. ${TK[TK.length - 2].w.slice(no).filter((w) => w === 0).length} of the ${n - no} outliers end with weight 0, so they no longer count at all: slope ${tk[1].toFixed(3)}.`,
+      draw(g, p) { const k = Math.min(TK.length - 2, Math.floor(g.seg(p, 0, 0.85) * (TK.length - 1))), H = TK[k];
+        sc(g, { lines: [[ols, { color: "ink2", lw: 1.4, dash: [6, 4], alpha: 0.5 }], [hb, { color: "s2", lw: 1.8, alpha: 0.6 }], [TK[k + 1].b, { color: "s3", lw: 2.8 }]], w: H.w }); wplot(g, tukW, H, "bisquare weight w(u)", "s3"); } },
+  ];
+  L.flow({ title: "Watch robust regression run: residuals, weights, reweighted fits (IRLS)", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

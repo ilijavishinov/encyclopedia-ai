@@ -126,5 +126,56 @@ function draw() {
   const ro = { "true average effect": L.fmt(L.mean(GX.map(tau)), 2), "treated people": L.sum(D.t) }; keys.forEach((k, i) => (ro[`${LN[k][0]} error`] = L.fmt(m[i], 2))); L.readout("#ro", ro);
 }
 init(); draw();
+// ---- mechanism flow: S, T, X learners and the causal-forest split rule on the lab's default sample (step effect, n = 800, half treated; reuses D, fit, forest, tau, GX) ----
+(() => {
+  const Dd = D, F0 = fit, n = Dd.x.length, R = L.Random(77), e = L.mean(Dd.t), one = (a) => a.map(() => 1);
+  const pick = (g) => { const id = L.range(n).filter((i) => Dd.t[i] === g); return { x: id.map((i) => Dd.x[i]), y: id.map((i) => Dd.y[i]) }; }, g1 = pick(1), g0 = pick(0);
+  const m0at1 = forest(R, g0.x, g0.y, one(g0.x), g1.x), m1at0 = forest(R, g1.x, g1.y, one(g1.x), g0.x), d1 = g1.y.map((v, i) => v - m0at1[i]), d0 = g0.y.map((v, i) => m1at0[i] - v);
+  const t1 = forest(R, g1.x, d1, one(g1.x), GX), t0 = forest(R, g0.x, d0, one(g0.x), GX), Xc = t1.map((v, i) => e * t0[i] + (1 - e) * v);
+  const h = L.range(n).map(() => +(R.u() < 0.5)), mh = new Array(n); [0, 1].forEach((k) => { const tr = L.range(n).filter((i) => h[i] !== k), te = L.range(n).filter((i) => h[i] === k), p = forest(R, tr.map((i) => Dd.x[i]), tr.map((i) => Dd.y[i]), one(tr), te.map((i) => Dd.x[i])); te.forEach((i, q) => (mh[i] = p[q])); });
+  const ry = Dd.y.map((v, i) => v - mh[i]), z = Dd.t.map((v) => v - e), cz = [0], czz = [0]; for (let i = 0; i < n; i++) { cz.push(cz[i] + z[i] * ry[i]); czz.push(czz[i] + z[i] * z[i]); }
+  const gain = L.range(40, n - 40, 8).map((i) => ({ c: (Dd.x[i] + Dd.x[i - 1]) / 2, g: cz[i] ** 2 / czz[i] + (cz[n] - cz[i]) ** 2 / (czz[n] - czz[i]), l: cz[i] / czz[i], r: (cz[n] - cz[i]) / (czz[n] - czz[i]) }));
+  const best = gain.reduce((a, b) => (b.g > a.g ? b : a)), gmin = Math.min(...gain.map((q) => q.g)), gmax = best.g, tru = GX.map(tau);
+  const rm = (p) => Math.sqrt(L.mean(p.map((v, i) => (v - tru[i]) ** 2))), CUR = { S: F0.S, T: F0.T, X: Xc, F: F0.F };
+  const yl = Math.min(...Dd.y) - 0.2, yh = Math.max(...Dd.y) + 0.2, el = -1.5, eh = 3.6;
+  const box = (g, k = 0, of = 1) => { const h = (g.H - 30 - (of - 1) * 34) / of; return [44, 14 + k * (h + 34), g.W - 60, h]; };
+  function ax(g, b, lo, hi, lab) { const [x, y, w, h] = b, X = (q) => x + ((q + 2) / 4) * w, Y = (q) => y + h - ((q - lo) / (hi - lo)) * h;
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis", lw: 1 }); if (lo < 0 && hi > 0) g.line([[x, Y(0)], [x + w, Y(0)]], { color: "grid", lw: 1 });
+    g.text(x + 6, y + 4, lab, { size: 11.5, bold: true, color: "ink2", align: "left", base: "top" }); return { X, Y }; }
+  const pts = (g, A, alpha = 0.45) => { for (let i = 0; i < n; i++) g.dot(A.X(Dd.x[i]), A.Y(Dd.y[i]), 2.1, { tone: Dd.t[i] ? "s2" : "s1", alpha }); };
+  const cv = (g, A, v, tone, lw = 2.6, u = 1, dash) => { const k = Math.max(2, Math.round(GX.length * u)); g.line(GX.slice(0, k).map((q, i) => [A.X(q), A.Y(v[i])]), { color: tone, lw, dash }); };
+  const truth = (g, A) => cv(g, A, tru, "ink", 2, 1, [6, 4]);
+  const steps = [
+    { how: 0, title: "The target: the effect as a function of x", dur: 4,
+      text: `${n} people with a trait $x$; about half are treated (orange). The true effect is 0 for $x\\le0.5$ and 2 above (dashed, bottom). Each person shows only one outcome, treated or not, so no one's own effect is ever seen: $\\tau(x)$ must be pieced together from groups.`,
+      draw(g, p) { const A = ax(g, box(g, 0, 2), yl, yh, "outcomes"), B = ax(g, box(g, 1, 2), el, eh, "true effect τ(x)"); pts(g, A, 0.5 * g.seg(p, 0, 0.5) + 0.05); cv(g, B, tru, "ink", 2.4, g.seg(p, 0.4, 0.9), [6, 4]); } },
+    { how: 1, title: "S-learner: one model, flip the treatment input", dur: 4,
+      text: `Fit one forest to predict the outcome from $x$ <i>and</i> $T$. Then ask it twice for each $x$, once with $T=1$ and once with $T=0$, and subtract. The forest spends most splits on the big wave in $x$; the effect only appears where it also splits on $T$, so the estimate is noisy (error ${rm(F0.S).toFixed(2)}).`,
+      draw(g, p) { const B = ax(g, box(g), el, eh, "effect estimate"); truth(g, B); cv(g, B, F0.S, "s4", 3, g.seg(p, 0.1, 0.8));
+        g.chip(g.W - 20, 30, "S-learner: model(x, T=1) − model(x, T=0)", { tone: "s4", align: "right", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 2, title: "T-learner: two models, subtract", dur: 4.5,
+      text: `Fit one forest to the treated people and one to the untreated (top). Their difference is the effect estimate (bottom). Both forests fit the same wave, and their separate errors do not cancel: the wiggles of the difference are errors of two baselines, not differences between people (error ${rm(F0.T).toFixed(2)}).`,
+      draw(g, p) { const A = ax(g, box(g, 0, 2), yl, yh, "two outcome models"), B = ax(g, box(g, 1, 2), el, eh, "difference"); pts(g, A, 0.25); cv(g, A, F0.m0, "s1", 2.6, g.seg(p, 0, 0.4)); cv(g, A, F0.m1, "s2", 2.6, g.seg(p, 0.1, 0.5)); truth(g, B); cv(g, B, F0.T, "s8", 2.8, g.seg(p, 0.5, 0.95)); } },
+    { how: 3, title: "X-learner: guess the missing outcomes, model the guesses", dur: 5,
+      text: `Treated people get the effect guess $Y-\\hat\\mu_0(x)$ (the untreated model fills in their missing outcome), untreated people $\\hat\\mu_1(x)-Y$. The guesses (dots) are noisy but free of the wave. Smooth each set and blend them: error ${rm(Xc).toFixed(2)}.`,
+      draw(g, p) { const B = ax(g, box(g), el - 1.5, eh + 1.5, "individual effect guesses"); const u = g.seg(p, 0, 0.5);
+        g1.x.forEach((q, i) => i / g1.x.length < u && g.dot(B.X(q), B.Y(L.clamp(d1[i], el - 1.5, eh + 1.5)), 2.2, { tone: "s2", alpha: 0.5 })); g0.x.forEach((q, i) => i / g0.x.length < u && g.dot(B.X(q), B.Y(L.clamp(d0[i], el - 1.5, eh + 1.5)), 2.2, { tone: "s1", alpha: 0.5 }));
+        truth(g, B); cv(g, B, t1, "s2", 1.8, g.seg(p, 0.5, 0.7)); cv(g, B, t0, "s1", 1.8, g.seg(p, 0.55, 0.75)); cv(g, B, Xc, "s3", 3.4, g.seg(p, 0.75, 1));
+        g.chip(g.W - 20, 30, `X-learner = ${e.toFixed(2)}·(untreated fit) + ${(1 - e).toFixed(2)}·(treated fit)`, { tone: "s3", align: "right", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 4, title: "Causal forest: split where the effect differs most", dur: 5,
+      text: `After removing the baseline, try every cut of $x$ and score how different the effects on the two sides are (top). Best first cut: $x=${best.c.toFixed(2)}$, effect ${best.l.toFixed(2)} left and ${best.r.toFixed(2)} right. Trees keep splitting, estimate leaves on separate data and are averaged (bottom, error ${rm(F0.F).toFixed(2)}).`,
+      draw(g, p) { const b1 = box(g, 0, 2), [x, y, w, hh] = b1, X = (q) => x + ((q + 2) / 4) * w, Yg = (v) => y + hh - ((v - gmin) / (gmax - gmin || 1)) * (hh - 18);
+        g.line([[x, y], [x, y + hh], [x + w, y + hh]], { color: "axis", lw: 1 }); g.text(x + 6, y + 4, "split score: how different the two sides' effects are", { size: 11.5, bold: true, color: "ink2", align: "left", base: "top" });
+        const k = Math.max(2, Math.round(gain.length * g.seg(p, 0, 0.45))); g.line(gain.slice(0, k).map((q) => [X(q.c), Yg(q.g)]), { color: "s7", lw: 2.2 }); g.dot(X(gain[k - 1].c), Yg(gain[k - 1].g), 4, { tone: "s7" });
+        const u = g.seg(p, 0.45, 0.65), B = ax(g, box(g, 1, 2), el, eh, "effect"); truth(g, B);
+        if (u > 0) { g.line([[X(best.c), y], [X(best.c), B.Y(el)]], { color: "s7", lw: 1.5, dash: [4, 3], alpha: u }); g.line([[B.X(-2), B.Y(best.l)], [B.X(best.c), B.Y(best.l)]], { color: "s7", lw: 4, alpha: 0.6 * u }); g.line([[B.X(best.c), B.Y(best.r)], [B.X(2), B.Y(best.r)]], { color: "s7", lw: 4, alpha: 0.6 * u });
+          g.text(X(best.c) + 6, y + 30, `best cut x = ${best.c.toFixed(2)}`, { size: 12, bold: true, align: "left", color: "s7", alpha: u }); }
+        cv(g, B, F0.F, "s7", 2.8, g.seg(p, 0.7, 1)); } },
+    { how: 4, title: "All four estimates on this sample", dur: 3,
+      text: `Same data, four answers. Errors (root mean square against the truth): S ${rm(F0.S).toFixed(2)}, T ${rm(F0.T).toFixed(2)}, X ${rm(Xc).toFixed(2)}, causal forest ${rm(F0.F).toFixed(2)}. The lab repeats this on many datasets and other effect shapes.`,
+      draw(g, p) { const B = ax(g, box(g), el, eh, "effect estimates"); truth(g, B); [["S", "s4"], ["T", "s8"], ["X", "s3"], ["F", "s7"]].forEach(([k, t], j) => { cv(g, B, CUR[k], t, 2.4, g.seg(p, 0.15 * j, 0.15 * j + 0.4)); g.chip(60 + j * ((g.W - 100) / 4), g.H - 28, `${LN[k][0]} ${rm(CUR[k]).toFixed(2)}`, { tone: t, align: "left", alpha: g.seg(p, 0.15 * j + 0.3, 0.15 * j + 0.5) }); }); } },
+  ];
+  L.flow({ title: "Watch four effect learners run: S, T, X and the causal forest", steps, height: (w) => Math.max(330, Math.min(400, w * 0.62)) });
+})();
 </script>
 </body></html>

@@ -115,5 +115,76 @@ function draw() {
   L.readout("#ro", { "R-hat (want &lt; 1.01)": (rh < 1.01 ? good : bad)(L.fmt(rh, 3)), "original 1992 R-hat": L.fmt(rhatBasic(cs), 3), [`effective sample size of ${all.length.toLocaleString("en")}`]: (bulk > 400 ? good : bad)(Math.round(bulk).toLocaleString("en")), "estimated mean (true 0)": `${L.fmt(mean, 2)} ± ${L.fmt(mc, mc < 0.1 ? 3 : 2)}`, "estimated sd / true sd": `${L.fmt(L.std(all), 2)} / ${L.fmt(Math.sqrt(1 + half * half), 2)}`, "proposals accepted": L.pct(acc, 0) });
 }
 init(); draw();
+// ---- mechanism flow: four chains, warm-up, trace, split R-hat, autocorrelation -> ESS, Monte Carlo error (reuses the lab's R-hat and ESS code) ----
+(() => {
+  const N = 1000, WU = 200, ST = [-10, -4, 4, 10], PS = 10 ** 0.4;
+  const run = (d, seed) => ST.map((x, c) => { const R = L.Random(seed * 10 + c), h = d / 2, lp = (x) => { const a = -0.5 * (x - h) ** 2, b = -0.5 * (x + h) ** 2, m = Math.max(a, b); return m + Math.log(Math.exp(a - m) + Math.exp(b - m)); };
+    const out = []; let l = lp(x); for (let i = 0; i < N; i++) { const y = x + PS * R.n(), ly = lp(y); if (Math.log(R.u()) < ly - l) { x = y; l = ly; } out.push(x); } return out; });
+  const CS = run(0, 4), KEPT = CS.map((c) => c.slice(WU)), SP = split(KEPT), BAD = split(run(10, 4).map((c) => c.slice(WU)));
+  const stats = (s) => { const n = s[0].length, ms = s.map(L.mean), W = L.mean(s.map((c) => L.variance(c, 1))), B = n * L.variance(ms, 1); return { ms, sd: s.map((c) => L.std(c, 1)), W, B, n, rh: rhatBasic(s) }; };
+  const SG = stats(SP), SB = stats(BAD), E = essOf(SP), all = KEPT.flat(), mean = L.mean(all), sd = L.std(all, 1), mcse = sd / Math.sqrt(E.ess);
+  let cut = 1; { let prev = Infinity; for (let t = 0; t + 1 < E.r.length; t += 2) { let p = E.r[t] + E.r[t + 1]; if (p < 0) break; cut = t + 2; } }
+  const RHO = E.r.slice(0, cut), TAU = (all.length) / E.ess;
+  const T = (g) => ({ x: 44, y: 16, w: g.W * 0.6 - 44, h: g.H - 50 });
+  function trace(g, { upto = N, lim = 11, warm = 0, cutp = 0, dim = 1 } = {}) {
+    const b = T(g), X = (i) => b.x + i / N * b.w, Y = (v) => b.y + (1 - (v + lim) / (2 * lim)) * b.h, ctx = g.ctx;
+    g.line([[b.x, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis", lw: 1 });
+    [-lim, 0, lim].map((v) => Math.round(v)).forEach((v) => g.text(b.x - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    [0, 500, 1000].forEach((v) => g.text(X(v), b.y + b.h + 11, String(v), { size: 10.5, color: "ink2" })); g.text(b.x + b.w / 2, b.y + b.h + 25, "iteration", { size: 11, color: "ink2" });
+    if (warm > 0) { ctx.save(); ctx.fillStyle = g.a("ink2", 0.14 * warm); ctx.fillRect(X(0), b.y, X(WU) - X(0), b.h); ctx.restore(); g.text(X(WU / 2), b.y + 10, "warm-up", { size: 11, color: "ink2", alpha: warm }); }
+    ctx.save(); ctx.beginPath(); ctx.rect(b.x, b.y, b.w, b.h); ctx.clip();
+    CS.forEach((c, j) => { const pts = []; for (let i = 0; i < upto; i += 2) pts.push([X(i), Y(c[i])]); g.line(pts.slice(0, Math.ceil(WU / 2)), { color: COL[j], lw: 1.1, alpha: 0.75 * (1 - cutp * 0.8) * dim }); g.line(pts.slice(Math.ceil(WU / 2) - 1), { color: COL[j], lw: 1.1, alpha: 0.75 * dim }); });
+    ctx.restore(); return { b, X, Y };
+  }
+  const RX = (g) => g.W * 0.6 + 18, RW = (g) => g.W - RX(g) - 10;
+  function intervals(g, x, y, w, h, s, lim, title) {
+    const Y = (v) => y + (1 - (v + lim) / (2 * lim)) * h, dx = w / 8, gm = L.mean(s.ms);
+    g.text(x + w / 2, y - 10, title, { size: 11.5, bold: true, max: w + 20 }); g.line([[x, y], [x, y + h]], { color: "axis", lw: 1 });
+    g.line([[x, Y(gm)], [x + w, Y(gm)]], { color: "ink", lw: 1, dash: [4, 3] });
+    s.ms.forEach((m, k) => { const cx = x + (k + 0.5) * dx; g.line([[cx, Y(m - s.sd[k])], [cx, Y(m + s.sd[k])]], { color: COL[k >> 1], lw: 3, alpha: 0.6 }); g.dot(cx, Y(m), 4, { tone: COL[k >> 1] }); });
+  }
+  const steps = [
+    { how: 0, title: "Start four chains far apart", dur: 4,
+      text: "Four random-walk Metropolis chains (proposal size 2.5, the lab's default) sample one bell curve, starting at −10, −4, 4 and 10: wider than the target, so a chain that forgets its start has to show it.",
+      draw(g, p) { const k = Math.floor(g.seg(p, 0, 0.95) * N); trace(g, { upto: k });
+        const X = RX(g); g.text(X, 24, `iteration ${k}`, { size: 12.5, bold: true, align: "left" }); CS.forEach((c, j) => g.text(X, 50 + j * 22, `chain ${j + 1}: start ${ST[j]}, now ${L.fmt(c[Math.max(0, k - 1)], 2)}`, { size: 11.5, color: COL[j], align: "left", max: RW(g) })); } },
+    { how: 1, title: "Throw away the warm-up", dur: 3,
+      text: `The first ${WU} draws (20 %) still remember where each chain started. They are discarded; ${N - WU} draws per chain remain, ${4 * (N - WU)} in total.`,
+      draw(g, p) { trace(g, { warm: g.seg(p, 0, 0.4), cutp: g.seg(p, 0.4, 0.8) }); const X = RX(g);
+        g.text(X, 24, `warm-up: draws 0–${WU - 1}`, { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0, 0.4) }); g.text(X, 48, `kept: ${N - WU} × 4 = ${4 * (N - WU)}`, { size: 12.5, align: "left", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 2, title: "Read the trace plot", dur: 3.5,
+      text: "Zoomed onto the kept draws, the four traces overlap as fuzzy caterpillars: no drift, no plateaus, no separate bands. Each chain's histogram (right) has the same centre and width.",
+      draw(g, p) { const lim = g.lerp(11, 4, g.seg(p, 0, 0.5)), { b, Y } = trace(g, { lim, warm: 1, cutp: 1 });
+        const X = RX(g), w = RW(g), h = b.h, u = g.seg(p, 0.5, 0.9); g.text(X + w / 2, 18, "histogram per chain", { size: 11.5, color: "ink2", alpha: u });
+        KEPT.forEach((c, j) => { const H = L.histogram(c, -4, 4, 24), m = Math.max(...H.counts); g.line(H.counts.map((v, k) => [X + 4 + (v / m) * (w - 10) * u, Y(-4 + (k + 0.5) * 8 / 24)]), { color: COL[j], lw: 1.6, alpha: u }); }); } },
+    { how: 3, title: "R-hat: spread between chains vs within", dur: 4.5,
+      text: `Split every kept chain in half (8 pieces of ${SG.n}). $W$ = average variance inside a piece, $B/n$ = variance of the 8 means. $\\hat R=\\sqrt{(\\tfrac{n-1}{n}W+\\tfrac Bn)/W}$ = ${L.fmt(SG.rh, 3)} here. With two bumps 10 apart the chains stay in their own bump and $\\hat R$ = ${L.fmt(SB.rh, 2)}.`,
+      draw(g, p) { const w = (g.W - 80) / 2 - 20, h = g.H - 120, y = 34;
+        intervals(g, 44, y, w, h, SG, 4, "one bump: pieces agree"); const u = g.seg(p, 0.55, 0.85); if (u > 0) { g.ctx.save(); g.ctx.globalAlpha = u; intervals(g, 44 + w + 60, y, w, h, SB, 9, "two bumps 10 apart: they do not"); g.ctx.restore(); }
+        const line = (x, s, a) => { g.text(x, y + h + 22, `W = ${L.fmt(s.W, 2)}   B/n = ${L.fmt(s.B / s.n, 3)}`, { size: 11.5, align: "left", mono: true, alpha: a, max: w + 10 });
+          g.chip(x, y + h + 46, `R-hat = ${L.fmt(s.rh, 3)}`, { tone: s.rh < 1.01 ? "good" : "bad", align: "left", alpha: a }); };
+        line(44, SG, g.seg(p, 0.2, 0.45)); line(44 + w + 60, SB, g.seg(p, 0.8, 1));
+      } },
+    { how: 4, title: "Effective sample size from the autocorrelation", dur: 4.5,
+      text: `Neighbouring draws are similar. The autocorrelation $\\rho_t$ (bars) is summed while pairs of lags stay positive: $\\tau=1+2\\sum\\rho_t\\approx${L.fmt(TAU, 2)}$. So ${all.length} dependent draws are worth about ${Math.round(E.ess)} independent ones: ESS = ${all.length} / ${L.fmt(TAU, 2)}.`,
+      draw(g, p) { const x = 50, y = 24, w = g.W * 0.58, h = g.H - 80, n = RHO.length, bw = w / Math.max(n, 12), k = Math.max(1, Math.ceil(g.seg(p, 0, 0.8) * n)), Y = (v) => y + (1 - (v + 0.1) / 1.1) * h;
+        g.line([[x, y], [x, y + h]], { color: "axis", lw: 1 }); g.line([[x, Y(0)], [x + w, Y(0)]], { color: "axis", lw: 1 }); [0, 0.5, 1].forEach((v) => g.text(x - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        RHO.slice(0, k).forEach((r, t) => { g.box(x + t * bw + 2, Math.min(Y(r), Y(0)), bw - 4, Math.abs(Y(r) - Y(0)), { tone: "s6", r: 2, lw: 1 }); if (bw > 22) g.text(x + (t + 0.5) * bw, y + h + 11, String(t), { size: 10.5, color: "ink2" }); });
+        g.text(x + w / 2, y + h + 27, "lag t", { size: 11, color: "ink2" });
+        const s = L.sum(RHO.slice(1, k)), X = x + w + 26, ww = g.W - X - 10; let yy = 40; const tx = (str, o = {}) => { g.text(X, yy, str, { size: 12.5, align: "left", max: ww, ...o }); yy += 26; };
+        tx(`lags summed: ${k - 1}`); tx(`Σ ρ = ${L.fmt(s, 3)}`, { mono: true }); tx(`τ = 1 + 2Σρ = ${L.fmt(1 + 2 * s, 2)}`, { mono: true });
+        tx(`ESS = ${all.length} / τ`, { alpha: g.seg(p, 0.8, 1) }); tx(`    ≈ ${Math.round(E.ess)}`, { bold: true, color: "s6", size: 14, alpha: g.seg(p, 0.8, 1) }); tx(E.ess > 400 ? "≥ 400: enough" : "< 400: too few", { color: E.ess > 400 ? "good" : "bad", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 5, title: "Report the mean with its Monte Carlo error", dur: 3.5,
+      text: `Monte Carlo standard error = sd / $\\sqrt{\\text{ESS}}$ = ${L.fmt(sd, 3)} / $\\sqrt{${Math.round(E.ess)}}$ = ${L.fmt(mcse, 3)}. Report the posterior mean as ${mean.toFixed(3)} ± ${L.fmt(mcse, 3)} (true value 0). Dividing by $\\sqrt{${all.length}}$ instead would claim ${L.fmt(sd / Math.sqrt(all.length), 3)}, too optimistic.`,
+      draw(g, p) { const x = 50, y = 30, w = g.W - 100, h = g.H - 110, H = L.histogram(all, -4, 4, 40), m = Math.max(...H.counts), X = (v) => x + (v + 4) / 8 * w;
+        H.counts.forEach((c, k) => g.box(x + k * w / 40 + 1, y + h * (1 - c / m), w / 40 - 2, h * c / m, { tone: "s1", r: 1, lw: 0.6, alpha: 0.8 }));
+        g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 }); [-4, -2, 0, 2, 4].forEach((v) => g.text(X(v), y + h + 11, String(v), { size: 10.5, color: "ink2" }));
+        const u = g.seg(p, 0.2, 0.6); g.line([[X(mean), y - 6], [X(mean), y + h]], { color: "ink", lw: 2, alpha: u });
+        g.ctx.save(); g.ctx.fillStyle = g.a("accent", 0.35 * u); g.ctx.fillRect(X(mean - 2 * mcse), y - 6, Math.max(2, X(mean + 2 * mcse) - X(mean - 2 * mcse)), h + 6); g.ctx.restore();
+        g.chip(X(mean), y + h + 34, `mean = ${mean.toFixed(3)} ± ${L.fmt(mcse, 3)}  (ESS ${Math.round(E.ess)})`, { tone: "accent", alpha: g.seg(p, 0.5, 0.8) });
+        g.text(X(mean) + 10, y + 14, "±2 MCSE band", { size: 11, align: "left", color: "ink2", alpha: u }); } },
+  ];
+  L.flow({ title: "Watch the diagnostics run: from four chains to a mean with an error bar", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

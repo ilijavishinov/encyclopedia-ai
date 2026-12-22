@@ -87,5 +87,69 @@ function draw() {
 }
 function info() { const f = TR[ui.v.truth][1], F = fitted(), g = lineFit(), r = (h) => Math.sqrt(L.mean(pts.map((p, i) => (h(p, i) - f(p[0])) ** 2))); return { "blocks left": bl.length, "merges so far": merges, "violations": bl.slice(1).filter((b, i) => bl[i].m > b.m + 1e-12).length, "RMS error vs truth: raw data": L.fmt(r((p) => p[1]), 3), "current staircase": L.fmt(r((p, i) => F[i]), 3), "straight line": L.fmt(r((p) => g(p[0])), 3) }; }
 gen(); draw();
+// ---- mechanism flow (b13): pool adjacent violators on 10 points, every merge with its numbers ----
+(() => {
+  const n = 10, tf = TR.sig[1]; let Pt, S0, ST, MV, cur;
+  for (let sd = 1; sd < 200; sd++) {           // first seed whose run starts with 2+ ordered pairs and needs 4-7 merges
+    const R = L.Random(sd); Pt = L.range(n).map((i) => { const x = (i + 0.5) / n; return [x, tf(x) + 0.2 * R.n()]; });
+    S0 = Pt.map((p, i) => ({ a: i, b: i, s: p[1], m: p[1] })); ST = [S0]; MV = [];
+  cur = S0.slice(); for (;;) { const v = cur.findIndex((b, i) => i + 1 < cur.length && b.m > cur[i + 1].m + 1e-12); if (v < 0) break;
+    const p = cur[v], q = cur[v + 1], s = p.s + q.s, nb = { a: p.a, b: q.b, s, m: s / (q.b - p.a + 1) }; MV.push({ v, p, q, nb }); cur = cur.slice(); cur.splice(v, 2, nb); ST.push(cur); }
+    if (MV.length >= 4 && MV.length <= 7 && MV[0].v >= 2) break; }
+  const fin = ST[ST.length - 1], fitAt = (i) => fin.find((b) => b.a <= i && i <= b.b).m;
+  // pooling in another order (rightmost violator first) gives the same levels
+  let alt = S0.slice(); for (;;) { let v = -1; for (let i = alt.length - 2; i >= 0; i--) if (alt[i].m > alt[i + 1].m + 1e-12) { v = i; break; } if (v < 0) break; const p = alt[v], q = alt[v + 1], s = p.s + q.s; alt.splice(v, 2, { a: p.a, b: q.b, s, m: s / (q.b - p.a + 1) }); }
+  const same = alt.length === fin.length && alt.every((b, i) => Math.abs(b.m - fin[i].m) < 1e-9);
+  const ys = Pt.map((p) => p[1]), lo = Math.min(-0.1, ...ys) - 0.08, hi = Math.max(1.1, ...ys) + 0.08, v0 = MV[0];
+  const f2 = (v) => v.toFixed(2);
+  function frame(g) {
+    const x0 = 44, x1 = g.W - 16, y0 = 14, y1 = g.H - 92, X = (x) => x0 + x * (x1 - x0), Y = (y) => y1 - ((y - lo) / (hi - lo)) * (y1 - y0), h = (x1 - x0) / n / 2;
+    g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" }); [0, 0.5, 1].forEach((y) => g.text(x0 - 6, Y(y), String(y), { size: 10.5, color: "ink2", align: "right" }));
+    return { X, Y, h, cy: g.H - 70, ch: 34 };
+  }
+  // one level bar per block in the plot, one cell per block in the strip below; mv = merge being animated (u: 0→1)
+  function state(g, F, B, { hl = -1, one = -1, mv = null, u = 0, pts = 1, ok = -1 } = {}) {
+    Pt.forEach((p) => g.dot(F.X(p[0]), F.Y(p[1]), 4.2, { tone: "s1", alpha: pts }));
+    B.forEach((b, i) => { const on = (hl >= 0 && (hl === i || hl + 1 === i)) || one === i, xa = F.X(Pt[b.a][0]) - F.h, xb = F.X(Pt[b.b][0]) + F.h;
+      g.line([[xa + 2, F.Y(b.m)], [xb - 2, F.Y(b.m)]], { color: on ? "s8" : "s7", lw: 3.4 });
+      g.box(xa + 2, F.cy, xb - xa - 4, F.ch, { tone: on ? "s8" : "s7", text: f2(b.m), sub: b.b > b.a ? `${b.b - b.a + 1} pts` : null, size: 12 }); });
+    if (mv) { const xa = F.X(Pt[mv.p.a][0]) - F.h, xb = F.X(Pt[mv.q.b][0]) + F.h, ym = F.Y(mv.nb.m);
+      g.line([[xa + 2, g.lerp(F.Y(mv.p.m), ym, u)], [F.X(Pt[mv.p.b][0]) + F.h - 2, g.lerp(F.Y(mv.p.m), ym, u)]], { color: "s8", lw: 3.4 });
+      g.line([[F.X(Pt[mv.q.a][0]) - F.h + 2, g.lerp(F.Y(mv.q.m), ym, u)], [xb - 2, g.lerp(F.Y(mv.q.m), ym, u)]], { color: "s8", lw: 3.4 }); }
+    if (ok >= 0) for (let i = 0; i < Math.min(ok, B.length - 1); i++) { const x = F.X(Pt[B[i].b][0]) + F.h; g.text(x, F.cy - 10, "≤", { size: 12, bold: true, color: "good" }); }
+  }
+  const steps = [
+    { how: 0, title: "Sort by x: every point is its own block", dur: 3,
+      text: "Ten noisy points around an S-curve, already sorted by $x$. At the start each point is a block of size 1 whose level is its own $y$ (the numbers in the strip). The levels go up and down: the data are not monotone.",
+      draw(g, p) { const F = frame(g); state(g, F, S0, { pts: g.seg(p, 0, 0.5) }); } },
+    { how: 1, title: "Scan for a pair in the wrong order", dur: 3.5,
+      text: `Walk from left to right and compare neighbouring levels. The first ${v0.v} ${v0.v === 1 ? "pair is" : "pairs are"} fine (green ≤). Block ${v0.v + 1} has level ${f2(v0.p.m)}, its right neighbour only ${f2(v0.q.m)}: a violator.`,
+      draw(g, p) { const F = frame(g), k = Math.floor(g.seg(p, 0, 0.8) * (v0.v + 1));
+        state(g, F, S0, { hl: k >= v0.v ? v0.v : -1, ok: Math.min(k, v0.v) });
+        if (k < v0.v || p < 0.8) { const x = F.X(Pt[Math.min(k, v0.v)][0]) + F.h; g.line([[x, 14], [x, F.cy + F.ch]], { color: "accent", dash: [3, 3] }); } } },
+    { how: 2, title: "Pool the violators into one block", dur: 3.5,
+      text: `The two blocks merge. The new level is the mean of all their points: $(${f2(v0.p.s)}${v0.q.s < 0 ? "-" : "+"}${f2(Math.abs(v0.q.s))})/${v0.nb.b - v0.nb.a + 1}=${f2(v0.nb.m)}$. This is the least-squares level for a block that must be flat.`,
+      draw(g, p) { const F = frame(g), u = g.seg(p, 0.15, 0.75); state(g, F, u < 1 ? S0 : ST[1], { hl: u < 1 ? v0.v : -1, one: u < 1 ? -1 : v0.v, mv: u < 1 ? v0 : null, u }); } },
+    { how: 3, title: `Repeat: ${MV.length - 1} more merges`, dur: Math.min(6, 1 + 0.9 * MV.length),
+      text: `The scan starts again after each merge. A pooled block can now be higher than its left neighbour, which then gets pooled too: blocks can grow to the left as well as to the right. In total ${MV.length} merges leave ${fin.length} blocks.`,
+      draw(g, p) { const F = frame(g), K = MV.length - 1, t = p * K, k = Math.min(K - 1, Math.floor(t)), q = t - k, m = MV[k + 1];
+        if (!m) { state(g, F, fin); return; }
+        const u = g.seg(q, 0.3, 0.85); state(g, F, u < 1 ? ST[k + 1] : ST[k + 2], { hl: u < 1 ? m.v : -1, mv: u < 1 ? m : null, u });
+        g.text(g.W / 2, g.H - 16, `merge ${k + 2} of ${MV.length}: (${f2(m.p.s)} + ${f2(m.q.s)}) / ${m.nb.b - m.nb.a + 1} = ${f2(m.nb.m)}`, { size: 12, mono: true }); } },
+    { how: 3, title: "No violators left: the isotonic fit", dur: 3,
+      text: `Every level is now at most the next one. ${same ? "Pooling the rightmost violator first instead gives exactly the same levels" : "Another pooling order would give the same levels"}: the result is the unique monotone least-squares fit. The dashed curve is the true S-curve.`,
+      draw(g, p) { const F = frame(g); state(g, F, fin, { ok: 99 });
+        g.line(L.range(81).map((k) => [F.X(k / 80), F.Y(tf(k / 80))]), { color: "s3", dash: [5, 4], lw: 2, alpha: g.seg(p, 0.3, 0.7) });
+        g.text(g.W / 2, g.H - 16, `${fin.length} blocks${same ? "; rightmost-first pooling gives the same levels ✓" : ""}`, { size: 12, alpha: g.seg(p, 0.5, 0.9) }); } },
+    { how: 4, title: "Predict: read the staircase", dur: 4,
+      text: "For a new $x$, interpolate between the levels of the neighbouring points (or read the step). Left of the first point the first level is used, right of the last point the last level: an isotonic fit never extrapolates a trend.",
+      draw(g, p) { const F = frame(g); state(g, F, fin, { pts: 0.35 });
+        const pr = (x) => { const t = x * n - 0.5; if (t <= 0) return fitAt(0); if (t >= n - 1) return fitAt(n - 1); const i = Math.floor(t); return g.lerp(fitAt(i), fitAt(i + 1), t - i); };
+        g.line(L.range(201).map((k) => [F.X(k / 200), F.Y(pr(k / 200))]), { color: "s7", lw: 1.5, dash: [3, 3] });
+        const x = g.lerp(0.01, 0.99, p), y = pr(x); g.line([[F.X(x), F.Y(lo)], [F.X(x), F.Y(y)]], { color: "accent", dash: [3, 3] }); g.dot(F.X(x), F.Y(y), 6, { tone: "accent" });
+        g.chip(F.X(x) + (x > 0.5 ? -10 : 10), F.Y(y) + (y > 0.5 ? 18 : -18), `x = ${x.toFixed(2)} → ${f2(y)}`, { tone: "accent", align: x > 0.5 ? "right" : "left" }); } },
+  ];
+  L.flow({ title: "Watch pool-adjacent-violators run on 10 points", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -112,5 +112,79 @@ function draw() {
   L.readout("#ro", { "your correlation": L.fmt(r, 2), "best possible (CCA)": L.fmt(corrAt(ang(best.a), ang(best.b)), 2), "along the two top PCA axes": L.fmt(Math.abs(corrAt(topPC(two.Sxx), topPC(two.Syy))), 2), "with junk: first pair, fitted": L.fmt(full.train[0], 2), "first pair, new data": L.fmt(full.test[0], 2), "second pair: fitted / new": `${L.fmt(full.train[1], 2)} / ${L.fmt(full.test[1], 2)}` });
 }
 compute(); pcaDir(); draw();
+// ---- mechanism flow: CCA computed step by step on 80 objects measured in two 2-D views ----
+(() => {
+  const R = L.Random(21), N = 80, rr = 0.8, gg = 3, VX = [], VY = [];
+  for (let i = 0; i < N; i++) { const s = R.n(), sx = Math.sqrt(rr) * s + Math.sqrt(1 - rr) * R.n(), sy = Math.sqrt(rr) * s + Math.sqrt(1 - rr) * R.n(); VX.push(turn(TX, sx, gg * R.n())); VY.push(turn(TY, sy, gg * R.n())); }
+  const cen = (A) => { const m = [0, 1].map((j) => L.mean(A.map((r) => r[j]))); return A.map((r) => [r[0] - m[0], r[1] - m[1]]); };
+  const Xc = cen(VX), Yc = cen(VY), Sxx = cov(Xc, Xc), Syy = cov(Yc, Yc), Lx = L.cholesky(Sxx, 0), Ly = L.cholesky(Syy, 0);
+  const Xw = Xc.map((x) => L.forwardSolve(Lx, x)), Yw = Yc.map((y) => L.forwardSolve(Ly, y)), K = cov(Xw, Yw);
+  const e = L.eigSym(L.matmul(K, L.T(K))), o = [0, 1].sort((i, j) => e.values[j] - e.values[i]);
+  const P2 = o.map((k) => { const u = [e.vectors[0][k], e.vectors[1][k]], s = Math.sqrt(Math.max(0, e.values[k])), v = L.matvec(L.T(K), u).map((z) => z / s), a = backT(Lx, u), b = backT(Ly, v); return { u, v, s, a, b }; });
+  const sc = (D, w) => D.map((x) => L.dot(w, x)), corr = (p, q) => { const mp = L.mean(p), mq = L.mean(q); return L.sum(p.map((v, i) => (v - mp) * (q[i] - mq))) / Math.sqrt(L.sum(p.map((v) => (v - mp) ** 2)) * L.sum(q.map((v) => (v - mq) ** 2))); };
+  const S1 = [sc(Xc, P2[0].a), sc(Yc, P2[0].b)], S2 = [sc(Xc, P2[1].a), sc(Yc, P2[1].b)], r1 = corr(...S1), r2 = corr(...S2), cross12 = corr(S1[0], S2[0]);
+  const pcX = topPC(Sxx), pcY = topPC(Syy), rPC = Math.abs(corr(sc(Xc, dir(pcX)), sc(Yc, dir(pcY))));
+  // ridge with junk: 10 noise features per view, train and fresh test sample
+  const mk = (sd, n) => { const Q = L.Random(sd), A = [], B = []; for (let i = 0; i < n; i++) { const s = Q.n(), sx = Math.sqrt(rr) * s + Math.sqrt(1 - rr) * Q.n(), sy = Math.sqrt(rr) * s + Math.sqrt(1 - rr) * Q.n(); A.push([...turn(TX, sx, gg * Q.n()), ...L.range(10).map(() => Q.n())]); B.push([...turn(TY, sy, gg * Q.n()), ...L.range(10).map(() => Q.n())]); } return [A, B]; };
+  const NT = 40, [TA, TB] = mk(5, NT), [NA, NB] = mk(6, 2000), [VA, VB] = mk(7, 500), fit = (lam) => cca(TA, TB, lam).pairs[0];
+  const GRID = [0.02, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 3], lamB = GRID[L.argmax(GRID.map((lam) => { const c = fit(lam); return Math.abs(corr(sc(VA, c.a), sc(VB, c.b))); }))];
+  const rid = [0, lamB].map((lam) => { const c = fit(lam); return [corr(sc(TA, c.a), sc(TB, c.b)), Math.abs(corr(sc(NA, c.a), sc(NB, c.b)))]; });
+  const HL = [3, 17, 42];
+  const pane = (g, k) => { const s = Math.min(g.W * 0.36, g.H - 34); return { x: k ? g.W - s - 10 : 10, y: 24, s }; };
+  function view(g, k, D, ext, { tone = k ? "s3" : "s1", arrows = [], title, hl = 1, alpha = 0.55 } = {}) {
+    const b = pane(g, k), cx = b.x + b.s / 2, cy = b.y + b.s / 2, f = (p) => [cx + p[0] / ext * b.s / 2, cy - p[1] / ext * b.s / 2];
+    g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.line([[b.x, cy], [b.x + b.s, cy]], { color: "grid", lw: 1 }); g.line([[cx, b.y], [cx, b.y + b.s]], { color: "grid", lw: 1 });
+    D.forEach((p, i) => { const [x, y] = f(p); if (Math.abs(x - cx) < b.s / 2 && Math.abs(y - cy) < b.s / 2) g.dot(x, y, 2.6, { tone, alpha }); });
+    HL.forEach((i, j) => { const [x, y] = f(D[i]); g.ring(x, y, 6, { tone: "ink", alpha: hl, lw: 1.6 }); g.text(x + 9, y - 8, "abc"[j], { size: 11, bold: true, alpha: hl }); });
+    arrows.forEach(([w, t, lab, al = 1]) => { const n = Math.hypot(...w), q = [w[0] / n * ext * 0.8, w[1] / n * ext * 0.8], [x2, y2] = f(q), [x1, y1] = f([-q[0], -q[1]]); g.line([[x1, y1], [x2, y2]], { color: t, dash: [3, 4], lw: 1, alpha: al }); g.arrow(cx, cy, x2, y2, { color: t, lw: 3, head: 10, alpha: al }); if (lab) g.text(x2, y2 - 10, lab, { size: 12, bold: true, color: t, alpha: al }); });
+    if (title) g.text(b.x + 4, b.y - 10, title, { size: 12, bold: true, align: "left", max: b.s }); return f; }
+  const ext = (D) => Math.max(...D.flat().map(Math.abs)) * 1.05, EX = ext(Xc), EY = ext(Yc), EW = Math.max(ext(Xw), ext(Yw));
+  const mid = (g) => { const a = pane(g, 0), b = pane(g, 1); return [a.x + a.s + 12, b.x - a.x - a.s - 24]; };
+  const fmtM = (M) => M.map((r) => r.map((v) => (Math.abs(v) < 0.005 ? 0 : v).toFixed(1)));
+  const mat = (g, x, y, w, M, label, tone = "s5") => { const h = w * 0.6; g.matrix(x, y, w, h, M, { lo: -1, hi: 1, diverge: true, labels: true, digits: 2 }); g.text(x + w / 2, y - 9, label, { size: 11, bold: true, color: tone }); return h; };
+  const lerpD = (A, B, u) => A.map((p, i) => [g0(p[0], B[i][0], u), g0(p[1], B[i][1], u)]), g0 = (a, b, u) => a + (b - a) * u;
+  const steps = [
+    { how: 0, title: "Two views of the same objects", dur: 3.5,
+      text: `${N} objects, each measured twice: two numbers in view 1 (blue) and two in view 2 (green). Objects a, b, c are ringed in both. A shared signal hides in one direction of each view, under louder private noise in the other direction.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.6); view(g, 0, Xc.map((q) => q.map((v) => v * u)), EX, { title: "view 1: X", hl: g.seg(p, 0.6, 0.9) }); view(g, 1, Yc.map((q) => q.map((v) => v * u)), EY, { title: "view 2: Y", hl: g.seg(p, 0.6, 0.9) });
+        const [mx, mw] = mid(g); g.wrap(mx, g.H * 0.36, "same row i in both views = the same object", mw, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 1, title: "Whiten each view", dur: 4,
+      text: `Each view is multiplied by the inverse of its covariance's Cholesky factor, so its covariance becomes the identity. The loud noise direction no longer dominates: every direction now has variance 1, and correlations are all that is left.`,
+      draw(g, p) { const u = g.seg(p, 0.2, 0.8), [mx, mw] = mid(g), w = Math.min(mw, 140);
+        view(g, 0, lerpD(Xc, Xw, u), g0(EX, EW, u), { title: u < 0.5 ? "view 1: X" : "view 1 whitened", alpha: 0.6 }); view(g, 1, lerpD(Yc, Yw, u), g0(EY, EW, u), { title: u < 0.5 ? "view 2: Y" : "view 2 whitened", alpha: 0.6 });
+        const cx = cov(lerpD(Xc, Xw, u), lerpD(Xc, Xw, u)), cy = cov(lerpD(Yc, Yw, u), lerpD(Yc, Yw, u));
+        g.text(mx + mw / 2, 26, "covariance", { size: 12, bold: true }); g.text(mx + mw / 2, 46, "X: " + fmtM(cx).map((r) => r.join(" ")).join(" | "), { size: 11, mono: true, max: mw, color: "s1" }); g.text(mx + mw / 2, 66, "Y: " + fmtM(cy).map((r) => r.join(" ")).join(" | "), { size: 11, mono: true, max: mw, color: "s3" }); } },
+    { how: 2, title: "Cross-covariance of the whitened views, then its SVD", dur: 4,
+      text: `Now average $\\tilde x_i \\tilde y_i^\\top$ over objects: a 2×2 matrix $K$ that holds every correlation between the views. Its SVD $K = U\\,\\mathrm{diag}(s)\\,V^\\top$ gives singular values $s_1 = ${P2[0].s.toFixed(2)}$ and $s_2 = ${P2[1].s.toFixed(2)}$.`,
+      draw(g, p) { view(g, 0, Xw, EW, { title: "view 1 whitened", alpha: 0.35, hl: 0 }); view(g, 1, Yw, EW, { title: "view 2 whitened", alpha: 0.35, hl: 0 }); const [mx, mw] = mid(g), w = Math.min(mw - 10, 130), x = mx + (mw - w) / 2;
+        const u = g.seg(p, 0, 0.4), h = mat(g, x, 40, w, K.map((r) => r.map((v) => v * u)), "K = cov(X̃, Ỹ)");
+        const v = g.seg(p, 0.5, 0.9); g.text(mx + mw / 2, 40 + h + 24, "singular values", { size: 11, bold: true, alpha: v }); g.bars(x, 40 + h + 34, w, 60, [P2[0].s * v, P2[1].s * v], { toneOf: (k) => ["s2", "ink2"][k], max: 1, labels: [`s₁ = ${P2[0].s.toFixed(2)}`, `s₂ = ${P2[1].s.toFixed(2)}`] }); } },
+    { how: 3, title: "Singular vectors become the weights a and b", dur: 4,
+      text: `The top singular vectors $u_1, v_1$ are directions in the whitened views. Undoing the whitening, $a = L_X^{-\\top} u_1$ and $b = L_Y^{-\\top} v_1$, gives the directions in the original views: they find the quiet signal direction, not the loud noise direction that PCA would pick (orange vs grey).`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.6), v = g.seg(p, 0.5, 0.9);
+        view(g, 0, Xc, EX, { title: "view 1: X", hl: 0.3, arrows: [[dir(pcX), "ink2", "PCA", v], [P2[0].a, "s2", "a", u]] }); view(g, 1, Yc, EY, { title: "view 2: Y", hl: 0.3, arrows: [[dir(pcY), "ink2", "PCA", v], [P2[0].b, "s2", "b", u]] });
+        const [mx, mw] = mid(g); g.text(mx + mw / 2, 30, "weights", { size: 12, bold: true }); g.text(mx + mw / 2, 52, `a = (${P2[0].a.map((z) => z.toFixed(2)).join(", ")})`, { size: 11, mono: true, max: mw, alpha: u }); g.text(mx + mw / 2, 72, `b = (${P2[0].b.map((z) => z.toFixed(2)).join(", ")})`, { size: 11, mono: true, max: mw, alpha: u }); } },
+    { how: 3, title: "Project and correlate", dur: 4,
+      text: `Each object gets two scores, $a^\\top x_i$ and $b^\\top y_i$. Plotted against each other they line up with correlation ${r1.toFixed(2)}, which equals $s_1$: the largest correlation any pair of directions can reach. The top PCA directions only reach ${rPC.toFixed(2)}.`,
+      draw(g, p) { const b = { x: g.W * 0.25, y: 24, s: g.H - 50 }, ex = Math.max(...S1.flat().map(Math.abs)) * 1.05, u = g.seg(p, 0, 0.7), sx = (v) => b.x + b.s / 2 + v / ex * b.s / 2, sy = (v) => b.y + b.s / 2 - v / ex * b.s / 2, nn = Math.round(u * N);
+        g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(b.x + b.s / 2, b.y + b.s + 14, "aᵀx  (view-1 score)", { size: 11, color: "s1" }); g.text(b.x - 8, b.y + b.s / 2, "bᵀy", { size: 11, color: "s3", align: "right" });
+        for (let i = 0; i < nn; i++) g.dot(sx(S1[0][i]), sy(S1[1][i]), 3, { tone: "s7", alpha: 0.7 }); HL.forEach((i, j) => { if (i < nn) { g.ring(sx(S1[0][i]), sy(S1[1][i]), 6, { tone: "ink", lw: 1.6 }); g.text(sx(S1[0][i]) + 9, sy(S1[1][i]) - 8, "abc"[j], { size: 11, bold: true }); } });
+        const x1 = b.x + b.s + 24, w1 = g.W - x1 - 10; g.text(x1, 40, `corr = ${(nn > 2 ? corr(S1[0].slice(0, nn), S1[1].slice(0, nn)) : 0).toFixed(2)}`, { size: 14, bold: true, align: "left", mono: true, color: "s2", max: w1 });
+        g.text(x1, 66, `s₁ = ${P2[0].s.toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.7, 1), max: w1 }); g.text(x1, 88, `PCA pair: ${rPC.toFixed(2)}`, { size: 12, align: "left", mono: true, color: "ink2", alpha: g.seg(p, 0.7, 1), max: w1 }); } },
+    { how: 4, title: "The next pair is uncorrelated with the first", dur: 3.5,
+      text: `The second singular vectors give a second pair of directions (dashed). Its scores are uncorrelated with the first pair's (${cross12.toFixed(2)}) and correlate across views only ${r2.toFixed(2)} ($s_2$): here all the shared signal lives in pair 1.`,
+      draw(g, p) { const u = g.seg(p, 0.2, 0.7);
+        view(g, 0, Xc, EX, { title: "view 1: X", hl: 0, alpha: 0.35, arrows: [[P2[0].a, "s2", "a₁"], [P2[1].a, "s5", "a₂", u]] }); view(g, 1, Yc, EY, { title: "view 2: Y", hl: 0, alpha: 0.35, arrows: [[P2[0].b, "s2", "b₁"], [P2[1].b, "s5", "b₂", u]] });
+        const [mx, mw] = mid(g); [["pair 1", r1, "s2"], ["pair 2", r2, "s5"]].forEach(([nm, r, t], k) => g.text(mx + mw / 2, 40 + 24 * k, `${nm}: ${r.toFixed(2)}`, { size: 12, mono: true, bold: true, color: t, max: mw }));
+        g.wrap(mx + 4, 100, `corr(pair-1 score, pair-2 score) in view 1: ${cross12.toFixed(2)}`, mw - 8, { size: 11, color: "ink2", alpha: u }); } },
+    { how: 5, title: "Many features: add a ridge and test on new data", dur: 4,
+      text: `With 10 junk features added to each view and only ${NT} training objects, plain CCA (λ = 0) finds a correlation of ${rid[0][0].toFixed(2)} on them but only ${rid[0][1].toFixed(2)} on 2000 new objects: it fits noise. Adding λ = ${lamB} to the diagonals of both covariances (λ chosen on 500 separate validation objects) gives ${rid[1][0].toFixed(2)} on training and ${rid[1][1].toFixed(2)} on new data${rid[1][1] - rid[0][1] < 0.02 ? "; here the ridge barely helps, and the honest number is the one on new data" : ""}.`,
+      draw(g, p) { const x = g.W * 0.18, w = g.W * 0.64, h = g.H - 80, u = g.seg(p, 0, 0.7), vals = [rid[0][0], rid[0][1], rid[1][0], rid[1][1]].map((v) => v * u);
+        g.bars(x, 30, w, h, vals, { toneOf: (k) => (k % 2 ? "s2" : "s1"), max: 1, labels: ["λ = 0: training", "λ = 0: new data", `λ = ${lamB}: training`, `λ = ${lamB}: new data`] });
+        vals.forEach((v, k) => g.text(x + (k + 0.5) * w / 4, 30 + h * (1 - v) - 10, v.toFixed(2), { size: 11.5, mono: true, bold: true }));
+        const yt = 30 + h * (1 - rr); g.line([[x - 6, yt], [x + w + 6, yt]], { color: "ink", dash: [4, 4], lw: 1.2 }); g.text(x + w + 10, yt, `true ${rr}`, { size: 11, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch CCA run: whiten, cross-covary, decompose, project", steps, height: (w) => Math.max(280, Math.min(340, w * 0.47)) });
+})();
 </script>
 </body></html>

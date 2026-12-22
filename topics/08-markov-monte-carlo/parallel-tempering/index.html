@@ -119,5 +119,82 @@ function draw() {
   L.readout("#ro", ro);
 }
 init(); L.preview(ui.els.play, () => { while (S.t < 5000) sweep(); }, init); draw();
+// ---- mechanism flow: the lab's three-peak target (1-D, peaks 5 apart), a 6-rung ladder, parallel tempering swaps, then an SMC crowd and its evidence ----
+(() => {
+  const d = 5, K = 6, Q = L.Random(31), NP = 200;
+  const lT = (x) => { let s = 1e-300; for (let k = 0; k < 3; k++) s += SH[k] * L.normPdf(x, (k - 1) * d, SDS[k]); return Math.log(10 * s); }, l0 = (x) => lg(x, CSD), el = (x) => lT(x) - l0(x);
+  const BB = L.range(K).map((k) => ((CSD / WID) ** (2 * k / (K - 1)) - 1) / ((CSD / WID) ** 2 - 1)), hs = (b) => 2.4 / Math.sqrt((1 - b) / CSD ** 2 + b / WID ** 2);
+  const mh = (x, b) => { const y = x + hs(b) * Q.n(), a = (1 - b) * (l0(y) - l0(x)) + b * (lT(y) - lT(x)); return Math.log(Q.u()) < a ? y : x; };
+  const pk = (x) => (x < -d / 2 ? 0 : x < d / 2 ? 1 : 2);
+  // parallel tempering: walkers with ids, row k has temperature BB[k]; the bottom row (β = 1) starts on the left peak
+  let W = L.range(K).map((k) => ({ x: k === K - 1 ? -d : Q.n(0, CSD), id: k })); const HIST = [W.map((w) => ({ ...w }))]; let SWAP = null, t = 0; const cold = [], tries = [0, 0];
+  while (t < 4000) { t++; W.forEach((w, k) => (w.x = mh(w.x, BB[k]))); if (t <= 8) HIST.push(W.map((w) => ({ ...w })));
+    for (let k = t % 2; k + 1 < K; k += 2) { const a = (BB[k] - BB[k + 1]) * (el(W[k + 1].x) - el(W[k].x)); tries[1]++;
+      if (Math.log(Q.u()) < a) { tries[0]++; if (!SWAP && t > 8 && k + 1 === K - 1 && pk(W[k].x) !== pk(W[k + 1].x)) SWAP = { t, k, before: W.map((w) => ({ ...w })), a: Math.min(1, Math.exp(a)) }; [W[k], W[k + 1]] = [W[k + 1], W[k]]; } }
+    cold.push(W[K - 1].x); }
+  let moves = 0; for (let i = 1; i < cold.length; i++) if (pk(cold[i]) !== pk(cold[i - 1])) moves++;
+  const share = [0, 1, 2].map((j) => cold.filter((x) => pk(x) === j).length / cold.length);
+  // SMC: crowd from p0, reweight, resample, move, rung by rung
+  let P = L.range(NP).map(() => Q.n(0, CSD)); const SM = [{ x: P.slice() }]; let lz = 0;
+  for (let k = 1; k < K; k++) { const w = P.map((x) => Math.exp((BB[k] - BB[k - 1]) * el(x))), tot = L.sum(w), ess = tot * tot / L.sum(w.map((v) => v * v)); lz += Math.log(tot / NP);
+    const idx = []; let c = w[0], j = 0; const u0 = Q.u(); for (let i = 0; i < NP; i++) { const u = (i + u0) / NP * tot; while (c < u && j < NP - 1) c += w[++j]; idx.push(j); }
+    const res = idx.map((i) => P[i]), mv = res.map((x) => { for (let m = 0; m < 5; m++) x = mh(x, BB[k]); return x; });
+    SM[k - 1].w = w; SM[k - 1].mean = tot / NP; SM[k - 1].ess = ess; SM[k - 1].idx = idx; SM[k - 1].res = res; SM.push({ x: mv }); P = mv; }
+  const Z = Math.exp(lz), fin = share.map((_, j) => P.filter((x) => pk(x) === j).length / NP);
+  // drawing
+  const LB = (g) => ({ x: 64, y: 8, w: g.W * 0.64 - 64, rh: (g.H - 34) / K }), X = (b, x) => b.x + (x + LIM) / (2 * LIM) * b.w;
+  const ridge = L.linspace(-LIM, LIM, 160), RID = BB.map((b) => { const f = ridge.map((x) => (1 - b) * l0(x) + b * lT(x)), m = Math.max(...f); return f.map((v) => Math.exp(v - m)); });
+  function ladder(g, { alpha = 1, hl = -1 } = {}) { const b = LB(g);
+    BB.forEach((bt, k) => { const y0 = b.y + (k + 1) * b.rh, cold = k === K - 1, pts = ridge.map((x, i) => [X(b, x), y0 - 0.78 * b.rh * RID[k][i]]);
+      g.line([[X(b, -LIM), y0], ...pts, [X(b, LIM), y0]], { color: cold ? "s1" : "ink2", lw: cold ? 2 : 1.2, fill: g.a(cold ? "s1" : "ink2", cold ? 0.2 : 0.12), alpha: alpha * (hl < 0 || hl === k ? 1 : 0.45) });
+      g.text(b.x - 8, y0 - b.rh * 0.35, `β = ${bt.toFixed(bt < 0.1 && bt > 0 ? 3 : 2)}`, { size: 10.5, color: cold ? "s1" : "ink2", align: "right", bold: cold }); });
+    g.line([[b.x, b.y + K * b.rh], [b.x + b.w, b.y + K * b.rh]], { color: "axis", lw: 1 }); [-5, 0, 5].forEach((v) => g.text(X(b, v), b.y + K * b.rh + 11, String(v), { size: 10.5, color: "ink2" })); return b; }
+  const walk = (g, b, ws, { r = 6.5 } = {}) => ws.forEach((w, k) => g.dot(X(b, L.clamp(w.x, -LIM, LIM)), b.y + (k + 1) * b.rh - 8, r, { tone: COLS[w.id % 8], stroke: "surface" }));
+  const crowd = (g, b, xs, k, { tone = "s2", rs = null, alpha = 0.7 } = {}) => xs.forEach((x, i) => { if (Math.abs(x) < LIM) g.dot(X(b, x), b.y + (k + 1) * b.rh - 4 - 0.5 * b.rh * ((i * 0.618) % 1), rs ? rs[i] : 2, { tone, alpha }); });
+  const RX = (g) => g.W * 0.64 + 18, RW = (g) => g.W - RX(g) - 10, side = (g, rows, y = 22) => rows.forEach(([s, o]) => { if (s) g.text(RX(g), y, s, { size: 12, align: "left", max: RW(g), ...(o || {}) }); y += (o && o.gap) || 21; });
+  const steps = [
+    { how: 0, title: "Build a ladder from easy to hard", dur: 3.5,
+      text: `The target (bottom, $\\beta=1$) has three peaks 5 apart; a plain chain gets stuck in one. Above it, $p_\\beta\\propto p_0^{1-\\beta}\\,p^{\\beta}$ blends in the wide normal $p_0$ (top, $\\beta=0$). ${K} rungs here (the lab's default is 8); the widths shrink by equal factors.`,
+      draw(g, p) { const b = ladder(g, { alpha: g.seg(p, 0, 0.6) }); side(g, [["β = 0: wide, easy", { color: "ink2" }], ["  ↓ blend", { color: "ink2" }], ["β = 1: the target", { color: "s1", bold: true }], [null, { gap: 14 }], ["one walker per rung", { alpha: g.seg(p, 0.6, 1) }]]); } },
+    { how: 1, title: "Parallel tempering: a Metropolis step on every rung", dur: 4,
+      text: "Each rung has its own walker (one colour each) doing ordinary Metropolis steps on its own flattened density. Hot walkers (top) take big steps and roam freely. On the bottom rung the steps are small, and no walker crosses the empty valleys between peaks on its own.",
+      draw(g, p) { const b = ladder(g), s = Math.min(8, Math.floor(g.seg(p, 0, 0.95) * 9));
+        for (let k = 0; k < K; k++) { const pts = HIST.slice(0, s + 1).map((h) => [X(b, L.clamp(h[k].x, -LIM, LIM)), b.y + (k + 1) * b.rh - 8]); g.line(pts, { color: COLS[HIST[s][k].id % 8], lw: 1, alpha: 0.5 }); }
+        walk(g, b, HIST[s]); side(g, [[`sweep ${s} of 8`, { bold: true }], ["step size per rung:", { color: "ink2" }], ...BB.map((bt) => [`  β ${bt.toFixed(2)}: ${hs(bt).toFixed(2)}`, { mono: true, size: 11, gap: 17 }])]); } },
+    { how: 2, title: "Swap neighbours with a Metropolis test", dur: 5,
+      text: `After each sweep, neighbouring rungs propose to exchange their states, accepted with probability $\\min\\{1,\\exp[(\\beta_k-\\beta_{k+1})(\\ell(x_{k+1})-\\ell(x_k))]\\}$, $\\ell=\\log p-\\log p_0$. At sweep ${SWAP.t} the two bottom rungs swap (probability ${SWAP.a.toFixed(2)}): the cold row jumps to another peak in one move.`,
+      draw(g, p) { const b = ladder(g, { hl: -1 }), u = g.seg(p, 0.35, 0.8), ws = SWAP.before, k = SWAP.k;
+        ws.forEach((w, j) => { let x = w.x, y = b.y + (j + 1) * b.rh - 8; if (j === k || j === k + 1) { const o = j === k ? ws[k + 1] : ws[k]; y = g.lerp(y, b.y + (j === k ? k + 2 : k + 1) * b.rh - 8, u); }
+          g.dot(X(b, L.clamp(x, -LIM, LIM)), y, j === k || j === k + 1 ? 7.5 : 6, { tone: COLS[w.id % 8], stroke: j === k || j === k + 1 ? "ink" : "surface", alpha: j === k || j === k + 1 ? 1 : 0.5 }); });
+        const y1 = b.y + (k + 1) * b.rh - 8, y2 = b.y + (k + 2) * b.rh - 8; g.arrow(b.x + b.w + 8, y1, b.x + b.w + 8, y2, { color: "s2", lw: 2, bend: -0.4, p: g.seg(p, 0.1, 0.35) }); g.arrow(b.x + b.w + 8, y2, b.x + b.w + 8, y1, { color: "s2", lw: 2, bend: -0.4, p: g.seg(p, 0.1, 0.35) });
+        side(g, [[`sweep ${SWAP.t}: rungs ${k + 1} ↔ ${k + 2}`, { bold: true }], [`x upper = ${ws[k].x.toFixed(2)}`, { mono: true }], [`x lower = ${ws[k + 1].x.toFixed(2)}`, { mono: true }], [`accept prob. = ${SWAP.a.toFixed(2)}`, { mono: true, color: "s2", bold: true }], [u > 0.95 ? "accepted: states exchanged" : "", { color: "good", bold: true }]]); } },
+    { how: 2, title: "Keep only the bottom row", dur: 4,
+      text: `Over ${cold.length.toLocaleString("en")} sweeps ${Math.round(100 * tries[0] / tries[1])} % of swaps are accepted and the bottom row changes peak ${moves} times. Its draws give the peak shares ${share.map((v) => Math.round(100 * v) + " %").join(" / ")} (exact 20 / 50 / 30 %).`,
+      draw(g, p) { const x = 56, w = g.W * 0.64 - 56, h = g.H - 60, n = Math.max(2, Math.floor(g.seg(p, 0, 0.8) * cold.length)), st = Math.max(1, Math.floor(n / 600)), Y = (v) => 14 + (1 - (v + LIM) / (2 * LIM)) * h;
+        g.line([[x, 14], [x, 14 + h], [x + w, 14 + h]], { color: "axis", lw: 1 }); [-5, 0, 5].forEach((v) => { g.text(x - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }); g.line([[x, Y(v)], [x + w, Y(v)]], { color: "grid", lw: 1 }); });
+        const pts = []; for (let i = 0; i < n; i += st) pts.push([x + i / cold.length * w, Y(cold[i])]); g.line(pts, { color: "s1", lw: 1, alpha: 0.85 });
+        g.text(x + w / 2, 14 + h + 14, "sweep → (x of the bottom row)", { size: 11, color: "ink2" });
+        const c = [0, 1, 2].map((j) => cold.slice(0, n).filter((v) => pk(v) === j).length / n);
+        side(g, [[`sweeps: ${n.toLocaleString("en")}`, { bold: true }], ["share per peak:", { color: "ink2" }], ...["left", "middle", "right"].map((s, j) => [`  ${s}: ${Math.round(100 * c[j])} %  (exact ${[20, 50, 30][j]} %)`, { mono: true, size: 11 }])]); } },
+    { how: 3, title: "SMC: a crowd from p₀, weighted for the next rung", dur: 4,
+      text: `The other route: draw ${NP} particles from the wide $p_0$ (top rung). To move one rung down, give each particle the weight $w=\\exp[(\\beta_1-\\beta_0)\\,\\ell(x)]$; particles near the peaks get large weights (dot size). Effective sample size: ${Math.round(SM[0].ess)} of ${NP}.`,
+      draw(g, p) { const b = ladder(g), u = g.seg(p, 0.3, 0.8), mx = Math.max(...SM[0].w); crowd(g, b, SM[0].x, 0, { rs: SM[0].w.map((w) => g.lerp(2, 1 + 3.2 * Math.sqrt(w / mx), u)) });
+        side(g, [["rung 1 → 2", { bold: true }], [`β: 0 → ${BB[1].toFixed(3)}`, { mono: true }], [`mean weight ${SM[0].mean.toFixed(3)}`, { mono: true, alpha: u }], [`ESS ${Math.round(SM[0].ess)} / ${NP}`, { mono: true, alpha: u }]]); } },
+    { how: 4, title: "Resample, move, and repeat down the ladder", dur: 5.5,
+      text: "Resampling copies heavy particles and drops light ones; then every particle takes 5 Metropolis steps on the new rung so the copies spread out again. Rung by rung the crowd settles into all three peaks of the target at the same time.",
+      draw(g, p) { const b = ladder(g), k = Math.min(K - 1, 1 + Math.floor(g.seg(p, 0, 0.95) * (K - 1)));
+        for (let j = 0; j < k; j++) crowd(g, b, SM[j].x, j, { tone: "s4", alpha: 0.35 }); crowd(g, b, SM[k].x, k, { tone: "s2", alpha: 0.8 });
+        const c = [0, 1, 2].map((j) => SM[k].x.filter((x) => pk(x) === j).length / NP);
+        side(g, [[`now on rung ${k + 1} of ${K}`, { bold: true }], [`β = ${BB[k].toFixed(3)}`, { mono: true }], [`ESS before resampling: ${Math.round(SM[k - 1].ess)}`, { mono: true, size: 11 }], [`copies of the heaviest: ${Math.max(...L.range(NP).map((i) => SM[k - 1].idx.filter((j) => j === i).length))}`, { mono: true, size: 11 }], [null, { gap: 10 }], ["crowd per peak:", { color: "ink2" }], [c.map((v) => Math.round(100 * v) + "%").join(" / "), { mono: true }]]); } },
+    { how: 5, title: "Multiply the average weights: the evidence", dur: 4,
+      text: `Each average weight estimates the ratio of normalising constants of two neighbouring rungs, so their product estimates the target's constant. Here it is ${Z.toFixed(2)}; the true value built into the lab's target is 10.`,
+      draw(g, p) { const x = 40, w = g.W - 80, rh = Math.min(34, (g.H - 90) / (K - 1)); g.text(x, 18, "average weight per rung step", { size: 12, bold: true, align: "left" });
+        let prod = 1; SM.slice(0, K - 1).forEach((s, k) => { const u = g.seg(p, k * 0.13, k * 0.13 + 0.2), y = 34 + k * rh; prod *= s.mean;
+          g.text(x, y + rh / 2, `rung ${k + 1} → ${k + 2}`, { size: 11.5, align: "left", alpha: u }); g.box(x + 100, y + 5, (w * 0.4) * Math.min(1, Math.log(1 + s.mean) / Math.log(1 + Math.max(...SM.slice(0, K - 1).map((q) => q.mean)))) * u, rh - 10, { tone: "s4", r: 2, lw: 1 });
+          g.text(x + 110 + w * 0.4, y + rh / 2, `× ${s.mean.toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u }); g.text(x + w, y + rh / 2, `= ${prod.toFixed(3)}`, { size: 12, mono: true, align: "right", alpha: u, color: "ink2" }); });
+        g.chip(x + w, g.H - 26, `evidence estimate ${Z.toFixed(2)}  (true 10)`, { tone: "accent", align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+  ];
+  L.flow({ title: "Watch tempering run: a ladder, swaps, and a crowd that walks down it", steps, height: (w) => Math.max(310, Math.min(370, w * 0.58)) });
+})();
 </script>
 </body></html>

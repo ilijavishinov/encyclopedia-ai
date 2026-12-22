@@ -128,5 +128,67 @@ function draw() {
   L.readout("#ro", { "events": ev.length.toLocaleString("en"), "mean rate (simulated)": L.fmt(S.rate, 2), "mean rate μ/(1−η)": L.fmt(ui.v.mu / (1 - eta), 2), "triggered events": L.pct(S.kids), "Fano factor (simulated)": L.fmt(S.fano, 2), "Fano factor (theory)": L.fmt(ft, 2) });
 }
 init(); draw();
+// ---- mechanism flow: coin flips per time slice, exponential gaps, thinning, Hawkes children, and a maximum-likelihood fit (the lab's rate formulas) ----
+(() => {
+  const Q = L.Random(17), DT = 0.25, T1 = 12, MU = 1;
+  const coins = L.range(T1 / DT).map(() => Q.u()), hit = coins.map((u) => u < MU * DT), evs = L.range(hit.length).filter((k) => hit[k]).map((k) => (k + 0.5) * DT);
+  const gapsLong = L.range(400).map(() => Q.exp(MU)), A0 = 0.8, H = 48, rate = (t, A = A0) => MU * (1 + A * Math.sin((2 * Math.PI * (t - 9)) / DAY)), TOP = MU * (1 + A0);
+  const cand = []; for (let t = Q.exp(TOP); t < H; t += Q.exp(TOP)) { const y = Q.u() * TOP; cand.push({ t, y, keep: y < rate(t) }); }
+  // Hawkes, cluster view: spontaneous events at rate MU2, each has Poisson(ETA) children after Exp(BETA) delays
+  const MU2 = 0.35, ETA = 0.6, BETA = 1, HK = []; for (let t = Q.exp(MU2); t < H; t += Q.exp(MU2)) HK.push({ t, par: -1, gen: 0 });
+  for (let i = 0; i < HK.length; i++) { const m = Q.poisson(ETA); for (let c = 0; c < m; c++) { const t = HK[i].t + Q.exp(BETA); if (t < H) HK.push({ t, par: i, gen: HK[i].gen + 1 }); } }
+  const lamH = (t) => MU2 + L.sum(HK.filter((e) => e.t < t).map((e) => ETA * BETA * Math.exp(-BETA * (t - e.t))));
+  // maximum likelihood for the rhythm strength A from 10 days of thinned events
+  const LD = 240, fitEv = []; for (let t = Q.exp(TOP); t < LD; t += Q.exp(TOP)) if (Q.u() * TOP < rate(t)) fitEv.push(t);
+  const AS = L.linspace(0, 0.99, 100), LL = AS.map((A) => L.sum(fitEv.map((t) => Math.log(rate(t, A)))) - MU * LD), AH = AS[L.argmax(LL)];
+  const AX = (g, y, h, T) => ({ x: 46, y, w: g.W - 66, h, X: (t) => 46 + t / T * (g.W - 66) });
+  function axis(g, a, T, step, lab = "hours") { g.line([[a.x, a.y + a.h], [a.x + a.w, a.y + a.h]], { color: "axis", lw: 1 }); for (let t = 0; t <= T + 1e-9; t += step) g.text(a.X(t), a.y + a.h + 11, String(t), { size: 10.5, color: "ink2" }); g.text(a.x + a.w, a.y + a.h + 25, lab, { size: 10.5, color: "ink2", align: "right" }); }
+  const tick = (g, a, t, y0, y1, tone = "s1", lw = 2) => g.line([[a.X(t), y0], [a.X(t), y1]], { color: tone, lw });
+  const steps = [
+    { how: 0, title: "Chop time into slices; flip a coin in each", dur: 5,
+      text: `Constant rate $\\lambda=1$ event per hour, slices of $dt=0.25$ h. In every slice a biased coin shows "event" with probability $\\lambda\\,dt=0.25$. Over 12 hours this gives ${evs.length} events; with slices ever thinner this becomes the Poisson process.`,
+      draw(g, p) { const a = AX(g, 40, Math.min(170, g.H - 150), T1), BH = a.h - 10, k = Math.floor(g.seg(p, 0, 0.92) * coins.length), cw = a.w / coins.length;
+        g.text(a.x, 18, "coin per slice (bar = u): u < 0.25 → event", { size: 12, bold: true, align: "left" });
+        coins.forEach((u, i) => { const x = a.x + i * cw, on = i < k; g.box(x + 1, a.y + a.h - BH * u, cw - 2, BH * u, { fill: on ? g.a(hit[i] ? "s1" : "ink2", hit[i] ? 0.7 : 0.25) : g.a("ink2", 0.08), stroke: "rgba(0,0,0,0)", r: 1 }); });
+        g.line([[a.x, a.y + a.h - BH * 0.25], [a.x + a.w, a.y + a.h - BH * 0.25]], { color: "ink", lw: 1.2, dash: [4, 3] }); g.text(a.x - 4, a.y + a.h - BH * 0.25, "0.25", { size: 10.5, align: "right", color: "ink2" });
+        axis(g, a, T1, 2); const y = a.y + a.h + 50; g.text(a.x, y - 14, "events", { size: 11, color: "ink2", align: "left" }); g.line([[a.x, y + 12], [a.x + a.w, y + 12]], { color: "axis", lw: 1 });
+        evs.filter((t) => t / DT < k).forEach((t) => tick(g, a, t, y, y + 12));
+        g.text(a.x + a.w, 18, `slice ${Math.min(k, coins.length)} of ${coins.length}, events ${evs.filter((t) => t / DT < k).length}`, { size: 12, align: "right", mono: true }); } },
+    { how: 1, title: "Constant rate: exponential waits, Poisson counts", dur: 4,
+      text: `Because every slice is an independent coin, the wait until the next event has no memory: it is exponential with mean $1/\\lambda=1$ hour. The histogram of 400 simulated waits follows $\\lambda e^{-\\lambda t}$; counts in fixed windows are Poisson.`,
+      draw(g, p) { const a = AX(g, 20, 40, T1); g.line([[a.x, a.y + a.h], [a.x + a.w, a.y + a.h]], { color: "axis", lw: 1 }); evs.forEach((t) => tick(g, a, t, a.y + 20, a.y + a.h));
+        for (let i = 1; i < evs.length && i < 6; i++) { const x1 = a.X(evs[i - 1]), x2 = a.X(evs[i]); g.arrow(x1, a.y + 14, x2, a.y + 14, { color: "s3", lw: 1.4, head: 5, bend: -0.25, p: g.seg(p, 0, 0.3) }); if (evs[i] - evs[i - 1] >= 0.5) g.text((x1 + x2) / 2, a.y - 2, (evs[i] - evs[i - 1]).toFixed(2), { size: 10.5, color: "s3", alpha: g.seg(p, 0.2, 0.35) }); }
+        const b = { x: 46, y: 100, w: g.W - 66, h: g.H - 140 }, Hh = L.histogram(gapsLong, 0, 5, 20), dn = Hh.counts.map((c) => c / gapsLong.length / Hh.width), u = g.seg(p, 0.3, 0.85);
+        g.bars(b.x, b.y, b.w, b.h * u, dn, { tone: "s3", max: 1.05 }); const pts = L.range(101).map((k) => [b.x + k / 100 * b.w, b.y + b.h - b.h * Math.exp(-5 * k / 100) / 1.05]); g.line(pts, { color: "ink", lw: 2, alpha: g.seg(p, 0.7, 1) });
+        g.line([[b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis", lw: 1 }); [0, 1, 2, 3, 4, 5].forEach((v) => g.text(b.x + v / 5 * b.w, b.y + b.h + 11, String(v), { size: 10.5, color: "ink2" }));
+        g.text(b.x + b.w, b.y + 6, `mean wait ${L.mean(gapsLong).toFixed(2)} h; curve e^(−t)`, { size: 11.5, align: "right" }); g.text(b.x + b.w, b.y + b.h + 25, "wait (hours)", { size: 10.5, color: "ink2", align: "right" }); } },
+    { how: 2, title: "Changing rate: thinning", dur: 5,
+      text: `The lab's daily rhythm $\\lambda(t)=\\mu(1+0.8\\sin(2\\pi(t-9)/24))$ never exceeds ${TOP.toFixed(1)}. Draw candidates at the constant rate ${TOP.toFixed(1)}, give each a uniform height in $[0, ${TOP.toFixed(1)}]$, and keep it if the height is under the curve: ${cand.filter((c) => c.keep).length} of ${cand.length} kept, crowded around 15:00.`,
+      draw(g, p) { const a = AX(g, 20, g.H - 110, H), Y = (v) => a.y + a.h * (1 - v / (TOP * 1.08)), k = Math.floor(g.seg(p, 0, 0.85) * cand.length);
+        g.line([[a.x, Y(TOP)], [a.x + a.w, Y(TOP)]], { color: "ink2", lw: 1, dash: [4, 3] }); g.text(a.x - 4, Y(TOP), TOP.toFixed(1), { size: 10.5, align: "right", color: "ink2" });
+        g.line([[a.X(0), Y(0)], ...L.range(201).map((i) => [a.X(i / 200 * H), Y(rate(i / 200 * H))]), [a.X(H), Y(0)]], { color: "s7", lw: 2, fill: g.a("s7", 0.14) }); g.line([[a.X(0), Y(0)], [a.X(H), Y(0)]], { color: "axis", lw: 1 });
+        cand.slice(0, k).forEach((c) => g.dot(a.X(c.t), Y(c.y), 3.2, { tone: c.keep ? "s1" : "s8", alpha: c.keep ? 0.9 : 0.5 }));
+        axis(g, a, H, 6); const y = a.y + a.h + 34; cand.slice(0, k).filter((c) => c.keep).forEach((c) => tick(g, a, c.t, y, y + 14));
+        g.text(a.x + a.w, 12, "blue: kept   red: thinned out", { size: 11, align: "right", color: "ink2" }); } },
+    { how: 3, title: "Self-exciting (Hawkes): every event raises the rate", dur: 5.5,
+      text: `Spontaneous events (blue) arrive at rate ${MU2}. Each event adds a jump $\\eta\\beta$ to the intensity that fades like $e^{-\\beta t}$; equivalently it has on average $\\eta=${ETA}$ children (orange, linked to their parent), who can have children of their own. Events come in bursts: ${HK.filter((e) => e.par >= 0).length} of ${HK.length} here are triggered.`,
+      draw(g, p) { const a = AX(g, 20, g.H - 100, H), now = g.seg(p, 0, 0.95) * H, top = Math.max(2.4, ...L.range(150).map((i) => lamH(i / 150 * H))) * 1.05, Y = (v) => a.y + a.h * (1 - v / top);
+        const pts = []; for (let i = 0; i <= 300; i++) { const t = (i / 300) * now; pts.push([a.X(t), Y(lamH(t))]); } g.line([[a.X(0), Y(0)], ...pts, [a.X(now), Y(0)]], { color: "s7", lw: 2, fill: g.a("s7", 0.14) });
+        g.line([[a.X(0), Y(MU2)], [a.X(H), Y(MU2)]], { color: "ink2", lw: 1, dash: [4, 3] }); g.text(a.X(H), Y(MU2) - 8, `μ = ${MU2}`, { size: 10.5, align: "right", color: "ink2" });
+        axis(g, a, H, 6); const y = a.y + a.h + 34;
+        HK.filter((e) => e.t <= now).forEach((e) => { tick(g, a, e.t, y, y + 14, e.par < 0 ? "s1" : "s2"); if (e.par >= 0) g.arrow(a.X(HK[e.par].t), y - 2, a.X(e.t), y - 2, { color: "s2", lw: 1, bend: 0.35, head: 4, alpha: 0.7 }); }); } },
+    { how: 4, title: "Fit by maximum likelihood", dur: 4.5,
+      text: `The log-likelihood rewards a high intensity at the events and charges for intensity everywhere: $\\log L=\\sum_i\\log\\lambda(t_i)-\\int_0^T\\lambda(t)\\,dt$. For ${fitEv.length} thinned events over 10 days, trying every rhythm strength $A$ gives a peak at $\\hat A=${AH.toFixed(2)}$ (true 0.8).`,
+      draw(g, p) { const a = AX(g, 16, 60, LD), u = g.seg(p, 0, 0.5); g.line([[a.x, a.y + a.h], [a.x + a.w, a.y + a.h]], { color: "axis", lw: 1 }); fitEv.forEach((t) => tick(g, a, t, a.y + a.h - 12, a.y + a.h, "s1", 1));
+        const Y1 = (v) => a.y + a.h - 14 - (a.h - 16) * v / TOP; g.line(L.range(481).map((i) => [a.X(i / 2), Y1(rate(i / 2, AS[Math.round(u * L.argmax(LL))]))]), { color: "s7", lw: 1.6 });
+        for (let d = 0; d <= 10; d += 2) g.text(a.X(d * 24), a.y + a.h + 11, `day ${d}`, { size: 10.5, color: "ink2" });
+        const b = { x: 66, y: a.y + a.h + 40, w: g.W - 96, h: g.H - a.y - a.h - 78 }, lo = Math.min(...LL), hi = Math.max(...LL), X = (A) => b.x + A * b.w, Y = (v) => b.y + b.h * (1 - (v - lo) / (hi - lo));
+        g.line([[b.x, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis", lw: 1 }); [0, 0.5, 1].forEach((v) => g.text(X(v), b.y + b.h + 11, String(v), { size: 10.5, color: "ink2" }));
+        g.text(b.x + b.w, b.y + b.h + 25, "rhythm strength A", { size: 10.5, color: "ink2", align: "right" }); g.text(b.x - 8, b.y + b.h / 2, "log L", { size: 11, color: "ink2", align: "right" });
+        const n = Math.max(2, Math.round(u * L.argmax(LL)) + 1 + Math.round(g.seg(p, 0.5, 0.8) * (AS.length - L.argmax(LL)))); g.line(AS.slice(0, n).map((A, i) => [X(A), Y(LL[i])]), { color: "s7", lw: 2.2 });
+        if (p > 0.8) { g.line([[X(AH), b.y], [X(AH), b.y + b.h]], { color: "ink", dash: [4, 3], lw: 1.2 }); g.chip(X(AH), b.y + 10, `Â = ${AH.toFixed(2)}`, { tone: "accent" }); } } },
+  ];
+  L.flow({ title: "Watch point processes run: coins, waits, thinning, self-excitation, fitting", steps, height: (w) => Math.max(310, Math.min(370, w * 0.58)) });
+})();
 </script>
 </body></html>

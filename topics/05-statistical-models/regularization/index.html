@@ -134,5 +134,61 @@ function draw() {
   L.readout("#ro", { "train RMSE": L.fmt(rmse(m, tr), 3), "test RMSE": L.fmt(rmse(m, te), 3), "noise floor σ": ui.v.noise, "non-zero βⱼ": `${m.beta.filter((b) => Math.abs(b) > 1e-9).length} / ${deg}`, "best log λ (test)": L.fmt(grid[L.argmin(teE)], 1) });
 }
 gen(); draw();
+// ---- mechanism flow: degree-12 polynomial on the lab's first training points, penalised step by step ----
+(() => {
+  const D0 = tr.map((q) => q.slice()), n = D0.length, d = 12, XG = L.linspace(-1, 1, 81);
+  const fitOn = (data, lam, pen) => { const sv = tr; tr = data; const m = fitModel(d, lam, pen); tr = sv; return { beta: m.beta, b0: m.b0, curve: XG.map(m.pred), pred: m.pred }; };
+  const LG = L.linspace(-8, 0, 33), ridge = LG.map((l) => fitOn(D0, 10 ** l, "ridge")), lasso = LG.map((l) => fitOn(D0, 10 ** l, "lasso"));
+  const sse = (m, data) => L.sum(data.map((q) => (q[1] - m.pred(q[0])) ** 2)), pen = (m, l) => 10 ** l * n * L.sum(m.beta.map((b) => b * b));
+  const R = L.Random(5), fresh = L.range(6).map(() => L.range(n).map(() => { const x = R.u() * 2 - 1; return [x, f(x) + R.n(0, ui.v.noise)]; }));
+  const lo = fresh.map((s) => fitOn(s, 1e-8, "ridge")), hi = fresh.map((s) => fitOn(s, 1e-2, "ridge"));
+  const CG = L.linspace(-8, 0, 17), folds = 4, cv = CG.map((l) => L.mean(L.range(folds).map((k) => { const m = fitOn(D0.filter((_, i) => i % folds !== k), 10 ** l, "ridge"), v = D0.filter((_, i) => i % folds === k); return Math.sqrt(L.mean(v.map((q) => (q[1] - m.pred(q[0])) ** 2))); })));
+  const K1 = LG.findIndex((l) => l >= -2), LM = 2.2 * Math.max(sse(ridge[K1], D0), pen(ridge[K1], LG[K1])), cb = L.argmin(cv), FF = [...L.range(folds).map((k) => fitOn(D0.filter((_, i) => i % folds !== k), 10 ** CG[cb], "ridge")), fitOn(D0, 10 ** CG[cb], "ridge")], sl = (v) => Math.sign(v) * Math.log10(1 + Math.abs(v));
+  const pl = (g, x, y0, w, h, title) => { g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); if (title) g.text(x + 6, y0 + 11, title, { size: 11.5, align: "left", bold: true, max: w - 12 });
+    const X = (v) => x + 6 + ((v + 1) / 2) * (w - 12), Y = (v) => y0 + h / 2 - (L.clamp(v, -2.4, 2.4) / 2.4) * (h / 2 - 8); return { X, Y, cur: (c, o) => g.line(XG.map((v, i) => [X(v), Y(c[i])]), o) }; };
+  const truth = XG.map(f);
+  const coefs = (g, x, y0, w, h, beta, title, u = 1) => { g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(x + 6, y0 + 11, title, { size: 11.5, align: "left", bold: true, max: w - 12 });
+    const cy = y0 + 22 + (h - 40) / 2, hh = (h - 40) / 2, bw = (w - 12) / d, m = 6; g.line([[x + 4, cy], [x + w - 4, cy]], { color: "axis", lw: 1 });
+    beta.forEach((b, j) => { const v = (sl(b) / m) * hh * u, z = Math.abs(b) < 1e-9; g.ctx.fillStyle = g.c(z ? "grid" : "s7"); g.ctx.fillRect(x + 6 + j * bw + 1, Math.min(cy, cy - v), bw - 2, Math.max(z ? 2 : 1, Math.abs(v))); if (j % 2 === 0) g.text(x + 6 + (j + 0.5) * bw, y0 + h - 9, String(j + 1), { size: 10.5, color: "ink2" }); }); };
+  const half = (g) => g.W * 0.56;
+  const steps = [
+    { how: 0, title: "The usual loss: squared error of a degree-12 fit", dur: 3.5,
+      text: `${n} training points (orange, from the lab), a polynomial with ${d} powers of $x$ and almost no penalty. Minimising only $\\sum(y_i-\\hat y_i)^2$ gives a curve that bends to every point: sum of squared errors ${sse(ridge[0], D0).toFixed(2)}, but huge coefficients (bars, log scale).`,
+      draw(g, p) { const S = pl(g, 12, 12, half(g), g.H - 24, "fit, λ ≈ 0"), m = ridge[0], u = g.seg(p, 0.1, 0.6);
+        S.cur(truth, { color: "ink2", lw: 1.3, dash: [5, 4] }); S.cur(m.curve, { color: "s1", lw: 2.5, alpha: u });
+        D0.forEach((q) => { g.line([[S.X(q[0]), S.Y(q[1])], [S.X(q[0]), S.Y(m.pred(q[0]))]], { color: "s2", lw: 1.2, alpha: g.seg(p, 0.6, 0.9) }); g.dot(S.X(q[0]), S.Y(q[1]), 4, { tone: "s2" }); });
+        coefs(g, half(g) + 24, 12, g.W - half(g) - 36, g.H - 24, m.beta, "coefficients β₁…β₁₂ (signed log)", g.seg(p, 0.5, 1)); } },
+    { how: 1, title: "Ridge: add λ·Σβ² and turn λ up", dur: 5,
+      text: `Now the loss is $\\sum(y_i-\\hat y_i)^2+\\lambda n\\sum\\beta_j^2$. As $\\lambda$ grows from $10^{-8}$ to $10^{0}$ every coefficient shrinks smoothly toward 0 and the curve calms down. At $\\lambda=10^{-2}$: squared error ${sse(ridge[K1], D0).toFixed(2)}, penalty ${pen(ridge[K1], LG[K1]).toFixed(2)}.`,
+      draw(g, p) { const k = Math.min(LG.length - 1, Math.floor(g.seg(p, 0, 0.9) * LG.length)), kk = p >= 1 ? K1 : k, m = ridge[kk];
+        const S = pl(g, 12, 12, half(g), g.H - 24, `ridge fit, log₁₀ λ = ${LG[kk].toFixed(2)}`); S.cur(truth, { color: "ink2", lw: 1.3, dash: [5, 4] }); S.cur(m.curve, { color: "s1", lw: 2.5 }); D0.forEach((q) => g.dot(S.X(q[0]), S.Y(q[1]), 4, { tone: "s2" }));
+        const x = half(g) + 24, w = g.W - x - 12, h1 = (g.H - 36) * 0.62; coefs(g, x, 12, w, h1, m.beta, "coefficients");
+        const e = sse(m, D0), pp = pen(m, LG[kk]), tot = e + pp, mx = LM, y2 = 24 + h1, bw = w - 100;
+        [["sq. error", e, "s2"], ["penalty", pp, "s7"]].forEach(([lab, v, c], i) => { g.text(x, y2 + 12 + i * 24, lab, { size: 11.5, align: "left", color: "ink2" }); g.box(x + 70, y2 + 4 + i * 24, Math.max(1, Math.min(1, v / mx) * bw), 16, { tone: c, r: 3 }); g.text(x + 74 + Math.min(1, v / mx) * bw, y2 + 12 + i * 24, v.toFixed(2), { size: 11, align: "left", mono: true }); }); } },
+    { how: 1, title: "Lasso: λ·Σ|β| sets coefficients exactly to zero", dur: 5,
+      text: `With the absolute-value penalty, coordinate descent soft-thresholds each coefficient: $\\beta_j\\leftarrow\\operatorname{sign}(\\rho_j)\\max(|\\rho_j|-\\lambda n,0)/\\|x_j\\|^2$. Anything inside the threshold becomes exactly 0 (grey). Non-zero coefficients fall from ${lasso[0].beta.filter((b) => Math.abs(b) > 1e-9).length} to ${lasso[K1].beta.filter((b) => Math.abs(b) > 1e-9).length} at $\\lambda=10^{-2}$.`,
+      draw(g, p) { const k = Math.min(LG.length - 1, Math.floor(g.seg(p, 0, 0.9) * LG.length)), kk = p >= 1 ? K1 : k, m = lasso[kk], nz = m.beta.filter((b) => Math.abs(b) > 1e-9).length;
+        const S = pl(g, 12, 12, half(g), g.H - 24, `lasso fit, log₁₀ λ = ${LG[kk].toFixed(2)}`); S.cur(truth, { color: "ink2", lw: 1.3, dash: [5, 4] }); S.cur(m.curve, { color: "s1", lw: 2.5 }); D0.forEach((q) => g.dot(S.X(q[0]), S.Y(q[1]), 4, { tone: "s2" }));
+        const x = half(g) + 24, w = g.W - x - 12; coefs(g, x, 12, w, g.H - 70, m.beta, "coefficients");
+        g.chip(x, g.H - 34, `non-zero: ${nz} of ${d}`, { tone: "s7", align: "left" }); } },
+    { how: 2, title: "Bias against variance: refit on fresh samples", dur: 4.5,
+      text: "Six new training sets of the same size, each fitted twice. With $\\lambda\\approx0$ (left) the curves disagree wildly: high variance. With $\\lambda=10^{-2}$ (right) they nearly coincide but stay a little off the true curve: some bias for much less variance.",
+      draw(g, p) { const w = (g.W - 36) / 2, A = pl(g, 12, 12, w, g.H - 24, "λ ≈ 0"), B2 = pl(g, 24 + w, 12, w, g.H - 24, "λ = 10⁻²"), k = Math.max(1, Math.ceil(g.seg(p, 0, 0.8) * 6));
+        [A, B2].forEach((S) => S.cur(truth, { color: "ink", lw: 2, dash: [5, 4] }));
+        for (let j = 0; j < k; j++) { A.cur(lo[j].curve, { color: "s1", lw: 1.4, alpha: 0.65 }); B2.cur(hi[j].curve, { color: "s1", lw: 1.4, alpha: 0.65 }); } } },
+    { how: 3, title: "Choose λ by cross-validation", dur: 5,
+      text: `Split the ${n} points into ${folds} folds. For each $\\lambda$, fit on three folds and measure the error on the held-out one (hollow), then average the ${folds} errors. The curve is lowest at $\\log_{10}\\lambda=${CG[cb].toFixed(1)}$ (RMSE ${cv[cb].toFixed(3)}): that $\\lambda$ is used for the final fit on all points.`,
+      draw(g, p) { const k = Math.min(folds - 1, Math.floor(g.seg(p, 0, 0.5) * folds)), S = pl(g, 12, 12, half(g), g.H - 24, p < 0.55 ? `fold ${k + 1} held out` : `final fit, log₁₀ λ = ${CG[cb].toFixed(1)}`);
+        const m = p < 0.55 ? FF[k] : FF[folds];
+        S.cur(truth, { color: "ink2", lw: 1.3, dash: [5, 4] }); S.cur(m.curve, { color: "s1", lw: 2.5 });
+        D0.forEach((q, i) => (p < 0.55 && i % folds === k ? g.ring(S.X(q[0]), S.Y(q[1]), 4.5, { tone: "s2", lw: 2 }) : g.dot(S.X(q[0]), S.Y(q[1]), 4, { tone: "s2" })));
+        const x = half(g) + 24, w = g.W - x - 12, h = g.H - 24, u = g.seg(p, 0.5, 0.9), top = Math.min(3, Math.max(...cv)) * 1.05, Xp = (l) => x + 10 + ((l + 8) / 8) * (w - 20), Yp = (v) => 12 + h - 24 - (Math.min(v, top) / top) * (h - 50);
+        g.box(x, 12, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(x + 6, 23, "CV error by λ", { size: 11.5, align: "left", bold: true });
+        const nn = Math.max(1, Math.round(u * CG.length)); g.line(CG.slice(0, nn).map((l, i) => [Xp(l), Yp(cv[i])]), { color: "s1", lw: 2.2 }); CG.slice(0, nn).forEach((l, i) => g.dot(Xp(l), Yp(cv[i]), 2.5, { tone: "s1" }));
+        [-8, -4, 0].forEach((l) => g.text(Xp(l), 12 + h - 10, "10^" + l, { size: 10.5, color: "ink2" }));
+        if (p > 0.9) g.ring(Xp(CG[cb]), Yp(cv[cb]), 8, { tone: "ink" }); } },
+  ];
+  L.flow({ title: "Watch regularization work: penalty, shrinkage, cross-validation", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

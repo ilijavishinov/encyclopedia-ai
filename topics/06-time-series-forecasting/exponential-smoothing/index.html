@@ -98,5 +98,84 @@ function draw() {
   L.readout("#ro", { "in-sample one-step RMSE": L.fmt(r.sd, 3), "forecast MAE (24 steps)": L.fmt(mae, 3), "effective memory ≈ 1/α": L.fmt(1 / ui.v.a, 1) + " steps" });
 }
 gen(); draw();
+// ---- mechanism flow: the three Holt–Winters updates at one time step, then the recursion over the series (traces the lab's run()) ----
+(() => {
+  const Y = y.slice(), n = Y.length, A = 0.3, B = 0.05, G = 0.2, t0 = 50;
+  const tr = (a, b, gm) => { let l = L.mean(Y.slice(0, M)), b0 = (L.mean(Y.slice(M, 2 * M)) - l) / M, s = L.range(M).map((i) => Y[i] - l); const o = { L: [], T: [], S: [], F: [], lp: [], tp: [], sp: [] };
+    for (let t = 0; t < n; t++) { const f = l + b0 + s[t % M]; o.F.push(f); o.lp.push(l); o.tp.push(b0); o.sp.push(s[t % M]); const lp = l; l = a * (Y[t] - s[t % M]) + (1 - a) * (l + b0); b0 = b * (l - lp) + (1 - b) * b0; s[t % M] = gm * (Y[t] - l) + (1 - gm) * s[t % M]; o.L.push(l); o.T.push(b0); o.S.push(s.slice()); }
+    o.sse = L.mean(L.range(M, n).map((t) => (Y[t] - o.F[t]) ** 2)); return o; };
+  const R = tr(A, B, G), fc = L.range(H).map((h) => R.L[n - 1] + (h + 1) * R.T[n - 1] + R.S[n - 1][(n + h) % M]);
+  const AG = L.linspace(0.02, 0.98, 25), SS = AG.map((a) => tr(a, B, G).sse), aBest = AG[L.argmin(SS)];
+  const yadj = Y[t0] - R.sp[t0], prevF = R.lp[t0] + R.tp[t0], lnew = R.L[t0], ch = lnew - R.lp[t0], bnew = R.T[t0], resid = Y[t0] - lnew, k0 = t0 % M;
+  const lo = Math.min(...Y, ...fc) - 1, hi = Math.max(...Y, ...fc) + 1, f2 = (v) => v.toFixed(2);
+  const plot = (g, w, { upto = n, horizon = 0 } = {}) => { const x = 36, y0 = 12, h = g.H - 40; g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    const X = (t) => x + 4 + (t / (n + horizon - 1)) * (w - 8), Yp = (v) => y0 + h - 4 - ((v - lo) / (hi - lo)) * (h - 8);
+    g.line(L.range(upto).map((t) => [X(t), Yp(Y[t])]), { color: "s1", lw: 1.5 }); return { X, Y: Yp, x, y0, w, h }; };
+  const scale = (g, x, y, w, vals, labs, tones, u, dig = 2) => { const mn = Math.min(...vals) - 0.3, mx = Math.max(...vals) + 0.3, X = (v) => x + ((v - mn) / (mx - mn)) * w;
+    g.line([[x, y], [x + w, y]], { color: "axis", lw: 2 }); vals.forEach((v, k) => { if (k === vals.length - 1 && u <= 0) return; g.dot(X(v), y, k === vals.length - 1 ? 7 : 6, { tone: tones[k], alpha: k === vals.length - 1 ? u : 1 });
+      g.text(X(v), y + [-42, -20, 24][k], `${labs[k]} ${v.toFixed(dig)}`, { size: 11.5, color: tones[k], bold: true, alpha: k === vals.length - 1 ? u : 1 }); }); return X; };
+  const steps = [
+    { how: 0, title: "Level: a weighted pull toward the new value", dur: 4.5,
+      text: `At $t=${t0}$ the old level and trend predicted $\\ell_{t-1}+b_{t-1}=${f2(prevF)}$. The new value with last year's season removed is $y_t-s_{t-m}=${f2(Y[t0])}-(${f2(R.sp[t0])})=${f2(yadj)}$. The new level lies α = ${A} of the way from the prediction to it: $\\ell_t=${f2(lnew)}$.`,
+      draw(g, p) {
+        const P = plot(g, g.W * 0.5, { upto: t0 + 1 }); g.line(L.range(M, t0 + 1).map((t) => [P.X(t), P.Y(R.L[t])]), { color: "s3", lw: 2 }); g.ring(P.X(t0), P.Y(Y[t0]), 7, { tone: "accent" });
+        const x = g.W * 0.5 + 60, w = g.W - x - 30, u = g.seg(p, 0.3, 0.85), cur = g.lerp(prevF, lnew, u);
+        g.text(x + w / 2, 30, "ℓₜ = α·(yₜ − sₜ₋ₘ) + (1 − α)·(ℓₜ₋₁ + bₜ₋₁)", { size: 12, bold: true });
+        const X = scale(g, x, g.H / 2, w, [prevF, yadj, lnew], ["prediction", "adjusted y", "new level"], ["s2", "s1", "s3"], g.seg(p, 0.85, 1));
+        if (u > 0 && u < 1) g.dot(X(cur), g.H / 2, 6, { tone: "s3" });
+        g.text(x + w / 2, g.H / 2 + 60, `move α = ${A} of the gap`, { size: 12, color: "ink2", alpha: g.seg(p, 0.1, 0.3) });
+      } },
+    { how: 1, title: "Trend: smooth the change in level", dur: 4,
+      text: `The level moved by $\\ell_t-\\ell_{t-1}=${f2(ch)}$. The trend only takes β = ${B} of this news: $b_t=${B}\\cdot${f2(ch)}+${(1 - B).toFixed(2)}\\cdot${f2(R.tp[t0])}=${bnew.toFixed(3)}$ per step. A small β keeps the slope steady against noise.`,
+      draw(g, p) {
+        const P = plot(g, g.W * 0.5, { upto: t0 + 1 }); g.line(L.range(M, t0 + 1).map((t) => [P.X(t), P.Y(R.L[t])]), { color: "s3", lw: 2 });
+        const x = g.W * 0.5 + 60, w = g.W - x - 30, u = g.seg(p, 0.35, 0.85); g.text(x + w / 2, 30, "bₜ = β·(ℓₜ − ℓₜ₋₁) + (1 − β)·bₜ₋₁", { size: 12, bold: true });
+        const X = scale(g, x, g.H / 2, w, [R.tp[t0], ch, bnew], ["old trend", "level change", "new trend"], ["s7", "s1", "s3"], g.seg(p, 0.85, 1), 3), cur = g.lerp(R.tp[t0], bnew, u);
+        if (u > 0 && u < 1) g.dot(X(cur), g.H / 2, 6, { tone: "s3" });
+        g.text(x + w / 2, g.H / 2 + 60, `move β = ${B} of the gap`, { size: 12, color: "ink2", alpha: g.seg(p, 0.1, 0.3) });
+      } },
+    { how: 2, title: "Season: update this month's index only", dur: 4,
+      text: `What is left after removing the new level, $y_t-\\ell_t=${f2(resid)}$, is evidence about season ${k0 + 1} of ${M}. Its index moves γ = ${G} of the way from ${f2(R.sp[t0])} to it: ${f2(R.S[t0][k0])}. The other eleven indices wait for their own month.`,
+      draw(g, p) {
+        const P = plot(g, g.W * 0.5, { upto: t0 + 1 }); g.line(L.range(M, t0 + 1).map((t) => [P.X(t), P.Y(R.L[t])]), { color: "s3", lw: 2 }); g.line([[P.X(t0), P.Y(Y[t0])], [P.X(t0), P.Y(lnew)]], { color: "s4", lw: 3 });
+        const x = g.W * 0.5 + 50, w = g.W - x - 20, y0 = 50, h = g.H - 100, u = g.seg(p, 0.3, 0.85), vals = R.S[t0 - 1].slice(), mx = Math.max(...vals.map(Math.abs), Math.abs(resid)) * 1.1, Z = y0 + h / 2, bw = w / M;
+        vals[k0] = g.lerp(R.sp[t0], R.S[t0][k0], u); g.text(x + w / 2, 30, "sₜ = γ·(yₜ − ℓₜ) + (1 − γ)·sₜ₋ₘ", { size: 12, bold: true });
+        g.line([[x, Z], [x + w, Z]], { color: "axis", lw: 1 }); vals.forEach((v, k) => { const bh = (v / mx) * (h / 2); g.box(x + k * bw + 2, Math.min(Z, Z - bh), bw - 4, Math.abs(bh), { tone: k === k0 ? "accent" : "s4", r: 2, lw: 1, alpha: k === k0 ? 1 : 0.6 }); g.text(x + (k + 0.5) * bw, y0 + h + 12, String(k + 1), { size: 10.5, color: "ink2" }); });
+        const ry = Z - (resid / mx) * (h / 2); g.line([[x + k0 * bw - 4, ry], [x + (k0 + 1) * bw + 4, ry]], { color: "s4", lw: 2.5, dash: [4, 2] }); g.text(x + (k0 + 1) * bw + 8, ry, `y − ℓ = ${f2(resid)}`, { size: 11, align: "left", color: "ink" });
+      } },
+    { how: 3, title: "Repeat for every step: forecast, compare, update", dur: 5,
+      text: `The three updates run once per time step, from $t=${M}$ to ${n - 1}. Before each update the model makes its one-step forecast (orange); the gap to the real value is the error the optimiser will later minimise. Watch the level (green) and the twelve season indices (right) settle.`,
+      draw(g, p) {
+        const t = Math.max(M, Math.round(g.lerp(M, n - 1, g.seg(p, 0, 0.95)))), P = plot(g, g.W * 0.62, { upto: t + 1 });
+        g.line(L.range(M, t + 1).map((q) => [P.X(q), P.Y(R.L[q])]), { color: "s3", lw: 2 }); g.line(L.range(M, t + 1).map((q) => [P.X(q), P.Y(R.F[q])]), { color: "s2", lw: 1.4, alpha: 0.8 });
+        g.line([[P.X(t), P.Y(R.F[t])], [P.X(t), P.Y(Y[t])]], { color: "bad", lw: 2.5 }); g.dot(P.X(t), P.Y(R.F[t]), 4, { tone: "s2" });
+        const x = g.W * 0.62 + 56, w = g.W - x - 14, Z = g.H / 2, mx = Math.max(...R.S.flat().map(Math.abs)), bw = w / M;
+        g.text(x + w / 2, 28, `t = ${t}: error ${f2(Y[t] - R.F[t])}`, { size: 12, bold: true }); g.line([[x, Z], [x + w, Z]], { color: "axis", lw: 1 });
+        R.S[t].forEach((v, k) => { const bh = (v / mx) * (g.H / 2 - 60); g.box(x + k * bw + 1, Math.min(Z, Z - bh), bw - 2, Math.abs(bh), { tone: k === t % M ? "accent" : "s4", r: 2, lw: 1 }); });
+        g.text(x + w / 2, g.H - 20, "season indices", { size: 11, color: "ink2" });
+      } },
+    { how: 3, title: "Forecast: level + h × trend + season", dur: 4.5,
+      text: `After the last observation $\\ell_T=${f2(R.L[n - 1])}$ and $b_T=${R.T[n - 1].toFixed(3)}$. The forecast for $h$ steps ahead is the level carried forward along the trend (green dashed) plus the season index of that month: for $h=1$, ${f2(R.L[n - 1])} + ${R.T[n - 1].toFixed(3)} + (${f2(R.S[n - 1][n % M])}) = ${f2(fc[0])}.`,
+      draw(g, p) {
+        const P = plot(g, g.W - 50, { horizon: H }), u = g.seg(p, 0, 0.4), v = g.seg(p, 0.45, 0.95), T = n - 1;
+        g.line(L.range(M, n).map((q) => [P.X(q), P.Y(R.L[q])]), { color: "s3", lw: 1.6, alpha: 0.6 });
+        g.line([[P.X(T), P.Y(R.L[T])], [P.X(T + H * u), P.Y(R.L[T] + H * u * R.T[T])]], { color: "s3", lw: 2.2, dash: [5, 3] });
+        const k = Math.round(v * H); if (k > 0) { g.line([[P.X(T), P.Y(Y[T])], ...L.range(k).map((h) => [P.X(T + h + 1), P.Y(fc[h])])], { color: "s2", lw: 2.6 });
+          L.range(k).forEach((h) => g.line([[P.X(T + h + 1), P.Y(R.L[T] + (h + 1) * R.T[T])], [P.X(T + h + 1), P.Y(fc[h])]], { color: "s4", lw: 1.5, alpha: 0.7 })); }
+        g.line(L.range(H).map((h) => [P.X(T + h + 1), P.Y(fut[h])]), { color: "s1", lw: 1.2, dash: [3, 3], alpha: g.seg(p, 0.9, 1) * 0.8 });
+        g.line([[P.X(T + 0.5), P.y0], [P.X(T + 0.5), P.y0 + P.h]], { color: "ink2", dash: [4, 4], lw: 1 }); g.text(P.X(T) + 8, P.y0 + 14, "forecast →", { size: 11, color: "ink2", align: "left" });
+      } },
+    { how: 3, title: "Choose α by the one-step errors", dur: 3.5,
+      text: `Re-running the whole recursion for 25 values of α (β and γ held at ${B} and ${G}) gives the mean squared one-step error of each. The lowest is at α ≈ ${aBest.toFixed(2)}. The lab's "Optimise" button does the same search over α, β and γ together.`,
+      draw(g, p) {
+        const x = 70, y0 = 20, w = g.W - 110, h = g.H - 64, mn = Math.min(...SS), mx = Math.max(...SS), X = (a) => x + a * w, Yp = (s) => y0 + h - ((s - mn) / (mx - mn)) * h * 0.92;
+        g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); [0, 0.25, 0.5, 0.75, 1].forEach((a) => g.text(X(a), y0 + h + 12, String(a), { size: 10.5, color: "ink2" })); g.text(x + w / 2, y0 + h + 28, "α", { size: 11.5, color: "ink2" });
+        g.text(x - 8, Yp(mn), f2(mn), { size: 10.5, color: "ink2", align: "right" }); g.text(x - 8, Yp(mx), f2(mx), { size: 10.5, color: "ink2", align: "right" });
+        const k = Math.round(g.seg(p, 0, 0.8) * (AG.length - 1)); g.line(AG.slice(0, k + 1).map((a, i) => [X(a), Yp(SS[i])]), { color: "s2", lw: 2 }); AG.slice(0, k + 1).forEach((a, i) => g.dot(X(a), Yp(SS[i]), 3, { tone: "s2" }));
+        const u = g.seg(p, 0.85, 1); g.dot(X(aBest), Yp(Math.min(...SS)), 7, { tone: "accent", alpha: u }); g.chip(X(aBest), Yp(Math.min(...SS)) - 22, `best α ≈ ${aBest.toFixed(2)}`, { tone: "accent", alpha: u });
+      } },
+  ];
+  L.flow({ title: "Watch Holt–Winters run: three updates per step, then the forecast", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

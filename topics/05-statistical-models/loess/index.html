@@ -93,5 +93,72 @@ function draw() {
   L.readout("#ro", { "f̂(x₀)": L.fmt(lf.coef[0], 3), "window half-width h": L.fmt(lf.h, 2), "points in window": lf.w.filter((v) => v > 0).length, "points flagged (weight≈0)": rw.filter((v) => v < 0.05).length });
 }
 gen(); draw();
+// ---- mechanism flow (b13): one local fit at x0 = 4, the sweep over all x0, then the robustness pass, on 40 points ----
+(() => {
+  const R = L.Random(9), n = 40, X = L.range(n).map(() => 10 * R.u()).sort((a, b) => a - b), Y = X.map((x) => Math.sin(x * 0.9) + 0.1 * x + 0.25 * R.n());
+  [7, 21, 30].forEach((i, k) => (Y[i] += k === 1 ? -2.6 : 2.4));
+  const OUT = [7, 21, 30], f = 0.3, q = Math.ceil(f * n), x0 = 4;
+  function fitAt(x0, rw) {
+    const d = X.map((x) => Math.abs(x - x0)), h = d.slice().sort((a, b) => a - b)[q - 1] * 1.0001, w = d.map((di, i) => (di < h ? (1 - (di / h) ** 3) ** 3 : 0) * rw[i]);
+    let S = [0, 0, 0], T = [0, 0]; X.forEach((x, i) => { const u = x - x0; S[0] += w[i]; S[1] += w[i] * u; S[2] += w[i] * u * u; T[0] += w[i] * Y[i]; T[1] += w[i] * u * Y[i]; });
+    const det = S[0] * S[2] - S[1] * S[1] || 1e-12, a1 = (S[0] * T[1] - S[1] * T[0]) / det, a0 = (T[0] - S[1] * a1) / S[0]; return { a0, a1, h, w, d };
+  }
+  const one = X.map(() => 1), L0 = fitAt(x0, one), near = L.range(n).sort((a, b) => L0.d[a] - L0.d[b]);
+  const GX = L.range(101).map((k) => k / 10), C0 = GX.map((x) => fitAt(x, one));
+  const RW = [one]; let cur = one; for (let it = 0; it < 3; it++) { const fit = X.map((x) => fitAt(x, cur).a0), res = Y.map((y, i) => y - fit[i]), mad = L.quantile(res.map(Math.abs).sort((a, b) => a - b), 0.5);
+    cur = res.map((r) => { const u = r / (6 * mad); return Math.abs(u) < 1 ? (1 - u * u) ** 2 : 0; }); RW.push(cur); }
+  const fit0 = X.map((x) => fitAt(x, one).a0), res0 = Y.map((y, i) => y - fit0[i]), mad0 = L.quantile(res0.map(Math.abs).sort((a, b) => a - b), 0.5);
+  const CR = GX.map((x) => fitAt(x, RW[3]).a0), nDown = RW[3].filter((v) => v < 0.05).length;
+  const f2 = (v) => v.toFixed(2);
+  function frame(g) {
+    const x0p = 36, x1 = g.W - 14, y0 = 14, y1 = g.H - 30, Xf = (x) => x0p + (x / 10) * (x1 - x0p), Yf = (y) => y1 - ((y + 3) / 7.5) * (y1 - y0);
+    g.line([[x0p, y0], [x0p, y1], [x1, y1]], { color: "axis" }); for (let x = 0; x <= 10; x += 2) g.text(Xf(x), y1 + 11, String(x), { size: 10.5, color: "ink2" });
+    [-2, 0, 2, 4].forEach((y) => g.text(x0p - 5, Yf(y), String(y), { size: 10.5, color: "ink2", align: "right" }));
+    return { Xf, Yf, y0, y1 };
+  }
+  const win = (g, F, c, h, a = 1) => { g.ctx.fillStyle = g.a("s4", 0.1 * a); g.ctx.fillRect(F.Xf(Math.max(0, c - h)), F.y0, F.Xf(Math.min(10, c + h)) - F.Xf(Math.max(0, c - h)), F.y1 - F.y0); };
+  const dots = (g, F, rad, tone, alpha) => X.forEach((x, i) => g.dot(F.Xf(x), F.Yf(Y[i]), rad(i), { tone: tone(i), alpha: alpha(i) }));
+  const localLine = (g, F, s, c, a = 1) => g.line([[F.Xf(Math.max(0, c - s.h)), F.Yf(s.a0 - s.a1 * Math.min(c, s.h))], [F.Xf(Math.min(10, c + s.h)), F.Yf(s.a0 + s.a1 * Math.min(10 - c, s.h))]], { color: "s4", lw: 2.2, dash: [6, 4], alpha: a });
+  const steps = [
+    { how: 0, title: "Target x₀ = 4: take the nearest 30% of the points", dur: 3.5,
+      text: `40 points (3 of them outliers). With span $f=${f}$ the window holds the $\\lceil 0.3\\cdot 40\\rceil=${q}$ points closest to $x_0=4$. The window grows until it contains them; its half-width $h=${f2(L0.h)}$ is the distance to the ${q}th nearest point.`,
+      draw(g, p) { const F = frame(g), k = Math.min(q, Math.floor(g.seg(p, 0.05, 0.8) * q) + 1), hh = L0.d[near[k - 1]] * 1.0001, inW = new Set(near.slice(0, k));
+        win(g, F, x0, hh); dots(g, F, () => 3.6, (i) => (inW.has(i) ? "s4" : "s1"), (i) => (inW.has(i) ? 1 : 0.5));
+        g.line([[F.Xf(x0), F.y0], [F.Xf(x0), F.y1]], { color: "s4", lw: 1.5 }); g.chip(F.Xf(x0), F.y0 + 10, "x₀ = 4", { tone: "s4" });
+        g.text(F.Xf(9.9), F.y0 + 12, `${k} of ${q} points, h = ${f2(hh)}`, { size: 12, align: "right", bold: true }); } },
+    { how: 1, title: "Tricube weights: 1 at x₀, 0 at the edge", dur: 3.5,
+      text: `Each point in the window gets $w_i=(1-(|x_i-x_0|/h)^3)^3$. Close points count almost fully; at half the window the weight is still ${f2((1 - 0.125) ** 3)}; it falls to 0 at the edge. Dot size shows the weight.`,
+      draw(g, p) { const F = frame(g), u = g.seg(p, 0.1, 0.7); win(g, F, x0, L0.h);
+        dots(g, F, (i) => 2.5 + 6 * L0.w[i] * u + (1 - u) * (L0.w[i] > 0 ? 1.1 : 0), (i) => (L0.w[i] > 0 ? "s4" : "s1"), (i) => (L0.w[i] > 0 ? 1 : 0.45));
+        const ky = F.Yf(-2.3), kh = 50; g.line(L.range(61).map((k) => { const x = x0 - L0.h + (2 * L0.h * k) / 60, d = Math.abs(x - x0) / L0.h; return [F.Xf(x), ky - kh * (1 - d ** 3) ** 3 * u]; }), { color: "s4", lw: 2 });
+        g.text(F.Xf(x0 + L0.h) + 6, ky - 6, "tricube", { size: 11, align: "left", color: "s4", alpha: u }); g.line([[F.Xf(x0), F.y0], [F.Xf(x0), F.y1]], { color: "s4", lw: 1, alpha: 0.5 }); } },
+    { how: 2, title: "Weighted line; its height at x₀ is the smoothed value", dur: 3.5,
+      text: `A straight line is fitted to the window by weighted least squares: $\\hat a_0=${f2(L0.a0)}$, slope $\\hat a_1=${f2(L0.a1)}$. Only its value at $x_0$ is kept: the LOESS curve passes through $(4, ${f2(L0.a0)})$.`,
+      draw(g, p) { const F = frame(g); win(g, F, x0, L0.h); dots(g, F, (i) => 2.5 + 6 * L0.w[i], (i) => (L0.w[i] > 0 ? "s4" : "s1"), (i) => (L0.w[i] > 0 ? 1 : 0.45));
+        localLine(g, F, L0, x0, g.seg(p, 0.1, 0.5)); const u = g.seg(p, 0.5, 0.8); g.dot(F.Xf(x0), F.Yf(L0.a0), 7 * u, { tone: "s2", stroke: "surface", lw: 2 });
+        g.chip(F.Xf(x0) + 12, F.Yf(L0.a0) - 22, `f̂(4) = ${f2(L0.a0)}`, { tone: "s2", align: "left", alpha: u }); } },
+    { how: 3, title: "Repeat for every x₀: the window slides", dur: 5,
+      text: "The same three steps run at every target from 0 to 10, each with its own window, weights and line. Joining the kept heights gives the smooth curve. Near the ends the window is one-sided, which is why a local line beats a plain local average there.",
+      draw(g, p) { const F = frame(g), k = Math.round(p * 100), c = GX[k], s = C0[k]; win(g, F, c, s.h);
+        dots(g, F, (i) => 2.5 + 6 * s.w[i], (i) => (s.w[i] > 0 ? "s4" : "s1"), (i) => (s.w[i] > 0 ? 1 : 0.45));
+        g.line(C0.slice(0, k + 1).map((t, j) => [F.Xf(GX[j]), F.Yf(t.a0)]), { color: "s2", lw: 3 }); localLine(g, F, s, c); g.dot(F.Xf(c), F.Yf(s.a0), 6, { tone: "s2", stroke: "surface", lw: 2 });
+        g.text(F.Xf(9.9), F.y0 + 12, `x₀ = ${c.toFixed(1)}`, { size: 12, align: "right", bold: true, mono: true }); } },
+    { how: 3, title: "Robustness: residuals → bisquare weights", dur: 4,
+      text: `The outliers pulled the curve towards them. Compute each residual $r_i$ and the median absolute residual (${f2(mad0)}). A point gets the robustness weight $(1-(r_i/6\\,\\text{MAD})^2)^2$, which is 0 beyond $6\\cdot${f2(mad0)}=${f2(6 * mad0)}$. After 3 rounds, ${nDown} points have weight ≈ 0 (red).`,
+      draw(g, p) { const F = frame(g), u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.55, 0.9);
+        g.line(C0.map((t, j) => [F.Xf(GX[j]), F.Yf(t.a0)]), { color: "s2", lw: 3 });
+        X.forEach((x, i) => { g.line([[F.Xf(x), F.Yf(fit0[i])], [F.Xf(x), F.Yf(g.lerp(fit0[i], Y[i], u))]], { color: Math.abs(res0[i]) > 6 * mad0 ? "bad" : "ink2", lw: 1.3, alpha: 0.8 }); });
+        dots(g, F, (i) => 2.5 + 3 * (v ? RW[3][i] * v + (1 - v) : 1), (i) => (v > 0.5 && RW[3][i] < 0.05 ? "bad" : "s1"), () => 1);
+        g.text(F.Xf(9.9), F.y0 + 12, `MAD = ${f2(mad0)}, cut-off 6·MAD = ${f2(6 * mad0)}`, { size: 12, align: "right", bold: true, mono: true }); } },
+    { how: 3, title: "Refit with the robustness weights", dur: 3.5,
+      text: "Every local fit is repeated with tricube weight × robustness weight, so the flagged outliers no longer pull. The dashed curve is the first fit, the solid one after 3 robustness rounds: it follows the bulk of the data.",
+      draw(g, p) { const F = frame(g), u = g.seg(p, 0.1, 0.8);
+        dots(g, F, (i) => 2.5 + 3 * RW[3][i], (i) => (RW[3][i] < 0.05 ? "bad" : "s1"), () => 1);
+        g.line(C0.map((t, j) => [F.Xf(GX[j]), F.Yf(t.a0)]), { color: "s2", lw: 2, dash: [5, 4], alpha: 0.7 });
+        g.line(GX.map((x, j) => [F.Xf(x), F.Yf(g.lerp(C0[j].a0, CR[j], u))]), { color: "s2", lw: 3 });
+        OUT.forEach((i) => g.ring(F.Xf(X[i]), F.Yf(Y[i]), 9, { tone: "bad", lw: 1.5, alpha: u })); } },
+  ];
+  L.flow({ title: "Watch LOESS compute its curve, one window at a time", steps, height: (w) => Math.max(300, Math.min(370, w * 0.54)) });
+})();
 </script>
 </body></html>

@@ -105,5 +105,62 @@ function draw() {
 }
 ui.els.dose.closest(".ctl").style.display = "none"; init(); draw();
 
+// ---- mechanism flow: profiling the normal mean over its sd, then an unbounded profile (enzyme kinetics, low doses) ----
+(() => {
+  const NM = M.norm, Dn = NM.sim(L.Random(31), 20), mh = Dn.m, sh = Math.sqrt(Dn.s2), lmax = NM.ll(mh, sh, Dn), f2 = (v) => L.fmt(v, 2);
+  const MU = [mh - 0.75, mh + 0.75], SG = [0.45, 2.1], GR = 24, GC = 30, rel = (t, v) => NM.ll(t, v, Dn) - lmax;
+  const grid = L.range(GR).map((r) => L.range(GC).map((c) => { const t = MU[0] + (c + 0.5) / GC * (MU[1] - MU[0]), v = SG[1] - (r + 0.5) / GR * (SG[1] - SG[0]); return Math.exp(rel(t, v) / 3.5); }));
+  const TG = L.linspace(MU[0] + 0.05, MU[1] - 0.05, 23), PR = TG.map((t) => rel(t, NM.nu(t, Dn))), half = 1.96 * Math.sqrt(Dn.s2 / Dn.n) * 1.0;
+  const cross = (dir) => { let a = mh, b = mh + dir * 1.1; for (let k = 0; k < 50; k++) { const c = (a + b) / 2; if (rel(c, NM.nu(c, Dn)) > -CUT) a = c; else b = c; } return (a + b) / 2; }, CI = [cross(-1), cross(1)];
+  const T1 = mh - 0.45, VS = L.linspace(SG[0], SG[1], 60), slice = VS.map((v) => rel(T1, v));
+  // enzyme kinetics with doses only up to 1 (true K = 2): find a sample whose profile never falls 1.92 on the right
+  let E = null; for (let sd = 1; sd < 80 && !E; sd++) { const R = L.Random(sd * 41), X = L.range(20).map((i) => 1 * (i % 8 + 1) / 8), d = { n: 20, X, y: X.map((x) => x / (2 + x) + SIG * R.n()) };
+    const ks = L.linspace(Math.log(0.05), Math.log(400), 90).map(Math.exp), pr = ks.map((k) => M.mm.ll(k, M.mm.nu(k, d), d)), mx = Math.max(...pr), i = pr.indexOf(mx), rr = pr.map((v) => v - mx);
+    if (i > 5 && i < 60 && rr[0] < -CUT && Math.min(...rr.slice(i)) > -CUT) E = { ks, rr, k: ks[i] }; }
+  const left = (g) => ({ x0: 46, y0: 16, w: g.W * 0.52 - 56, h: g.H - 50 }), right = (g) => ({ x0: g.W * 0.6, y0: 16, w: g.W * 0.4 - 16, h: g.H - 50 });
+  function surf(g) { const b = left(g), X = (t) => b.x0 + (t - MU[0]) / (MU[1] - MU[0]) * b.w, Y = (v) => b.y0 + (SG[1] - v) / (SG[1] - SG[0]) * b.h;
+    g.matrix(b.x0, b.y0, b.w, b.h, grid, { lo: 0, hi: 1, tone: "s1" }); g.text(b.x0 + b.w / 2, g.H - 8, "μ  (interest)", { size: 11, color: "ink2" }); g.text(b.x0 - 6, b.y0 + b.h / 2, "σ", { size: 11.5, color: "ink2", align: "right" });
+    [0.5, 1, 1.5, 2].forEach((v) => g.text(b.x0 - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" })); [Math.ceil(MU[0] * 4) / 4, Math.round(mh * 4) / 4, Math.floor(MU[1] * 4) / 4].forEach((t) => g.text(X(t), b.y0 + b.h + 11, String(t), { size: 10.5, color: "ink2" }));
+    return { X, Y, b }; }
+  function prof(g, k, { cut = 0 } = {}) { const b = right(g), X = (t) => b.x0 + (t - MU[0]) / (MU[1] - MU[0]) * b.w, Y = (v) => b.y0 + Math.min(1, -v / 7) * b.h;
+    g.line([[b.x0, b.y0], [b.x0, b.y0 + b.h], [b.x0 + b.w, b.y0 + b.h]], { color: "axis", lw: 1 }); [0, -2, -4, -6].forEach((v) => g.text(b.x0 - 5, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    g.text(b.x0 + 4, b.y0 + 4, "profile ℓ − max", { size: 11, color: "ink2", align: "left" }); g.text(b.x0 + b.w / 2, g.H - 8, "μ", { size: 11, color: "ink2" });
+    const ok = (i) => PR[i] > -7; if (k > 1) g.line(TG.slice(0, k).map((t, i) => [X(t), Y(PR[i]), i]).filter((q) => ok(q[2])).map((q) => [q[0], q[1]]), { color: "s3", lw: 2.4 }); TG.slice(0, k).forEach((t, i) => { if (ok(i)) g.dot(X(t), Y(PR[i]), 3, { tone: "s3" }); });
+    if (cut > 0) { g.line([[b.x0, Y(-CUT)], [b.x0 + b.w, Y(-CUT)]], { color: "ink2", lw: 1.2, dash: [4, 4], alpha: cut }); g.line([[X(CI[0]), Y(-CUT)], [X(CI[1]), Y(-CUT)]], { color: "s3", lw: 4.5, alpha: cut }); } return { X, Y, b }; }
+  const steps = [
+    { how: 0, title: "Two parameters, one of interest", dur: 3,
+      text: `20 measurements, normal model. We want the mean $\\mu$; the sd $\\sigma$ is a nuisance we must estimate but do not report. The map shows the log-likelihood over both (bright = high).`,
+      draw(g, p) { const S = surf(g), a = g.seg(p, 0.3, 0.7); g.dot(S.X(mh), S.Y(sh), 5, { tone: "ink", alpha: a }); g.text(S.X(mh) + 8, S.Y(sh) - 10, "peak", { size: 11, bold: true, align: "left", alpha: a });
+        const b = right(g); g.text(b.x0, 40, "θ = μ  (interest)", { size: 12.5, bold: true, align: "left", color: "s3" }); g.text(b.x0, 64, "ν = σ  (nuisance)", { size: 12.5, bold: true, align: "left", color: "ink2" });
+        g.text(b.x0, 100, `peak at μ = ${f2(mh)}, σ = ${f2(sh)}`, { size: 12, mono: true, align: "left", alpha: a, max: b.w }); } },
+    { how: 1, title: "Fix μ, re-fit σ", dur: 4.5,
+      text: `Freeze $\\mu = ${f2(T1)}$ and slide along the vertical line: the best $\\sigma$ is ${f2(NM.nu(T1, Dn))} (for a normal it has a formula, $\\sqrt{s^2 + (\\bar x-\\mu)^2}$; in general a small fit). Its log-likelihood, ${f2(rel(T1, NM.nu(T1, Dn)))} below the peak, is the profile at this $\\mu$.`,
+      draw(g, p) { const S = surf(g), u = g.seg(p, 0.1, 0.75), vb = NM.nu(T1, Dn), v = g.lerp(SG[1] - 0.05, vb, u);
+        g.line([[S.X(T1), S.b.y0], [S.X(T1), S.b.y0 + S.b.h]], { color: "s3", lw: 1.6, dash: [4, 3] }); g.dot(S.X(T1), S.Y(v), 6, { tone: "s3", stroke: "ink" });
+        const b = right(g), X = (vv) => b.x0 + (vv - SG[0]) / (SG[1] - SG[0]) * b.w, Y = (l) => b.y0 + Math.min(1, -l / 8) * b.h;
+        g.line([[b.x0, b.y0 + b.h], [b.x0 + b.w, b.y0 + b.h]], { color: "axis", lw: 1 }); g.text(b.x0 + b.w / 2, g.H - 8, `σ along μ = ${f2(T1)}`, { size: 11, color: "ink2" });
+        g.line(VS.map((vv, i) => [X(vv), Y(slice[i]), slice[i]]).filter((q) => q[2] > -8).map((q) => [q[0], q[1]]), { color: "ink2", lw: 2 }); g.dot(X(v), Y(rel(T1, v)), 5, { tone: "s3" });
+        g.text(X(vb), Y(rel(T1, vb)) - 14, `best σ = ${f2(vb)}`, { size: 11.5, bold: true, alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 2, title: "Repeat along a grid of μ: the ridge", dur: 5,
+      text: `Do that for 23 values of $\\mu$. The best-$\\sigma$ points trace the ridge of the map (left); their heights form the profile curve (right). Away from $\\bar x$ the best $\\sigma$ grows: a wrong mean is partly excused by more noise.`,
+      draw(g, p) { const S = surf(g), k = Math.max(1, Math.round(g.seg(p, 0.05, 0.9) * TG.length));
+        g.line(TG.slice(0, k).map((t) => [S.X(t), S.Y(NM.nu(t, Dn))]), { color: "s3", lw: 2.4 }); TG.slice(0, k).forEach((t) => g.dot(S.X(t), S.Y(NM.nu(t, Dn)), 3, { tone: "s3" }));
+        const t = TG[k - 1]; g.line([[S.X(t), S.b.y0], [S.X(t), S.b.y0 + S.b.h]], { color: "s3", lw: 1, dash: [3, 3] }); prof(g, k); } },
+    { how: 3, title: "Peak and the 1.92 cut: a 95% interval", dur: 4,
+      text: `The profile peaks at $\\hat\\mu = ${f2(mh)}$. Every $\\mu$ whose profile is within $1.92 = \\chi^2_{1,0.95}/2$ of the top is kept: the 95% interval is ${f2(CI[0])} to ${f2(CI[1])}. It already accounts for not knowing $\\sigma$.`,
+      draw(g, p) { const S = surf(g); g.line(TG.map((t) => [S.X(t), S.Y(NM.nu(t, Dn))]), { color: "s3", lw: 2.4 });
+        const a = g.seg(p, 0.3, 0.7); CI.forEach((t) => g.line([[S.X(t), S.b.y0 + S.b.h], [S.X(t), S.Y(NM.nu(t, Dn))]], { color: "s3", lw: 1.8, dash: [4, 3], alpha: a }));
+        const P = prof(g, TG.length, { cut: a }); g.text((P.X(CI[0]) + P.X(CI[1])) / 2, P.Y(-CUT) + 16, `${f2(CI[0])} – ${f2(CI[1])}`, { size: 12, bold: true, color: "s3", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 4, title: "When the profile never drops far enough", dur: 4.5,
+      text: `Another model: enzyme rate $V x/(K+x)$ with doses only up to 1 while the true $K$ is 2. The profile for $K$ (log scale) peaks near ${f2(E.k)} but on the right it never falls 1.92 below the peak: any large $K$ fits almost as well. The interval is open: these data cannot bound $K$.`,
+      draw(g, p) { const x0 = 50, y0 = 18, w = g.W - 76, h = g.H - 52, lk = E.ks.map(Math.log), X = (k) => x0 + (Math.log(k) - lk[0]) / (lk[lk.length - 1] - lk[0]) * w, Y = (v) => y0 + Math.min(1, -v / 5) * h, u = g.seg(p, 0, 0.6);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); [0.1, 1, 10, 100].forEach((t) => g.text(X(t), y0 + h + 11, String(t), { size: 10.5, color: "ink2" })); [0, -2, -4].forEach((v) => g.text(x0 - 5, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w / 2, g.H - 8, "K (log scale)", { size: 11, color: "ink2" }); g.line([[x0, Y(-CUT)], [x0 + w, Y(-CUT)]], { color: "ink2", lw: 1.2, dash: [4, 4] });
+        g.line(E.ks.slice(0, Math.max(2, Math.round(E.ks.length * u))).map((k, i) => [X(k), Y(E.rr[i])]), { color: "s3", lw: 2.6 });
+        let lo = E.ks.findIndex((k, i) => E.rr[i] > -CUT); const a = g.seg(p, 0.65, 0.9); g.line([[X(E.ks[lo]), Y(-CUT)], [x0 + w - 10, Y(-CUT)]], { color: "s3", lw: 4.5, alpha: a }); g.arrow(x0 + w - 30, Y(-CUT), x0 + w, Y(-CUT), { color: "s3", lw: 4, alpha: a });
+        g.text(x0 + w, Y(-CUT) + 18, "upper end: ∞", { size: 12, bold: true, color: "s3", align: "right", alpha: a }); } },
+  ];
+  L.flow({ title: "Watch a profile likelihood being traced, one value at a time", steps, height: (w) => Math.max(290, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

@@ -139,5 +139,71 @@ function draw() {
 }
 reset(); draw();
 L.preview(ui.els.play, () => { iterate(); return S.length < 2000; }, reset, { draw });
+// ---- mechanism flow: random-walk Metropolis on the lab's correlated Gaussian, one decision at a time ----
+(() => {
+  const RHO = 0.9, SS = 0.5, f = (x, y) => targets.gauss.logp(x, y, RHO), Q = L.Random(21), x0 = [-1.3, -0.1];
+  const ch = []; let c = x0.slice();
+  for (let t = 0; t < 1500; t++) { const p = [c[0] + SS * Q.n(), c[1] + SS * Q.n()], r = Math.exp(f(...p) - f(...c)), u = Q.u(), ok = u < r; ch.push({ c, p, r, u, ok, up: r >= 1 }); if (ok) c = p; }
+  const it0 = ch[0], UP = ch.findIndex((s) => s.up), down = ch.findIndex((s, k) => k > UP && !s.up && s.r > 0.3 && s.r < 0.8), REJ = ch.findIndex((s, k) => k > 3 && !s.ok), BURN = 100;
+  const acc = ch.filter((s) => s.ok).length / ch.length, f2 = (v) => `(${v[0].toFixed(2)}, ${v[1].toFixed(2)})`, dens = (v) => Math.exp(f(...v));
+  const GN = 80, bg = (g) => { if (g.colors._bg) return g.colors._bg; const cv = document.createElement("canvas"); cv.width = cv.height = GN; const cx = cv.getContext("2d"), im = cx.createImageData(GN, GN);
+    for (let j = 0; j < GN; j++) for (let i = 0; i < GN; i++) { const x = -4 + (i + 0.5) * 8 / GN, y = 4 - (j + 0.5) * 8 / GN, col = L.seq(0.75 * Math.exp(f(x, y))), o = 4 * (j * GN + i); im.data.set([col[0], col[1], col[2], 255], o); }
+    cx.putImageData(im, 0, 0); return (g.colors._bg = cv); };
+  const MB = (g) => { const s = g.H - 36; return { x: 30, y: 10, s }; }, P = (b, v) => [b.x + (v[0] + 4) / 8 * b.s, b.y + (4 - v[1]) / 8 * b.s];
+  function map(g) { const b = MB(g), ctx = g.ctx; ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(bg(g), b.x, b.y, b.s, b.s); ctx.restore(); g.box(b.x, b.y, b.s, b.s, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 2, lw: 1 });
+    [-4, 0, 4].forEach((v) => { g.text(P(b, [v, -4])[0], b.y + b.s + 11, String(v), { size: 10.5, color: "ink2" }); g.text(b.x - 6, P(b, [0, v])[1], String(v), { size: 10.5, color: "ink2", align: "right" }); }); return b; }
+  const RX = (g) => MB(g).x + MB(g).s + 26, RW = (g) => g.W - RX(g) - 10;
+  function lines(g, arr, y = 26) { const X = RX(g), w = RW(g); arr.forEach(([s, o]) => { if (s) g.text(X, y, s, { size: 12.5, align: "left", max: w, ...(o || {}) }); y += (o && o.gap) || 22; }); return y; }
+  function propose(g, b, s, u, { circle = 1, label = true } = {}) { const A = P(b, s.c), B = P(b, s.p), rr = SS / 8 * b.s;
+    g.ring(...A, rr, { tone: "ink", dash: [3, 3], lw: 1.2, alpha: circle * 0.8 }); g.ring(...A, 2 * rr, { tone: "ink", dash: [2, 4], lw: 1, alpha: circle * 0.5 });
+    g.arrow(...A, g.lerp(A[0], B[0], u), g.lerp(A[1], B[1], u), { color: "ink", lw: 1.6, p: u > 0 ? 1 : 0, dash: [4, 3], head: 6 });
+    g.dot(...A, 6, { tone: "ink", stroke: "surface" }); if (u > 0.95) g.dot(...B, 5, { tone: "s4", stroke: "surface" });
+    if (label) { const d = B[0] >= A[0] ? 1 : -1; g.text(A[0] - d * 10, A[1] + 12, "current", { size: 11, bold: true, align: d > 0 ? "right" : "left" }); if (u > 0.95) g.text(B[0] + d * 9, B[1] - 8, "proposal", { size: 11, bold: true, align: d > 0 ? "left" : "right" }); } }
+  function test(g, y, s, p, X = RX(g), w = Math.min(RW(g), 240)) {
+    const xr = X + Math.min(1, s.r) * w, xu = X + s.u * w, a = g.seg(p, 0, 0.4), bq = g.seg(p, 0.4, 0.8);
+    g.line([[X, y], [X + w, y]], { color: "axis", lw: 2 }); g.text(X, y + 12, "0", { size: 10.5, color: "ink2" }); g.text(X + w, y + 12, "1", { size: 10.5, color: "ink2" });
+    g.box(X, y - 7, Math.min(1, s.r) * w * a, 14, { tone: "good", r: 2, lw: 1 }); g.text(Math.min(xr, X + w - 30), y - 18, `accept zone ${s.r >= 1 ? "(ratio ≥ 1: all)" : "= " + s.r.toFixed(2)}`, { size: 11, color: "good", alpha: a, bold: true });
+    if (bq > 0) { g.line([[xu, y - 12], [xu, y + 12]], { color: "ink", lw: 2.2, alpha: bq }); g.text(xu, y + 24, `u = ${s.u.toFixed(2)}`, { size: 11.5, alpha: bq, mono: true }); }
+    g.chip(X, y + 48, s.ok ? "accept: move" : "reject: stay", { tone: s.ok ? "good" : "bad", align: "left", alpha: g.seg(p, 0.85, 1) });
+  }
+  const steps = [
+    { how: 0, title: "Start somewhere and propose a random move", dur: 3.5,
+      text: `The target is the lab's correlated Gaussian ($\\rho=0.9$). The walker starts at ${f2(x0)}. A proposal is the current point plus Gaussian noise of size $s=0.5$ (dashed rings: 1 and 2 $s$): here ${f2(it0.p)}.`,
+      draw(g, p) { const b = map(g); propose(g, b, it0, g.seg(p, 0.35, 0.8), { circle: g.seg(p, 0, 0.35) });
+        lines(g, [[`current = ${f2(it0.c)}`, { bold: true }], ["proposal = current + 0.5·z", { color: "ink2" }], [`z ~ N(0, I)`, { color: "ink2" }], [p > 0.8 ? `proposal = ${f2(it0.p)}` : "", { color: "s4", bold: true }]]); } },
+    { how: 1, title: "Compare the target density at both points", dur: 3.5,
+      text: `Only the ratio matters, so the unknown normalising constant cancels: $p(\\text{proposal})/p(\\text{current})$ = ${L.fmt(dens(it0.p), 3)} / ${L.fmt(dens(it0.c), 3)} = ${L.fmt(it0.r, 3)}. Above 1 would mean uphill; here it is ${it0.r >= 1 ? "uphill" : "downhill"}.`,
+      draw(g, p) { const b = map(g); propose(g, b, it0, 1, { circle: 0.3 });
+        const X = RX(g), w = Math.min(RW(g), 230), bh = g.H - 150, mx = Math.max(dens(it0.p), dens(it0.c)), u = g.seg(p, 0, 0.6);
+        [[it0.c, "current", "ink"], [it0.p, "proposal", "s4"]].forEach(([v, n, t], k) => { const h = bh * dens(v) / mx * u, x = X + 20 + k * (w / 2);
+          g.box(x, 40 + bh - h, w / 2 - 40, h, { tone: t, r: 3, lw: 1 }); g.text(x + w / 4 - 20, 52 + bh, n, { size: 11.5, bold: true }); g.text(x + w / 4 - 20, 32 + bh - h, L.fmt(dens(v), 3), { size: 11.5, mono: true, alpha: u }); });
+        g.text(X, 18, "unnormalised density p(x)", { size: 11.5, color: "ink2", align: "left" });
+        g.chip(X + 10, 84 + bh, `ratio = ${L.fmt(it0.r, 3)}`, { tone: it0.r >= 1 ? "good" : "accent", align: "left", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 2, title: "Uphill: always accept. Downhill: accept with probability = ratio", dur: 5,
+      text: `Draw $u\\sim U(0,1)$ and move if $u<$ ratio. Iteration ${UP + 1} is uphill (ratio ${L.fmt(ch[UP].r, 2)}), so it is accepted whatever $u$ is. Iteration ${down + 1} is downhill with ratio ${ch[down].r.toFixed(2)}: $u$ = ${ch[down].u.toFixed(2)}, so it is ${ch[down].ok ? "accepted" : "rejected"}. Downhill moves are what let the walker spread over the whole distribution.`,
+      draw(g, p) { const b = map(g), first = p < 0.45, s = first ? ch[UP] : ch[down], q = first ? g.seg(p, 0, 0.45) : g.seg(p, 0.45, 1);
+        ch.slice(0, first ? UP : down).forEach((t) => { if (t.ok) g.line([P(b, t.c), P(b, t.p)], { color: "s3", lw: 1.6 }); });
+        propose(g, b, s, 1, { circle: 0 }); g.text(RX(g), 22, `iteration ${first ? UP + 1 : down + 1}: ${s.up ? "uphill" : "downhill"}`, { size: 12.5, bold: true, align: "left" });
+        g.text(RX(g), 44, `ratio = ${L.fmt(s.r, 3)}`, { size: 12, mono: true, align: "left" }); test(g, 100, s, q); } },
+    { how: 3, title: "Rejected: stay put and count the point again", dur: 4,
+      text: `At iteration ${REJ + 1} the proposal lands too far downhill (ratio ${L.fmt(ch[REJ].r, 3)}, $u$ = ${ch[REJ].u.toFixed(2)}): rejected. The walker stays, and the current point is written into the sample list a second time. These repeats are what give high-density points their extra weight.`,
+      draw(g, p) { const b = map(g), s = ch[REJ]; ch.slice(0, REJ).forEach((t) => { if (t.ok) g.line([P(b, t.c), P(b, t.p)], { color: "s3", lw: 1.6 }); });
+        propose(g, b, s, g.seg(p, 0, 0.3), { circle: 0 }); if (p > 0.4) { const B = P(b, s.p); g.text(B[0], B[1], "✕", { size: 18, bold: true, color: "bad", alpha: g.seg(p, 0.4, 0.55) }); }
+        const X = RX(g); g.text(X, 22, "sample list", { size: 12.5, bold: true, align: "left" });
+        const rows = []; for (let k = Math.max(0, REJ - 4); k <= REJ; k++) rows.push(k); const y0 = 44;
+        rows.forEach((k, j) => { const v = ch[k].ok ? ch[k].p : ch[k].c, last = k === REJ, a = last ? g.seg(p, 0.55, 0.8) : 1;
+          g.text(X, y0 + j * 22, `x${k + 1} = ${f2(v)}`, { size: 12, mono: true, align: "left", alpha: a, bold: last, color: last ? "bad" : "ink" });
+          if (!ch[k].ok) g.text(X + 170, y0 + j * 22, "(repeat)", { size: 11, align: "left", color: "ink2", alpha: a }); }); } },
+    { how: 3, title: "Repeat; drop the burn-in, keep the rest", dur: 4.5,
+      text: `Over ${ch.length.toLocaleString("en")} iterations ${Math.round(acc * 100)} % of proposals are accepted. The first ${BURN} draws still carry the arbitrary start (grey) and are thrown away; the rest (orange) cover the tilted ellipse of the target.`,
+      draw(g, p) { const b = map(g), k = Math.floor(g.seg(p, 0, 0.9) * ch.length), pts = ch.slice(0, k + 1).map((s) => P(b, s.ok ? s.p : s.c)), ctx = g.ctx;
+        g.line([P(b, x0), ...pts.slice(0, BURN)], { color: "ink2", lw: 1.2, alpha: 0.9 });
+        ctx.save(); ctx.fillStyle = g.a("s2", 0.55); pts.slice(BURN).forEach(([x, y]) => ctx.fillRect(x - 1.2, y - 1.2, 2.6, 2.6)); ctx.restore();
+        if (pts.length) g.dot(...pts[pts.length - 1], 5, { tone: "ink", stroke: "surface" });
+        const n = Math.min(k + 1, ch.length), a = ch.slice(0, n).filter((s) => s.ok).length;
+        lines(g, [[`iteration ${n.toLocaleString("en")}`, { bold: true }], [`accepted ${a} (${Math.round(100 * a / n)} %)`], [`burn-in: first ${BURN}`, { color: "ink2" }], [`kept: ${Math.max(0, n - BURN).toLocaleString("en")} samples`, { color: "s2", bold: true }]]); } },
+  ];
+  L.flow({ title: "Watch Metropolis–Hastings run: propose, compare, accept or stay", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

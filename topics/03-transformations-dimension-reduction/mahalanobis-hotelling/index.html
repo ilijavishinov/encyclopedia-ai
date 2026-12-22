@@ -92,5 +92,75 @@ function draw() {
   const pf = (v) => (v < 1e-4 ? "< 0.0001" : L.fmt(v, 4)); L.readout("#ro", { "true shift: ordinary / Mahalanobis": `${L.fmt(ui.v.len, 2)} / ${L.fmt(Math.sqrt(mahal2(d, r)), 2)}`, "T² in this sample": L.fmt(R0.T2, 2), "p-value of T²": pf(R0.pv), "p-values of the two t-tests": R0.pt.map(pf).join(" / "), "chance to detect: T²": L.pct(pT2(ui.v.dir)), "t-test 1 / t-test 2": `${L.pct(pt(ui.v.dir, 0), 0)} / ${L.pct(pt(ui.v.dir, 1), 0)}`, ...(mc ? { "1,000 studies: T² / either t-test": mc.map((v) => L.pct(v)).join(" / ") } : {}) });
 }
 compute(); draw();
+// ---- mechanism flow: covariance → whitening → distance → T² → F and p-value, on the lab's first sample ----
+(() => {
+  const G = Z.map((s) => s.map((x) => [x[0], x[1]])), H = R0, n1 = G[0].length, n2 = G[1].length, p = 2, nu = n1 + n2 - 2, f = (n1 * n2) / (n1 + n2);
+  const S = H.S, m = H.m, d = H.d, E = L.eigSym(S), V = E.vectors, iw = E.values.map((v) => 1 / Math.sqrt(v));
+  const Wm = [0, 1].map((a) => [0, 1].map((b) => V[a][0] * iw[0] * V[b][0] + V[a][1] * iw[1] * V[b][1]));          // S^(-1/2)
+  const wh = (x) => [Wm[0][0] * x[0] + Wm[0][1] * x[1], Wm[1][0] * x[0] + Wm[1][1] * x[1]];
+  const rel = G.map((s) => s.map((x) => [x[0] - m[0][0], x[1] - m[0][1]])), relW = rel.map((s) => s.map(wh)), dW = wh(d), dE = Math.hypot(...d), dM = Math.hypot(...dW);
+  const T2 = H.T2, F = H.F, d2 = nu - p + 1, pv = H.pv;
+  const fpdf = (x) => Math.exp(L.lgamma((p + d2) / 2) - L.lgamma(p / 2) - L.lgamma(d2 / 2) + (p / 2) * Math.log(p / d2) + (p / 2 - 1) * Math.log(x) - ((p + d2) / 2) * Math.log(1 + (p * x) / d2));
+  const crit = L.invert((x) => L.fCdf(x, p, d2), 0.95, 0, 1e3), xmax = Math.max(6, F * 1.25);
+  let lim = 3.8; const box = (g) => { const s = g.H - 30; return [10, 22, s, s]; }, at = (b, q) => [b[0] + ((q[0] + lim) / (2 * lim)) * b[2], b[1] + ((lim - q[1]) / (2 * lim)) * b[3]];
+  const frame = (g, b, t) => { g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const o = at(b, [0, 0]); g.line([[b[0], o[1]], [b[0] + b[2], o[1]]], { color: "grid", lw: 1 }); g.line([[o[0], b[1]], [o[0], b[1] + b[3]]], { color: "grid", lw: 1 }); g.text(b[0], 11, t, { size: 12.5, align: "left", bold: true }); };
+  const ell = (g, b, c, M, k, tone, alpha = 1) => { const e = L.eigSym(M); g.line(L.range(61).map((j) => { const t = (j / 60) * 2 * Math.PI, a = k * Math.sqrt(e.values[0]) * Math.cos(t), bb = k * Math.sqrt(e.values[1]) * Math.sin(t); return at(b, [c[0] + e.vectors[0][0] * a + e.vectors[0][1] * bb, c[1] + e.vectors[1][0] * a + e.vectors[1][1] * bb]); }), { color: tone, lw: 1.6, alpha }); };
+  const pts = (g, b, P, u = 0, Q = null) => P.forEach((s, k) => s.forEach((x, i) => { const q = Q ? [g.lerp(x[0], Q[k][i][0], u), g.lerp(x[1], Q[k][i][1], u)] : x, [px, py] = at(b, q); if (px < b[0] + 3 || px > b[0] + b[2] - 3 || py < b[1] + 3 || py > b[1] + b[3] - 3) return; g.dot(px, py, 2.6, { tone: k ? "s2" : "s1", alpha: 0.6 }); }));
+  const rx = (g) => box(g)[2] + 30, fx = (v) => v.toFixed(2);
+  const mat = (g, y, M, label) => { g.text(rx(g), y, label, { size: 12.5, align: "left", bold: true }); M.forEach((r, i) => g.text(rx(g), y + 22 + 18 * i, "[ " + r.map((v) => (v < 0 ? "" : " ") + v.toFixed(2)).join("  ") + " ]", { size: 12, align: "left", mono: true })); };
+  const steps = [
+    { how: 0, title: "Estimate the covariance", dur: 4,
+      text: `Two groups of ${n1} people, two variables each (the lab's sample, shown relative to group A's average). Pool the spread within each group into one covariance matrix $S$: variances ${fx(S[0][0])} and ${fx(S[1][1])} on the diagonal, covariance ${fx(S[0][1])} off it (correlation ${(S[0][1] / Math.sqrt(S[0][0] * S[1][1])).toFixed(2)}). Its 1- and 2-sd ellipses show how the cloud leans.`,
+      draw(g, pr) {
+        const b = box(g); frame(g, b, "as measured"); pts(g, b, rel);
+        const u = g.seg(pr, 0.3, 0.8); [1, 2].forEach((k) => { ell(g, b, [0, 0], S, k, "s1", u); ell(g, b, d, S, k, "s2", u); });
+        mat(g, 30, S, "pooled covariance S"); g.text(rx(g), 100, `= Σ (x − x̄)(x − x̄)ᵀ / (${n1} + ${n2} − 2)`, { size: 11.5, align: "left", color: "ink2", alpha: u });
+      } },
+    { how: 1, title: "Whiten: make the cloud round", dur: 4,
+      text: `Multiply every point by $S^{-1/2}$: rotate onto the ellipse's axes (variances ${fx(E.values[0])} and ${fx(E.values[1])}) and divide each axis by its standard deviation. The ellipses become circles: in the new coordinates both variables have variance 1 and no correlation.`,
+      draw(g, pr) {
+        const u = g.seg(pr, 0.15, 0.85), b = box(g); frame(g, b, u < 0.5 ? "as measured" : "whitened");
+        pts(g, b, rel, u, relW); const Mu = [[g.lerp(S[0][0], 1, u), g.lerp(S[0][1], 0, u)], [g.lerp(S[1][0], 0, u), g.lerp(S[1][1], 1, u)]];
+        [1, 2].forEach((k) => { ell(g, b, [0, 0], Mu, k, "s1"); ell(g, b, [g.lerp(d[0], dW[0], u), g.lerp(d[1], dW[1], u)], Mu, k, "s2"); });
+        mat(g, 30, Wm, "S^(-1/2)"); g.wrap(rx(g), 100, "The long axis is shrunk, the short axis is stretched.", g.W - rx(g) - 14, { size: 12, color: "ink2" });
+      } },
+    { how: 2, title: "Ordinary distance, after whitening", dur: 4.5,
+      text: `The gap between the two averages is $\\bar d = (${fx(d[0])}, ${fx(d[1])})$, length ${fx(dE)} as measured. It points ${dM > dE ? "across the lean, where the cloud is thin" : "along the lean, where the cloud is wide"}, so after whitening it is ${fx(dM)} long: the Mahalanobis distance $\\sqrt{\\bar d^\\top S^{-1}\\bar d}$.`,
+      draw(g, pr) {
+        lim = 1.7; const b = box(g), u = g.seg(pr, 0.35, 0.8); frame(g, b, (u < 0.5 ? "as measured" : "whitened") + " (zoomed in)");
+        const Mu = [[g.lerp(S[0][0], 1, u), g.lerp(S[0][1], 0, u)], [g.lerp(S[1][0], 0, u), g.lerp(S[1][1], 1, u)]];
+        ell(g, b, [0, 0], Mu, 1, "s1"); ell(g, b, [g.lerp(d[0], dW[0], u), g.lerp(d[1], dW[1], u)], Mu, 1, "s2");
+        pts(g, b, rel, u, relW); const e = [g.lerp(d[0], dW[0], u), g.lerp(d[1], dW[1], u)], o = at(b, [0, 0]), q = at(b, e);
+        g.arrow(o[0], o[1], q[0], q[1], { color: "ink", lw: 2.8, head: 9, p: g.seg(pr, 0, 0.3) });
+        g.text(rx(g), 30, `ordinary length: ${fx(dE)}`, { size: 13, align: "left", bold: true });
+        g.text(rx(g), 56, `after whitening: ${u > 0.95 ? fx(dM) : "…"}`, { size: 13, align: "left", bold: true, color: "s7" });
+        g.wrap(rx(g), 86, "Same arrow, measured in units of the cloud's own spread in that direction. Circles: 1 sd around each average.", g.W - rx(g) - 14, { size: 12, color: "ink2" }); lim = 3.8;
+      } },
+    { how: 3, title: "Hotelling's T²", dur: 3.5,
+      text: `Averages of bigger groups wobble less, so the squared distance is scaled by $\\tfrac{n_1 n_2}{n_1+n_2} = ${f}$: $T^2 = ${f}\\times ${fx(dM)}^2 = ${fx(T2)}$. With one variable this would be the square of the two-sample $t$ statistic.`,
+      draw(g, pr) {
+        const x = 20, w = g.W - 40, y0 = 40;
+        [[`squared distance  d_M²`, dM * dM, "s7"], [`× sample-size factor ${n1}·${n2}/(${n1}+${n2}) = ${f}`, null, "ink2"], [`T² = ${fx(T2)}`, T2, "s7"]].forEach(([t, v, c], k) => {
+          const a = g.seg(pr, k * 0.25, k * 0.25 + 0.3), y = y0 + k * 62; g.text(x, y, t, { size: 14, align: "left", bold: true, alpha: a, color: k === 1 ? "ink2" : "ink" });
+          if (v != null) g.box(x, y + 14, Math.max(4, (w * v) / Math.max(T2, dM * dM)) * a, 18, { tone: c, r: 3, alpha: a }); });
+        g.text(x, y0 + 3 * 62 + 8, `${fx(dM * dM)} × ${f} = ${fx(T2)}`, { size: 13, align: "left", mono: true, alpha: g.seg(pr, 0.8, 1) });
+      } },
+    { how: 4, title: "From T² to F to a p-value", dur: 4.5,
+      text: `Rescale: $F = \\tfrac{\\nu - p + 1}{\\nu p} T^2 = \\tfrac{${d2}}{${nu}\\cdot ${p}}\\cdot ${fx(T2)} = ${fx(F)}$ with $\\nu = ${nu}$. If the groups had the same average, $F$ would follow an $F(${p}, ${d2})$ distribution. The shaded tail beyond ${fx(F)} is the p-value, ${pv < 1e-4 ? "below 0.0001" : pv.toFixed(4)}${pv < 0.05 ? " — below 5%: the shift is detected" : " — not below 5%"}.`,
+      draw(g, pr) {
+        const x0 = 40, x1 = g.W - 20, y0 = g.H - 40, y1 = 40, X = (v) => x0 + (v / xmax) * (x1 - x0), ymax = 1.05, Y = (v) => y0 - Math.sqrt(v / ymax) * (y0 - y1);
+        g.line([[x0, y0], [x1, y0]], { color: "axis", lw: 1.2 }); [0, 2, 4, 6, 8, 10, 12, 15, 20, 30].filter((v) => v <= xmax).forEach((v) => g.text(X(v), y0 + 12, String(v), { size: 10.5, color: "ink2" }));
+        const xs = L.range(301).map((i) => 0.001 + (i / 300) * xmax), cur = xs.map((v) => [X(v), Y(Math.min(ymax, fpdf(v)))]);
+        g.line(cur, { color: "ink2", lw: 2 });
+        const u = g.seg(pr, 0.3, 0.7), tail = xs.filter((v) => v >= F).map((v) => [X(v), Y(Math.min(ymax, fpdf(v)))]);
+        if (tail.length && u > 0) g.line([[X(F), y0], ...tail, [x1, y0]], { close: true, fill: g.a("s7", 0.45 * u), color: "s7", lw: 0.5 });
+        g.line([[X(crit), y0], [X(crit), y1]], { color: "axis", lw: 1, dash: [4, 3] }); g.text(X(crit) + 4, y1 + 4, `5% cut-off ${fx(crit)}`, { size: 11, align: "left", color: "ink2" });
+        const fxp = X(Math.min(F, xmax)); g.line([[fxp, y0], [fxp, y1 + 24]], { color: "s7", lw: 2.4, alpha: g.seg(pr, 0, 0.3) }); g.chip(fxp, y1 + 24, `F = ${fx(F)}`, { tone: "s7", alpha: g.seg(pr, 0, 0.3) });
+        g.text(x1, y1 + 50, `p = ${pv < 1e-4 ? "< 0.0001" : pv.toFixed(4)}`, { size: 14, bold: true, align: "right", alpha: g.seg(pr, 0.6, 0.9) });
+        g.text(x0, 16, `density of F(${p}, ${d2}) when there is no shift (square-root scale)`, { size: 12.5, align: "left", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch Hotelling's T² run: covariance → whiten → distance → T² → p-value", steps, height: (w) => Math.max(320, Math.min(400, w * 0.56)) });
+})();
 </script>
 </body></html>

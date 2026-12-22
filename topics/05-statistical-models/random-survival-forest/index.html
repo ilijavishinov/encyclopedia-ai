@@ -120,5 +120,88 @@ function draw() {
   L.readout("#ro", { "trees": trees.length, "C-index on 500 new patients: forest": L.fmt(s.rsf, 3), "Cox": L.fmt(s.cox, 3), "perfect risk score": L.fmt(s.best, 3), "forest out-of-bag C": L.fmt(s.oob, 3), "censored": L.pct(L.mean(train.map((r) => 1 - r.e)), 0), "2-year survival: forest / Cox / truth": [Sf[g2], Sc[g2], St[g2]].map((v) => L.pct(v, 0)).join(" / ") });
 }
 init(); growAll(); draw();
+// ---- mechanism flow: one survival tree grown on a bootstrap sample of the lab's patients, then the forest average ----
+(() => {
+  const RR = L.Random(77), n = train.length, cnt = new Uint16Array(n); for (let i = 0; i < n; i++) cnt[RR.int(n)]++;
+  const bag = []; train.forEach((r, i) => { for (let k = 0; k < cnt[i]; k++) bag.push(r); }); bag.sort((a, b) => a.t - b.t);
+  const oob = L.mean(Array.from(cnt).map((c) => +(c === 0))), splits = [], leaves = []; let cand = null, root = null;
+  function growR(s, depth, bx) {
+    const cs = []; let best = null, bs = 0; for (let j = 0; j < 2; j++) for (let a = 0; a < 8; a++) { const c = s[RR.int(s.length)].x[j], v = logrank(s, j, c); cs.push([j, c, v]); if (v > bs) { bs = v; best = [j, c]; } }
+    if (!cand) { cand = cs; root = best && { j: best[0], c: best[1], v: bs, L: s.filter((r) => r.x[best[0]] <= best[1]), R: s.filter((r) => r.x[best[0]] > best[1]) }; }
+    if (!best || depth > 12) { const H = chf(s); leaves.push({ bx, H, m: L.sum(Array.from(H)), s, ev: L.sum(s.map((r) => r.e)) }); return; }
+    const [j, c] = best; splits.push({ j, c, bx, depth, v: bs });
+    const b1 = bx.slice(), b2 = bx.slice(); if (j === 0) { b1[1] = c; b2[0] = c; } else { b1[3] = c; b2[2] = c; }
+    growR(s.filter((r) => r.x[j] <= c), depth + 1, b1); growR(s.filter((r) => r.x[j] > c), depth + 1, b2);
+  }
+  growR(bag, 0, [-1, 1, -1, 1]);
+  const D = Math.max(...splits.map((s) => s.depth)) + 1, ms = leaves.map((l) => l.m).sort((a, b) => a - b), rk = (m) => ms.indexOf(m) / Math.max(1, ms.length - 1);
+  const Q = q.slice(), myLeaf = leaves.find((l) => Q[0] >= l.bx[0] && Q[0] <= l.bx[1] && Q[1] >= l.bx[2] && Q[1] <= l.bx[3]);
+  const LV = trees.map((t) => leafOf(t, Q).H), AVG = TG.map((_, k) => L.mean(LV.map((h) => h[k]))), risk = L.sum(AVG);
+  const sq = (g) => { const s = g.H - 24; return { x: 12, y: 12, s, X: (v) => 12 + ((v + 1) / 2) * s, Y: (v) => 12 + s - ((v + 1) / 2) * s }; };
+  const frame = (g, title) => { const S = sq(g); g.box(S.x, S.y, S.s, S.s, { fill: "surface", stroke: "grid", r: 3, lw: 1 }); g.ttl = title; return S; };
+  const ttl = (g) => { if (!g.ttl) return; g.font(11.5, true); const w = g.ctx.measureText(g.ttl).width + 10; g.box(15, 15, w, 18, { fill: "surface", stroke: "surface", r: 3, alpha: 0.85 }); g.text(20, 24, g.ttl, { size: 11.5, align: "left", bold: true }); g.ttl = null; };
+  const pts = (g, S, list, a = 0.55) => list.forEach((r) => (r.e ? g.dot(S.X(r.x[0]), S.Y(r.x[1]), 2.2, { tone: "ink", alpha: a }) : g.ring(S.X(r.x[0]), S.Y(r.x[1]), 2.4, { tone: "ink2", lw: 1, alpha: a })));
+  const cut = (g, S, sp, u, o = {}) => { const [x0, x1, y0, y1] = sp.bx; if (sp.j === 0) g.line([[S.X(sp.c), S.Y(y0)], [S.X(sp.c), S.Y(g.lerp(y0, y1, u))]], o); else g.line([[S.X(x0), S.Y(sp.c)], [S.X(g.lerp(x0, x1, u)), S.Y(sp.c)]], o); };
+  const panel = (g) => { const x = g.H + 4; return { x, w: g.W - x - 12 }; };
+  const surv = (g, x, y, w, h, curves, title) => {
+    g.box(x, y, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); if (title) g.text(x + 6, y + 11, title, { size: 11.5, align: "left", bold: true, max: w - 12 });
+    const Xp = (t) => x + 8 + (t / TM) * (w - 16), Yp = (s) => y + h - 8 - s * (h - 30);
+    curves.forEach((c) => { const pts2 = [[Xp(0), Yp(1)]]; TG.forEach((t, k) => { const v = Math.exp(-c.H[k]); pts2.push([Xp(t - TM / NG), pts2[pts2.length - 1][1]], [Xp(t), Yp(v)]); }); g.line(pts2.slice(0, Math.max(2, Math.round(pts2.length * (c.u ?? 1)))), { color: c.color, lw: c.lw || 2, alpha: c.alpha ?? 1, dash: c.dash }); });
+    g.text(x + w - 8, y + h - 14, "years →", { size: 10.5, align: "right", color: "ink2" }); return { Xp, Yp };
+  };
+  const steps = [
+    { how: 0, title: "Draw a bootstrap sample of patients", dur: 3.5,
+      text: `This tree gets ${n} draws with replacement from the lab's ${n} patients. Bigger dots were drawn several times; the ${(100 * oob).toFixed(0)} % never drawn (rings) are this tree's out-of-bag test patients. Filled = event seen, hollow = censored.`,
+      draw(g, p) { const S = frame(g, "training patients (2 features)"), u = g.seg(p, 0.1, 0.8);
+        train.forEach((r, i) => { const k = cnt[i], show = (i / n) < u; if (!show) { g.dot(S.X(r.x[0]), S.Y(r.x[1]), 2, { tone: "ink2", alpha: 0.3 }); return; }
+          if (k === 0) g.ring(S.X(r.x[0]), S.Y(r.x[1]), 3.2, { tone: "s5", lw: 1.4 }); else g.dot(S.X(r.x[0]), S.Y(r.x[1]), 1.6 + 1.3 * k, { tone: r.e ? "ink" : "ink2", alpha: 0.7 }); });
+        const P2 = panel(g); g.text(P2.x, 40, "times drawn", { size: 12.5, bold: true, align: "left" });
+        const hist = [0, 1, 2, 3, 4].map((k) => Array.from(cnt).filter((c) => (k === 4 ? c >= 4 : c === k)).length);
+        g.bars(P2.x, 60, P2.w, g.H * 0.45, hist.map((h) => h * u), { max: Math.max(...hist), labels: ["0", "1", "2", "3", "4+"], toneOf: (k) => (k ? "ink2" : "s5") });
+        g.text(P2.x, 60 + g.H * 0.45 + 30, `out-of-bag: ${(100 * oob).toFixed(0)} % (≈ 37 %)`, { size: 12, align: "left", alpha: g.seg(p, 0.8, 1) }); ttl(g); } },
+    { how: 1, title: "Try random cut points, keep the best log-rank", dur: 4.5,
+      text: `At the root, ${cand.length} random cuts are tried (8 per feature). For each, the log-rank statistic compares the event counts on the two sides with what equal survival would give. The winner, feature ${root.j + 1} at ${root.c.toFixed(2)}, scores ${root.v.toFixed(2)}.`,
+      draw(g, p) { const S = frame(g, "candidate cuts at the root"); pts(g, S, bag, 0.35); const k = Math.min(cand.length, Math.floor(g.seg(p, 0, 0.8) * cand.length) + 1), vmax = Math.max(...cand.map((c) => c[2]));
+        cand.slice(0, k).forEach(([j, c, v], i) => { const win = p > 0.85 && j === root.j && c === root.c, o = { color: win ? "accent" : "ink2", lw: win ? 3 : 1, alpha: win ? 1 : i === k - 1 && p < 0.85 ? 0.9 : 0.3 };
+          if (j === 0) g.line([[S.X(c), S.Y(-1)], [S.X(c), S.Y(1)]], o); else g.line([[S.X(-1), S.Y(c)], [S.X(1), S.Y(c)]], o); });
+        const P2 = panel(g); g.text(P2.x, 26, "log-rank statistic", { size: 12.5, bold: true, align: "left" });
+        g.bars(P2.x, 40, P2.w, g.H - 100, cand.map((c, i) => (i < k ? Math.max(0, c[2]) : 0)), { max: vmax, toneOf: (i) => (p > 0.85 && cand[i][2] === vmax ? "accent" : i < 8 ? "s1" : "s2") });
+        g.chip(P2.x, g.H - 40, "feature 1 cuts", { tone: "s1", align: "left" }); g.chip(P2.x + P2.w, g.H - 40, "feature 2 cuts", { tone: "s2", align: "right" });
+        g.text(P2.x, g.H - 18, "(−1 = side too small: < min events)", { size: 10.5, align: "left", color: "ink2", alpha: cand.some((c) => c[2] < 0) ? 1 : 0 }); ttl(g); } },
+    { how: 1, title: "The two sides survive differently", dur: 3.5,
+      text: `Left of the cut: ${root.L.length} patients with ${L.sum(root.L.map((r) => r.e))} events; right: ${root.R.length} with ${L.sum(root.R.map((r) => r.e))}. Their survival curves (from the cumulative hazard of each side) separate clearly. That gap is what the log-rank score measured.`,
+      draw(g, p) { const S = frame(g, "root split"); g.ctx.fillStyle = g.a("s1", 0.1); const sp = { j: root.j, c: root.c, bx: [-1, 1, -1, 1] };
+        if (root.j === 0) { g.ctx.fillRect(S.X(-1), S.y, S.X(root.c) - S.X(-1), S.s); g.ctx.fillStyle = g.a("s2", 0.1); g.ctx.fillRect(S.X(root.c), S.y, S.X(1) - S.X(root.c), S.s); }
+        else { g.ctx.fillRect(S.x, S.Y(root.c), S.s, S.Y(-1) - S.Y(root.c)); g.ctx.fillStyle = g.a("s2", 0.1); g.ctx.fillRect(S.x, S.Y(1), S.s, S.Y(root.c) - S.Y(1)); }
+        pts(g, S, bag, 0.4); cut(g, S, sp, 1, { color: "accent", lw: 3 });
+        const P2 = panel(g), u = g.seg(p, 0.1, 0.9); surv(g, P2.x, 12, P2.w, g.H - 24, [{ H: chf(root.L), color: "s1", u, lw: 2.5 }, { H: chf(root.R), color: "s2", u, lw: 2.5 }], "survival on each side");
+        g.chip(P2.x + 10, g.H - 34, `≤ ${root.c.toFixed(2)}`, { tone: "s1", align: "left" }); g.chip(P2.x + 90, g.H - 34, `> ${root.c.toFixed(2)}`, { tone: "s2", align: "left" }); ttl(g); } },
+    { how: 2, title: "Split again and again until the leaves are small", dur: 5,
+      text: `Each side is split the same way, ${D} levels deep in this tree. A side stops splitting when every cut would leave fewer than ${ui.v.leaf} events on one side. Result: ${leaves.length} leaves, coloured by their risk (red = high).`,
+      draw(g, p) { const S = frame(g, "the tree's cuts, level by level"), lv = g.seg(p, 0, 0.8) * D, fin = g.seg(p, 0.8, 1);
+        if (fin > 0) leaves.forEach((l) => { g.ctx.fillStyle = L.rgbStr(L.div((2 * rk(l.m) - 1) * 0.75), 0.75 * fin); g.ctx.fillRect(S.X(l.bx[0]), S.Y(l.bx[3]), S.X(l.bx[1]) - S.X(l.bx[0]), S.Y(l.bx[2]) - S.Y(l.bx[3])); });
+        pts(g, S, bag, 0.3); splits.forEach((sp) => { const u = L.clamp(lv - sp.depth, 0, 1); if (u > 0) cut(g, S, sp, u, { color: "ink", lw: Math.max(1, 3 - 0.4 * sp.depth) }); });
+        const P2 = panel(g), lev = Math.min(D, Math.floor(lv) + 1); g.text(P2.x, 30, `level ${lev} of ${D}`, { size: 13, bold: true, align: "left" });
+        g.text(P2.x, 54, `cuts so far: ${splits.filter((s) => s.depth < lv).length} of ${splits.length}`, { size: 12, align: "left" });
+        g.text(P2.x, 76, `leaves: ${leaves.length}`, { size: 12, align: "left", alpha: fin });
+        g.text(P2.x, 98, `events per leaf: ${Math.min(...leaves.map((l) => l.ev))} – ${Math.max(...leaves.map((l) => l.ev))}`, { size: 12, align: "left", alpha: fin }); ttl(g); } },
+    { how: 3, title: "Cumulative hazard in each leaf", dur: 4,
+      text: `Take the leaf of the chosen patient (big dot, as in the lab). Its ${myLeaf.s.length} patients give a Nelson–Aalen estimate: at each event time the hazard rises by $1/(\\text{patients still at risk})$; censored patients count as at risk until they drop out. Sum over the time grid: ${myLeaf.m.toFixed(1)}.`,
+      draw(g, p) { const S = frame(g, "leaf of the chosen patient");
+        leaves.forEach((l) => { const me = l === myLeaf; g.ctx.fillStyle = L.rgbStr(L.div((2 * rk(l.m) - 1) * 0.75), me ? 0.8 : 0.2); g.ctx.fillRect(S.X(l.bx[0]), S.Y(l.bx[3]), S.X(l.bx[1]) - S.X(l.bx[0]), S.Y(l.bx[2]) - S.Y(l.bx[3])); });
+        pts(g, S, myLeaf.s, 0.9); g.dot(S.X(Q[0]), S.Y(Q[1]), 7, { tone: "s4", stroke: "surface", lw: 2 });
+        const P2 = panel(g), h = g.H - 24, Hm = Math.max(...myLeaf.H, 0.5), x = P2.x, w = P2.w, u = g.seg(p, 0.1, 0.9);
+        g.box(x, 12, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(x + 6, 23, "cumulative hazard H(t)", { size: 11.5, align: "left", bold: true });
+        const Xp = (t) => x + 8 + (t / TM) * (w - 16), Yp = (v) => 12 + h - 10 - (v / Hm) * (h - 40), pp = [[Xp(0), Yp(0)]];
+        TG.forEach((t, k) => { if (k / NG <= u) pp.push([Xp(t), pp[pp.length - 1][1]], [Xp(t), Yp(myLeaf.H[k])]); }); g.line(pp, { color: "s4", lw: 2.6 });
+        g.text(x + w - 8, 12 + h - 20, "years →", { size: 10.5, align: "right", color: "ink2" }); ttl(g); } },
+    { how: 4, title: "Average the leaf curves of all trees", dur: 4.5,
+      text: `The lab's forest has ${trees.length} trees; the chosen patient lands in one leaf of each. Thin lines: the leaf survival curves of 30 of them. Their average (thick) is the forest's prediction; the total of the averaged hazard, ${risk.toFixed(1)}, is the risk score used to rank patients.`,
+      draw(g, p) { const k = Math.max(1, Math.round(g.seg(p, 0, 0.6) * 30));
+        surv(g, 12, 12, g.W - 24, g.H - 24, [...LV.slice(0, k).map((H) => ({ H, color: "s1", lw: 1, alpha: 0.3 })), { H: AVG, color: "s1", lw: 3.2, alpha: g.seg(p, 0.6, 0.85) }], `survival of the chosen patient: ${k} tree${k > 1 ? "s" : ""}`);
+        g.chip(g.W - 24, 40, `risk score = Σ H̄(t) = ${risk.toFixed(1)}`, { tone: "s1", align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch a random survival forest grow one tree, then average", steps, height: (w) => Math.max(320, Math.min(400, w * 0.55)) });
+})();
 </script>
 </body></html>

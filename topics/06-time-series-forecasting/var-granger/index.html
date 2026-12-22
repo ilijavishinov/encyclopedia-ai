@@ -99,5 +99,83 @@ function draw() {
   L.readout("#ro", { "F: x → y": L.fmt(gy.F, 2), "F: y → x": L.fmt(gx.F, 2), "error of y falls by": L.pct(gy.gain), "error of x falls by": L.pct(gx.gain), [`in ${memo.M} new data sets: finds x → y`]: L.pct(rt[0], 0), "finds y → x": L.pct(rt[1], 0) });
 }
 draw();
+// ---- mechanism flow: fit a VAR(2), test x → y and y → x, then kick x (reuses sim, ols, granger on the lab's default setting: x → y = 0.3, y → x = 0) ----
+(() => {
+  const p = 2, d = sim(L.Random(3), 200), n = d.x.length, X = d.x, Y = d.y;
+  const gy = granger(Y, X, [], p), gx = granger(X, Y, [], p), Wy = ols(Y, [Y], p, n), Wx = ols(X, [X], p, n), Uy = ols(Y, [Y, X], p, n), Ux = ols(X, [X, Y], p, n);
+  const fitU = (t) => gy.w[0] + gy.w[1] * Y[t - 1] + gy.w[2] * Y[t - 2] + gy.w[3] * X[t - 1] + gy.w[4] * X[t - 2], fitR = (t) => Wy.w[0] + Wy.w[1] * Y[t - 1] + Wy.w[2] * Y[t - 2];
+  const T0 = 20, T1 = 60, win = L.range(T0, T1), rU = win.map((t) => Y[t] - fitU(t)), rR = win.map((t) => Y[t] - fitR(t));
+  const dfd = Uy.T - Uy.k, pf = (q) => (q < 0.001 ? "p < 0.001" : "p = " + q.toFixed(3));
+  const H = 10, kick = (() => { const A = [1], B = [0], wx = gx.w, wy = gy.w; for (let h = 1; h <= H; h++) { let a = 0, b = 0; for (let i = 1; i <= Math.min(h, p); i++) { a += wx[i] * A[h - i] + wx[p + i] * B[h - i]; b += wy[i] * B[h - i] + wy[p + i] * A[h - i]; } A.push(a); B.push(b); } return { A, B }; })();
+  const lo = Math.min(...Y.slice(0, 80), ...X.slice(0, 80)) - 0.3, hi = Math.max(...Y.slice(0, 80), ...X.slice(0, 80)) + 0.3;
+  function two(g, x0, y0, w, h, a, b, { mark = null, curves = [] } = {}) {      // x on top, y below, times a..b
+    const hh = (h - 14) / 2, Xt = (t) => x0 + ((t - a) / (b - a)) * w, Yx = (v) => y0 + hh - ((v - lo) / (hi - lo)) * hh, Yy = (v) => y0 + hh + 14 + hh - ((v - lo) / (hi - lo)) * hh;
+    if (mark) { const [m0, m1, tone] = mark; g.box(Xt(m0) - 4, y0 - 2, Xt(m1) - Xt(m0) + 8, h + 4, { tone, r: 4, lw: 1, alpha: 0.8 }); }
+    g.line(L.range(a, b + 1).map((t) => [Xt(t), Yx(X[t])]), { color: "s1", lw: 1.6 }); g.line(L.range(a, b + 1).map((t) => [Xt(t), Yy(Y[t])]), { color: "s2", lw: 1.6 });
+    g.text(x0 - 6, y0 + hh / 2, "x", { size: 14, bold: true, color: "s1", align: "right" }); g.text(x0 - 6, y0 + hh + 14 + hh / 2, "y", { size: 14, bold: true, color: "s2", align: "right" });
+    curves.forEach(([f, tone, al]) => g.line(L.range(Math.max(a, p), b + 1).map((t) => [Xt(t), Yy(f(t))]), { color: tone, lw: 2, alpha: al, dash: [5, 3] }));
+    return { Xt, Yx, Yy };
+  }
+  const steps = [
+    { how: 0, title: "Two stationary series; use the last p = 2 steps", dur: 4,
+      text: "Both series wander around a fixed mean, so they can be modelled as they are. The model will look $p=2$ steps back: to explain today (thick outline) it may use the shaded window of yesterday and the day before, in both series.",
+      draw(g, q) {
+        const t = Math.round(g.lerp(10, 24, g.seg(q, 0, 0.8))), F = two(g, 30, 14, g.W - 50, g.H - 40, 0, 40, { mark: [t - 2, t - 1, "s3"] });
+        g.ring(F.Xt(t), F.Yy(Y[t]), 7, { tone: "ink", lw: 2.5 }); g.ring(F.Xt(t), F.Yx(X[t]), 7, { tone: "ink", lw: 2.5 });
+        g.chip(F.Xt(t), g.H - 12, `t = ${t}`, { tone: "ink2" });
+      } },
+    { how: 1, title: "One least-squares fit per series", dur: 5,
+      text: `Every time step gives one row: today's $y$ and the 4 lagged values. Least squares on all ${Uy.T} rows gives the equation for $y$; the same is done for $x$. Note the weights on past $x$ in the $y$ equation (true value 0.3 at lag 1).`,
+      draw(g, q) {
+        const cols = ["y(t)", "y(t−1)", "y(t−2)", "x(t−1)", "x(t−2)"], cw = Math.min(110, (g.W - 40) / 5.4), x0 = 20, rows = [20, 21, 22, 23, 24, 25];
+        cols.forEach((c, k) => g.text(x0 + (k + 0.5) * cw + (k ? 10 : 0), 18, c, { size: 11.5, bold: true, color: k === 0 ? "s2" : k < 3 ? "s2" : "s1" }));
+        g.line([[x0 + cw + 5, 8], [x0 + cw + 5, 34 + rows.length * 24]], { color: "axis", lw: 1 });
+        rows.forEach((t, r) => { const u = g.seg(q, 0.05 * r, 0.05 * r + 0.15), v = [Y[t], Y[t - 1], Y[t - 2], X[t - 1], X[t - 2]];
+          v.forEach((z, k) => g.text(x0 + (k + 0.5) * cw + (k ? 10 : 0), 42 + r * 24, z.toFixed(2), { size: 11.5, mono: true, alpha: u })); });
+        g.text(x0 + 2.5 * cw, 42 + rows.length * 24, `… ${Uy.T} rows`, { size: 11, color: "ink2", alpha: g.seg(q, 0.3, 0.4) });
+        const u = g.seg(q, 0.45, 0.75), yb = 90 + rows.length * 24, eq = (lab, w, a, b, tone) => `${lab}(t) = ${w[0].toFixed(2)} ${w[1] >= 0 ? "+" : "−"} ${Math.abs(w[1]).toFixed(2)}·${a}(t−1) ${w[2] >= 0 ? "+" : "−"} ${Math.abs(w[2]).toFixed(2)}·${a}(t−2) ${w[3] >= 0 ? "+" : "−"} ${Math.abs(w[3]).toFixed(2)}·${b}(t−1) ${w[4] >= 0 ? "+" : "−"} ${Math.abs(w[4]).toFixed(2)}·${b}(t−2)`;
+        g.box(14, yb - 16, g.W - 28, 32, { tone: "s2", alpha: u }); g.text(g.W / 2, yb, eq("y", gy.w, "y", "x"), { size: 12.5, mono: true, bold: true, alpha: u, max: g.W - 40 });
+        const u2 = g.seg(q, 0.75, 1); g.box(14, yb + 24, g.W - 28, 32, { tone: "s1", alpha: u2 }); g.text(g.W / 2, yb + 40, eq("x", gx.w, "x", "y"), { size: 12.5, mono: true, bold: true, alpha: u2, max: g.W - 40 });
+      } },
+    { how: 2, title: "Fit y twice: with and without the past of x", dur: 4.5,
+      text: "The full model uses the past of $y$ and $x$; the restricted one only the past of $y$. Both predictions of $y$ are shown for 40 time steps. The full one follows $y$ a little more closely: the bars below are the squared errors of each.",
+      draw(g, q) {
+        const h = (g.H - 50) * 0.62, Xt = (t) => 34 + ((t - T0) / (T1 - 1 - T0)) * (g.W - 50), ya = Math.min(...win.map((t) => Y[t])) - 0.3, yb = Math.max(...win.map((t) => Y[t])) + 0.3, Yv = (v) => 14 + h - ((v - ya) / (yb - ya)) * h;
+        g.line([[34, 14], [34, 14 + h], [g.W - 16, 14 + h]], { color: "axis", lw: 1 });
+        g.line(win.map((t) => [Xt(t), Yv(Y[t])]), { color: "s2", lw: 2 }); win.forEach((t) => g.dot(Xt(t), Yv(Y[t]), 2.4, { tone: "s2" }));
+        const k = Math.max(2, Math.round(win.length * g.seg(q, 0.1, 0.6)));
+        g.line(win.slice(0, k).map((t) => [Xt(t), Yv(fitR(t))]), { color: "s4", lw: 1.8, dash: [5, 3] }); g.line(win.slice(0, k).map((t) => [Xt(t), Yv(fitU(t))]), { color: "s3", lw: 2 });
+        g.text(g.W - 16, 20, "y", { size: 12, bold: true, color: "s2", align: "right" }); g.text(g.W - 16, 36, "with past x", { size: 11.5, bold: true, color: "s3", align: "right" }); g.text(g.W - 16, 52, "without (dashed)", { size: 11.5, bold: true, color: "s4", align: "right" });
+        const by = 30 + h, bh = g.H - by - 8, mx = Math.max(...rU.map((v) => v * v), ...rR.map((v) => v * v)), u = g.seg(q, 0.6, 0.95), bw = (g.W - 50) / win.length;
+        win.forEach((t, i) => { const a = (rR[i] ** 2 / mx) * bh * u, b = (rU[i] ** 2 / mx) * bh * u; g.box(Xt(t) - bw * 0.4, by, bw * 0.38, a, { fill: "s4", stroke: "s4", r: 1, lw: 0.5 }); g.box(Xt(t) + bw * 0.02, by, bw * 0.38, b, { fill: "s3", stroke: "s3", r: 1, lw: 0.5 }); });
+        g.text(30, by + 6, "error²", { size: 10.5, color: "ink2", align: "right", alpha: u });
+      } },
+    { how: 3, title: "F-test: does leaving x out hurt more than chance?", dur: 5,
+      text: `Sum of squared errors without $x$: ${Wy.rss.toFixed(1)}; with $x$: ${Uy.rss.toFixed(1)}. $F=\\frac{(${Wy.rss.toFixed(1)}-${Uy.rss.toFixed(1)})/2}{${Uy.rss.toFixed(1)}/${dfd}}=${gy.F.toFixed(1)}$, ${pf(gy.pv)}: $x$ Granger-causes $y$. The same test the other way gives $F=${gx.F.toFixed(2)}$, ${pf(gx.pv)}: no evidence that $y$ helps to predict $x$.`,
+      draw(g, q) {
+        const half = g.W / 2, bh = g.H - 156, mx = Math.max(Wy.rss, Uy.rss, Wx.rss, Ux.rss);
+        const panel = (x0, title, rs, ru, G, tone, delay) => { const u = g.seg(q, delay, delay + 0.3), bw = 54;
+          g.text(x0 + half / 2, 18, title, { size: 13, bold: true, alpha: u });
+          [[rs, "without", "s4"], [ru, "with", "s3"]].forEach(([v, lab, t], k) => { const hgt = (v / mx) * bh * u, xx = x0 + half / 2 - bw - 8 + k * (bw + 16);
+            g.box(xx, 70 + bh - hgt, bw, hgt, { fill: t, stroke: t, r: 3 }); g.text(xx + bw / 2, 70 + bh - hgt - 10, v.toFixed(1), { size: 11.5, bold: true, alpha: u }); g.text(xx + bw / 2, 82 + bh, lab, { size: 11.5, color: "ink2", alpha: u }); });
+          g.text(x0 + half / 2, 106 + bh, `F = ${G.F.toFixed(2)}, ${pf(G.pv)}`, { size: 12.5, bold: true, mono: true, alpha: g.seg(q, delay + 0.25, delay + 0.4) });
+          g.chip(x0 + half / 2, 130 + bh, G.pv < 0.05 ? "Granger-causes" : "no evidence", { tone: G.pv < 0.05 ? tone : "ink2", alpha: g.seg(q, delay + 0.35, delay + 0.45) }); };
+        panel(0, "does x help predict y?", Wy.rss, Uy.rss, gy, "s3", 0); panel(half, "does y help predict x?", Wx.rss, Ux.rss, gx, "s3", 0.45);
+        g.line([[half, 30], [half, g.H - 10]], { color: "grid", lw: 1 });
+        g.text(half / 2, 38, "sum of squared errors", { size: 10.5, color: "ink2", alpha: g.seg(q, 0, 0.3) });
+      } },
+    { how: 4, title: "Impulse response: kick x once, let the fitted system run", dur: 5,
+      text: `Set $x=1$ at step 0 and everything else to 0, then apply the two fitted equations again and again. $x$ fades by its own memory; $y$ responds one step later (${kick.B[1].toFixed(2)}, close to the true 0.3) and then fades too.`,
+      draw(g, q) {
+        const x0 = 50, w = g.W - 70, hh = (g.H - 70) / 2, k = Math.min(H, Math.floor(g.seg(q, 0, 0.9) * (H + 0.99))), bw = w / (H + 1), mx = Math.max(1, ...kick.B.map(Math.abs));
+        [["x", kick.A, "s1", 16], ["y", kick.B, "s2", 40 + hh]].forEach(([lab, v, tone, y0]) => {
+          const base = y0 + hh * 0.85; g.line([[x0, base], [x0 + w, base]], { color: "axis", lw: 1 }); g.text(x0 - 10, base - hh * 0.4, lab, { size: 15, bold: true, color: tone, align: "right" });
+          for (let h = 0; h <= k; h++) { const ht = (v[h] / mx) * hh * 0.78; g.box(x0 + h * bw + 4, base - Math.max(ht, 0), bw - 8, Math.abs(ht), { fill: tone, stroke: tone, r: 2, alpha: h === k ? 1 : 0.65 });
+            g.text(x0 + (h + 0.5) * bw, base - Math.max(ht, 0) - 9, (Math.abs(v[h]) < 0.005 ? 0 : v[h]).toFixed(2), { size: 10.5, mono: true, alpha: h === k ? 1 : 0.7 }); } });
+        for (let h = 0; h <= H; h++) g.text(x0 + (h + 0.5) * bw, g.H - 12, String(h), { size: 10.5, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a VAR and a Granger test run: fit, compare, kick", steps, height: (w) => Math.max(320, Math.min(400, w * 0.62)) });
+})();
 </script>
 </body></html>

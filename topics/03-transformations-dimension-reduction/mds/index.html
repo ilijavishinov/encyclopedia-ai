@@ -107,5 +107,82 @@ function draw() {
   L.readout("#ro", { "Kruskal stress": L.fmt(Math.sqrt(num / den), 4), "variance in 2 dims": L.pct((evals[0] + evals[1]) / L.sum(evals.map(Math.abs)), 1), "negative eigenvalues": evals.filter((v) => v < -1e-6 * mx).length });
 }
 compute();
+// ---- mechanism flow: classical MDS on the 20-city flat-map table, then stress-minimising MDS (SMACOF) ----
+(() => {
+  const lat0 = rad(50), Xt = C.map((c) => [(Rk * rad(c[2]) * Math.cos(lat0)) / 1000, (Rk * rad(c[1])) / 1000]);
+  const D = Xt.map((a) => Xt.map((b) => Math.sqrt(L.dist2(a, b)))), D2 = D.map((r) => r.map((v) => v * v)), rm = D2.map(L.mean), tm = L.mean(rm);
+  const B = D2.map((r, i) => r.map((v, j) => -0.5 * (v - rm[i] - rm[j] + tm))), E = L.eigSym(B), ev = E.values.slice(0, 8);
+  const Yc = L.range(n).map((i) => [0, 1].map((k) => E.vectors[i][k] * Math.sqrt(Math.max(E.values[k], 0))));
+  const cx = [L.mean(Xt.map((p) => p[0])), L.mean(Xt.map((p) => p[1]))], Mx = [[0, 0], [0, 0]];
+  Yc.forEach((y, i) => { for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++) Mx[a][b] += y[a] * (Xt[i][b] - cx[b]); });
+  const sv = L.svd(Mx), Rm = L.matmul(L.T(sv.U.map((c) => Array.from(c))), sv.V.map((c) => Array.from(c))), tr = (y) => [y[0] * Rm[0][0] + y[1] * Rm[1][0] + cx[0], y[0] * Rm[0][1] + y[1] * Rm[1][1] + cx[1]];
+  const Ya = Yc.map(tr), C1 = Yc.map((q) => tr([q[0], 0]));
+  const A = 0, Bc = 14, nm = (i) => C[i][0];                                                    // Lisbon – Helsinki
+  // SMACOF from a random start (stress majorisation, unit weights)
+  const stress = (Q) => { let a = 0, b = 0; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) { const d = Math.sqrt(L.dist2(Q[i], Q[j])); a += (D[i][j] - d) ** 2; b += D[i][j] ** 2; } return Math.sqrt(a / b); };
+  const guttman = (Z) => Z.map((zi, i) => { const o = [0, 0]; for (let j = 0; j < n; j++) if (j !== i) { const b = D[i][j] / (Math.sqrt(L.dist2(zi, Z[j])) || 1e-9); o[0] += b * (zi[0] - Z[j][0]); o[1] += b * (zi[1] - Z[j][1]); } return [o[0] / n, o[1] / n]; });
+  let snaps = null;
+  for (let seed = 4; seed < 30 && (!snaps || snaps[40].s > 0.01); seed++) {   // a random start that reaches the global fit
+    const R = L.Random(seed); let Z = L.range(n).map(() => [R.n() * 0.8, R.n() * 0.8]); const sn = [];
+    for (let it = 0; it <= 40; it++) { const m = [L.mean(Z.map((q) => q[0])), L.mean(Z.map((q) => q[1]))]; sn.push({ it, Q: procrustes(Z.map((q) => [q[0] - m[0], q[1] - m[1]]), Xt), s: stress(Z) }); Z = guttman(Z); }
+    if (!snaps || sn[40].s < snaps[40].s) snaps = sn;
+  }
+  const show = [0, 1, 3, 10, 40];
+  const all = Xt.concat(Ya), bx = [Math.min(...all.map((p) => p[0])) - 0.3, Math.max(...all.map((p) => p[0])) + 0.5], by = [Math.min(...all.map((p) => p[1])) - 0.2, Math.max(...all.map((p) => p[1])) + 0.2];
+  const mapAt = (b, p) => { const s = Math.min(b[2] / (bx[1] - bx[0]), b[3] / (by[1] - by[0])), ox = b[0] + (b[2] - s * (bx[1] - bx[0])) / 2, oy = b[1] + (b[3] - s * (by[1] - by[0])) / 2; return [ox + (p[0] - bx[0]) * s, oy + (by[1] - p[1]) * s]; };
+  const cities = (g, b, P, { label = true, tone = "s1", alpha = 1 } = {}) => P.forEach((p, i) => { const [x, y] = mapAt(b, p); g.dot(x, y, 4, { tone, alpha }); if (label) g.text(x + 6, y, nm(i), { size: 10.5, align: "left", alpha, color: "ink2" }); });
+  const sz = (g) => Math.min(g.H - 44, g.W * 0.42), rx = (g) => sz(g) + 34, km = (v) => Math.round(v * 1000).toLocaleString("en");
+  const steps = [
+    { how: 0, title: "Start from a table of distances", dur: 4,
+      text: `MDS gets only a ${n}×${n} table of distances between European capitals (flat-map km), no coordinates. Darker = farther. Ringed cell: ${nm(A)}–${nm(Bc)}, ${km(D[A][Bc])} km. The table is symmetric with zeros on the diagonal.`,
+      draw(g, p) {
+        const s = sz(g), m = g.matrix(14, 28, s, s, D.map((r, i) => (i / n <= g.seg(p, 0, 0.7) ? r : r.map(() => 0))), { lo: 0, hi: Math.max(...D.flat()), tone: "s1", hl: p > 0.7 ? [[A, Bc], [Bc, A]] : [] });
+        g.text(14, 14, "distance table D", { size: 12.5, align: "left", bold: true });
+        const x = rx(g); C.slice(0, 20).forEach((c, i) => g.text(x + (i % 2) * ((g.W - x) / 2), 34 + Math.floor(i / 2) * 18, `${i + 1}. ${c[0]}`, { size: 11.5, align: "left", color: i === A || i === Bc ? "ink" : "ink2", bold: i === A || i === Bc }));
+        g.text(x, 34 + 10 * 18 + 12, `D[${nm(A)}, ${nm(Bc)}] = ${km(D[A][Bc])} km`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 1, title: "Square and double-centre", dur: 4.5,
+      text: `Square every entry, then subtract each row's mean and each column's mean and add back the overall mean, times $-\\tfrac12$: $B = -\\tfrac12 J D^{(2)} J$. Because $d_{ij}^2 = \\lVert x_i\\rVert^2 + \\lVert x_j\\rVert^2 - 2x_i^\\top x_j$, this leaves the inner products $x_i^\\top x_j$ of centred positions. Blue: cities on the same side of the middle; red: opposite sides.`,
+      draw(g, p) {
+        const s = sz(g), u = g.seg(p, 0.3, 0.8);
+        g.text(14, 14, u < 0.5 ? "squared distances D²" : "inner products B (blue +, red −)", { size: 12.5, align: "left", bold: true });
+        const mx2 = Math.max(...D2.flat()), mb = Math.max(...B.flat().map(Math.abs));
+        g.matrix(14, 28, s, s, u < 0.5 ? D2 : B, u < 0.5 ? { lo: 0, hi: mx2, tone: "s1" } : { diverge: true, lo: -mb, hi: mb, hl: [[A, Bc], [Bc, A]] });
+        const x = rx(g);
+        g.text(x, 34, `B[${nm(A)}, ${nm(Bc)}]`, { size: 12.5, align: "left", bold: true });
+        [[`= −½ ( d² − row mean − col mean + all )`, 0.2], [`= −½ (${D2[A][Bc].toFixed(2)} − ${rm[A].toFixed(2)} − ${rm[Bc].toFixed(2)} + ${tm.toFixed(2)})`, 0.4], [`= ${B[A][Bc].toFixed(2)}`, 0.6]].forEach(([t, a], k) => g.text(x, 58 + k * 20, t, { size: 11.5, align: "left", mono: true, alpha: g.seg(p, a, a + 0.2), max: g.W - x - 10 }));
+        g.wrap(x, 130, `Negative: ${nm(A)} and ${nm(Bc)} lie on opposite sides of the centre of the map. (Units: 1000 km.)`, g.W - x - 14, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 1, title: "Eigen-decompose B", dur: 3.5,
+      text: `$B$ is ${n}×${n}, but for points on a flat map only two eigenvalues are non-zero: $\\lambda_1 = ${ev[0].toFixed(2)}$, $\\lambda_2 = ${ev[1].toFixed(2)}$, the rest ${Math.abs(ev[2]) < 1e-6 ? "are 0" : "are near 0"}. That tells us the distances fit exactly in 2 dimensions.`,
+      draw(g, p) {
+        const w = g.W - 60, h = g.H - 80;
+        g.text(14, 14, "eigenvalues of B (largest 8)", { size: 12.5, align: "left", bold: true });
+        g.bars(30, 34, w, h * g.seg(p, 0, 0.6) + 1e-3, ev.map((v) => Math.max(0, v)), { tone: "s1", hl: [0, 1], labels: ev.map((v, k) => `λ${k + 1} = ${v.toFixed(2)}`), max: ev[0] });
+      } },
+    { how: 2, title: "Coordinates = eigenvectors × √λ", dur: 5,
+      text: `City $i$ gets $(\\sqrt{\\lambda_1}\\,v_{1i},\\ \\sqrt{\\lambda_2}\\,v_{2i})$. First only coordinate 1 is used (cities on a line), then coordinate 2 spreads them out. The result matches the true map (grey) up to a rotation or reflection, which MDS cannot know; here it was rotated onto the map for display.`,
+      draw(g, p) {
+        const b = [10, 20, g.W - 20, g.H - 26], u1 = g.seg(p, 0, 0.35), u2 = g.seg(p, 0.45, 0.85);
+        cities(g, b, Xt, { label: false, tone: "axis", alpha: 0.7 });
+        Ya.forEach((q, i) => { const line = [g.lerp(cx[0], C1[i][0], u1), g.lerp(cx[1], C1[i][1], u1)], pos = [g.lerp(line[0], q[0], u2), g.lerp(line[1], q[1], u2)], [x, y] = mapAt(b, pos);
+          g.dot(x, y, 4.5, { tone: "s1" }); if (u2 > 0.9) g.text(x + 6, y, nm(i), { size: 10.5, align: "left", color: "ink2" }); });
+        g.text(14, 12, u2 < 0.05 ? "coordinate 1 only" : "coordinates 1 and 2", { size: 12.5, align: "left", bold: true });
+      } },
+    { how: 3, title: "Stress MDS: move points until distances fit", dur: 5,
+      text: `Metric MDS instead minimises stress $\\sum (d_{ij} - \\lVert y_i - y_j\\rVert)^2$ by iteration (here SMACOF: each point moves to a weighted average set by how stretched or squeezed its distances are). From random positions the stress falls ${snaps[0].s.toFixed(2)} → ${snaps[3].s.toFixed(2)} → ${snaps[40].s.toFixed(4)} after 3 and 40 rounds. This works for any dissimilarities, Euclidean or not.`,
+      draw(g, p) {
+        const k = Math.min(show.length - 1, Math.floor(p * show.length)), S = snaps[show[k]], b = [10, 20, g.W * 0.66, g.H - 26];
+        cities(g, b, Xt, { label: false, tone: "axis", alpha: 0.6 }); cities(g, b, S.Q, { label: k === show.length - 1, tone: "s2" });
+        g.text(14, 12, `iteration ${S.it}`, { size: 12.5, align: "left", bold: true });
+        const x = g.W * 0.7, w = g.W - x - 14, h = g.H - 90, mxs = snaps[0].s;
+        g.text(x, 12, "stress per iteration", { size: 12.5, align: "left", bold: true });
+        g.line([[x, 30 + h], [x + w, 30 + h]], { color: "axis", lw: 1 });
+        g.line(snaps.slice(0, S.it + 1).map((q) => [x + (q.it / 40) * w, 30 + h - (q.s / mxs) * h]), { color: "s2", lw: 2 });
+        g.text(x, 46 + h, `stress = ${S.s.toFixed(4)}`, { size: 12, align: "left", mono: true, bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch MDS run: distance table → inner products → eigenvectors → map, and the iterative stress version", steps, height: (w) => Math.max(320, Math.min(400, w * 0.56)) });
+})();
 </script>
 </body></html>

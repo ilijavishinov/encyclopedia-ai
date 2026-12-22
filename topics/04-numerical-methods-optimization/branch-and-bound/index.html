@@ -128,5 +128,69 @@ function draw() {
   L.readout("#ro", { "nodes solved": steps, "open nodes": open.length, "root LP optimum": root ? `(${L.fmt(root.x[0], 3)}, ${L.fmt(root.x[1], 3)})` : "–", "rounded LP point": rnd ? `(${rnd}) ${rfeas ? "feasible" : "infeasible"}` : "–", incumbent: inc ? `(${inc.x}) value ${L.fmt(inc.val, 3)}` : "none yet", "best bound": isFinite(bnd) ? L.fmt(Math.min(bnd, root ? root.val : bnd), 3) : "–", gap: inc && open.length ? L.pct((Math.min(bnd, root.val) - inc.val) / Math.abs(inc.val)) : inc ? "0% (proved optimal)" : "–" });
 }
 init(); L.preview(ui.els.play, () => { while (open.length) stepBB(); }, init, { also: [ui.els.one] }); draw();
+// ---- mechanism flow: a recorded depth-first branch-and-bound run on the lab's default problem (uses the lab's lp()) ----
+(() => {
+  const p0 = pr(), lim = p0.lim, c0 = cvec(), N = [{ id: 0, lo: [0, 0], hi: [lim + 3, lim + 3], depth: 0, parent: -1, kids: [], bound: Infinity, label: "root" }], EV = [];
+  let op = [0], best = null;
+  while (op.length && EV.length < 40) { // same rules as the lab's stepBB (depth-first, up-branch first)
+    const id = op.pop(), nd = N[id], e = { id, lp: lp(nd.lo, nd.hi), pruned: [] }; EV.push(e);
+    if (!e.lp) e.st = "infeasible"; else if (best && e.lp.val <= best.val + 1e-9) e.st = "pruned";
+    else { const fr = e.lp.x.map((v) => Math.abs(v - Math.round(v)));
+      if (fr.every((f) => f < 1e-6)) { e.st = "integer"; best = { x: e.lp.x.map(Math.round), val: e.lp.val }; op.forEach((i) => { if (N[i].bound <= best.val + 1e-9) e.pruned.push(i); }); op = op.filter((i) => !e.pruned.includes(i)); }
+      else { const j = fr[0] > fr[1] ? 0 : 1, v = e.lp.x[j], s = j ? "₂" : "₁"; e.st = "branched"; e.j = j; e.v = v;
+        const mk = (lo, hi, label) => { const c = { id: N.length, lo, hi, depth: nd.depth + 1, parent: id, kids: [], bound: e.lp.val, label }; N.push(c); nd.kids.push(c.id); return c.id; };
+        e.kids = [mk(nd.lo.slice(), nd.hi.map((h, i) => (i === j ? Math.floor(v) : h)), `x${s} ≤ ${Math.floor(v)}`), mk(nd.lo.map((l, i) => (i === j ? Math.ceil(v) : l)), nd.hi.slice(), `x${s} ≥ ${Math.ceil(v)}`)]; op.push(...e.kids); } }
+    e.inc = best && { ...best }; e.open = op.slice(); e.nN = N.length; }
+  const at = {}; EV.forEach((e, k) => { at[e.id] = k; e.pruned.forEach((i) => (at[i] = k)); });
+  const stAt = (i, k) => (at[i] == null || at[i] > k ? "open" : EV[at[i]].id === i ? EV[at[i]].st : "pruned");
+  let leaf = 0; const pos = {}; const place = (id) => { const n = N[id]; if (!n.kids.length) return (pos[id] = leaf++); return (pos[id] = L.mean(n.kids.map(place))); }; place(0);
+  const dmax = Math.max(1, ...N.map((n) => n.depth)), ki = EV.findIndex((e) => e.st === "integer"), last = EV.length - 1, root = EV[0].lp, f3 = (z) => L.fmt(z, 3);
+  const COL = { open: "ink2", branched: "s1", integer: "s3", pruned: "s4", infeasible: "s8" };
+  const sq = (g) => { const s = Math.min(g.H - 16, g.W * 0.5); return { x: 8, y: (g.H - s) / 2, s }; };
+  function region(g, k, u = 1) {
+    const b = sq(g), X = (v) => b.x + ((v + 0.4) / (lim + 0.8)) * b.s, Y = (v) => b.y + b.s - ((v + 0.4) / (lim + 0.8)) * b.s, ctx = g.ctx, e = EV[k], nd = N[e.id];
+    g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "grid", lw: 1, r: 4 });
+    ctx.save(); ctx.beginPath(); ctx.rect(b.x, b.y, b.s, b.s); ctx.clip();
+    g.line(root.poly.map((q) => [X(q[0]), Y(q[1])]), { close: true, fill: g.a("s1", 0.1), color: "s1", lw: 1.4 });
+    if (e.lp) g.line(e.lp.poly.map((q) => [X(q[0]), Y(q[1])]), { close: true, fill: g.a(COL[e.st], 0.3 * u), color: COL[e.st], lw: 2, alpha: u });
+    [0, 1].forEach((i) => { const l = nd.lo[i], h = nd.hi[i]; [[l, l > 0], [h, h < lim + 3]].forEach(([v, on]) => { if (!on) return; g.line(i ? [[b.x, Y(v)], [b.x + b.s, Y(v)]] : [[X(v), b.y], [X(v), b.y + b.s]], { color: "ink2", dash: [5, 4], lw: 1.3, alpha: u }); }); });
+    ctx.restore();
+    for (let i = 0; i <= lim; i++) for (let j = 0; j <= lim; j++) { const ok = p0.A.every((a, q) => a[0] * i + a[1] * j <= p0.b[q] + 1e-9); g.dot(X(i), Y(j), 2.6, { tone: ok ? "ink" : "ink2", alpha: ok ? 0.9 : 0.25 }); }
+    if (e.lp) { const [x, y] = [X(e.lp.x[0]), Y(e.lp.x[1])]; g.ring(x, y, 7, { tone: COL[e.st], lw: 2.5, alpha: u }); }
+    if (e.inc) g.dot(X(e.inc.x[0]), Y(e.inc.x[1]), 7, { tone: "s3" });
+    return { X, Y, b };
+  }
+  function tree(g, k, hot = true) {
+    const b = sq(g), x0 = b.x + b.s + 24, w = g.W - x0 - 14, y0 = 56, h = g.H - 84, X = (q) => x0 + (leaf > 1 ? (q / (leaf - 1)) * (w - 20) + 10 : w / 2), Y = (dd) => y0 + (dd / dmax) * h, nN = EV[k].nN;
+    N.forEach((n) => { if (n.id >= nN || n.parent < 0) return; const a = N[n.parent]; g.line([[X(pos[a.id]), Y(a.depth)], [X(pos[n.id]), Y(n.depth)]], { color: "axis", lw: 1.2 }); g.text((X(pos[a.id]) + X(pos[n.id])) / 2 + (pos[n.id] < pos[a.id] ? -4 : 4), (Y(a.depth) + Y(n.depth)) / 2, n.label, { size: 10.5, color: "ink2", align: pos[n.id] < pos[a.id] ? "right" : "left" }); });
+    N.forEach((n) => { if (n.id >= nN) return; const s = stAt(n.id, k), x = X(pos[n.id]), y = Y(n.depth); g.dot(x, y, 7, { tone: COL[s] }); if (hot && n.id === EV[k].id) g.ring(x, y, 11, { tone: "ink" });
+      const e = at[n.id] != null && at[n.id] <= k && EV[at[n.id]].id === n.id ? EV[at[n.id]] : null; g.text(x, y - 15, e ? (e.lp ? f3(e.lp.val) : "∅") : s === "pruned" ? "cut" : "?", { size: 10.5, bold: true }); });
+    const e = EV[k]; g.text(x0, 16, `nodes solved ${k + 1} · open ${e.open.length}`, { size: 11.5, align: "left", color: "ink2" });
+    g.text(x0 + w, 16, e.inc ? `incumbent ${f3(e.inc.val)}` : "no incumbent", { size: 11.5, align: "right", color: e.inc ? "s3" : "ink2", bold: !!e.inc });
+  }
+  const say = (e) => e.st === "branched" ? `LP (${f3(e.lp.x[0])}, ${f3(e.lp.x[1])}) = ${f3(e.lp.val)}: fractional → branch` : e.st === "integer" ? `LP (${e.lp.x.map(Math.round)}) = ${f3(e.lp.val)}: integral → new incumbent` : e.st === "pruned" ? `LP = ${f3(e.lp.val)} ≤ incumbent → prune` : "LP infeasible → prune";
+  const run = (a, b) => (g, p) => { const k = Math.min(b, a + Math.floor(p * (b - a + 1))), u = g.seg(((p * (b - a + 1)) % 1) || 1, 0, 0.4); region(g, k, u); tree(g, k); const B = sq(g); g.chip(B.x + 6, B.y + 14, say(EV[k]), { tone: COL[EV[k].st], align: "left", size: 11 }); };
+  const r0 = EV[0], j0 = r0.j, s0 = j0 ? "₂" : "₁";
+  const steps = [
+    { how: 0, title: "Solve the LP relaxation at the root", dur: 4,
+      text: `Drop the integer requirement and solve the linear program over the whole polygon: optimum at $x = (${f3(root.x[0])}, ${f3(root.x[1])})$ with value ${f3(root.val)}. That is an upper bound on any integer solution, but the point is fractional.`,
+      draw(g, p) { const R = region(g, 0, g.seg(p, 0.2, 0.6)); const [x, y] = [R.X(root.x[0]), R.Y(root.x[1])]; g.arrow(x, y, x + 40 * c0[0], y - 40 * c0[1], { color: "s2", lw: 2, p: g.seg(p, 0, 0.3) }); tree(g, 0); } },
+    { how: 1, title: `Branch on x${s0} = ${f3(r0.v)}`, dur: 4,
+      text: `The most fractional variable is $x_${j0 ? 2 : 1} = ${f3(r0.v)}$. Child 1 adds $x_${j0 ? 2 : 1}\\le ${Math.floor(r0.v)}$, child 2 adds $x_${j0 ? 2 : 1}\\ge ${Math.ceil(r0.v)}$. The band in between (grey) is cut away: it holds the fractional point but no integer point.`,
+      draw(g, p) { const R = region(g, 0, 0.4), u = g.seg(p, 0.1, 0.6), b = R.b, lo = Math.floor(r0.v), hi = Math.ceil(r0.v);
+        const band = j0 ? [b.x, R.Y(hi), b.s, R.Y(lo) - R.Y(hi)] : [R.X(lo), b.y, R.X(hi) - R.X(lo), b.s]; g.box(band[0], band[1], band[2], band[3], { fill: g.a("ink2", 0.25), stroke: "ink2", dash: [4, 3], r: 0, alpha: u });
+        tree(g, 0, true); } },
+    ...(ki > 1 ? [{ how: 2, title: "Depth-first: dive into the newest child", dur: 2.2 * (ki - 1),
+      text: `Open nodes are kept on a stack; depth-first takes the newest one (the up-branch). Each node solves its own smaller LP and branches again while its point is fractional. ${ki - 1} node${ki > 2 ? "s" : ""} until the first integral point.`, draw: run(1, ki - 1) }] : []),
+    { how: 3, title: "An integral LP point: the first incumbent", dur: 3.5,
+      text: `At node ${EV[ki].id} the LP optimum $(${EV[ki].lp.x.map(Math.round)})$ is already integral, so it is the best this node can give: a feasible integer solution with value ${f3(EV[ki].lp.val)}, the incumbent (green).${EV[ki].pruned.length ? ` ${EV[ki].pruned.length} open node(s) with a weaker bound are cut at once.` : ""}`, draw: run(ki, ki) },
+    ...(last > ki ? [{ how: 3, title: "Prune by bound, infeasibility or integrality", dur: Math.min(8, 2 * (last - ki)),
+      text: `The remaining open nodes are solved. A node whose LP value is no better than the incumbent is pruned without branching; an empty region is pruned as infeasible; a better integral point would replace the incumbent. ${EV.slice(ki + 1).filter((e) => e.st === "pruned" || e.st === "infeasible").length} of the last ${last - ki} nodes are pruned here.`, draw: run(ki + 1, last) }] : []),
+    { how: 4, title: "No open nodes: optimal", dur: 3.5,
+      text: `After ${EV.length} LP solves no node is open, so the incumbent $(${EV[last].inc.x})$ with value ${f3(EV[last].inc.val)} is proven optimal (gap 0). The root bound ${f3(root.val)} was ${f3(root.val - EV[last].inc.val)} higher; at any moment the gap between incumbent and the best open bound says how far from optimal we can still be.`,
+      draw(g, p) { region(g, last, 0); tree(g, last, false); const B = sq(g); g.chip(B.x + 6, B.y + 14, `optimum (${EV[last].inc.x}) = ${f3(EV[last].inc.val)}`, { tone: "s3", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch branch and bound run: relax, branch, bound, prune", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

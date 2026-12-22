@@ -138,5 +138,65 @@ function draw() {
 }
 reset(); for (let i = 0; i < 30; i++) step(); draw();
 
+// ---- mechanism flow: one predict / compare / gain / update cycle of the 1-D position filter, then the loop ----
+(() => {
+  const qa = 0.03, r = 1, TT = 20, R = L.Random(5), tru = [[0, 0.3]], Z = [null], F = { x: [0, 0], P: [[10, 0], [0, 1]], xp: [0, 0], Pp: [[10, 0], [0, 1]] }, rec = [{ x: 0, P: 10 }];
+  for (let t = 1; t <= TT; t++) { const [p, v] = tru[t - 1], a = R.n(0, Math.sqrt(qa)); tru.push([p + v + 0.5 * a, v + a]); const z = tru[t][0] + R.n(0, r); Z.push(z);
+    const K = kf(F, z, qa, r * r); rec.push({ xp: F.xp[0], vp: F.xp[1], Pp: F.Pp[0][0], z, K, x: F.x[0], v: F.x[1], P: F.P[0][0], y: z - F.xp[0] }); }
+  const k = 4, S = rec[k], Sp = rec[k - 1], f = (v) => v.toFixed(2).replace("-", "−"), sd = (v) => Math.sqrt(v);
+  const all = [...tru.map((s) => s[0]), ...Z.slice(1)], ylAll = [Math.min(...all) - 2.5, Math.max(...all) + 2.5];
+  const near = [...tru.slice(0, k + 1).map((s) => s[0]), ...Z.slice(1, k + 1), S.xp - 2 * sd(S.Pp), S.xp + 2 * sd(S.Pp), S.z - 2 * r, S.z + 2 * r], ylK = [Math.min(...near) - 0.6, Math.max(...near) + 0.6];
+  const geo = (g, tmax) => { const yl = tmax > k + 1 ? ylAll : ylK, x0 = 40, x1 = g.W * 0.66, y0 = 18, y1 = g.H - 30; return { x0, x1, y0, y1, X: (t) => x0 + 14 + (t / tmax) * (x1 - x0 - 28), Y: (v) => y1 - ((v - yl[0]) / (yl[1] - yl[0])) * (y1 - y0) }; };
+  const frame = (g, G, tmax) => { g.line([[G.x0, G.y0], [G.x0, G.y1], [G.x1, G.y1]], { color: "axis", lw: 1 }); g.text(G.x0 + 4, G.y0 - 8, "position", { size: 11, color: "ink2", align: "left" });
+    for (let t = 0; t <= tmax; t += tmax > 10 ? 5 : 1) g.text(G.X(t), G.y1 + 10, String(t), { size: 10.5, color: "ink2" }); g.text(G.x1, G.y1 + 22, "time step", { size: 10.5, color: "ink2", align: "right" }); };
+  const ebar = (g, G, t, m, v, tone, o = {}) => { const x = G.X(t) + (o.dx || 0); g.line([[x, G.Y(m - 2 * sd(v))], [x, G.Y(m + 2 * sd(v))]], { color: tone, lw: o.lw || 3, alpha: (o.alpha ?? 1) * 0.55 }); g.dot(x, G.Y(m), o.r || 5, { tone, stroke: o.stroke, alpha: o.alpha ?? 1 }); };
+  const history = (g, G, upto, truth = true) => { if (truth) g.line(tru.slice(0, upto + 1).map(([p], t) => [G.X(t), G.Y(p)]), { color: "ink2", lw: 1.6, dash: [5, 4] });
+    for (let t = 1; t <= upto; t++) g.dot(G.X(t), G.Y(Z[t]), 3, { tone: "s2", alpha: 0.6 });
+    g.line(rec.slice(1, upto + 1).map((s, i) => [G.X(i + 1), G.Y(s.x)]), { color: "s1", lw: 2.2 }); };
+  const bells = (g, G, items) => { const x0 = G.x1 + 26, w = g.W - x0 - 12; g.line([[x0, G.y0], [x0, G.y1]], { color: "axis", lw: 1 }); g.text(x0 + 4, G.y0 - 8, "belief about position", { size: 11, color: "ink2", align: "left" });
+    items.forEach(([m, v, tone, lab, a = 1], j) => { if (a <= 0) return; const pts = []; for (let q = -60; q <= 60; q++) { const y = m + (q / 60) * 3.5 * sd(v), d = Math.exp(-0.5 * ((y - m) / sd(v)) ** 2) / sd(v); pts.push([x0 + (d / 2.4) * w * 0.9, G.Y(y)]); }
+      g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(x0, G.y0, w + 12, G.y1 - G.y0); g.ctx.clip(); g.line([[x0, pts[0][1]], ...pts, [x0, pts[pts.length - 1][1]]], { color: tone, lw: 2, fill: g.a(tone, 0.15), alpha: a }); g.ctx.restore(); g.text(g.W - 12, G.y0 + 10 + 16 * j, `${lab}: ${f(m)} ± ${(2 * sd(v)).toFixed(2)}`, { size: 11, bold: true, color: tone, align: "right", alpha: a, max: w }); }); };
+  const steps = [
+    { how: 0, title: "Predict: move the estimate forward, widen the uncertainty", dur: 4,
+      text: `After step ${k - 1} the filter believes position ${f(Sp.x)}, velocity ${f(Sp.v)}, variance ${Sp.P.toFixed(2)}. The motion model moves it to ${f(S.xp)}; unknown accelerations add $Q$, so the variance grows to ${S.Pp.toFixed(2)} (purple bar = ±2σ).`,
+      draw(g, p) { const G = geo(g, k + 1); frame(g, G, k + 1); history(g, G, k - 1); ebar(g, G, k - 1, Sp.x, Sp.P, "s1");
+        const u = g.seg(p, 0.1, 0.6); g.arrow(G.X(k - 1) + 6, G.Y(Sp.x), G.X(k) - 6, G.Y(S.xp), { p: u, color: "s7", lw: 2 });
+        const v = g.lerp(Sp.P, S.Pp, g.seg(p, 0.5, 0.9)); if (u > 0.99) ebar(g, G, k, S.xp, v, "s7");
+        bells(g, G, [[Sp.x, Sp.P, "s1", "before", 1 - g.seg(p, 0.5, 0.9) * 0.7], [S.xp, v, "s7", "predicted", u > 0.99 ? 1 : 0]]); } },
+    { how: 1, title: "Compare with the new measurement: the innovation", dur: 3.5,
+      text: `The sensor reports $z = ${f(S.z)}$ (orange), with its own noise $\\sigma = ${r}$. The innovation is the surprise: $y = z - \\hat x^- = ${f(S.z)} - ${f(S.xp)} = ${f(S.y)}$.`,
+      draw(g, p) { const G = geo(g, k + 1); frame(g, G, k + 1); history(g, G, k - 1); ebar(g, G, k, S.xp, S.Pp, "s7");
+        const u = g.seg(p, 0, 0.4); ebar(g, G, k, S.z, r * r, "s2", { dx: 12, alpha: u });
+        g.arrow(G.X(k) + 26, G.Y(S.xp), G.X(k) + 26, G.Y(S.z), { p: g.seg(p, 0.4, 0.8), color: "ink", lw: 2, head: 6 });
+        g.chip(G.X(k) + 34, G.Y((S.xp + S.z) / 2), `y = ${f(S.y)}`, { tone: "ink2", align: "left", alpha: g.seg(p, 0.75, 1) });
+        bells(g, G, [[S.xp, S.Pp, "s7", "predicted"], [S.z, r * r, "s2", "measured", u]]); } },
+    { how: 2, title: "Kalman gain: whom to trust, and how much", dur: 4,
+      text: `$K = \\dfrac{P^-}{P^- + R} = \\dfrac{${S.Pp.toFixed(2)}}{${S.Pp.toFixed(2)} + ${(r * r).toFixed(2)}} = ${S.K.toFixed(2)}$. The prediction is less certain than the sensor, so the measurement gets ${Math.round(100 * S.K)}% of the say.`,
+      draw(g, p) { const G = geo(g, k + 1); frame(g, G, k + 1); history(g, G, k - 1); ebar(g, G, k, S.xp, S.Pp, "s7"); ebar(g, G, k, S.z, r * r, "s2", { dx: 12 });
+        bells(g, G, [[S.xp, S.Pp, "s7", "predicted"], [S.z, r * r, "s2", "measured"]]);
+        const bx = G.x0 + 20, bw = Math.min(300, G.x1 - G.x0 - 40), by = G.y0 + 6, u = g.seg(p, 0.1, 0.7), sh = S.Pp / (S.Pp + r * r);
+        g.box(bx - 8, by - 6, bw + 16, 58, { fill: "surface", stroke: "axis", lw: 1, r: 6 });
+        g.box(bx, by + 14, bw * sh * u, 16, { fill: g.a("s7", 0.7), r: 3, lw: 0 }); g.box(bx + bw * sh * u, by + 14, bw * (1 - sh) * u, 16, { fill: g.a("s2", 0.7), r: 3, lw: 0 });
+        g.text(bx, by + 4, `P⁻ = ${S.Pp.toFixed(2)}`, { size: 11, color: "s7", align: "left", bold: true }); g.text(bx + bw, by + 4, `R = ${(r * r).toFixed(2)}`, { size: 11, color: "s2", align: "right", bold: true });
+        g.text(bx + bw / 2, by + 42, `K = P⁻ / (P⁻ + R) = ${S.K.toFixed(2)}`, { size: 12, bold: true, alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 3, title: "Update: move by K × innovation, shrink the uncertainty", dur: 4,
+      text: `$\\hat x = \\hat x^- + K y = ${f(S.xp)} + ${S.K.toFixed(2)} \\times ${f(S.y)} = ${f(S.x)}$. Variance $(1-K)P^- = ${S.P.toFixed(2)}$: smaller than both the prediction's and the sensor's. The velocity is corrected too, to ${f(S.v)}.`,
+      draw(g, p) { const G = geo(g, k + 1); frame(g, G, k + 1); history(g, G, k - 1); const u = g.seg(p, 0.1, 0.7);
+        ebar(g, G, k, S.xp, S.Pp, "s7", { alpha: 1 - 0.6 * u }); ebar(g, G, k, S.z, r * r, "s2", { dx: 12, alpha: 1 - 0.6 * u });
+        ebar(g, G, k, g.lerp(S.xp, S.x, u), g.lerp(S.Pp, S.P, u), "s1", { dx: -12, stroke: "ink" });
+        g.line([[G.X(k - 1), G.Y(Sp.x)], [G.X(k) - 12, G.Y(g.lerp(S.xp, S.x, u))]], { color: "s1", lw: 2.2, alpha: u });
+        bells(g, G, [[S.xp, S.Pp, "s7", "predicted", 1 - 0.6 * u], [S.z, r * r, "s2", "measured", 1 - 0.6 * u], [S.x, S.P, "s1", "updated", u]]); } },
+    { title: "Repeat every step: the gain settles", dur: 5,
+      text: `The same four lines run at every time step (dashed: hidden truth, dots: measurements, blue: estimate with ±2σ). The gain starts at ${rec[1].K.toFixed(2)}, when the filter knows nothing, and settles near ${rec[TT].K.toFixed(2)}: the balance between motion noise $Q$ and sensor noise $R$.`,
+      draw(g, p) { const G = geo(g, TT), n = Math.max(1, Math.round(TT * g.seg(p, 0, 0.85))); frame(g, G, TT);
+        const band = rec.slice(1, n + 1).map((s, i) => [i + 1, s.x, s.P]); g.line([...band.map(([t, m, v]) => [G.X(t), G.Y(m + 2 * sd(v))]), ...band.slice().reverse().map(([t, m, v]) => [G.X(t), G.Y(m - 2 * sd(v))])], { color: "s1", lw: 0.5, fill: g.a("s1", 0.15), close: true });
+        history(g, G, n);
+        const x0 = G.x1 + 26, x1 = g.W - 12, y0 = G.y0 + 6, y1 = G.y1, X = (t) => x0 + (t / TT) * (x1 - x0), Y = (v) => y1 - v * (y1 - y0);
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1 }); g.text(x0 + 4, G.y0 - 8, "gain K by step", { size: 11, color: "ink2", align: "left" });
+        [0, 0.5, 1].forEach((v) => g.text(x0 - 5, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.bars(x0 + 1, y0, x1 - x0 - 1, y1 - y0, rec.slice(1, n + 1).map((s) => s.K).concat(new Array(TT - n).fill(0)), { max: 1, tone: "s1", gap: 1 }); } },
+  ];
+  L.flow({ title: "Watch the Kalman filter run: predict, compare, weigh, update", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

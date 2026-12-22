@@ -103,5 +103,84 @@ function draw() {
   L.readout("#ro", { "trend error (RMS vs truth)": L.fmt(rms(e.T, T), 2), "season error (RMS vs truth)": L.fmt(rms(e.S, S), 2), "remainder sd": L.fmt(L.std(R), 2), "strength of seasonality": L.fmt(FS, 2), "points with weight ≈ 0": e.w.filter((v) => v < 0.05).length });
 }
 draw();
+// ---- mechanism flow: the STL inner loop run by hand on the lab's series (with 4 outliers), then the robustness pass (reuses PAT, loess, ma, stl) ----
+(() => {
+  const R = L.Random(3), OUT = [30, 59, 83, 110], SG = [1, -1, 1, 1], y = [];
+  for (let t = 0; t < N; t++) { const a = 0.6 / (1 + Math.exp(-(t - 72) / 7)); y.push(40 + 0.16 * t + 7 * Math.sin(t / 24) + (1 - a) * PAT[t % M] + a * PAT2[t % M] + R.n()); }
+  OUT.forEach((t, i) => (y[t] += 12 * SG[i]));
+  const ts = L.range(N), ns = 9, nt = 23, w1 = new Array(N).fill(1);
+  function inner(T0, w) {                                          // one pass of the inner loop, every intermediate kept
+    const dt = y.map((v, t) => v - T0[t]), C = new Array(N + 2 * M), sub = [];
+    for (let m = 0; m < M; m++) { const yy = [], ww = []; for (let t = m; t < N; t += M) { yy.push(dt[t]); ww.push(w[t]); }
+      const sm = loess(yy, ww, ns, L.range(yy.length + 2).map((i) => i - 1)); sm.forEach((v, i) => (C[m + i * M] = v)); sub.push({ yy, sm: sm.slice(1, -1) }); }
+    const Cc = ts.map((t) => C[t + M]), lp = loess(ma(ma(ma(C, M), M), 3), new Array(N).fill(1), M + 1, ts), S = ts.map((t) => Cc[t] - lp[t]);
+    const ds = y.map((v, t) => v - S[t]), T = loess(ds, w, nt, ts); return { T0, dt, sub, Cc, lp, S, ds, T };
+  }
+  const it = []; let T = new Array(N).fill(0); for (let k = 0; k < 3; k++) { it.push(inner(T, w1)); T = it[k].T; }
+  const chg = [1, 2].map((k) => Math.max(...ts.map((t) => Math.abs(it[k].S[t] - it[k - 1].S[t]))));
+  const plain = stl(y, ns, nt, false), rob = stl(y, ns, nt, true), rem = y.map((v, t) => v - plain.T[t] - plain.S[t]);
+  const rmax = Math.max(...rem.map(Math.abs)), h6 = 6 * L.quantile(rem.map(Math.abs).sort((a, b) => a - b), 0.5);
+  const ylo = Math.min(...y) - 2, yhi = Math.max(...y) + 2, MN = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
+  function panel(g, x0, y0, w, h, lo, hi, curves, label) {
+    const X = (t) => x0 + (t / (N - 1)) * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h;
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+    if (lo < 0 && hi > 0) g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "grid", lw: 1 });
+    curves.forEach((c) => { const k = Math.max(2, Math.round((c.upto ?? 1) * N)); g.line(c.z.slice(0, k).map((v, t) => [X(t), Y(L.clamp(v, lo, hi))]), { color: c.color, lw: c.lw || 1.5, dash: c.dash, alpha: c.alpha ?? 1 }); });
+    if (label) g.text(x0 + 6, y0 + 2, label, { size: 11.5, align: "left", base: "top", color: "ink2", bold: true });
+    return { X, Y };
+  }
+  function subseries(g, x0, y0, w, h, I, p, lo, hi) {
+    const cw = w / M, Y = (v) => y0 + h - ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * h, u = g.seg(p, 0.3, 0.9);
+    for (let m = 0; m < M; m++) { const xa = x0 + m * cw + 4, xb = x0 + (m + 1) * cw - 4, X = (j) => g.lerp(xa, xb, j / 11), on = m === Math.floor(g.seg(p, 0.3, 0.9) * 11.99);
+      g.box(x0 + m * cw + 1, y0, cw - 2, h, { fill: on ? g.a("s3", 0.12) : "surface", stroke: "grid", r: 3, lw: 1 });
+      I.sub[m].yy.forEach((v, j) => g.dot(X(j), Y(v), 2, { tone: "s1", alpha: 0.75 }));
+      if (u * 12 > m) g.line(I.sub[m].sm.map((v, j) => [X(j), Y(v)]), { color: "s3", lw: 2.2 });
+      g.text((xa + xb) / 2, y0 + h + 10, MN[m], { size: 11, color: "ink2" }); }
+  }
+  const top = (g) => [36, 14, g.W - 50, (g.H - 64) * 0.5], bot = (g) => [36, 44 + (g.H - 64) * 0.5, g.W - 50, (g.H - 64) * 0.5];
+  const steps = [
+    { how: 0, title: "Start with trend = 0 and subtract it", dur: 3.5,
+      text: "The lab's series: 12 years of monthly data with a rising trend, a season that changes shape around year 6, noise and 4 outliers (size 12). In the first pass the trend guess is 0, so the detrended series is simply the data.",
+      draw(g, p) {
+        const [x, y0, w, h] = top(g); const P = panel(g, x, y0, w, h, ylo, yhi, [{ z: y, color: "s1", upto: g.seg(p, 0, 0.5) }], "data y");
+        OUT.forEach((t, i) => g.ring(P.X(t), P.Y(y[t]), 7, { tone: "s8", alpha: g.seg(p, 0.5, 0.7) }));
+        const [x2, y2, w2, h2] = bot(g); panel(g, x2, y2, w2, h2, ylo, yhi, [{ z: it[0].T0, color: "s2", lw: 2.5, alpha: g.seg(p, 0.5, 0.7) }, { z: it[0].dt, color: "s1", upto: g.seg(p, 0.6, 1) }], "y − trend   (trend guess = 0, at the bottom)");
+        g.text(x + w, y0 + 2, "ringed: the 4 outliers", { size: 11, align: "right", base: "top", color: "ink2", alpha: g.seg(p, 0.5, 0.7) });
+      } },
+    { how: 1, title: "Smooth each month's own mini-series", dur: 4.5,
+      text: `Cut the detrended series into 12 mini-series: the 12 Januaries, the 12 Februaries, … Each is smoothed on its own by loess over $n_s=${ns}$ years (line). Because the trend is still inside, every month's line slopes upwards: this first season estimate still contains trend.`,
+      draw(g, p) { subseries(g, 20, 16, g.W - 40, g.H - 52, it[0], p, ylo, yhi); } },
+    { how: 2, title: "Remove the slow part from the season", dur: 4.5,
+      text: "Put the 12 smoothed lines back in time order (top). A low-pass filter (moving averages of 12, 12 and 3 months, then a loess) picks out what moves slowly: that is trend, not season. Subtracting it leaves a season that goes around zero (bottom).",
+      draw(g, p) {
+        const I = it[0], [x, y0, w, h] = top(g); panel(g, x, y0, w, h, ylo, yhi, [{ z: I.Cc, color: "s3", upto: g.seg(p, 0, 0.35) }, { z: I.lp, color: "ink2", lw: 2.5, dash: [6, 4], upto: g.seg(p, 0.35, 0.65) }], "smoothed mini-series in time order, and its slow part (dashed)");
+        const [x2, y2, w2, h2] = bot(g); panel(g, x2, y2, w2, h2, -12, 12, [{ z: I.S, color: "s3", lw: 1.9, upto: g.seg(p, 0.65, 1) }], "season = smoothed − slow part");
+      } },
+    { how: 3, title: "Subtract the season, smooth: the new trend", dur: 4,
+      text: `Take the data minus this season (top, thin) and smooth it with a loess over $n_t=${nt}$ months: that is the new trend (thick). The trend guess goes from 0 to a real curve; the outliers pull it a little towards them.`,
+      draw(g, p) {
+        const I = it[0], [x, y0, w, h] = top(g); panel(g, x, y0, w, h, ylo, yhi, [{ z: y, color: "s1", alpha: 0.25 }, { z: I.ds, color: "s1", upto: g.seg(p, 0, 0.4) }, { z: I.T, color: "s2", lw: 2.8, upto: g.seg(p, 0.4, 0.9) }], "y − season, and its smooth = trend");
+        const [x2, y2, w2, h2] = bot(g); panel(g, x2, y2, w2, h2, -12, 12, [{ z: I.S, color: "s3", lw: 1.9 }], "season (from step 3)");
+      } },
+    { how: 3, title: "Repeat: detrend with the new trend, smooth again", dur: 4.5,
+      text: `Pass 2 starts from the new trend, so the 12 mini-series now sit around zero and show the season alone; note the change of shape after year 6 in each month. The season moves by at most ${chg[0].toFixed(2)} from pass 1 to 2 and ${chg[1].toFixed(2)} from pass 2 to 3: the back-and-forth settles quickly.`,
+      draw(g, p) { subseries(g, 20, 16, g.W - 40, g.H - 76, it[1], p, -13, 13);
+        g.text(g.W / 2, g.H - 18, `largest change of the season: pass 1→2: ${chg[0].toFixed(2)}   pass 2→3: ${chg[1].toFixed(2)}`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Remainder, robustness weights, run again", dur: 5,
+      text: `What is left, $y-T-S$, is the remainder (top bars). Points with a remainder near or above $h=6\\times$median$|r|=${h6.toFixed(1)}$ get weight ≈ 0, and the whole loop is rerun with these weights. The robust trend (thick, bottom) is no longer bent by the outliers; the dashed one is the plain trend.`,
+      draw(g, p) {
+        const [x, y0, w, h] = top(g), X = (t) => x + (t / (N - 1)) * w, bw = w / N, mid = y0 + h / 2;
+        g.line([[x, y0], [x, y0 + h]], { color: "axis", lw: 1 }); g.line([[x, mid], [x + w, mid]], { color: "axis", lw: 1 });
+        const u = g.seg(p, 0, 0.35), v = g.seg(p, 0.35, 0.6);
+        ts.forEach((t) => { const hh = (rem[t] / rmax) * (h / 2 - 4) * u, out = rob.w[t] < 0.05; g.box(X(t) - bw / 2, mid - Math.max(hh, 0), Math.max(1, bw - 0.6), Math.abs(hh), { fill: out && v > 0 ? "s8" : "s7", stroke: out && v > 0 ? "s8" : "s7", r: 0, lw: 0.5 }); });
+        g.text(x + 6, y0 + 2, "remainder y − T − S", { size: 11.5, align: "left", base: "top", color: "ink2", bold: true });
+        g.text(x + w, y0 + 2, `${rob.w.filter((q) => q < 0.05).length} points get weight ≈ 0`, { size: 12, align: "right", base: "top", bold: true, color: "s8", alpha: v });
+        const [x2, y2, w2, h2] = bot(g); const P = panel(g, x2, y2, w2, h2, ylo, yhi, [{ z: y, color: "s1", alpha: 0.3 }, { z: plain.T, color: "ink2", lw: 1.8, dash: [6, 4], alpha: g.seg(p, 0.6, 0.75) }, { z: rob.T, color: "s2", lw: 2.8, upto: g.seg(p, 0.65, 1) }], "");
+        g.text(x2 + w2, y2 + h2 - 4, "trend: plain (dashed) vs robust (thick)", { size: 11.5, align: "right", base: "bottom", color: "ink2", bold: true });
+        OUT.forEach((t) => g.ring(P.X(t), P.Y(y[t]), 7, { tone: "s8", alpha: v }));
+      } },
+  ];
+  L.flow({ title: "Watch STL run: season and trend take turns, then outliers lose their weight", steps, height: (w) => Math.max(320, Math.min(400, w * 0.62)) });
+})();
 </script>
 </body></html>

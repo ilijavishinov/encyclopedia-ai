@@ -102,5 +102,91 @@ function draw() {
   L.readout("#ro", { "offline cuts found (true)": `${O.cp.length} (${tr.length})`, "of these within ±5 steps of a true one": match(O.cp, tr), "segments checked: PELT / all": `${O.checks} / ${(N * (N + 1)) / 2}`, "online alarms": al.length, "changes noticed / false alarms": `${dl.length} / ${al.length - dl.length}`, "average online delay": dl.length ? L.fmt(L.mean(dl), 1) + " steps" : "–" });
 }
 draw();
+// ---- mechanism flow: segment cost, penalty, PELT, CUSUM and run-length Bayes on 110 points of the lab's default data ----
+(() => {
+  const yall = data(), A0 = 40, n = 110, ys = yall.slice(A0, A0 + n), TR = TRUE.filter((c) => c >= A0 && c < A0 + n).map((c) => c - A0), beta = 2 * Math.log(N);
+  const S1 = [0], S2 = [0]; ys.forEach((v, i) => { S1.push(S1[i] + v); S2.push(S2[i] + v * v); });
+  const C = (s, t) => Math.max(0, S2[t] - S2[s] - (S1[t] - S1[s]) ** 2 / (t - s)), mean = (s, t) => (S1[t] - S1[s]) / (t - s);
+  const D = [L.range(n + 1).map((t) => (t ? C(0, t) : 0))], KB = [n];                      // best cost with k cuts
+  for (let k = 1; k <= 5; k++) { const row = [Infinity]; for (let t = 1; t <= n; t++) { let b = Infinity; for (let s = k; s < t; s++) b = Math.min(b, D[k - 1][s] + C(s, t)); row.push(b); } D.push(row); }
+  const cost = D.map((r) => r[n]), tot = cost.map((c, k) => c + beta * k), kBest = tot.indexOf(Math.min(...tot));
+  const F = [-beta], last = [0], CAND = [[0]], ARG = [0]; let cand = [0];                 // PELT, recording the candidate set at every t
+  for (let t = 1; t <= n; t++) { let best = Infinity, arg = 0; const val = cand.map((s) => F[s] + C(s, t)); cand.forEach((s, i) => { if (val[i] + beta < best) { best = val[i] + beta; arg = s; } });
+    F.push(best); last.push(arg); ARG.push(arg); cand = cand.filter((s, i) => val[i] <= best); cand.push(t); CAND.push(cand.slice()); }
+  const hops = [n]; while (hops[hops.length - 1] > 0) hops.push(last[hops[hops.length - 1]]); const cuts = hops.slice().reverse();
+  const CU = cusum(yall, 6), up = CU.up.slice(A0, A0 + n), dn = CU.dn.slice(A0, A0 + n), alarms = CU.al.filter((t) => t >= A0 && t < A0 + n).map((t) => t - A0);
+  const mu0 = L.mean(yall.slice(0, 12)), BO = bocpd(yall, 100), RM = 75;
+  const COLS = L.range(n).map((i) => { const P = BO.M[A0 + i], out = []; for (let r = 0; r < Math.min(RM, P.length); r++) if (P[r] > 1e-3) out.push([r, P[r]]); return out; }), MP = BO.mp.slice(A0, A0 + n);
+  const lo = Math.min(...ys) - 0.4, hi = Math.max(...ys) + 0.4;
+  const top = (g, h2 = g.H - 30) => { const x = 40, y = 12, w = g.W - 56; g.box(x, y, w, h2, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    return { x, y, w, h: h2, X: (i) => x + ((i + 0.5) / n) * w, Xe: (i) => x + (i / n) * w, Y: (v) => y + h2 - ((v - lo) / (hi - lo)) * h2 }; };
+  const pts = (g, P, { upto = n, alpha = 0.75 } = {}) => { for (let i = 0; i < upto; i++) g.dot(P.X(i), P.Y(ys[i]), 2.4, { tone: "s1", alpha }); };
+  const truth = (g, P) => TR.forEach((c) => g.line([[P.Xe(c), P.y], [P.Xe(c), P.y + P.h]], { color: "ink2", dash: [5, 4], lw: 1.2 }));
+  const segs = (g, P, cs, u = 1) => { for (let k = 0; k + 1 < cs.length; k++) { const m = mean(cs[k], cs[k + 1]); g.line([[P.Xe(cs[k]), P.Y(m)], [P.Xe(cs[k]) + (P.Xe(cs[k + 1]) - P.Xe(cs[k])) * u, P.Y(m)]], { color: "s2", lw: 3 }); } };
+  const steps = [
+    { how: 0, title: "Give every segment a cost", dur: 4,
+      text: `"Uniform" here means a constant mean, so a segment costs $\\sum(y_t-\\bar y)^2$, the squared distances to its own mean (orange sticks). The segment 0–60 straddles the jump at ${TR[0]} and costs ${C(0, 60).toFixed(0)}; the segment ${TR[0]}–${TR[0] + 60} lies inside one regime and costs only ${C(TR[0], TR[0] + 60).toFixed(0)}.`,
+      draw(g, p) {
+        const P = top(g); truth(g, P); pts(g, P, { alpha: 0.35 });
+        const u = g.seg(p, 0, 0.45), v = g.seg(p, 0.5, 0.95), [s, t] = p < 0.5 ? [0, 60] : [TR[0], TR[0] + 60], m = mean(s, t), k = p < 0.5 ? u : v;
+        g.box(P.Xe(s), P.y + 2, P.Xe(t) - P.Xe(s), P.h - 4, { tone: "s2", alpha: 0.35, r: 3, lw: 0.5 });
+        for (let i = s; i < s + Math.round(k * (t - s)); i++) { g.line([[P.X(i), P.Y(ys[i])], [P.X(i), P.Y(m)]], { color: "s2", lw: 1.2, alpha: 0.7 }); g.dot(P.X(i), P.Y(ys[i]), 2.6, { tone: "s1" }); }
+        g.line([[P.Xe(s), P.Y(m)], [P.Xe(t), P.Y(m)]], { color: "s2", lw: 3 });
+        g.chip((P.Xe(s) + P.Xe(t)) / 2, P.y + 18, `segment ${s}–${t}: cost = ${(C(s, s + Math.max(2, Math.round(k * (t - s))))).toFixed(0)}`, { tone: "s2" });
+      } },
+    { how: 1, title: "Total = cost of all segments + β per cut", dur: 4,
+      text: `With more cuts the summed cost can only fall (blue): with 109 cuts it would be 0. Each cut therefore pays a penalty $\\beta=2\\ln n=${beta.toFixed(1)}$ (orange). The total is smallest at ${kBest} cuts, the number of true changes in this window.`,
+      draw(g, p) {
+        const x = 60, y = 22, w = g.W - 90, h = g.H - 70, mx = Math.max(...tot) * 1.05, bw = w / 6, Y = (v) => y + h - (v / mx) * h;
+        g.line([[x, y + h], [x + w, y + h]], { color: "axis" }); g.text(x - 8, Y(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(x - 8, Y(Math.round(mx / 50) * 50), String(Math.round(mx / 50) * 50), { size: 10.5, color: "ink2", align: "right" });
+        tot.forEach((T, k) => { const u = g.seg(p, 0.08 * k, 0.08 * k + 0.3), v = g.seg(p, 0.5 + 0.05 * k, 0.7 + 0.05 * k), bx = x + k * bw + bw * 0.2, bww = bw * 0.6;
+          g.box(bx, Y(cost[k] * u), bww, Y(0) - Y(cost[k] * u), { tone: "s1", r: 3 });
+          if (k) g.box(bx, Y(cost[k] + beta * k * v), bww, Y(cost[k]) - Y(cost[k] + beta * k * v) + 0.01, { tone: "s2", r: 3, alpha: v });
+          g.text(bx + bww / 2, y + h + 12, `${k} cut${k === 1 ? "" : "s"}`, { size: 11, color: "ink2" });
+          g.text(bx + bww / 2, Y(cost[k] + beta * k * v) - 9, (cost[k] + beta * k * v).toFixed(0), { size: 11.5, bold: k === kBest && v > 0.9, alpha: u, mono: true }); });
+        const u = g.seg(p, 0.9, 1); g.chip(x + kBest * bw + bw / 2, Y(tot[kBest]) - 30, "minimum", { tone: "accent", alpha: u });
+      } },
+    { how: 2, title: "PELT: sweep t, keep only start points that can still win", dur: 5,
+      text: `For each end point $t$, the best last cut $s$ minimises $F(s)+\\mathcal C(y_{s+1:t})+\\beta$, where $F(s)$ was computed before. Start points that lose by more than $\\beta$ can never win later and are dropped (dots below). At $t=n$ only ${CAND[n].length} of ${n + 1} start points are still checked.`,
+      draw(g, p) {
+        const P = top(g, g.H - 90), t = Math.max(1, Math.round(g.seg(p, 0, 0.92) * n)), s = ARG[t]; truth(g, P); pts(g, P, { upto: t });
+        g.line([[P.Xe(t), P.y], [P.Xe(t), P.y + P.h]], { color: "accent", lw: 2 }); g.box(P.Xe(s), P.y + 2, P.Xe(t) - P.Xe(s), P.h - 4, { tone: "s2", alpha: 0.35, r: 3, lw: 0.5 });
+        g.line([[P.Xe(s), P.Y(mean(s, t))], [P.Xe(t), P.Y(mean(s, t))]], { color: "s2", lw: 3 });
+        g.text(P.Xe(t) + 5, P.y + 12, `t = ${t}`, { size: 12, bold: true, align: t > n * 0.8 ? "right" : "left" }); if (t > 6) g.text(P.Xe(s) + 4, P.y + P.h - 10, `best last cut s = ${s}`, { size: 11.5, color: "s2", align: "left", bold: true, max: Math.max(80, P.Xe(t) - P.Xe(s)) });
+        const yy = P.y + P.h + 28; g.text(P.x, yy - 14, `candidates kept: ${CAND[t].length} (without pruning: ${t + 1})`, { size: 11.5, align: "left", color: "ink2" });
+        for (let q = 0; q <= t; q++) g.dot(P.Xe(q), yy + 6, 2.2, { tone: "ink2", alpha: 0.18 }); CAND[t].forEach((q) => g.dot(P.Xe(q), yy + 6, 3.2, { tone: "accent" }));
+      } },
+    { how: 2, title: "Backtrack the stored best cuts", dur: 3.5,
+      text: `Every $t$ remembered its best last cut. Reading them backwards from $t=${n}$ gives the whole solution: ${hops.join(" → ")}. Cuts at ${cuts.slice(1, -1).join(" and ")} (true: ${TR.join(" and ")}), each segment drawn at its mean.`,
+      draw(g, p) {
+        const P = top(g); truth(g, P); pts(g, P); const m = Math.min(hops.length - 1, Math.floor(g.seg(p, 0, 0.7) * hops.length));
+        for (let k = 0; k < m; k++) { const a = hops[k], b = hops[k + 1]; g.arrow(P.Xe(a), P.y + 20, P.Xe(b), P.y + 20, { bend: -0.18, color: "accent", lw: 2 }); g.chip(P.Xe(b), P.y + 20, String(b), { tone: "accent", size: 11 }); }
+        g.chip(P.Xe(n) - 4, P.y + 20, String(n), { tone: "accent", size: 11, align: "right" });
+        const u = g.seg(p, 0.7, 1); if (u > 0) { segs(g, P, cuts, u); cuts.slice(1, -1).forEach((c) => g.line([[P.Xe(c), P.y], [P.Xe(c), P.y + P.h]], { color: "s2", lw: 1.5, alpha: u })); }
+      } },
+    { how: 3, title: "Online CUSUM: add up surprises, alarm at h", dur: 5,
+      text: `Points arrive one at a time. $S_t=\\max(0,\\,S_{t-1}+y_t-\\mu-0.5)$ adds how far each point lies above the normal level $\\mu=${mu0.toFixed(2)}$, minus an allowance of 0.5; a mirror sum looks for drops. Noise keeps the sums near 0; after a shift they climb and cross $h=6$: alarms at ${alarms.map((a) => a).join(", ")} (true ${TR.join(", ")}), then the chart restarts.`,
+      draw(g, p) {
+        const t = Math.max(1, Math.round(g.seg(p, 0, 0.95) * n)), P = top(g, (g.H - 40) * 0.5); truth(g, P); pts(g, P, { upto: t });
+        const by = P.y + P.h + 14, bh = g.H - by - 12, sc = (v) => by + bh / 2 - (v / 9) * (bh / 2); g.box(P.x, by, P.w, bh, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+        [6, -6].forEach((h) => g.line([[P.x, sc(h)], [P.x + P.w, sc(h)]], { color: "s8", dash: [6, 3], lw: 1.3 })); g.line([[P.x, sc(0)], [P.x + P.w, sc(0)]], { color: "axis", lw: 1 });
+        g.text(P.x - 4, sc(6), "+h", { size: 10.5, color: "s8", align: "right" }); g.text(P.x - 4, sc(-6), "−h", { size: 10.5, color: "s8", align: "right" });
+        g.line(L.range(t).map((i) => [P.X(i), sc(up[i])]), { color: "s3", lw: 1.8 }); g.line(L.range(t).map((i) => [P.X(i), sc(-dn[i])]), { color: "s7", lw: 1.8 });
+        alarms.filter((a) => a < t).forEach((a) => { g.dot(P.X(a), sc(up[a] > 0 || CU.up[A0 + a] > 6 ? 6 : -6), 5, { tone: "s8" }); g.line([[P.X(a), P.y], [P.X(a), P.y + P.h]], { color: "s8", lw: 2 }); g.chip(P.X(a), P.y + 14, `alarm ${a}`, { tone: "s8", size: 11 }); });
+        g.text(P.x + 6, by + 10, `t = ${t}:  S⁺ = ${up[t - 1].toFixed(1)}, S⁻ = ${dn[t - 1].toFixed(1)}`, { size: 11.5, align: "left", bold: true });
+      } },
+    { how: 4, title: "Online Bayes: a probability for every run length", dur: 5,
+      text: "At each new point every run length either grows by one (no change) or falls to 0 (change, prior chance 1/100). Each one is reweighted by how well its own segment mean predicts the point. Darker = more probable. When a jump arrives, the mass moves from the long run length to a short one, and the most likely run length (line) drops.",
+      draw(g, p) {
+        const t = Math.max(1, Math.round(g.seg(p, 0, 0.95) * n)), P = top(g, (g.H - 40) * 0.4); truth(g, P); pts(g, P, { upto: t });
+        const by = P.y + P.h + 14, bh = g.H - by - 12, cw = P.w / n, rh = bh / RM, ctx = g.ctx; g.box(P.x, by, P.w, bh, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+        for (let i = 0; i < t; i++) COLS[i].forEach(([r, q]) => { ctx.fillStyle = g.a("s2", Math.min(1, 0.15 + 0.85 * (1 + Math.log10(q) / 3))); ctx.fillRect(P.x + i * cw, by + bh - (r + 1) * rh, cw + 0.4, rh + 0.4); });
+        g.line(L.range(t).map((i) => [P.X(i), by + bh - (Math.min(RM, MP[i]) + 0.5) * rh]), { color: "ink", lw: 1.4 });
+        g.text(P.x - 4, by + bh - 4, "0", { size: 10.5, color: "ink2", align: "right" }); g.text(P.x - 4, by + 8, String(RM), { size: 10.5, color: "ink2", align: "right" });
+        g.text(P.x + P.w - 6, by + 10, `run length at t = ${t}: most likely ${MP[t - 1]}`, { size: 11.5, align: "right", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch change-point detection run: offline PELT, then two online detectors", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -118,5 +118,102 @@ function draw() {
   L.readout("#ro", { "graph edges": E.length, "short-circuit edges": nbad, "graph connected": comps === 1 ? "yes" : "no", "|corr(Isomap axis 1, roll position)|": L.fmt(Math.abs(r), 3) });
 }
 gen(); compute();
+// ---- mechanism flow: k-NN graph, Dijkstra geodesics, classical MDS on a small Swiss roll ----
+(() => {
+  const n = 300, k = 6; let P, t, nb;
+  for (let seed = 11; seed < 60; seed++) {   // a sample whose k-NN graph has no edge across the gap between turns
+    const R = L.Random(seed); P = []; t = [];
+    for (let i = 0; i < n; i++) { const tt = 1.5 * Math.PI * (1 + 2 * R.u()), h = 10 * R.u(); P.push([tt * Math.cos(tt), h, tt * Math.sin(tt)]); t.push(tt); }
+    nb = P.map((a, i) => L.range(n).filter((j) => j !== i).map((j) => [j, d3(a, P[j])]).sort((p, q) => p[1] - q[1]).slice(0, k));
+    if (!nb.some((l, i) => l.some(([j]) => Math.abs(t[i] - t[j]) > 2.5))) break;
+  }
+  const adj = L.range(n).map(() => new Map()), Ed = [];
+  nb.forEach((l, i) => l.forEach(([j, d]) => { if (!adj[i].has(j)) Ed.push([i, j]); adj[i].set(j, d); adj[j].set(i, d); }));
+  const dij = (s) => { const dist = new Float64Array(n).fill(Infinity), prev = new Int32Array(n).fill(-1), done = new Uint8Array(n), ord = []; dist[s] = 0;
+    for (let it = 0; it < n; it++) { let u = -1, b = Infinity; for (let v = 0; v < n; v++) if (!done[v] && dist[v] < b) { b = dist[v]; u = v; } if (u < 0) break; done[u] = 1; ord.push(u);
+      for (const [v, w] of adj[u]) if (dist[u] + w < dist[v]) { dist[v] = dist[u] + w; prev[v] = u; } } return { dist: Array.from(dist), prev, ord }; };
+  const D = L.range(n).map((s) => dij(s).dist), big = Math.max(...D.flat().filter(isFinite)), Df = D.map((r) => r.map((v) => (isFinite(v) ? v : big * 1.5)));
+  const conn = D[0].every(isFinite);
+  // source on the inner turn, target straight outward on the next turn
+  const s = L.range(n).filter((i) => P[i][1] > 3 && P[i][1] < 7).sort((a, b) => t[a] - t[b])[0];
+  const tg = L.range(n).filter((i) => Math.abs(P[i][1] - P[s][1]) < 2.5).sort((a, b) => Math.abs(t[a] - t[s] - 2 * Math.PI) - Math.abs(t[b] - t[s] - 2 * Math.PI))[0];
+  const DS = dij(s), path = []; for (let v = tg; v >= 0; v = DS.prev[v]) path.unshift(v);
+  const eu = d3(P[s], P[tg]), ge = DS.dist[tg];
+  // classical MDS
+  const D2 = Df.map((r) => r.map((v) => v * v)), rm = D2.map(L.mean), tm = L.mean(rm), B = D2.map((r, i) => r.map((v, j) => -0.5 * (v - rm[i] - rm[j] + tm)));
+  const ev = topEig(B, 4), Y = L.range(n).map((i) => [0, 1].map((c) => ev[c].vec[i] * Math.sqrt(Math.max(ev[c].val, 0))));
+  // 3-D view as in the lab
+  const a = (20 * Math.PI) / 180, el = 0.5, V3 = P.map((p) => { const x = p[0] * Math.cos(a) + p[2] * Math.sin(a), z = -p[0] * Math.sin(a) + p[2] * Math.cos(a); return [x, z * Math.cos(el) + (p[1] - 5) * Math.sin(el), -p[1]]; });
+  const zord = L.range(n).sort((i, j) => V3[i][2] - V3[j][2]);
+  const norm = (Q) => { const xs = Q.map((q) => q[0]), ys = Q.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), s = Math.max(x1 - x0, y1 - y0);
+    return Q.map((q) => [(q[0] - (x0 + x1) / 2) / s, (q[1] - (y0 + y1) / 2) / s]); };
+  const N3 = norm(V3), NY = norm(Y.map((y) => [y[0], -y[1]]));
+  const tc = (i) => L.rgbStr(L.seq((t[i] - 1.5 * Math.PI) / (3 * Math.PI)));
+  const area = (g, frac = 0.52) => { const sz = Math.min(g.H - 30, g.W * frac); return [14 + sz / 2, 20 + (g.H - 20) / 2, sz * 0.95]; };
+  const at = (b, q) => [b[0] + q[0] * b[2], b[1] + q[1] * b[2]];
+  const roll = (g, b, { edges = 0, alpha = (i) => 1, col = tc, r = 3.2 } = {}) => {
+    if (edges > 0) Ed.forEach(([i, j], e) => { if (e / Ed.length > edges) return; g.line([at(b, N3[i]), at(b, N3[j])], { color: "axis", lw: 0.7, alpha: 0.5 }); });
+    zord.forEach((i) => { const [x, y] = at(b, N3[i]); g.dot(x, y, r - 0.6, { fill: col(i), alpha: alpha(i) }); }); };
+  const rx = (g) => g.W * 0.56;
+  const perm = L.range(n).sort((i, j) => t[i] - t[j]).filter((_, q) => q % 10 === 0); // 30 points in roll order, for the matrix pictures
+  const sub = (M) => perm.map((i) => perm.map((j) => M[i][j]));
+  const Ds = sub(Df), Bs = sub(B);
+  const steps = [
+    { how: 0, title: "Connect each point to its k nearest neighbours", dur: 4,
+      text: `A fresh Swiss roll of ${n} points in 3-D (colour = position along the roll). Each point is linked to its $k = ${k}$ nearest points by straight-line distance; the edge keeps that length as its weight. Result: ${Ed.length} edges, ${conn ? "one connected graph" : "more than one piece"}.`,
+      draw(g, p) {
+        const b = area(g); roll(g, b, { edges: g.seg(p, 0.35, 1) });
+        const u = g.seg(p, 0, 0.35), [sx, sy] = at(b, N3[s]); nb[s].forEach(([j]) => { const [x, y] = at(b, N3[j]); g.arrow(sx, sy, x, y, { p: u, color: "ink", lw: 1.6, head: 5 }); g.ring(x, y, 5.5, { tone: "ink", alpha: u, lw: 1.4 }); });
+        g.ring(sx, sy, 8, { tone: "accent", lw: 2.5 });
+        const x = rx(g); g.text(x, 34, "k-nearest-neighbour graph", { size: 13, align: "left", bold: true });
+        g.wrap(x, 54, `Ringed: one point and its ${k} neighbours. All lie on the same turn of the roll, so no edge jumps across the gap between turns.`, g.W - x - 14, { size: 12 });
+        nb[s].slice(0, 5).forEach(([j, d], q) => g.text(x, 130 + q * 18, `edge → point ${j}: length ${d.toFixed(2)}`, { size: 11.5, align: "left", mono: true, color: "ink2", alpha: u }));
+      } },
+    { how: 1, title: "Shortest paths give geodesic distances", dur: 5,
+      text: `Dijkstra spreads out from the ringed point, always settling the closest unsettled node. The blue point sits one turn further out: straight through space it is only ${eu.toFixed(1)} away, but the shortest path through the graph, along the roll, is ${ge.toFixed(1)}.`,
+      draw(g, p) {
+        const b = area(g), m = Math.floor(p * 1.25 * n), set = new Set(DS.ord.slice(0, m));
+        roll(g, b, { edges: 1, alpha: (i) => (set.has(i) ? 1 : 0.18) });
+        const [sx, sy] = at(b, N3[s]), [tx, ty] = at(b, N3[tg]); g.ring(sx, sy, 8, { tone: "accent", lw: 2.5 }); g.ring(tx, ty, 8, { tone: "s1", lw: 2.5 });
+        g.line([[sx, sy], [tx, ty]], { color: "bad", lw: 2, dash: [5, 4] });
+        if (set.has(tg)) g.line(path.map((i) => at(b, N3[i])), { color: "ink", lw: 3 });
+        const x = rx(g); g.text(x, 34, `settled ${Math.min(n, m)} of ${n} nodes`, { size: 13, align: "left", bold: true });
+        g.text(x, 62, `straight line: ${eu.toFixed(1)}`, { size: 12.5, align: "left", color: "bad", bold: true });
+        g.text(x, 84, `geodesic (${path.length - 1} hops): ${set.has(tg) ? ge.toFixed(1) : "…"}`, { size: 12.5, align: "left", bold: true });
+        g.wrap(x, 112, "Repeating this from every point fills the n×n matrix of geodesic distances. PCA or plain MDS would see only the short red straight line.", g.W - x - 14, { size: 11.5, color: "ink2" });
+      } },
+    { how: 2, title: "Double-centre the squared distances", dur: 4,
+      text: `Classical MDS turns distances into inner products: $B = -\\tfrac12 J D^{(2)} J$ with $J = I - \\tfrac1n\\mathbf{1}\\mathbf{1}^\\top$. Shown: every 10th point in roll order (${perm.length}×${perm.length}). Geodesic distance grows with roll separation; $B$ is large where two points lie on the same side of the roll's middle.`,
+      draw(g, p) {
+        const s0 = Math.min(g.H - 60, g.W * 0.4), y = 40, u = g.seg(p, 0.35, 0.7);
+        g.text(14, 24, "geodesic distances D", { size: 12.5, align: "left", bold: true }); g.matrix(14, y, s0, s0, Ds, { tone: "s3" });
+        g.arrow(20 + s0, y + s0 / 2, g.W - s0 - 22, y + s0 / 2, { p: g.seg(p, 0.1, 0.4) }); g.text(g.W / 2, y + s0 / 2 - 14, "−½ J D² J", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.1, 0.4) });
+        g.text(g.W - s0 - 14, 24, "inner products B", { size: 12.5, align: "left", bold: true, alpha: u }); g.matrix(g.W - s0 - 14, y, s0, s0, Bs, { diverge: true, alpha: u });
+        g.text(14, y + s0 + 14, "rows/cols ordered along the roll", { size: 11, align: "left", color: "ink2" });
+      } },
+    { how: 2, title: "Eigen-decompose B", dur: 3.5,
+      text: `The top eigenvectors of $B$, scaled by $\\sqrt{\\lambda}$, are the coordinates. $\\lambda_1 = ${ev[0].val.toFixed(0)}$ is the long way along the unrolled sheet, $\\lambda_2 = ${ev[1].val.toFixed(0)}$ its height of 10; later ones (${ev[2].val.toFixed(0)}, ${ev[3].val.toFixed(0)}) are smaller and dropped. Bars show $\\sqrt{\\lambda}$, the spread of each coordinate.`,
+      draw(g, p) {
+        const bw = g.W * 0.42, bh = g.H - 90, vals = ev.map((e) => Math.sqrt(Math.max(0, e.val)));
+        g.text(14, 24, "√λ of the largest eigenvalues of B", { size: 12.5, align: "left", bold: true });
+        g.bars(14, 44, bw, bh * g.seg(p, 0, 0.5) + 1e-3, vals, { tone: "s1", hl: [0, 1], labels: ["1", "2", "3", "4"], max: vals[0] });
+        const x = g.W * 0.52, w = g.W - x - 14; g.text(x, 24, "coordinates of 8 points along the roll", { size: 12, align: "left", bold: true, max: w });
+        L.range(8).forEach((q) => { const i = perm[q * 4] ?? perm[perm.length - 1], u = g.seg(p, 0.4 + q * 0.06, 0.55 + q * 0.06), yy = 52 + q * 22;
+          g.dot(x + 6, yy, 5, { fill: tc(i), alpha: u }); g.text(x + 18, yy, `y = (${Y[i][0].toFixed(1)}, ${Y[i][1].toFixed(1)})`, { size: 12, align: "left", mono: true, alpha: u }); });
+        g.text(x, g.H - 20, "the first coordinate follows the colour", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Unroll: the top 2 coordinates", dur: 4.5,
+      text: `Each point moves from its 3-D view position to its two MDS coordinates. The colours now run smoothly from one end to the other: the roll is flattened into a strip, and the path between the two ringed points becomes nearly straight.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.9), b3 = [g.W / 2, g.H / 2 + 8, g.H - 44], yext = 2 * Math.max(...NY.map((q) => Math.abs(q[1]))), bY = [g.W / 2, g.H / 2 + 8, Math.min(g.W * 0.9, (g.H - 44) / yext)];
+        const pos = (i) => { const a3 = at(b3, N3[i]), aY = at(bY, NY[i]); return [g.lerp(a3[0], aY[0], u), g.lerp(a3[1], aY[1], u)]; };
+        Ed.forEach(([i, j]) => g.line([pos(i), pos(j)], { color: "axis", lw: 0.6, alpha: 0.35 * (1 - u) + 0.15 }));
+        zord.forEach((i) => { const [x, y] = pos(i); g.dot(x, y, 3.2, { fill: tc(i) }); });
+        g.line(path.map(pos), { color: "ink", lw: 2.6 }); const [sx, sy] = pos(s), [tx, ty] = pos(tg); g.ring(sx, sy, 8, { tone: "accent", lw: 2.5 }); g.ring(tx, ty, 8, { tone: "s1", lw: 2.5 });
+        g.text(14, 16, u < 0.5 ? "3-D view" : "Isomap coordinates (y₁, y₂)", { size: 12.5, align: "left", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch Isomap run: neighbour graph → geodesic distances → MDS", steps, height: (w) => Math.max(320, Math.min(400, w * 0.56)) });
+})();
 </script>
 </body></html>

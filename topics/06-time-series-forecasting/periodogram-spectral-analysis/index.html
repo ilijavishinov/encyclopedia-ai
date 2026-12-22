@@ -89,5 +89,63 @@ function draw() {
   L.readout("#ro", { "highest peak (f > 0.01)": `f = ${L.fmt(jm / NF, 3)}, period ${L.fmt(NF / jm, 1)}`, "peak above true noise level": cyc.length ? L.fmt(db(pk(F1) / noiseS(F1)), 1) + " dB" : "–", ...(v.pre === "two" ? { "dip between the two peaks": L.fmt(dip, 1) + " dB" } : v.pre === "leak" ? { "weak cycle above its surroundings": L.fmt(db(pk(v.f2)) - db(L.quantile([...fr.keys()].filter((j) => Math.abs(fr[j] - v.f2) > 0.01 && Math.abs(fr[j] - v.f2) < 0.04).map((j) => S[j]).sort((a, b) => a - b), 0.9)), 1) + " dB" } : {}), "relative scatter (theory 1/√K)": v.pre === "leak" ? "–" : `${L.fmt(L.std(rr), 2)} (${L.fmt(1 / Math.sqrt(v.K), 2)})`, "segment length m": m, "resolution ≈ 1/m": L.fmt(1 / m, 4) });
 }
 draw();
+// ---- mechanism flow: demean, taper, correlate with cos/sin at each frequency, Welch average (uses the lab's signal, hann and noiseS on n = 256) ----
+(() => {
+  const n = 256, x = signal(n), mu = L.mean(x), xc = x.map((v) => v - mu), wv = L.range(n).map((i) => hann(i, n)), xw = xc.map((v, i) => v * wv[i]), U = L.sum(wv.map((w) => w * w));
+  const NG = 200, FG = L.range(NG + 1).map((k) => (0.5 * k) / NG), dft = (a, f, U0) => { let c = 0, s = 0; a.forEach((v, t) => { c += v * Math.cos(2 * Math.PI * f * t); s += v * Math.sin(2 * Math.PI * f * t); }); return [c, s, (c * c + s * s) / U0]; };
+  const SP = FG.map((f) => dft(xw, f, U)[2]), db = (u) => 10 * Math.log10(Math.max(1e-9, u)), K = 4, m = Math.floor((2 * n) / (K + 1));
+  const SEG = L.range(K).map((k) => { const o = Math.floor((k * m) / 2), a = L.range(m).map((i) => hann(i, m) * (x[o + i] - mu)), Um = L.sum(L.range(m).map((i) => hann(i, m) ** 2)); return { o, P: FG.map((f) => dft(a, f, Um)[2]) }; });
+  const AVG = FG.map((_, j) => L.mean(SEG.map((s) => s.P[j]))), TRUE = FG.map((f) => db(noiseS(f))), fOff = 0.23, ON = dft(xw, F1, U), OFF = dft(xw, fOff, U);
+  const xm = Math.max(...x.map((v) => Math.abs(v - mu))) * 1.1 + Math.abs(mu), dlo = -25, dhi = Math.max(...SP.map(db), ...AVG.map(db)) + 4;
+  const top = (g, h) => { const X0 = 40, w = g.W - 56, y0 = 10; g.box(X0, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const X = (t) => X0 + 4 + (t / (n - 1)) * (w - 8), Y = (v) => y0 + h / 2 - (v / xm) * (h / 2 - 4);
+    g.line([[X0, Y(0)], [X0 + w, Y(0)]], { color: "axis", lw: 1 }); return { X, Y, X0, w, y0, h }; };
+  const spec = (g, y0, h) => { const X0 = 40, w = g.W - 56; g.box(X0, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const X = (f) => X0 + 4 + (f / 0.5) * (w - 8), Y = (d) => y0 + h - 4 - ((L.clamp(d, dlo, dhi) - dlo) / (dhi - dlo)) * (h - 8);
+    [0, 0.1, 0.2, 0.3, 0.4, 0.5].forEach((f) => g.text(X(f), y0 + h + 10, String(f), { size: 10.5, color: "ink2" })); g.text(X0 - 4, Y(0), "0 dB", { size: 10.5, color: "ink2", align: "right" }); return { X, Y, X0, w }; };
+  const line = (g, P, a, tone, { upto = a.length, lw = 1.6, alpha = 1 } = {}) => g.line(a.slice(0, upto).map((v, t) => [P.X(t), P.Y(v)]), { color: tone, lw, alpha });
+  const steps = [
+    { how: 0, title: "Subtract the mean", dur: 3,
+      text: `The lab's series (n = 256, a cycle of period ${(1 / F1).toFixed(1)} hidden in red noise) has mean ${mu.toFixed(2)}. Left in, a constant counts as a huge rhythm at frequency 0 and leaks into its neighbours, so it is removed first.`,
+      draw(g, p) { const u = g.seg(p, 0.25, 0.8), P = top(g, g.H - 30); line(g, P, x.map((v) => v - mu * u), "s1"); g.line([[P.X(0), P.Y(mu * (1 - u))], [P.X(n - 1), P.Y(mu * (1 - u))]], { color: "s2", lw: 2, dash: [6, 4] }); g.chip(P.X(n - 1) - 4, P.Y(mu * (1 - u)) - 14, `mean ${(mu * (1 - u)).toFixed(2)}`, { tone: "s2", align: "right" }); } },
+    { how: 1, title: "Fade the edges with a window", dur: 3.5,
+      text: "The Hann window (yellow) rises from 0 to 1 and back. Multiplying by it removes the jump between the end and the start of the series, which a periodogram silently treats as a loop. The price: the edges count less.",
+      draw(g, p) { const u = g.seg(p, 0.3, 0.85), P = top(g, g.H - 30); g.line(wv.map((w, t) => [P.X(t), P.Y(w * xm * 0.9)]), { color: "s4", lw: 2, alpha: g.seg(p, 0, 0.3) }); g.line(wv.map((w, t) => [P.X(t), P.Y(-w * xm * 0.9)]), { color: "s4", lw: 2, alpha: g.seg(p, 0, 0.3) * 0.6 });
+        line(g, P, xc.map((v, t) => g.lerp(v, xw[t], u)), "s1"); } },
+    { how: 2, title: "Correlate with a cosine and a sine", dur: 5,
+      text: `At frequency $f$ multiply the data by $\\cos 2\\pi ft$ and by $\\sin 2\\pi ft$ and add up: $C$ and $S$. At $f=${F1.toFixed(3)}$ the cosine keeps step with the hidden cycle, the products are mostly positive, and the power $(C^2+S^2)/\\sum w_t^2$ is ${ON[2].toFixed(1)}. At $f=${fOff}$ the products cancel: power ${OFF[2].toFixed(2)}.`,
+      draw(g, p) {
+        const on = p < 0.5, f = on ? F1 : fOff, R = on ? ON : OFF, u = on ? g.seg(p, 0, 0.4) : g.seg(p, 0.5, 0.9), h1 = (g.H - 40) * 0.55, P = top(g, h1), k = Math.round(u * n);
+        line(g, P, xw, "s1", { alpha: 0.9 }); g.line(L.range(n).map((t) => [P.X(t), P.Y(Math.cos(2 * Math.PI * f * t) * xm * 0.6)]), { color: "s3", lw: 1.2, alpha: 0.8 });
+        const y0 = 10 + h1 + 10, h2 = g.H - y0 - 10, pr = xw.map((v, t) => v * Math.cos(2 * Math.PI * f * t)), pm = Math.max(...pr.map(Math.abs)) || 1, Z = y0 + h2 / 2;
+        g.box(40, y0, g.W - 56, h2, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.line([[40, Z], [g.W - 16, Z]], { color: "axis", lw: 1 });
+        for (let t = 0; t < k; t++) { g.ctx.fillStyle = g.c(pr[t] >= 0 ? "good" : "bad"); const yy = Z - (pr[t] / pm) * (h2 / 2 - 4); g.ctx.fillRect(P.X(t) - 0.8, Math.min(Z, yy), 1.6, Math.abs(yy - Z)); }
+        g.text(36, Z, "x·cos", { size: 10.5, color: "ink2", align: "right" });
+        g.chip(g.W - 20, y0 + 14, `f = ${f.toFixed(3)}: C = ${R[0].toFixed(1)}, S = ${R[1].toFixed(1)} → power ${R[2].toFixed(2)}`, { tone: on ? "s3" : "ink2", align: "right", alpha: g.seg(u, 0.8, 1), size: 11 });
+      } },
+    { how: 2, title: "Repeat for every frequency: the periodogram", dur: 5,
+      text: "Sweeping $f$ from 0 to ½ (the fastest rhythm visible at one sample per step) traces the periodogram, here in decibels. The FFT computes all these sums at once. One series gives a ragged curve: each point scatters around the true spectrum (orange) by about its own size, however long the series.",
+      draw(g, p) {
+        const h1 = (g.H - 40) * 0.36, P = top(g, h1), j = Math.max(1, Math.round(g.seg(p, 0, 0.9) * NG)), f = FG[j]; line(g, P, xw, "s1", { alpha: 0.8 }); g.line(L.range(n).map((t) => [P.X(t), P.Y(Math.cos(2 * Math.PI * f * t) * xm * 0.6)]), { color: "s3", lw: 1, alpha: 0.7 });
+        const S2 = spec(g, 10 + h1 + 10, g.H - h1 - 40); g.line(FG.map((ff, q) => [S2.X(ff), S2.Y(TRUE[q])]), { color: "s2", lw: 2, alpha: 0.8 }); g.line(FG.slice(0, j + 1).map((ff, q) => [S2.X(ff), S2.Y(db(SP[q]))]), { color: "s1", lw: 1.5 }); g.dot(S2.X(f), S2.Y(db(SP[j])), 4, { tone: "s3" });
+        g.text(S2.X(f), 10 + h1 + 20, `f = ${f.toFixed(3)}`, { size: 11, bold: true, align: f > 0.4 ? "right" : "left" });
+      } },
+    { how: 3, title: "Welch: average the periodograms of segments", dur: 5,
+      text: `Cut the series into ${K} half-overlapping segments of ${m} steps, window each, compute ${K} periodograms (thin) and average them (thick). The scatter shrinks by about $1/\\sqrt{K}$; the price is coarser resolution, $1/m\\approx${(1 / m).toFixed(3)}$ instead of $1/n\\approx${(1 / n).toFixed(3)}$.`,
+      draw(g, p) {
+        const h1 = (g.H - 40) * 0.3, P = top(g, h1), k = Math.min(K, 1 + Math.floor(g.seg(p, 0, 0.6) * K)); line(g, P, xc, "s1", { alpha: 0.5 });
+        SEG.slice(0, k).forEach((s, q) => { g.line(L.range(m).map((i) => [P.X(s.o + i), P.Y(hann(i, m) * xm * (0.92 - 0.08 * (q % 2)))]), { color: "s4", lw: 1.8 }); });
+        const S2 = spec(g, 10 + h1 + 10, g.H - h1 - 40), cols = ["s5", "s6", "s7", "s8"]; SEG.slice(0, k).forEach((s, q) => g.line(FG.map((ff, j) => [S2.X(ff), S2.Y(db(s.P[j]))]), { color: cols[q], lw: 1, alpha: 0.5 }));
+        g.line(FG.map((ff, q) => [S2.X(ff), S2.Y(TRUE[q])]), { color: "s2", lw: 2, alpha: 0.8 }); const v = g.seg(p, 0.65, 1); if (v > 0) g.line(FG.map((ff, j) => [S2.X(ff), S2.Y(db(AVG[j]))]), { color: "s1", lw: 2.6, alpha: v });
+      } },
+    { how: 4, title: "Read the spectrum", dur: 3.5,
+      text: `The averaged spectrum has a sharp peak at $f\\approx${F1.toFixed(2)}$: a regular cycle of period ${(1 / F1).toFixed(0)} steps. The rise toward $f=0$ that follows the orange curve is the red noise, slow drift rather than a cycle. A broad hump would be an irregular cycle.`,
+      draw(g, p) {
+        const S2 = spec(g, 16, g.H - 46); g.line(FG.map((ff, q) => [S2.X(ff), S2.Y(TRUE[q])]), { color: "s2", lw: 2 }); g.line(FG.map((ff, j) => [S2.X(ff), S2.Y(db(AVG[j]))]), { color: "s1", lw: 2.6 });
+        const u = g.seg(p, 0.2, 0.5), v = g.seg(p, 0.5, 0.8), jp = L.argmax(AVG.map((a, j) => (FG[j] > 0.05 ? a : -1)));
+        g.line([[S2.X(F1), 20], [S2.X(F1), g.H - 34]], { color: "s3", lw: 1.5, dash: [4, 4], alpha: u }); g.chip(S2.X(FG[jp]) + 10, S2.Y(db(AVG[jp])), `peak: period ${(1 / FG[jp]).toFixed(1)}`, { tone: "s3", align: "left", alpha: u });
+        g.chip(S2.X(0.03), S2.Y(TRUE[12]) + 80, "red noise: rises toward f = 0", { tone: "s2", align: "left", alpha: v });
+      } },
+  ];
+  L.flow({ title: "Watch the periodogram run: demean, taper, correlate, average", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

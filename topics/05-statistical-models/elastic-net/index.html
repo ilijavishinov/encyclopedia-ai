@@ -121,5 +121,69 @@ function draw() {
 function init() { gen(); fit(); }
 init(); draw();
 
+// ---- mechanism flow: standardize, λ_max, coordinate descent with soft-thresholding, warm starts, CV, on the lab's sample with α = 0.5 ----
+(() => {
+  const NP = p, X0 = X, y0 = y, al = 0.5, m = X0.length, mu = L.range(p).map((j) => L.mean(X0.map((r) => r[j]))), sd = L.range(p).map((j) => Math.sqrt(L.mean(X0.map((r) => (r[j] - mu[j]) ** 2)))), my = L.mean(y0);
+  const Z = X0.map((r) => r.map((v, j) => (v - mu[j]) / sd[j])), G = L.zeros(p, p), c = new Array(p).fill(0);
+  for (let i = 0; i < m; i++) for (let a = 0; a < p; a++) { c[a] += (Z[i][a] * (y0[i] - my)) / m; for (let b = 0; b < p; b++) G[a][b] += (Z[i][a] * Z[i][b]) / m; }
+  const lmax = Math.max(...c.map(Math.abs)) / al, jmax = L.argmax(c.map(Math.abs));
+  const cd = (b0, lam, log) => { const b = b0.slice(), t = lam * al, den = 1 + lam * (1 - al); let its = 0;
+    for (let it = 0; it < 2000; it++) { let mx = 0; its++; for (let j = 0; j < p; j++) { let g = c[j] + b[j]; for (let q = 0; q < p; q++) g -= G[j][q] * b[q]; const nb = (Math.sign(g) * Math.max(Math.abs(g) - t, 0)) / den; if (log && it < 3) log.push({ it, j, g, old: b[j], nb, b: null }); mx = Math.max(mx, Math.abs(nb - b[j])); b[j] = nb; if (log && it < 3) log[log.length - 1].b = b.slice(); } if (mx < 1e-7) break; }
+    return { b, its }; };
+  const LAMd = 10 ** -0.6, LOG = [], CDr = cd(new Array(p).fill(0), LAMd, LOG), tD = LAMd * al, denD = 1 + LAMd * (1 - al);
+  const grid = L.linspace(Math.log10(lmax), -2, 40).map((g) => 10 ** g); let bw = new Array(p).fill(0), warm = 0, cold = 0; const PATH = [];
+  grid.forEach((lam) => { const r = cd(bw, lam); warm += r.its; bw = r.b; PATH.push(r.b); cold += cd(new Array(p).fill(0), lam).its; });
+  const Kf = 10, E = LAM.map(() => []); for (let f = 0; f < Kf; f++) { const tr = [], te = []; X0.forEach((_, i) => (i % Kf === f ? te : tr).push(i)); const F = fitPath(tr.map((i) => X0[i]), tr.map((i) => y0[i]), al); F.forEach((q, k) => E[k].push(L.mean(te.map((i) => (y0[i] - q.b0 - L.dot(q.b, X0[i])) ** 2)))); }
+  const cm = E.map((e) => L.mean(e)), cse = E.map((e) => L.std(e, 1) / Math.sqrt(Kf)), imin = L.argmin(cm); let i1 = imin; for (let k = imin; k < cm.length; k++) if (cm[k] <= cm[imin] + cse[imin]) i1 = k;
+  const full = fitPath(X0, y0, al), nzA = (k) => full[k].b.filter((v) => v !== 0).length;
+  const tone = (j) => (j < 3 ? "s1" : j === 3 ? "s2" : j === 4 ? "s3" : "ink2"), labs = L.range(p).map((j) => `x${j + 1}`), f2 = (v) => L.fmt(v, 2), f3 = (v) => L.fmt(v, 3);
+  function barsAt(g, x0, y0b, w, h, vals, lim, { hl = -1, band = 0, title } = {}) { const bw2 = w / p, Y = (v) => y0b + h / 2 - (L.clamp(v, -lim, lim) / lim) * (h / 2);
+    if (title) g.text(x0, y0b - 10, title, { size: 11.5, bold: true, align: "left" });
+    if (band) g.box(x0, Y(band), w, Y(-band) - Y(band), { fill: g.a("s8", 0.12), stroke: g.a("s8", 0.4), r: 0, lw: 1, dash: [3, 3] });
+    g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" });
+    vals.forEach((v, j) => { const top = Math.min(Y(0), Y(v)), hh = Math.abs(Y(v) - Y(0)); if (hh > 0.5) g.box(x0 + j * bw2 + 3, top, bw2 - 6, hh, { fill: tone(j), stroke: tone(j), r: 2, lw: 0.5, alpha: hl < 0 || hl === j ? 1 : 0.45 });
+      g.text(x0 + (j + 0.5) * bw2, y0b + h + 10, labs[j], { size: 10.5, color: j === hl ? "ink" : "ink2", bold: j === hl }); });
+    if (hl >= 0) g.box(x0 + hl * bw2 + 1, y0b - 2, bw2 - 2, h + 4, { fill: g.a("accent", 0.0001), stroke: "accent", r: 3, lw: 1.5 });
+    return Y; }
+  const steps = [
+    { how: 0, title: "Standardize the features, centre y", dur: 3.5,
+      text: `The lab's ${m} × ${p} sample (first 20 rows shown; $x_1..x_3$ are near-copies of one factor). Each column is shifted to mean 0 and scaled to standard deviation 1, so one penalty $\\lambda$ means the same for every coefficient. The intercept is just $\\bar y=${f2(my)}$ and is not penalized.`,
+      draw(g, p) { const u = g.seg(p, 0.3, 0.8), w = Math.min(g.W * 0.5, 300), h = g.H - 50, R = X0.slice(0, 20).map((r, i) => r.map((v, j) => g.lerp(v, Z[i][j], u)));
+        g.matrix(20, 30, w, h, R, { diverge: true, lo: -3, hi: 3 }); labs.forEach((l, j) => g.text(20 + (j + 0.5) * (w / NP), 20, l, { size: 10, color: "ink2" }));
+        const x0 = 20 + w + 40, bw = g.W - x0 - 16; barsAt(g, x0, 40, bw, 80, sd.map((s) => g.lerp(s, 1, u)), 2.2, { title: "sd per column → 1" }); barsAt(g, x0, 170, bw, 80, mu.map((s) => g.lerp(s, 0, u)), 1.1, { title: "mean per column → 0" }); } },
+    { how: 1, title: "Start at λ_max: everything is zero", dur: 3.5,
+      text: `$c_j$ = correlation-like score of feature $j$ with $y$. A coefficient can leave zero only if $|c_j|>\\lambda\\alpha$. So at $\\lambda_{\\max}=\\max_j|c_j|/\\alpha=${f2(lmax)}$ (here $\\alpha=0.5$, an elastic net) all coefficients are exactly 0; $x_${jmax + 1}$ is the first to enter.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, h = g.H - 80, lim = Math.max(...c.map(Math.abs)) * 1.3, Y = barsAt(g, x0, 40, w, h, c, lim, { hl: jmax, title: "c_j = ⟨x_j, y⟩/n (standardized)" });
+        const lv = g.lerp(lim, lmax * al, g.seg(p, 0.2, 0.8)); g.line([[x0, Y(lv)], [x0 + w, Y(lv)]], { color: "s8", lw: 1.6, dash: [5, 3] }); g.line([[x0, Y(-lv)], [x0 + w, Y(-lv)]], { color: "s8", lw: 1.6, dash: [5, 3] });
+        g.text(x0 + w, Y(lv) - 10, `λα = ${f3(lv)}`, { size: 11.5, color: "s8", align: "right", bold: true }); } },
+    { how: 2, title: "Coordinate descent: soft-threshold, then shrink", dur: 6,
+      text: `At $\\lambda=${f3(LAMd)}$: for each $j$ in turn, compute $g_j$ = how much $x_j$ explains of what the others leave over, soft-threshold it at $\\lambda\\alpha=${f3(tD)}$ (inside the red band → exactly 0), then divide by $1+\\lambda(1-\\alpha)=${f3(denD)}$ (the ridge part). Shown: the first 3 cycles from $b=0$; it converges after ${CDr.its} cycles.`,
+      draw(g, p) { const k = Math.min(LOG.length - 1, Math.floor(g.seg(p, 0, 0.95) * LOG.length)), e = LOG[k], x0 = 40, w = g.W * 0.62 - 40, h = (g.H - 110) / 2;
+        const ag = LOG.map((q) => Math.abs(q.g)).sort((a, b) => a - b), lim = Math.max(tD * 4, L.quantile(ag, 0.4) * 1.3), limB = Math.max(...CDr.b.map(Math.abs)) * 1.2;
+        const Yg = barsAt(g, x0, 30, w, h, L.range(NP).map((j) => (j === e.j ? e.g : 0)), lim, { hl: e.j, band: tD, title: `g_${e.j + 1} (red band: |g| ≤ λα → 0)` });
+        barsAt(g, x0, 82 + h, w, h, e.b, limB, { hl: e.j, title: "coefficients b (standardized scale)" });
+        const s = g.W * 0.62 + 16, sw = g.W - s - 10; [["cycle", String(e.it + 1)], ["feature", labs[e.j]], ["g_j", f3(e.g)], ["soft(g, λα)", f3(Math.sign(e.g) * Math.max(Math.abs(e.g) - tD, 0))], [`÷ ${f3(denD)} → b_j`, f3(e.nb)]].forEach(([a, v], q) => {
+          g.text(s, 40 + q * 24, a, { size: 11.5, align: "left", color: "ink2" }); g.text(s + sw, 40 + q * 24, v, { size: 11.5, align: "right", mono: true, bold: true, color: q === 4 ? tone(e.j) : "ink" }); }); } },
+    { how: 3, title: "Warm starts down the λ path", dur: 5,
+      text: `Lower $\\lambda$ step by step (${grid.length} values from $\\lambda_{\\max}$ down to 0.01) and start each fit from the previous solution. Neighbouring solutions are close, so each fit needs few cycles: ${warm} cycles in total with warm starts against ${cold} starting from zero each time. Note how the correlated $x_1..x_3$ (blue) enter together: the ridge part shares the weight.`,
+      draw(g, p) { const x0 = 46, w = g.W - 70, y0 = 20, h = g.H - 70, k = Math.max(1, Math.round(g.seg(p, 0, 0.95) * grid.length)), lim = Math.max(...PATH.flat().map(Math.abs)) * 1.1;
+        const X = (lam) => x0 + ((Math.log10(lmax) - Math.log10(lam)) / (Math.log10(lmax) + 2)) * w, Y = (v) => y0 + h / 2 - (v / lim) * (h / 2);
+        g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" }); g.line([[x0, y0], [x0, y0 + h]], { color: "axis" });
+        for (let j = NP - 1; j >= 0; j--) g.line(PATH.slice(0, k).map((b, i) => [X(grid[i]), Y(b[j])]), { color: tone(j), lw: j < 5 ? 2.2 : 1, alpha: j < 5 ? 1 : 0.6 });
+        g.line([[X(grid[k - 1]), y0], [X(grid[k - 1]), y0 + h]], { color: "ink", dash: [4, 3], lw: 1.2 });
+        g.text(x0, y0 + h + 14, `λ_max = ${f2(lmax)}`, { size: 11, color: "ink2", align: "left" }); g.text(x0 + w, y0 + h + 14, "λ = 0.01", { size: 11, color: "ink2", align: "right" });
+        g.text(x0 + w / 2, y0 + h + 30, `λ = ${f3(grid[k - 1])} · non-zero: ${PATH[k - 1].filter((v) => v !== 0).length} of ${NP}`, { size: 12, bold: true }); } },
+    { how: 4, title: "Pick λ by 10-fold cross-validation", dur: 5,
+      text: `Split the ${m} rows into 10 folds; fit the whole path on 9 folds and measure the error on the held-out one, 10 times. The mean curve has its minimum at $\\lambda=${f3(LAM[imin])}$ (${nzA(imin)} non-zero coefficients); the 1-SE rule takes the largest $\\lambda$ within one standard error: $\\lambda=${f3(LAM[i1])}$, a simpler model with ${nzA(i1)} non-zero.`,
+      draw(g, p) { const cw = (g.W - 40) / m; X0.forEach((_, i) => g.box(20 + i * cw, 8, cw - 1, 14, { fill: `s${(i % Kf) % 8 + 1}`, stroke: "surface", r: 1, lw: 0.5, alpha: (i % Kf) === Math.floor(g.seg(p, 0, 0.4) * Kf) % Kf ? 1 : 0.35 }));
+        g.text(20, 34, "rows coloured by fold (bright = held out now)", { size: 11, color: "ink2", align: "left" });
+        const x0 = 50, w = g.W - 80, y0 = 54, h = g.H - 96, lo = Math.min(...cm) * 0.95, hi = Math.max(...cm) * 1.03, X = (k) => x0 + (k / (LAM.length - 1)) * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h, u = g.seg(p, 0.4, 0.9), K2 = Math.round(u * (LAM.length - 1));
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); g.text(x0, y0 + h + 14, "λ = 0.003", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w, y0 + h + 14, "λ = 10", { size: 10.5, color: "ink2", align: "right" });
+        g.line(L.range(K2 + 1).map((k) => [X(k), Y(cm[k] + cse[k])]).concat(L.range(K2 + 1).reverse().map((k) => [X(k), Y(cm[k] - cse[k])])), { color: "s4", lw: 0.5, fill: g.a("s4", 0.18), close: true });
+        g.line(L.range(K2 + 1).map((k) => [X(k), Y(cm[k])]), { color: "s4", lw: 2.2 }); const a = g.seg(p, 0.9, 1);
+        [[imin, "min"], [i1, "1SE"]].forEach(([k, t], q) => { g.line([[X(k), y0], [X(k), y0 + h]], { color: "ink", dash: [3, 3], alpha: a }); g.text(X(k) + 4, y0 + 10 + q * 16, `λ ${t}`, { size: 11.5, bold: true, align: "left", alpha: a }); }); } },
+  ];
+  L.flow({ title: "Watch the elastic net get fitted: coordinate descent along the λ path", steps, height: (w) => Math.max(300, Math.min(370, w * 0.58)) });
+})();
 </script>
 </body></html>

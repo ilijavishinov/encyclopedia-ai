@@ -147,5 +147,76 @@ function draw() {
   L.readout("#ro", { "κ(A)": L.fmt(cur.kap, 3), "κ(AᵀA) = κ²": L.fmt(cur.kap ** 2, 3), "tan θ (residual)": L.fmt(cur.tanT, 2), "coef. error: normal eq.": E1(cur.e[0]) + (cur.ne.ok ? "" : " (Cholesky broke down)"), "coef. error: QR": E1(cur.e[1]), "coef. error: SVD": E1(cur.e[2]), "fitted-value error NE / QR / SVD": cur.fe.map(E1).join(" / "), "SVD rank kept": `${cur.sv.rank} of ${p}` });
 }
 compute(); draw();
+// ---- mechanism flow: three solvers on a 6 × 3 quadratic fit (6 of the lab's points; reuses truth, T, Z, sweep) ----
+(() => {
+  const ID = [0, 6, 12, 18, 24, 29], TT = ID.map((i) => T[i]), YY = ID.map((i) => truth(T[i]) + 0.02 * Z[i]), A = TT.map((t) => [1, t, t * t]), PC = 3, m = 6;
+  const SV = L.svd(A), S = SV.S, KA = S[0] / S[PC - 1];
+  const At = L.T(A), G = L.matmul(At, A), b = L.matvec(At, YY), C = L.cholesky(G), X = L.cholSolve(C, b);
+  const HS = [A.map((r, i) => [...r, YY[i]])]; { const M = HS[0].map((r) => r.slice());
+    for (let k = 0; k < PC; k++) { const v = M.map((r, i) => (i >= k ? r[k] : 0)), nr = Math.hypot(...v); v[k] += M[k][k] >= 0 ? nr : -nr; const vv = L.dot(v, v);
+      for (let j = 0; j <= PC; j++) { const s = L.sum(M.map((r, i) => v[i] * r[j])); M.forEach((r, i) => (r[j] -= (2 * s * v[i]) / vv)); } M.forEach((r, i) => r.forEach((x, j) => { if (j === k && i > k) r[j] = 0; })); HS.push(M.map((r) => r.slice())); } }
+  const RF = HS[PC], XQ = new Array(PC).fill(0); for (let i = PC - 1; i >= 0; i--) { let s = RF[i][PC]; for (let j = i + 1; j < PC; j++) s -= RF[i][j] * XQ[j]; XQ[i] = s / RF[i][i]; }
+  const UY = SV.U.map((u) => L.dot(u, YY)), CK = UY.map((v, k) => v / S[k]);
+  const fm = (v) => (Math.abs(v) < 5e-3 ? "0" : v.toFixed(2)), D6 = sweep[5], dig = (k) => Math.max(0, -Math.log10(U32 * k));
+  function mat(g, x, y, w, h, M, { title, hl = [], tone = "s1", alpha = 1, fmt = fm, zero = null } = {}) {
+    const R = M.length, Cn = M[0].length, cw = w / Cn, ch = h / R, mx = Math.max(...M.flat().map(Math.abs)) || 1;
+    for (let i = 0; i < R; i++) for (let j = 0; j < Cn; j++) { const v = M[i][j], z = zero && zero(i, j);
+      g.ctx.globalAlpha = alpha; g.ctx.fillStyle = z ? g.a("axis", 0.12) : g.a(tone, 0.1 + 0.45 * Math.min(1, Math.abs(v) / mx)); g.ctx.fillRect(x + j * cw + 0.5, y + i * ch + 0.5, cw - 1, ch - 1); g.ctx.globalAlpha = 1;
+      g.text(x + (j + 0.5) * cw, y + (i + 0.5) * ch, fmt(v), { size: Math.min(11.5, ch * 0.55), mono: true, alpha, color: z ? "ink2" : "ink", max: cw - 2 }); }
+    hl.forEach(([i, j]) => { g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + j * cw + 1, y + i * ch + 1, cw - 2, ch - 2); });
+    if (title) g.text(x + w / 2, y - 11, title, { size: 12, bold: true, alpha });
+  }
+  const sx = (g, ox = 30) => { const w = g.W * 0.36, h = g.H - 70; return { X: (t) => ox + t * w, Y: (v) => 30 + h - ((v + 1) / 3) * h, w, h }; };
+  const fitCurve = (g, x, tone, u = 1, ox) => { const { X, Y } = sx(g, ox), ts = L.linspace(0, u, 60); g.line(ts.map((t) => [X(t), Y(x[0] + x[1] * t + x[2] * t * t)]), { color: tone, lw: 2.2 }); };
+  const scatter = (g, k = m, ox) => { const { X, Y } = sx(g, ox); g.line([[X(0), Y(-1)], [X(1), Y(-1)]], { color: "axis", lw: 1 }); g.line([[X(0), Y(-1)], [X(0), Y(2)]], { color: "axis", lw: 1 });
+    TT.forEach((t, i) => g.dot(X(t), Y(YY[i]), 4.5, { tone: "ink2", alpha: i < k ? 1 : 0.25 })); g.text(X(0.5), Y(-1) + 14, "x", { size: 11, color: "ink2" }); };
+  const steps = [
+    { how: 0, title: "Stack the data into A and y", dur: 4,
+      text: "Six of the lab's points, fitted by a parabola $c_0 + c_1x + c_2x^2$. Each point becomes one row of $A$: the three basis functions $1, x, x^2$ evaluated at its $x$. The targets form $\\mathbf y$. We want $\\mathbf c$ with $A\\mathbf c \\approx \\mathbf y$: 6 equations, 3 unknowns.",
+      draw(g, p) { const k = Math.min(m, Math.floor(p * 7)); scatter(g, k); const x0 = g.W * 0.46, w = g.W - x0 - 20, h = g.H - 70;
+        mat(g, x0, 40, w * 0.72, h, A.map((r, i) => (i < k ? r : [NaN, NaN, NaN])), { title: "A: 1, x, x²", fmt: (v) => (isNaN(v) ? "" : fm(v)) });
+        mat(g, x0 + w * 0.8, 40, w * 0.2, h, YY.map((v, i) => [i < k ? v : NaN]), { title: "y", tone: "s4", fmt: (v) => (isNaN(v) ? "" : fm(v)) });
+        if (k > 0 && k <= m) { const { X, Y } = sx(g); g.ring(X(TT[k - 1]), Y(YY[k - 1]), 9, { tone: "ink" }); } } },
+    { how: 1, title: "Measure the difficulty: κ(A)", dur: 3.5,
+      text: `The singular values of $A$ are how much it stretches its three most and least stretched directions: ${S.map((s) => s.toFixed(3)).join(", ")}. Their ratio $\\kappa(A) = ${KA.toFixed(1)}$ says relative errors in the data can be amplified up to about ${KA.toFixed(0)}× in the coefficients.`,
+      draw(g, p) { const x0 = 60, w = g.W - 120, bw = w / 4, h = g.H - 110, mx = S[0];
+        S.forEach((s, k) => { const u = g.seg(p, 0.1 + 0.15 * k, 0.4 + 0.15 * k), hh = Math.max(3, (s / mx) * h) * u, x = x0 + (k + 0.5) * bw;
+          g.ctx.fillStyle = g.c("s1"); g.ctx.fillRect(x - bw * 0.3, 40 + h - hh, bw * 0.6, hh); g.text(x, 40 + h - hh - 12, `σ${"₁₂₃"[k]} = ${s.toFixed(3)}`, { size: 12.5, bold: true, alpha: u }); });
+        g.chip(x0 + 3.5 * bw, 40 + h / 2, `κ = σ₁/σ₃ = ${KA.toFixed(1)}`, { tone: "s1", alpha: g.seg(p, 0.7, 0.95) }); } },
+    { how: 2, title: "Normal equations: AᵀA, then Cholesky", dur: 5,
+      text: `Multiply by $A^\\top$: the 3 × 3 system $A^\\top A\\,\\mathbf c = A^\\top\\mathbf y$. Factor $A^\\top A = CC^\\top$ (Cholesky) and solve two triangular systems. Cheap, but $\\kappa(A^\\top A) = \\kappa^2 = ${(KA * KA).toFixed(0)}$: the squaring is what costs digits.`,
+      draw(g, p) { const h = Math.min(120, g.H * 0.4), cw = (g.W - 60) / 9.5, y0 = 40, u = g.seg(p, 0, 0.35), v = g.seg(p, 0.35, 0.65), w = g.seg(p, 0.65, 0.95);
+        mat(g, 16, y0, cw * 3, h, G, { title: "AᵀA", alpha: u }); mat(g, 16 + cw * 3.2, y0, cw, h, b.map((x) => [x]), { title: "Aᵀy", tone: "s4", alpha: u });
+        g.arrow(16 + cw * 4.4, y0 + h / 2, 16 + cw * 5, y0 + h / 2, { p: v }); mat(g, 16 + cw * 5.2, y0, cw * 3, h, C, { title: "C (lower)", tone: "s2", alpha: v, zero: (i, j) => j > i });
+        g.arrow(16 + cw * 8.3, y0 + h / 2, 16 + cw * 8.7, y0 + h / 2, { p: w }); mat(g, 16 + cw * 8.8, y0, cw * 0.9, h, X.map((x) => [x]), { title: "c", tone: "s2", alpha: w });
+        g.text(16, y0 + h + 34, `κ(AᵀA) = ${(KA * KA).toFixed(0)}   vs   κ(A) = ${KA.toFixed(1)}`, { size: 13, bold: true, align: "left", color: "s2", alpha: u });
+        g.text(16, y0 + h + 58, "solve C w = Aᵀy (forward), then Cᵀ c = w (backward)", { size: 12, align: "left", color: "ink2", alpha: w }); } },
+    { how: 3, title: "QR: reflections zero out A column by column", dur: 6,
+      text: "Householder QR applies a reflection (length-preserving) to the whole table $[A \\mid \\mathbf y]$: the first one zeroes column 1 below the diagonal, the second column 2, the third column 3. What is left is triangular $R$ and $Q^\\top\\mathbf y$; back-substitution in the top 3 rows gives $\\mathbf c$. Nothing was squared.",
+      draw(g, p) { const k = Math.min(PC, Math.floor(p * 3.6)), M = HS[k], x0 = 30, w = Math.min(g.W * 0.5, 320), h = g.H - 80;
+        mat(g, x0, 40, w * 0.75, h, M.map((r) => r.slice(0, PC)), { title: k ? `after reflection ${k}` : "[A | y]", zero: (i, j) => j < k && i > j });
+        mat(g, x0 + w * 0.8, 40, w * 0.25, h, M.map((r) => [r[PC]]), { title: k ? "Qᵀy" : "y", tone: "s4" });
+        if (k < PC) { const cw = (w * 0.75) / PC; g.ctx.strokeStyle = g.c("s2"); g.ctx.lineWidth = 2.5; g.ctx.strokeRect(x0 + k * cw + 1, 40 + (k * h) / m, cw - 2, h - (k * h) / m); }
+        const rx = x0 + w * 1.15, u = g.seg(p, 0.85, 1);
+        g.text(rx, 60, "back-substitute R c = (Qᵀy)₁..₃:", { size: 12, align: "left", bold: true, alpha: u, max: g.W - rx - 8 });
+        XQ.forEach((v, i) => g.text(rx, 90 + i * 24, `c${"₀₁₂"[i]} = ${v.toFixed(4)}`, { size: 12.5, align: "left", mono: true, color: "s1", alpha: u }));
+        g.text(rx, 90 + 3 * 24 + 8, `(normal eq.: ${X.map((v) => v.toFixed(4)).join(", ")})`, { size: 11, align: "left", color: "ink2", alpha: u, max: g.W - rx - 8 }); } },
+    { how: 4, title: "SVD: divide by each singular value", dur: 4.5,
+      text: `With $A = U\\Sigma V^\\top$ the solution is $\\mathbf c = \\sum_k \\frac{\\mathbf u_k^\\top\\mathbf y}{\\sigma_k}\\mathbf v_k$: one term per singular direction. A tiny $\\sigma_k$ would blow its term up, so terms with $\\sigma_k$ below a tolerance are simply dropped. Here all three are kept and the fit (right) matches QR.`,
+      draw(g, p) { const rows = [["k", "σₖ", "uₖᵀy", "÷ σₖ"]].concat(S.map((s, k) => [String(k + 1), s.toFixed(3), UY[k].toFixed(3), CK[k].toFixed(3)])), cw = Math.min(80, g.W * 0.12);
+        rows.forEach((r, i) => r.forEach((c, j) => g.text(30 + j * cw, 40 + i * 28, c, { size: 12.5, mono: i > 0, bold: i === 0, align: "left", color: j === 3 && i ? "s3" : i ? "ink" : "ink2", alpha: i ? g.seg(p, 0.1 + 0.2 * (i - 1), 0.3 + 0.2 * (i - 1)) : 1 })));
+        g.text(30, 40 + 4 * 28 + 10, "c = Σ (uₖᵀy/σₖ) vₖ", { size: 13, align: "left", bold: true, color: "s3", alpha: g.seg(p, 0.7, 0.9) });
+        const ox = g.W * 0.58; scatter(g, m, ox); fitCurve(g, CK.reduce((c, ck, k) => c.map((v, j) => v + ck * SV.V[k][j]), [0, 0, 0]), "s3", g.seg(p, 0.6, 1), ox); } },
+    { how: 5, title: "Digits kept: κ versus κ²", dur: 4,
+      text: `Float32 carries about 7.2 digits. Each solver loses about $\\log_{10}\\kappa$ of them, the normal equations twice that. For the lab's degree-6 fit $\\kappa = ${D6.kap.toExponential(1)}$: QR/SVD keep about ${dig(D6.kap).toFixed(1)} digits, the normal equations about ${dig(D6.kap * D6.kap).toFixed(1)} (measured errors: ${E1(D6.e[1])} vs ${E1(D6.e[0])}).`,
+      draw(g, p) { const x0 = 150, w = g.W - x0 - 30, d = -Math.log10(U32), X = (v) => x0 + (v / d) * w, rows = [["here (degree 2)", KA], ["lab, degree 6", D6.kap]];
+        rows.forEach(([lab, k], r) => { const y = 50 + r * 120; g.text(16, y, lab, { size: 12.5, bold: true, align: "left" });
+          [["QR / SVD", dig(k), "s1"], ["normal eq.", dig(k * k), "s2"]].forEach(([nm, dg, tone], q) => { const yy = y + 24 + q * 34, u = g.seg(p, 0.1 + 0.25 * r, 0.4 + 0.25 * r);
+            g.ctx.fillStyle = g.a("axis", 0.2); g.ctx.fillRect(x0, yy - 10, w, 20); g.ctx.fillStyle = g.c(tone); g.ctx.fillRect(x0, yy - 10, (X(dg) - x0) * u, 20);
+            g.text(x0 - 8, yy, nm, { size: 12, align: "right", color: tone }); g.text(x0 + (X(dg) - x0) * u + 6, yy, `${dg.toFixed(1)} digits`, { size: 11.5, align: "left", alpha: u }); }); });
+        g.text(x0 + w, 32, "7.2 = all digits of float32", { size: 11, align: "right", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch least squares solved three ways: normal equations, QR, SVD", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

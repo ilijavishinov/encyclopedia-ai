@@ -104,5 +104,59 @@ function draw() {
   L.readout("#ro", { "coefficients kept": keep.size + 1, "Haar error vs clean": L.fmt(mse(recW), 4), "Fourier error vs clean": L.fmt(mse(recF), 4), ...(ui.v.den ? { "threshold": L.fmt(thr, 3) } : {}) });
 }
 noiseV = L.range(N).map(() => L.R.n()); build();
+// ---- mechanism flow: the Haar pyramid on 16 samples of the "blocks" signal, then keep the biggest coefficients and invert ----
+(() => {
+  const s0 = signal("blocks"), M = 16, x16 = L.range(M).map((i) => +s0[i * 16 + 8].toFixed(2));
+  const lev = [{ a: x16 }]; while (lev[lev.length - 1].a.length > 1) { const a = lev[lev.length - 1].a, na = [], d = []; for (let k = 0; k < a.length / 2; k++) { na.push((a[2 * k] + a[2 * k + 1]) / 2); d.push((a[2 * k] - a[2 * k + 1]) / 2); } lev.push({ a: na, d }); }
+  // lev[l].a, lev[l].d have 16 / 2^l cells, each covering 2^l samples
+  const KEEP = 6, all = []; lev.forEach((v, l) => v.d && v.d.forEach((z, k) => all.push({ l, k, z, e: Math.abs(z) * 2 ** (l / 2) })));
+  const kept = new Set(all.slice().sort((p, q) => q.e - p.e).slice(0, KEEP).map((c) => c.l * 100 + c.k)), nz = all.filter((c) => Math.abs(c.z) > 1e-9).length;
+  const rec = (() => { let a = lev[4].a.slice(); for (let l = 4; l >= 1; l--) { const na = []; a.forEach((v, k) => { const d = kept.has(l * 100 + k) ? lev[l].d[k] : 0; na.push(v + d, v - d); }); a = na; } return a; })();
+  const err = L.mean(rec.map((v, i) => (v - x16[i]) ** 2));
+  const fx = (z) => (Math.abs(z) < 1e-9 ? "0" : z.toFixed(Math.abs(z) < 0.1 ? 3 : 2).replace(/^(-?)0\./, "$1."));
+  let RHMAX = 34; const geo = (g) => { const x0 = 70, w = g.W - x0 - 12, rh = Math.min(RHMAX, (g.H - 20) / 9.4); return { x0, w, cw: w / M, rh, y: (r) => 10 + r * (rh + 3) }; };
+  function row(g, r, vals, span, { label, tone = "s1", alpha = 1, upto = 1e9, hl = null, zero = null } = {}) {
+    const G = geo(g), y = G.y(r), mx = 1.4; g.text(G.x0 - 8, y + G.rh / 2, label, { size: 11, align: "right", color: "ink2", alpha: Math.min(1, alpha * 2) });
+    vals.forEach((z, k) => { if (k >= upto) return; const x = G.x0 + k * span * G.cw, w = span * G.cw, isZ = zero && zero(k), on = hl ? hl(k) : false;
+      g.box(x + 1.5, y, w - 3, G.rh, { fill: isZ ? "surface" : g.a(z >= 0 ? tone : "s2", 0.08 + 0.6 * Math.min(1, Math.abs(z) / mx)), stroke: on ? "ink" : "grid", lw: on ? 2 : 1, r: 3, alpha });
+      g.text(x + w / 2, y + G.rh / 2, isZ ? "0" : fx(z), { size: 10.5, mono: true, alpha: alpha * (isZ ? 0.5 : 1), max: w - 4 }); });
+  }
+  const pairs = (g, r, n, span, u) => { const G = geo(g), y = G.y(r) + G.rh + 1; for (let k = 0; k < n; k++) { const x = G.x0 + k * span * G.cw + 3; g.line([[x, y], [x, y + 3], [x + span * G.cw - 6, y + 3], [x + span * G.cw - 6, y]], { color: "accent", lw: 1.5, alpha: u }); } };
+  const ROWS = (l) => [2 * l - 1, 2 * l];  // avg row, detail row for level l (input is row 0)
+  function upto(g, L2, prog = 1, { dimAvg = false, dimIn = false } = {}) {
+    RHMAX = 34;
+    row(g, 0, x16, 1, { label: "input", tone: "ink2", alpha: dimIn ? 0.4 : 1 });
+    for (let l = 1; l <= L2; l++) { const n = 16 >> l, cut = l === L2 ? Math.ceil(prog * n) : n, last = l === 4;
+      row(g, ROWS(l)[0], lev[l].a, 2 ** l, { label: last ? "average" : `avg ${l}`, alpha: dimAvg && !last ? 0.3 : 1, upto: cut, tone: "ink2" });
+      row(g, ROWS(l)[1], lev[l].d, 2 ** l, { label: `detail ${l}`, upto: cut, tone: "s1" }); }
+  }
+  const steps = [
+    { how: 0, title: "Level 1: average and half-difference of each pair", dur: 4.5,
+      text: `16 samples of the lab's "blocks" signal. Each neighbouring pair $(x_{2k},x_{2k+1})$ becomes its average and half its difference: e.g. $(${x16[8]}, ${x16[9]})$ → average ${fx(lev[1].a[4])}, detail ${fx(lev[1].d[4])}. Where the signal is flat the detail is exactly 0. (The lab divides by $\\sqrt2$ instead of 2, which keeps the energy; the picture is the same.)`,
+      draw(g, p) { pairs(g, 0, 8, 2, g.seg(p, 0, 0.2)); upto(g, 1, g.seg(p, 0.15, 0.95)); } },
+    { how: 1, title: "Level 2: repeat on the averages only", dur: 4,
+      text: "The 8 averages are paired again. Each new cell covers 4 samples: the scale doubles, the length halves. The level-1 details are kept as they are.",
+      draw(g, p) { upto(g, 1); pairs(g, ROWS(1)[0], 4, 4, g.seg(p, 0, 0.2)); upto(g, 2, g.seg(p, 0.15, 0.95)); } },
+    { how: 1, title: "Levels 3 and 4", dur: 4,
+      text: "Twice more: 4 averages → 2, then 2 → 1. The last average is the mean of all 16 samples, " + fx(lev[4].a[0]) + ".",
+      draw(g, p) { upto(g, 2); const u = g.seg(p, 0, 0.5); upto(g, 3, u); if (p > 0.5) upto(g, 4, g.seg(p, 0.5, 0.95)); } },
+    { how: 2, title: "Result: 1 average + 15 details = 16 numbers", dur: 3.5,
+      text: `The transform keeps the final average and every detail row (8 + 4 + 2 + 1); the intermediate averages can be rebuilt from them. Same count as the input, but ${15 - nz} of the 15 details are exactly 0, and the big ones sit at the jumps.`,
+      draw(g, p) { upto(g, 4, 1, { dimAvg: g.seg(p, 0.1, 0.5) > 0.5 }); const G = geo(g), u = g.seg(p, 0.5, 0.9);
+        all.forEach((c) => { if (Math.abs(c.z) < 1e-9) return; const x = G.x0 + c.k * 2 ** c.l * G.cw, y = G.y(ROWS(c.l)[1]); g.ring(x + (2 ** c.l * G.cw) / 2, y + G.rh / 2, G.rh * 0.62, { tone: "accent", alpha: u, lw: 1.6 }); });
+        g.chip(g.W - 12, g.H - 14, `${nz} non-zero details`, { tone: "accent", align: "right", alpha: u }); } },
+    { how: 3, title: `Keep the ${KEEP} biggest details, zero the rest, invert`, dur: 5,
+      text: `Ranked by size (in the lab's energy-preserving units), the ${KEEP} biggest details and the average are kept; the other ${15 - KEEP} are set to 0. Inverting goes upward, level by level: $x_{2k}=a_k+d_k$, $x_{2k+1}=a_k-d_k$. With ${KEEP + 1} of 16 numbers the blocks come back with mean squared error ${err.toFixed(4)}.`,
+      draw(g, p) { RHMAX = 24; const G = geo(g); row(g, 0, x16, 1, { label: "input", tone: "ink2" });
+        for (let l = 1; l <= 4; l++) row(g, l, lev[l].d, 2 ** l, { label: `detail ${l}`, hl: (k) => kept.has(l * 100 + k), zero: (k) => g.seg(p, 0, 0.25) > 0.5 && !kept.has(l * 100 + k) });
+        row(g, 5, lev[4].a, 16, { label: "average", tone: "ink2", hl: () => true });
+        const y0 = G.y(6) + 4, h = g.H - y0 - 6, mx = 1.5, Y = (v) => y0 + h / 2 - (v / mx) * (h / 2);
+        g.box(G.x0, y0, G.w, h, { fill: "surface", stroke: "grid", lw: 1, r: 4 }); g.line([[G.x0, Y(0)], [G.x0 + G.w, Y(0)]], { color: "grid" });
+        x16.forEach((v, i) => g.line([[G.x0 + i * G.cw + 3, Y(v)], [G.x0 + (i + 1) * G.cw - 3, Y(v)]], { color: "axis", lw: 5, alpha: 0.6 }));
+        const u = g.seg(p, 0.3, 0.95), q = Math.ceil(u * M); rec.slice(0, q).forEach((v, i) => g.line([[G.x0 + i * G.cw + 1, Y(v)], [G.x0 + (i + 1) * G.cw - 1, Y(v)]], { color: "s1", lw: 2.5 }));
+        g.text(G.x0 - 8, y0 + h / 2 - 8, "input", { size: 11, align: "right", color: "ink2" }); g.text(G.x0 - 8, y0 + h / 2 + 8, "rebuilt", { size: 11, align: "right", color: "s1", bold: true }); } },
+  ];
+  L.flow({ title: "Watch the Haar transform run: pair, average, repeat; then compress", steps, height: (w) => Math.max(340, Math.min(420, w * 0.6)) });
+})();
 </script>
 </body></html>

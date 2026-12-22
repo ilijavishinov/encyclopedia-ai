@@ -115,5 +115,114 @@ function draw() {
   L.readout("#ro", { coefficients: co.join(", ") || "none", "AICc (same d, D only)": L.fmt(M.aicc, 1), "errors look like noise? Ljung–Box p": L.fmt(1 - L.chi2Cdf(Qs, df), 3), "test MAPE (2 years)": L.pct(mape(M.f)), "repeat last year: MAPE": L.pct(mape(naive)), "test points inside band": L.pct(cov, 0) });
 }
 draw();
+// ---- mechanism flow: Box–Jenkins on the airline data, step by step (reuses the lab's AIR, fit, resid, acf) ----
+(() => {
+  const O = [0, 1, 1, 0, 1, 1], M = fit(O, true), th = M.m.ma[0], Th = M.m.sma[0];
+  const raw = AIR.slice(0, NT), lg = raw.map(Math.log), d1 = lg.slice(1).map((v, t) => v - lg[t]), w = M.w, e = M.e;
+  const swing = (a, k) => { const s = a.slice(12 * k, 12 * k + 12); return [Math.min(...s), Math.max(...s)]; };
+  const SW = [swing(raw, 0), swing(raw, 9), swing(lg, 0), swing(lg, 9)].map(([a, b]) => [a, b, b - a]);
+  const aw = acf(w, 24), ae = acf(e, 24), band = 1.96 / Math.sqrt(e.length), ne = e.length;
+  const Qs = ne * (ne + 2) * L.sum(L.range(24).map((i) => ae[i] ** 2 / (ne - i - 1))), pLB = 1 - L.chi2Cdf(Qs, 22);
+  const sse = (a) => L.sum(resid(w, [1], pmul([1, a], seasP(Th))).e.map((v) => v * v));
+  const TG = L.range(37).map((k) => -0.8 + k * 0.03), SG = TG.map(sse), smin = Math.min(...SG), smax = Math.max(...SG);
+  const rows = L.range(5).map((k) => { const t = w.length - 5 + k, pr = th * e[t - 1] + Th * e[t - 12] + th * Th * e[t - 13]; return [t + 13, w[t], pr, e[t]]; });
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], when = (t) => `${MON[t % 12]} ${1949 + Math.floor(t / 12)}`;
+  const frame = (g, x, y, w2, h2) => g.box(x, y, w2, h2, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+  const plot = (g, x, y, w2, h2, ys, { lo, hi, color = "s1", N = ys.length, off = 0, upto = ys.length, lw = 1.6, alpha = 1 } = {}) => {
+    lo ??= Math.min(...ys); hi ??= Math.max(...ys); const X = (i) => x + (i / (N - 1)) * w2, Y = (v) => y + h2 - ((v - lo) / (hi - lo || 1)) * h2;
+    g.line(ys.slice(0, Math.max(0, Math.round(upto))).map((v, i) => [X(i + off), Y(v)]), { color, lw, alpha }); return { X, Y };
+  };
+  const acfPlot = (g, x, y, w2, h2, vals, { tone = "s7", alpha = 1, upto = 24, hl = [], sh = 0 } = {}) => {
+    const cx = (k) => x + ((k + 0.5) / 24) * w2 + sh, Y = (v) => y + h2 / 2 - (v * h2) / 1.2, ctx = g.ctx;
+    ctx.save(); ctx.globalAlpha = alpha;
+    for (let k = 0; k < Math.min(24, upto); k++) { ctx.fillStyle = g.c(hl.includes(k) ? "accent" : tone); const y0 = Y(0), y1 = Y(vals[k]); ctx.fillRect(cx(k) - w2 / 70, Math.min(y0, y1), w2 / 35, Math.abs(y1 - y0)); }
+    ctx.restore(); return { cx, Y };
+  };
+  const acfFrame = (g, x, y, w2, h2) => {
+    frame(g, x, y, w2, h2); const Y = (v) => y + h2 / 2 - (v * h2) / 1.2;
+    g.ctx.fillStyle = g.a("s4", 0.22); g.ctx.fillRect(x, Y(band), w2, Y(-band) - Y(band)); g.line([[x, Y(0)], [x + w2, Y(0)]], { color: "axis", lw: 1 });
+    [1, 6, 12, 18, 24].forEach((k) => g.text(x + ((k - 0.5) / 24) * w2, y + h2 + 10, String(k), { size: 10.5, color: "ink2" }));
+    g.text(x + w2 / 2, y + h2 + 24, "lag (months)", { size: 10.5, color: "ink2" }); g.text(x - 4, Y(0.5), "+0.5", { size: 10.5, color: "ink2", align: "right" }); g.text(x - 4, Y(-0.5), "−0.5", { size: 10.5, color: "ink2", align: "right" });
+  };
+  const steps = [
+    { how: 0, title: "Take logs so the swings have one size", dur: 3.5,
+      text: `In 1949 passengers swing by ${SW[0][2]} thousand within the year, in 1958 by ${SW[1][2]}: the swings grow with the level. After a log the swing goes from ${SW[2][2].toFixed(2)} to ${SW[3][2].toFixed(2)}, nearly constant, which is what an additive model needs.`,
+      draw(g, p) {
+        const pw = g.W / 2 - 40, ph = g.H - 100, y0 = 40, u = g.seg(p, 0.35, 0.75);
+        [[raw, 0, "passengers (thousands)", "s1", 1], [lg, 1, "log passengers", "s1", u]].forEach(([ys, j, lab, tone, al]) => {
+          const x0 = 28 + j * (g.W / 2); g.text(x0 + pw / 2, 20, lab, { size: 12.5, bold: true, alpha: al }); if (al <= 0) return;
+          frame(g, x0, y0, pw, ph); const lo = Math.min(...ys), hi = Math.max(...ys), P = plot(g, x0 + 4, y0 + 6, pw - 8, ph - 12, ys, { lo, hi, color: tone, alpha: al });
+          [0, 9].forEach((k, q) => { const [a, b, s] = SW[2 * j + q], xa = P.X(12 * k), xb = P.X(12 * k + 11), v = g.seg(p, j ? 0.7 : 0.2, j ? 0.9 : 0.4);
+            g.box(xa, P.Y(b), xb - xa, P.Y(a) - P.Y(b), { tone: "s2", alpha: v * 0.9, r: 2, lw: 1 });
+            g.text(q ? xa - 4 : (xa + xb) / 2, q ? P.Y(b) + 8 : P.Y(a) + 12, `${1949 + k}: ${j ? s.toFixed(2) : s}`, { size: 11, bold: true, color: "s2", alpha: v, align: q ? "right" : "center" }); });
+          g.text(x0 + pw / 2, y0 + ph + 16, j ? `swing ×${(SW[3][2] / SW[2][2]).toFixed(1)} → about constant` : `swing ×${(SW[1][2] / SW[0][2]).toFixed(1)} over 9 years`, { size: 12, color: j ? "good" : "bad", alpha: g.seg(p, j ? 0.85 : 0.4, j ? 1 : 0.55) });
+        });
+        g.arrow(g.W / 2 - 8, y0 + ph / 2, g.W / 2 + 22, y0 + ph / 2, { p: g.seg(p, 0.25, 0.4), color: "ink2" });
+      } },
+    { how: 1, title: "Difference twice: month to month, then year to year", dur: 4.5,
+      text: "$(1-B)$ subtracts last month: the trend disappears. $(1-B^{12})$ then subtracts the same change one year earlier: the seasonal pattern disappears. What is left, $w_t=z_t-z_{t-1}-z_{t-12}+z_{t-13}$ with $z=\\log y$, wobbles around 0. ARIMA's AR and MA parts only ever see this $w$.",
+      draw(g, p) {
+        const lx = 150, pw = g.W - lx - 16, ph = (g.H - 30) / 3 - 12;
+        const rowsP = [[lg, 0, "z = log y", "s1", 1, "trend + season"], [d1, 1, "(1−B) z", "s2", g.seg(p, 0.1, 0.5), "season left"], [w, 13, "(1−B)(1−B¹²) z = w", "s7", g.seg(p, 0.5, 0.9), "about stationary"]];
+        rowsP.forEach(([ys, off, lab, tone, u], k) => { const y = 12 + k * (ph + 12); g.text(12, y + ph / 2 - 8, lab, { size: 12, bold: true, align: "left", alpha: u > 0 ? 1 : 0.35, max: lx - 16 });
+          g.text(12, y + ph / 2 + 10, rowsP[k][5], { size: 11, color: "ink2", align: "left", alpha: u, max: lx - 16 });
+          frame(g, lx, y, pw, ph); const lo = Math.min(...ys), hi = Math.max(...ys), P = plot(g, lx + 4, y + 4, pw - 8, ph - 8, ys, { lo, hi, color: tone, N: NT, off, upto: u * ys.length });
+          if (k && lo < 0 && hi > 0) g.line([[lx + 4, P.Y(0)], [lx + pw - 4, P.Y(0)]], { color: "axis", lw: 1, dash: [3, 3] });
+          if (k) g.arrow(lx - 20, y - 12 - ph / 2 + 18, lx - 20, y + 4, { p: u, color: "ink2" }); });
+      } },
+    { how: 2, title: "Read the ACF of w to choose p, q, P, Q", dur: 3.5,
+      text: `The autocorrelation of $w$ has two bars well outside the noise band: lag 1 (${aw[0].toFixed(2)}) and lag 12 (${aw[11].toFixed(2)}), and almost nothing else. One isolated spike that cuts off is the mark of an MA term, so $q=1$ and seasonal $Q=1$: the airline model $(0,1,1)(0,1,1)_{12}$.`,
+      draw(g, p) {
+        const x = 50, y = 30, w2 = g.W * 0.62, h2 = g.H - 80; acfFrame(g, x, y, w2, h2);
+        g.text(x + w2 / 2, 14, "ACF of w (shaded: noise band ±1.96/√n)", { size: 12, bold: true });
+        const A = acfPlot(g, x, y, w2, h2, aw, { upto: 1 + p * 30, hl: p > 0.8 ? [0, 11] : [] });
+        const tx = x + w2 + 24, u1 = g.seg(p, 0.8, 0.9), u2 = g.seg(p, 0.88, 1);
+        g.chip(A.cx(0) - 6, A.Y(aw[0]) + 16, `lag 1: ${aw[0].toFixed(2)} → q = 1`, { tone: "accent", align: "left", alpha: u1 }); g.chip(A.cx(11), A.Y(aw[11]) + 16, `lag 12: ${aw[11].toFixed(2)} → Q = 1`, { tone: "accent", alpha: u2 });
+        g.wrap(tx, 60, "Spikes at lag 1 and lag 12 only: an MA(1) and a seasonal MA(1) term.", g.W - tx - 10, { size: 12, alpha: u2 });
+        g.wrap(tx, 130, "Other lags stay inside or near the band → p = P = 0.", g.W - tx - 10, { size: 12, color: "ink2", alpha: u2 });
+      } },
+    { how: 3, title: "Fit θ and Θ: make the one-step errors small", dur: 4.5,
+      text: `Each month's prediction uses only past errors: $\\hat w_t=\\theta e_{t-1}+\\Theta e_{t-12}+\\theta\\Theta e_{t-13}$, and $e_t=w_t-\\hat w_t$. The optimiser walks $\\theta$ downhill on the sum of squared errors to $\\theta=${th.toFixed(2)}$ (with $\\Theta=${Th.toFixed(2)}$). The table shows the last five months of the fit.`,
+      draw(g, p) {
+        const x = 46, y = 30, w2 = g.W * 0.4, h2 = g.H - 80, X = (a) => x + ((a - TG[0]) / (TG[TG.length - 1] - TG[0])) * w2, Y = (s) => y + h2 - ((s - smin) / (smax - smin)) * (h2 - 10);
+        frame(g, x, y, w2, h2); g.text(x + w2 / 2, 14, "sum of squared errors vs θ", { size: 12, bold: true });
+        g.line(TG.map((a, k) => [X(a), Y(SG[k])]), { color: "s1", lw: 2 });
+        [-0.8, -0.4, 0, 0.2].forEach((a) => g.text(X(a), y + h2 + 11, String(a), { size: 10.5, color: "ink2" })); g.text(x + w2 / 2, y + h2 + 25, "θ", { size: 11, color: "ink2" });
+        const a = g.lerp(-Math.tanh(0.1), th, g.seg(p, 0.05, 0.55)); g.dot(X(a), Y(sse(a)), 6, { tone: "accent", stroke: "surface" });
+        g.text(X(a), Y(sse(a)) - 14, `θ = ${a.toFixed(2)}`, { size: 11.5, bold: true });
+        const tx = x + w2 + 30, cw = (g.W - tx - 10) / 4, hd = ["month", "w_t", "ŵ_t", "e_t"];
+        hd.forEach((s, c) => g.text(tx + (c + 0.5) * cw, 40, s, { size: 12, bold: true, color: c === 3 ? "s1" : "ink" }));
+        g.line([[tx, 52], [g.W - 10, 52]], { color: "axis", lw: 1 });
+        rows.forEach((r, k) => { const u = g.seg(p, 0.55 + 0.08 * k, 0.65 + 0.08 * k), yy = 70 + k * 26;
+          [when(r[0]), r[1].toFixed(3), r[2].toFixed(3), r[3].toFixed(3)].forEach((s, c) => g.text(tx + (c + 0.5) * cw, yy, s, { size: 11.5, mono: c > 0, alpha: u, color: c === 3 ? "s1" : "ink" })); });
+        g.wrap(tx, 70 + 5 * 26, `σ of the errors: ${Math.sqrt(M.s2).toFixed(3)} on the log scale, about ±${(100 * Math.sqrt(M.s2)).toFixed(1)}% per month`, g.W - tx - 10, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.95, 1) });
+      } },
+    { how: 4, title: "Check the errors: are they plain noise?", dur: 3.5,
+      text: `The ACF of the fitted errors $e_t$ (blue) has no bar left far outside the band; the spikes of $w$ (faint) at lags 1 and 12 are gone. The Ljung–Box test agrees: p = ${pLB.toFixed(2)}, no pattern detected. Had bars remained, you would go back and add AR or MA terms.`,
+      draw(g, p) {
+        const x = 50, y = 30, w2 = g.W - 90, h2 = g.H - 80; acfFrame(g, x, y, w2, h2);
+        g.text(x + w2 / 2, 14, "ACF of the fit errors e (blue) vs w (faint)", { size: 12, bold: true });
+        acfPlot(g, x, y, w2, h2, aw, { tone: "s7", alpha: 0.25 * (1 - g.seg(p, 0.6, 1)) + 0.12, sh: -w2 / 90 }); acfPlot(g, x, y, w2, h2, ae, { tone: "s1", upto: 1 + p * 40, sh: w2 / 90 });
+        g.chip(x + w2 - 6, y + 16, `Ljung–Box p = ${pLB.toFixed(2)} → noise`, { tone: pLB > 0.05 ? "good" : "bad", align: "right", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 5, title: "Forecast recursively and undo the transforms", dur: 4.5,
+      text: `Each step forward is $z_{T+h}=z_{T+h-1}+z_{T+h-12}-z_{T+h-13}+\\theta e+\\Theta e+\\theta\\Theta e$, with future errors set to 0 and forecasts fed back in as if they were data. Then $\\hat y=e^{z}$. January 1959: forecast ${M.f[0].toFixed(0)}, actual ${AIR[NT]}. The band widens because each step adds an unknown shock.`,
+      draw(g, p) {
+        const x = 50, y = 16, w2 = g.W - 70, h2 = g.H - 52, from = NT - 36, N = 60, lo = Math.min(...AIR.slice(from, NT), ...M.lo) * 0.95, hi = Math.max(...M.hi) * 1.02;
+        frame(g, x, y, w2, h2); const X = (i) => x + 6 + ((i - from) / (N - 1)) * (w2 - 12), Y = (v) => y + h2 - 6 - ((v - lo) / (hi - lo)) * (h2 - 12);
+        const k = Math.round(g.seg(p, 0.05, 0.9) * H);
+        if (k > 0) g.line([...L.range(k).map((h) => [X(NT + h), Y(M.hi[h])]), ...L.range(k).reverse().map((h) => [X(NT + h), Y(M.lo[h])])], { close: true, fill: g.a("s2", 0.2), color: "s2", lw: 0.5 });
+        g.line(L.range(36).map((i) => [X(from + i), Y(AIR[from + i])]), { color: "s1", lw: 1.8 });
+        g.line(L.range(H).map((h) => [X(NT + h), Y(AIR[NT + h])]), { color: "s1", lw: 1.2, alpha: 0.3 * g.seg(p, 0.9, 1) + 0.0, dash: [4, 3] });
+        if (k > 0) g.line([[X(NT - 1), Y(AIR[NT - 1])], ...L.range(k).map((h) => [X(NT + h), Y(M.f[h])])], { color: "s2", lw: 2.2 });
+        if (k > 0 && k < H) g.dot(X(NT + k - 1), Y(M.f[k - 1]), 4.5, { tone: "s2" });
+        [1956, 1957, 1958, 1959, 1960].forEach((yr) => g.text(X((yr - 1949) * 12), y + h2 + 11, String(yr), { size: 10.5, color: "ink2" }));
+        g.line([[X(NT - 0.5), y], [X(NT - 0.5), y + h2]], { color: "ink2", dash: [4, 4], lw: 1 });
+        g.text(X(NT) + 6, y + 14, k ? `h = ${k}: ${when(NT + k - 1)} → ${M.f[k - 1].toFixed(0)}  [${M.lo[k - 1].toFixed(0)}, ${M.hi[k - 1].toFixed(0)}]` : "", { size: 11.5, align: "left", bold: true });
+        g.text(X(from) + 4, y + 14, "data (thousands)", { size: 11, align: "left", color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch Box–Jenkins run: the airline model, step by step", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

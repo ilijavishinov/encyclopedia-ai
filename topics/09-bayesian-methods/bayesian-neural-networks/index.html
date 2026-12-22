@@ -112,5 +112,62 @@ function draw() {
 }
 data(); L.preview(ui.els.play, () => { while (J.k < J.N) { J.step(); J.k++; } res[J.m] = J.out(); }, data); draw();
 
+// ---- mechanism flow: prior networks, the energy that defines the posterior, a 6-network ensemble trained from scratch, averaging, the two kinds of uncertainty ----
+(() => {
+  const R = L.Random(12), sg = ui.v.sig, XD = X.slice(), YD = Y.slice(), NT = 1500, CK = [0, 20, 50, 100, 200, 400, 800, 1500];
+  const split = (th) => { let pr = 0, da = 0; th.forEach((v) => (pr += 0.5 * v * v)); XD.forEach((x, i) => (da += 0.5 * (net(th, H, x) - YD[i]) ** 2 / (sg * sg))); return [pr, da]; };
+  const prior = L.range(6).map(() => normals(R, D)), pc = prior.map((th) => curve(th, H)), pe = prior.map(split);
+  const ens = L.range(6).map(() => normals(R, D)), O = ens.map(() => adam(D)), g = new Float64Array(D), hist = ens.map((th) => [curve(th, H)]);
+  for (let k = 1; k <= NT; k++) { ens.forEach((th, i) => { U(th, H, g); adamStep(O[i], th, g, 0.02 * Math.max(0.05, 1 - k / NT)); if (CK.includes(k)) hist[i].push(curve(th, H)); }); }
+  const fc = hist.map((h) => h[h.length - 1]), te = ens.map(split), mean = XS.map((_, j) => L.mean(fc.map((c) => c[j]))), sd = XS.map((_, j) => Math.sqrt(L.mean(fc.map((c) => (c[j] - mean[j]) ** 2))));
+  const PT = [[-0.7, "at the data"], [0.08, "in the gap"], [1.5, "outside"]].map(([x, nm]) => { const j = L.argmin(XS.map((v) => Math.abs(v - x))); return { x: XS[j], j, nm }; });
+  const pb = (g) => { const b = [40, 12, g.W * 0.6 - 40, g.H - 40]; return { b, x: (x) => b[0] + ((x + 1.6) / 3.2) * b[2], y: (y) => b[1] + b[3] * (1 - (y + 2.6) / 5.2) }; };
+  function plot(g, f) { const m = pb(g), b = m.b; g.line([[b[0], b[1] + b[3]], [b[0] + b[2], b[1] + b[3]]], { color: "axis" }); g.line([[b[0], b[1]], [b[0], b[1] + b[3]]], { color: "axis" });
+    [-1, 0, 1].forEach((x) => g.text(m.x(x), b[1] + b[3] + 12, x, { size: 10.5, color: "ink2" })); [-2, 0, 2].forEach((y) => g.text(b[0] - 6, m.y(y), y, { size: 10.5, color: "ink2", align: "right" }));
+    g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(b[0], b[1], b[2], b[3]); g.ctx.clip(); f(m); g.ctx.restore();
+    XD.forEach((x, i) => g.dot(m.x(x), m.y(YD[i]), 3.2, { tone: "ink" })); return m; }
+  const cl = (g, m, c, o) => g.line(XS.map((x, j) => [m.x(x), m.y(c[j])]), o);
+  const rx = (g) => g.W * 0.63, rw = (g) => g.W - g.W * 0.63 - 12;
+  const at = (h, u) => { const s = u * (h.length - 1), k = Math.min(h.length - 2, Math.floor(s)), f = s - k; return h[k].map((v, j) => g0lerp(v, h[k + 1][j], f)); }, g0lerp = (a, b, f) => a + (b - a) * f;
+  const steps = [
+    { how: 0, title: "A prior on every weight: random networks before any data", dur: 4,
+      text: `A network with one hidden layer of ${H} tanh units, ${D} weights in all, each drawn from a standard normal prior (the lab's setup). Six draws give six wildly different functions: the prior says "smooth-ish wiggles of size about 1", nothing about the data (black dots, ${XD.length} points, noise σ = ${sg}).`,
+      draw(g, p) { plot(g, (m) => pc.forEach((c, i) => cl(g, m, c, { color: "ink2", lw: 1.4, alpha: g.seg(p, i * 0.12, i * 0.12 + 0.2) })));
+        g.text(rx(g), 18, "prior", { size: 13, bold: true, align: "left" }); g.text(rx(g), 40, "every weight ~ N(0, 1)", { size: 12, align: "left", mono: true });
+        g.text(rx(g), 60, "−log prior = ½ Σ θ²", { size: 12, align: "left", mono: true, color: "s4" }); g.wrap(rx(g), 80, "the same term as weight decay in ordinary training", rw(g), { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "Posterior: fit the data without extreme weights", dur: 5,
+      text: `The posterior is proportional to prior × likelihood, so its negative log is an energy: $\\tfrac12\\sum\\theta^2 + \\sum_i (f(x_i) - y_i)^2 / 2\\sigma^2$. Prior draws have a small weight term but a huge misfit (hundreds to thousands); a trained network (green) pays ${te[0][0].toFixed(0)} for its weights and only ${te[0][1].toFixed(0)} for misfit. Lower energy = more plausible.`,
+      draw(g, p) { const u = g.seg(p, 0.45, 0.8); plot(g, (m) => { pc.forEach((c) => cl(g, m, c, { color: "ink2", lw: 1.1, alpha: 0.5 })); cl(g, m, fc[0], { color: "s3", lw: 2.6, alpha: u }); });
+        const x0 = rx(g), w = rw(g), rows = [...pe.slice(0, 4).map((e, i) => [`prior draw ${i + 1}`, e, "ink2"]), ["trained", te[0], "s3"]], mx = Math.log10(Math.max(...rows.map((r) => r[1][0] + r[1][1])));
+        g.text(x0, 14, "energy (log scale)", { size: 11.5, bold: true, align: "left" }); g.chip(x0 + w, 14, "weights", { tone: "s4", align: "right", size: 10.5 }); g.chip(x0 + w - 62, 14, "misfit", { tone: "s2", align: "right", size: 10.5 });
+        rows.forEach(([nm, [a, b], c], k) => { const y = 40 + k * 44, aa = k === 4 ? u : g.seg(p, k * 0.1, k * 0.1 + 0.2), tot = a + b, W = (Math.log10(tot) / mx) * (w - 8) * aa;
+          g.text(x0, y, nm, { size: 11.5, align: "left", color: c, bold: true, alpha: Math.max(0.3, aa) }); g.box(x0, y + 8, W * (a / tot), 12, { tone: "s4", r: 2, lw: 0.6 }); g.box(x0 + W * (a / tot), y + 8, W * (b / tot), 12, { tone: "s2", r: 2, lw: 0.6 });
+          g.text(x0 + w, y, `${a.toFixed(0)} + ${b.toFixed(0)}`, { size: 10.5, align: "right", mono: true, alpha: aa }); }); } },
+    { how: 2, title: "Many plausible networks: train six from different random starts", dur: 5.5,
+      text: `One of the cheap approximations of the lab, a deep ensemble: six networks start from six prior draws and each runs ${NT} steps of gradient descent on the energy. They all end up fitting the data, but they disagree where there is none. (HMC would instead wander through the posterior and keep a sample every step.)`,
+      draw(g, p) { const u = g.seg(p, 0, 0.9); plot(g, (m) => hist.forEach((h) => cl(g, m, at(h, u), { color: "s7", lw: 1.5, alpha: 0.85 })));
+        const s = u * (CK.length - 1), k = Math.min(CK.length - 1, Math.round(s)); g.text(rx(g), 18, "deep ensemble", { size: 13, bold: true, align: "left" });
+        g.text(rx(g), 42, `training step ≈ ${Math.round(g0lerp(CK[Math.floor(s)], CK[Math.min(CK.length - 1, Math.floor(s) + 1)], s - Math.floor(s)))}`, { size: 12, align: "left", mono: true });
+        g.text(rx(g), 64, `energy, network 1: ${(k === CK.length - 1 ? te[0][0] + te[0][1] : split(ens[0])[0] + split(ens[0])[1]).toFixed(0)}`, { size: 12, align: "left", mono: true, alpha: u > 0.98 ? 1 : 0 }); } },
+    { how: 3, title: "Predict with all of them and average", dur: 4.5,
+      text: `At any input, each network gives a prediction (dots); the prediction of the BNN is their mean, and their standard deviation is the epistemic uncertainty. Among the data they agree (sd ${sd[PT[0].j].toFixed(2)} at x = ${PT[0].x.toFixed(2)}); in the gap and outside they spread (sd ${sd[PT[1].j].toFixed(2)} and ${sd[PT[2].j].toFixed(2)}).`,
+      draw(g, p) { const u = g.seg(p, 0.4, 0.8); plot(g, (m) => { g.line([...XS.map((x, j) => [m.x(x), m.y(mean[j] + 2 * sd[j])]), ...XS.slice().reverse().map((x, j) => [m.x(x), m.y(mean[XS.length - 1 - j] - 2 * sd[XS.length - 1 - j])])], { color: "s7", fill: g.a("s7", 0.18 * u), lw: 0.4, alpha: u, close: true });
+          fc.forEach((c) => cl(g, m, c, { color: "s7", lw: 1, alpha: 0.35 })); cl(g, m, mean, { color: "s7", lw: 2.8, alpha: u });
+          PT.forEach((q, k) => { const a = g.seg(p, 0.05 + 0.1 * k, 0.25 + 0.1 * k); g.line([[m.x(q.x), m.b[1]], [m.x(q.x), m.b[1] + m.b[3]]], { color: "accent", dash: [3, 3], alpha: a }); fc.forEach((c) => g.dot(m.x(q.x), m.y(c[q.j]), 3.6, { tone: "s7", stroke: "surface", alpha: a })); }); });
+        PT.forEach((q, k) => { const y = 24 + k * 56, a = g.seg(p, 0.05 + 0.1 * k, 0.25 + 0.1 * k); g.text(rx(g), y, `x = ${q.x.toFixed(2)} (${q.nm})`, { size: 11.5, bold: true, align: "left", alpha: a, max: rw(g) });
+          g.text(rx(g), y + 20, `mean ${mean[q.j].toFixed(2)}, sd ${sd[q.j].toFixed(2)}`, { size: 11.5, mono: true, align: "left", alpha: Math.min(a, u + 0.2), max: rw(g) }); }); } },
+    { how: 4, title: "Split the uncertainty: epistemic vs aleatoric", dur: 4.5,
+      text: `The spread between networks (epistemic, purple curve) shrinks where data are and would shrink further with more data. The noise $\\sigma = ${sg}$ (aleatoric, flat line) stays whatever we do. The predictive sd for a new observation combines both: $\\sqrt{\\text{sd}^2 + \\sigma^2}$, ${Math.hypot(sd[PT[0].j], sg).toFixed(2)} at the data, ${Math.hypot(sd[PT[1].j], sg).toFixed(2)} in the gap.`,
+      draw(g, p) { const b = [40, 16, g.W - 56, g.H - 46], top = Math.max(0.4, ...sd) * 1.1, X2 = (x) => b[0] + ((x + 1.6) / 3.2) * b[2], Y2 = (v) => b[1] + b[3] * (1 - v / top), u = g.seg(p, 0, 0.6);
+        g.line([[b[0], b[1] + b[3]], [b[0] + b[2], b[1] + b[3]]], { color: "axis" }); g.line([[b[0], b[1]], [b[0], b[1] + b[3]]], { color: "axis" });
+        [-1, 0, 1].forEach((x) => g.text(X2(x), b[1] + b[3] + 12, x, { size: 10.5, color: "ink2" })); [0, 0.2, 0.4, 0.6, 0.8, 1].filter((v) => v < top).forEach((v) => g.text(b[0] - 6, Y2(v), v, { size: 10.5, color: "ink2", align: "right" }));
+        XD.forEach((x) => g.dot(X2(x), b[1] + b[3], 3, { tone: "ink2" }));
+        g.line(XS.filter((x) => x <= -1.6 + 3.2 * u).map((x, j) => [X2(x), Y2(sd[j])]), { color: "s7", lw: 2.6 }); g.line([[X2(-1.6), Y2(sg)], [X2(1.6), Y2(sg)]], { color: "s2", lw: 2.2, dash: [6, 4], alpha: g.seg(p, 0.5, 0.8) });
+        g.line(XS.map((x, j) => [X2(x), Y2(Math.hypot(sd[j], sg))]), { color: "ink", lw: 1.4, dash: [2, 3], alpha: g.seg(p, 0.7, 1) });
+        g.chip(b[0] + 10, b[1] + 8, "epistemic: sd between networks", { tone: "s7", align: "left" }); g.chip(b[0] + 10, b[1] + 32, `aleatoric: noise σ = ${sg}`, { tone: "s2", align: "left", alpha: g.seg(p, 0.5, 0.8) }); g.chip(b[0] + 10, b[1] + 56, "total predictive sd", { tone: "ink", align: "left", alpha: g.seg(p, 0.7, 1) });
+        g.text(b[0] + b[2], b[1] + b[3] + 26, "input x", { size: 10.5, color: "ink2", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch a Bayesian neural network predict: prior, posterior, many networks", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

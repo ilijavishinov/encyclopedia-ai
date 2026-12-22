@@ -124,5 +124,106 @@ function draw() {
   L.readout("#ro", { "|corr(ŝ₁, s₁)|": L.fmt(c(Shat[0], S[0]), 3), "|corr(ŝ₂, s₂)|": L.fmt(c(Shat[1], S[1]), 3), "excess kurtosis s₁, s₂": `${L.fmt(kurt(S[0]), 2)}, ${L.fmt(kurt(S[1]), 2)}`, "kurtosis of mixture x₁": L.fmt(kurt(std(X[0])), 2) });
 }
 compute();
+// ---- mechanism flow: whitening, the non-Gaussianity search and FastICA on the lab's default mixture ----
+(() => {
+  const S0 = S.map((r) => r.slice()), X0 = X.map((r) => r.slice());
+  const r = (d) => (d * Math.PI) / 180, A = [[Math.cos(r(ui.v.a1)), Math.cos(r(ui.v.a2))], [Math.sin(r(ui.v.a1)), Math.sin(r(ui.v.a2))]];
+  const m = X0.map(L.mean), Xc = X0.map((row, k) => row.map((v) => v - m[k]));
+  const cov = (P) => [[L.mean(P[0].map((v, i) => v * P[0][i])), L.mean(P[0].map((v, i) => v * P[1][i]))], [L.mean(P[0].map((v, i) => v * P[1][i])), L.mean(P[1].map((v, i) => v * P[1][i]))]];
+  const C = cov(Xc), E = L.eigSym(C), V = E.vectors;
+  const Wh = [0, 1].map((k) => [V[0][k] / Math.sqrt(E.values[k]), V[1][k] / Math.sqrt(E.values[k])]);
+  const Z = [0, 1].map((k) => Xc[0].map((v, i) => Wh[k][0] * v + Wh[k][1] * Xc[1][i]));
+  const Cz = cov(Z), sub = L.range(N).filter((i) => i % 4 === 0);
+  const proj = (w) => Z[0].map((z, i) => w[0] * z + w[1] * Z[1][i]);
+  const kurt = (v) => L.mean(v.map((x) => x ** 4)) - 3;
+  const ang = L.range(91).map((k) => k * 2), K = ang.map((a) => Math.abs(kurt(proj([Math.cos(r(a)), Math.sin(r(a))])))), kb = ang[K.indexOf(Math.max(...K))];
+  let w = [Math.cos(0.3), Math.sin(0.3)]; const hist = [w];
+  for (let it = 0; it < 7; it++) {
+    const y = proj(w), gg = y.map(Math.tanh), gp = L.mean(gg.map((v) => 1 - v * v));
+    const nw = [L.mean(Z[0].map((z, i) => z * gg[i])) - gp * w[0], L.mean(Z[1].map((z, i) => z * gg[i])) - gp * w[1]], nn = Math.hypot(...nw);
+    w = [nw[0] / nn, nw[1] / nn]; hist.push(w); if (Math.abs(Math.abs(hist[it][0] * w[0] + hist[it][1] * w[1]) - 1) < 1e-6) break;
+  }
+  const deg = (w) => (((Math.atan2(w[1], w[0]) * 180) / Math.PI) % 180 + 180) % 180;
+  const w1 = hist[hist.length - 1], w2 = [-w1[1], w1[0]];
+  let Y = [proj(w1), proj(w2)];
+  const corr = (a, b) => L.mean(a.map((v, i) => v * b[i])) / Math.sqrt(L.mean(a.map((v) => v * v)) * L.mean(b.map((v) => v * v)));
+  if (Math.abs(corr(Y[0], S0[0])) < Math.abs(corr(Y[0], S0[1]))) Y.reverse();
+  Y = Y.map((y, k) => (corr(y, S0[k]) < 0 ? y.map((v) => -v) : y));
+  const NAME = { sin: "sine", saw: "sawtooth", sq: "square", lap: "spiky noise", gau: "Gaussian noise" };
+  // helpers
+  const box = (g) => { const s = Math.min(g.H - 40, g.W * 0.46); return [14, 26, s, s]; };
+  const map = (b, x, y, lim = 3.6) => [b[0] + ((x + lim) / (2 * lim)) * b[2], b[1] + ((lim - y) / (2 * lim)) * b[3]];
+  const frame = (g, b, title) => { g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const c = map(b, 0, 0);
+    g.line([[b[0], c[1]], [b[0] + b[2], c[1]]], { color: "grid", lw: 1 }); g.line([[c[0], b[1]], [c[0], b[1] + b[3]]], { color: "grid", lw: 1 });
+    g.text(b[0], 13, title, { size: 12, align: "left", bold: true }); };
+  const cloud = (g, b, P, Q, u = 0, tone = "s4") => sub.forEach((i) => { const x = g.lerp(P[0][i], Q ? Q[0][i] : 0, Q ? u : 0), y = g.lerp(P[1][i], Q ? Q[1][i] : 0, Q ? u : 0); const [px, py] = map(b, x, y); g.dot(px, py, 2, { tone, alpha: 0.55 }); });
+  const dir = (g, b, w, { tone = "ink", len = 3, p = 1, label, lw = 2.4, alpha = 1 } = {}) => { const c = map(b, 0, 0), e = map(b, w[0] * len, w[1] * len);
+    g.arrow(c[0], c[1], e[0], e[1], { p, color: tone, lw, alpha }); if (label && p > 0.9) g.text(e[0] + 4, e[1] - 9, label, { size: 11.5, bold: true, color: tone, align: "left", alpha }); };
+  const wave = (g, x, y, w, h, v, tone, u = 1, n = 300, alpha = 1) => { const mx = Math.max(...v.slice(0, n).map(Math.abs)) || 1, k = Math.max(2, Math.floor(n * u));
+    g.line(L.range(k).map((i) => [x + (i / (n - 1)) * w, y + h / 2 - (v[i] / mx) * h * 0.45]), { color: tone, lw: 1.4, alpha }); };
+  const mat = (g, x, y, M, label, tone = "ink") => { g.text(x, y, label, { size: 12, align: "left", bold: true, color: tone });
+    M.forEach((row, i) => g.text(x, y + 20 + i * 18, "[ " + row.map((v) => (Math.abs(v) < 0.005 ? 0 : v)).map((v) => (v >= 0 ? " " : "") + v.toFixed(2)).join("   ") + " ]", { size: 12, align: "left", mono: true })); };
+  const right = (g) => box(g)[0] + box(g)[2] + 26;
+  const steps = [
+    { title: "Two independent sources are mixed", dur: 4,
+      text: `The lab's sources (a ${NAME[ui.v.s1]} and a ${NAME[ui.v.s2]}, ${N} samples each) are mixed by a 2×2 matrix $A$: each microphone hears $x = A\\,s$. Only $x_1, x_2$ are observed; $A$ and $s$ are unknown.`,
+      draw(g, p) {
+        const x0 = 14, ww = g.W * 0.36, h = (g.H - 50) / 4, x2 = g.W - ww - 14;
+        [[S0[0], "s₁", "s1"], [S0[1], "s₂", "s2"]].forEach(([v, l, t], k) => { const y = 30 + k * (h + 8) + h * 0.5; g.text(x0, y - 6, l, { size: 12, bold: true, align: "left", color: t }); wave(g, x0 + 22, y, ww - 22, h, v, t); });
+        const mx = g.W / 2, my = 30 + h + 4; g.box(mx - 52, my - 30, 104, 60, { tone: "s4", text: "mix with A", sub: `cols at ${ui.v.a1}°, ${ui.v.a2}°`, size: 12 });
+        g.arrow(x0 + ww + 6, my, mx - 58, my, { p: g.seg(p, 0, 0.3) }); g.arrow(mx + 58, my, x2 - 6, my, { p: g.seg(p, 0.3, 0.5) });
+        [X0[0], X0[1]].forEach((v, k) => { const y = 30 + k * (h + 8) + h * 0.5; g.text(x2, y - 6, `x${k ? "₂" : "₁"}`, { size: 12, bold: true, align: "left", color: "s4", alpha: g.seg(p, 0.4, 0.5) }); if (p > 0.45) wave(g, x2 + 22, y, ww - 22, h, v, "s4", g.seg(p, 0.45, 1)); });
+        mat(g, mx - 52, g.H * 0.62, A, "A =", "s4");
+        g.wrap(x2, g.H * 0.62, "Each mixture is a weighted sum of both sources, so its histogram looks more Gaussian than either source.", ww, { size: 11.5, color: "ink2" });
+      } },
+    { how: 0, title: "Centre and whiten", dur: 4,
+      text: `Subtract the means, then use the eigenvectors and eigenvalues of the covariance ($\\lambda = ${E.values[0].toFixed(2)}, ${E.values[1].toFixed(2)}$) to rotate and rescale: $z = D^{-1/2}E^\\top x$. The tilted cloud becomes a round one with covariance $I$; only an unknown rotation separates it from the sources.`,
+      draw(g, p) {
+        const b = box(g), u = g.seg(p, 0.25, 0.85); frame(g, b, u < 0.5 ? "centred mixtures x" : "whitened z");
+        cloud(g, b, Xc, Z, u);
+        [0, 1].forEach((k) => { const d = [V[0][k], V[1][k]], s = Math.sqrt(E.values[k]) * 1.6 * (1 - u) + 1.6 * u; const a = map(b, -d[0] * s, -d[1] * s), e = map(b, d[0] * s, d[1] * s); g.line([a, e], { color: "axis", lw: 1.6, dash: [6, 4] }); });
+        const x = right(g); const Cu = C.map((row, i) => row.map((v, j) => g.lerp(v, Cz[i][j], u)));
+        mat(g, x, 40, Cu, "covariance now", "ink");
+        g.text(x, 110, "dashed: principal axes, ±1.6 sd", { size: 11.5, align: "left", color: "ink2" });
+        g.wrap(x, 140, u > 0.95 ? "Every direction now has variance 1: second-order statistics can no longer tell the sources apart. ICA must look at the shape of the distribution." : "Rotating onto the principal axes and dividing by their spread…", g.W - x - 14, { size: 12 });
+      } },
+    { how: 1, title: "Score every direction for non-Gaussianity", dur: 5,
+      text: `Project the whitened cloud onto a unit vector $w$ at angle $\\theta$ and measure how non-Gaussian $y = w^\\top z$ is, here with $|\\text{excess kurtosis}|$ (0 for a Gaussian). Sweeping $\\theta$ from 0° to 180°, the score peaks at about ${kb}°: that direction lines up with one source.`,
+      draw(g, p) {
+        const b = box(g), th = Math.min(180, p * 190), w = [Math.cos(r(th)), Math.sin(r(th))]; frame(g, b, `whitened z, θ = ${th.toFixed(0)}°`);
+        cloud(g, b, Z); const a = map(b, -w[0] * 3.4, -w[1] * 3.4), e = map(b, w[0] * 3.4, w[1] * 3.4); g.line([a, e], { color: "accent", lw: 2.4 });
+        const x = right(g), ww = g.W - x - 14, y = proj(w), bins = new Array(24).fill(0); y.forEach((v) => { const k = Math.floor(((v + 3) / 6) * 24); if (k >= 0 && k < 24) bins[k]++; });
+        g.text(x, 30, "histogram of y = wᵀz", { size: 12, align: "left", bold: true }); g.bars(x, 40, ww, g.H * 0.28, bins, { tone: "accent" });
+        const cy = g.H * 0.45 + 22, ch = g.H - cy - 26, mk = Math.max(...K), kk = Math.floor(th / 2);
+        g.text(x, cy - 8, `|excess kurtosis| = ${K[Math.min(90, kk)].toFixed(2)}`, { size: 12, align: "left", bold: true });
+        g.line([[x, cy + ch], [x + ww, cy + ch]], { color: "axis", lw: 1 });
+        g.line(ang.slice(0, kk + 1).map((a, k) => [x + (a / 180) * ww, cy + ch - (K[k] / mk) * ch]), { color: "accent", lw: 2 });
+        if (p > 0.97) { const px = x + (kb / 180) * ww; g.dot(px, cy + 6, 4, { tone: "good" }); g.text(px, cy + ch + 12, `peak ≈ ${kb}°`, { size: 11, color: "good", bold: true }); }
+        g.text(x, cy + ch + 12, "0°", { size: 10.5, color: "ink2", align: "left" }); g.text(x + ww, cy + ch + 12, "180°", { size: 10.5, color: "ink2", align: "right" });
+      } },
+    { how: 2, title: "FastICA: fixed-point updates", dur: 4.5,
+      text: `Instead of a sweep, FastICA starts from a guess and repeats $w \\leftarrow \\mathbb E[z\\tanh(w^\\top z)] - \\mathbb E[1-\\tanh^2(w^\\top z)]\\,w$, then rescales $w$ to length 1. From 17° it settles at ${deg(w1).toFixed(1)}° in ${hist.length - 1} updates.`,
+      draw(g, p) {
+        const b = box(g), k = Math.min(hist.length - 1, Math.floor(p * hist.length * 1.05)); frame(g, b, `update ${k} of ${hist.length - 1}`);
+        cloud(g, b, Z);
+        hist.slice(0, k + 1).forEach((w, j) => dir(g, b, w, { tone: j === k ? "accent" : "ink2", alpha: j === k ? 1 : 0.35, lw: j === k ? 2.6 : 1.4, label: j === k ? `w${j}` : null }));
+        const x = right(g); g.text(x, 30, "step   angle    |kurt|", { size: 12, align: "left", bold: true, mono: true });
+        hist.forEach((w, j) => { if (j > k) return; const kk = Math.abs(kurt(proj(w)));
+          g.text(x, 52 + j * 20, `${String(j).padStart(3)}   ${deg(w).toFixed(1).padStart(5)}°   ${kk.toFixed(3)}`, { size: 12, align: "left", mono: true, color: j === k ? "accent" : "ink" }); });
+        g.wrap(x, 60 + hist.length * 20, "The update needs only averages over the data, no step size; it usually converges in a handful of steps.", g.W - x - 14, { size: 11.5, color: "ink2", maxLines: 4 });
+      } },
+    { how: 3, title: "Second direction and recovered sources", dur: 4.5,
+      text: `With two signals, the second direction must be orthogonal to the first (deflation), so it is fixed. Projecting $z$ onto both gives the recovered sources: correlations with the true ones are ${Math.abs(corr(Y[0], S0[0])).toFixed(3)} and ${Math.abs(corr(Y[1], S0[1])).toFixed(3)}. Order and sign are arbitrary and were matched for display.`,
+      draw(g, p) {
+        const b = box(g); frame(g, b, "two orthogonal directions"); cloud(g, b, Z);
+        dir(g, b, w1, { tone: "s1", label: "w₁" }); dir(g, b, w2, { tone: "s2", p: g.seg(p, 0, 0.3), label: "w₂" });
+        const x = right(g), ww = g.W - x - 14, h = (g.H - 60) / 2;
+        [0, 1].forEach((k) => { const y = 34 + k * (h + 14); g.text(x, y, `ŝ${k ? "₂" : "₁"} = w${k ? "₂" : "₁"}ᵀz  (faint: true s${k ? "₂" : "₁"})`, { size: 12, align: "left", bold: true, color: k ? "s2" : "s1", alpha: g.seg(p, 0.2 + 0.2 * k, 0.4 + 0.2 * k) });
+          wave(g, x, y + 8, ww, h - 8, S0[k], "ink2", 1, 300, 0.35);
+          if (p > 0.3 + 0.2 * k) wave(g, x, y + 8, ww, h - 8, Y[k], k ? "s2" : "s1", g.seg(p, 0.3 + 0.2 * k, 0.7 + 0.2 * k)); });
+      } },
+  ];
+  L.flow({ title: "Watch ICA run: whiten, then rotate until the projections are as non-Gaussian as possible", steps, height: (w) => Math.max(320, Math.min(400, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -137,5 +137,110 @@ function draw() {
 }
 runAll(); draw();
 
+// ---- mechanism flow: BFGS iterations on the lab's ill-conditioned quadratic, then the L-BFGS two-loop ----
+(() => {
+  const f = FS.quad, A = AQ, Hi = (() => { const d = A[0][0] * A[1][1] - A[0][1] ** 2; return [[A[1][1] / d, -A[0][1] / d], [-A[0][1] / d, A[0][0] / d]]; })();
+  const TR = []; let x = f.start.slice(), H = [[1, 0], [0, 1]], first = true;
+  for (let k = 0; k < 4; k++) {
+    const fx = f.f(...x), g = f.g(...x), d = L.matvec(H, g).map((v) => -v), gd = dot(g, d), trials = [];
+    let t = 1, lo = 0, hi = Infinity, xn = x;
+    for (let i = 0; i < 30; i++) { const c = [x[0] + t * d[0], x[1] + t * d[1]], fc = f.f(...c);
+      if (fc > fx + 1e-4 * t * gd) { hi = t; trials.push([t, c, fc, "too little decrease → shrink"]); }
+      else if (dot(f.g(...c), d) < 0.9 * gd) { lo = t; xn = c; trials.push([t, c, fc, "still steep → grow"]); }
+      else { xn = c; trials.push([t, c, fc, "accept"]); break; }
+      t = hi < Infinity ? (lo + hi) / 2 : 2 * lo; }
+    const gn = f.g(...xn), s = [xn[0] - x[0], xn[1] - x[1]], y = [gn[0] - g[0], gn[1] - g[1]], sy = dot(s, y), H0 = H;
+    if (first) { const sc = sy / dot(y, y); H = [[sc, 0], [0, sc]]; first = false; }
+    const r = 1 / sy, V = [[1 - r * s[0] * y[0], -r * s[0] * y[1]], [-r * s[1] * y[0], 1 - r * s[1] * y[1]]];
+    H = L.matmul(L.matmul(V, H), L.T(V)).map((row, i) => row.map((v, j) => v + r * s[i] * s[j]));
+    TR.push({ x, fx, g, d, trials, xn, s, y, H0, H1: H, gap: f.f(...xn) - f.fmin });
+    x = xn;
+  }
+  // two-loop recursion at iterate 2 with the two stored pairs
+  const mem = [[TR[0].s, TR[0].y], [TR[1].s, TR[1].y]], g2 = TR[2].g, al = [], Q = [g2.slice()];
+  let q = g2.slice(); for (let i = 1; i >= 0; i--) { const [s, y] = mem[i], a = dot(s, q) / dot(y, s); al[i] = a; q = [q[0] - a * y[0], q[1] - a * y[1]]; Q.push(q); }
+  const gm = dot(...mem[1]) / dot(mem[1][1], mem[1][1]); let rr = [gm * q[0], gm * q[1]]; const R2 = [rr];
+  for (let i = 0; i < 2; i++) { const [s, y] = mem[i], b = dot(y, rr) / dot(y, s); rr = [rr[0] + s[0] * (al[i] - b), rr[1] + s[1] * (al[i] - b)]; R2.push(rr); }
+  const dL = rr.map((v) => -v), dB = TR[2].d;
+  const f2 = (v) => L.fmt(v, 2), pt = (v) => `(${f2(v[0])}, ${f2(v[1])})`, pt3 = (v) => `(${L.fmt(v[0], 3)}, ${L.fmt(v[1], 3)})`;
+  const AR = 6.4 / 5.4, box = (g) => { const w = Math.min(g.W * 0.58, (g.H - 20) * AR); return { x: 8, y: 10, w, h: w / AR }; };
+  const map = (b, v) => [b.x + ((v[0] + 3.2) / 6.4) * b.w, b.y + ((3.2 - v[1]) / 5.4) * b.h];
+  const eig = (M) => { const a = M[0][0], c = M[1][1], o = M[0][1], tr = (a + c) / 2, dd = Math.sqrt(((a - c) / 2) ** 2 + o * o), l1 = tr + dd, l2 = tr - dd, th = 0.5 * Math.atan2(2 * o, a - c); return [l1, l2, th]; };
+  const ell = (g, b, ctr, M, sc, o) => { const [l1, l2, th] = eig(M), c = Math.cos(th), s = Math.sin(th);
+    g.line(L.range(65).map((k) => { const u = (2 * Math.PI * k) / 64, a = Math.sqrt(Math.max(l1, 0)) * sc * Math.cos(u), e = Math.sqrt(Math.max(l2, 0)) * sc * Math.sin(u); return map(b, [ctr[0] + c * a - s * e, ctr[1] + s * a + c * e]); }), o); };
+  function plane(g) { const b = box(g); g.box(b.x, b.y, b.w, b.h, { fill: "surface", stroke: "axis", r: 4, lw: 1 });
+    g.ctx.save(); g.rrect(b.x, b.y, b.w, b.h, 4); g.ctx.clip();
+    [0.05, 0.3, 1, 2.5, 5, 9, 15].forEach((lv) => ell(g, b, [0, 0], Hi, Math.sqrt(2 * lv), { color: "axis", lw: 1 }));
+    const m = map(b, [0, 0]); g.text(m[0], m[1], "×", { size: 15, bold: true }); return b; }
+  const unclip = (g) => g.ctx.restore();
+  const path = (g, b, k) => { const pts = [TR[0].x, ...TR.slice(0, k).map((q) => q.xn)].map((v) => map(b, v)); g.line(pts, { color: "s2", lw: 2 }); pts.forEach((p) => g.dot(p[0], p[1], 3.5, { tone: "s2" })); };
+  const side = (g) => { const b = box(g); return { x: b.x + b.w + 16, w: g.W - b.x - b.w - 24 }; };
+  const rows = (g, list, y0, p = 1) => { const s = side(g); list.forEach(([a, v, tone], k) => { const u = g.seg(p, 0.1 + 0.12 * k, 0.25 + 0.12 * k); g.text(s.x, y0 + k * 22, a, { size: 11.5, align: "left", color: "ink2", alpha: u, max: s.w * 0.42 });
+    g.text(s.x + s.w, y0 + k * 22, v, { size: 11.5, align: "right", mono: true, bold: true, color: tone || "ink", alpha: u, max: s.w * 0.6 }); }); };
+  const vec = (g, b, from, v, sc, o) => { const a = map(b, from), e = map(b, [from[0] + sc * v[0], from[1] + sc * v[1]]); g.arrow(a[0], a[1], e[0], e[1], o); return e; };
+  const T0 = TR[0], T1 = TR[1];
+  const steps = [
+    { how: 0, title: "Gradient and search direction", dur: 3.5,
+      text: `The lab's ill-conditioned bowl ($\\kappa=30$), start $x_0=${pt(T0.x)}$. The gradient is $g_0=${pt(T0.g)}$. With no curvature information yet, $H_0=I$, so the first direction $d_0=-g_0$ is plain steepest descent. Newton's direction (dashed) would point straight at the minimum ×.`,
+      draw(g, p) { const b = plane(g), a = map(b, T0.x); g.dot(a[0], a[1], 5, { tone: "s2", label: "x₀" });
+        const nd = L.matvec(Hi, T0.g).map((v) => -v); vec(g, b, T0.x, nd, 1, { color: "ink2", dash: [5, 4], p: g.seg(p, 0.5, 0.9) });
+        vec(g, b, T0.x, T0.d, 0.05, { color: "s2", lw: 2.4, p: g.seg(p, 0.1, 0.5) }); unclip(g);
+        rows(g, [["x₀", pt(T0.x)], ["g₀ = ∇f(x₀)", pt(T0.g)], ["H₀", "I"], ["d₀ = −H₀g₀", pt(T0.d), "s2"]], 24, p); } },
+    { how: 1, title: "Line search along d₀", dur: 4.5,
+      text: `Try $t=1$ first. Along steepest descent on this narrow bowl it jumps far across the valley, so $f$ does not drop enough and $t$ is halved (${T0.trials.filter((q) => q[3][0] === "t").length} times) until the sufficient-decrease and curvature (Wolfe) conditions both hold at $t=${L.fmt(T0.trials[T0.trials.length - 1][0], 3)}$. The trial points lie on the ray $x_0+t\\,d_0$.`,
+      draw(g, p) { const b = plane(g), a = map(b, T0.x); g.dot(a[0], a[1], 5, { tone: "s2", label: "x₀" });
+        const far = T0.trials.reduce((m, q) => Math.max(m, q[0]), 0), e = map(b, [T0.x[0] + far * T0.d[0], T0.x[1] + far * T0.d[1]]); g.line([a, e], { color: "s2", lw: 1, dash: [3, 3] });
+        const n = T0.trials.length, k = Math.min(n, Math.floor(g.seg(p, 0, 0.85) * n) + 1), s = side(g);
+        T0.trials.slice(0, k).forEach(([t, c, fc, msg], i) => { const q = map(b, c), ok = msg === "accept";
+          g.dot(q[0], q[1], ok ? 5 : 4, { tone: ok ? "good" : "bad", alpha: i === k - 1 ? 1 : 0.5 }); });
+        unclip(g);
+        T0.trials.slice(0, k).forEach(([t, c, fc, msg], i) => { const ok = msg === "accept";
+          const y = 24 + i * 34; g.text(s.x, y, `t = ${L.fmt(t, 4)}`, { size: 11.5, align: "left", mono: true, bold: true });
+          g.text(s.x + s.w, y, `f = ${L.fmt(fc, 3)}`, { size: 11.5, align: "right", mono: true });
+          g.text(s.x, y + 15, msg, { size: 11, align: "left", color: ok ? "good" : "bad", max: s.w }); });
+        g.text(s.x, 24 + Math.min(n, 7) * 34 + 6, `f(x₀) = ${L.fmt(T0.fx, 3)}`, { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 2, title: "Move, and record s and y", dur: 3.5,
+      text: `Step to $x_1=${pt(T0.xn)}$. Record the step $s_0=x_1-x_0=${pt(T0.s)}$ and the change of gradient $y_0=g_1-g_0=${pt(T0.y)}$. The pair says how much the gradient turns per unit of movement: a measurement of curvature along $s_0$.`,
+      draw(g, p) { const b = plane(g); path(g, b, 1); const a = map(b, T0.x), c = map(b, T0.xn); g.text(c[0] + 10, c[1] + 12, "x₁", { size: 11.5, bold: true, align: "left" });
+        g.arrow(a[0], a[1], c[0], c[1], { color: "s2", lw: 2.6, p: g.seg(p, 0, 0.4) });
+        vec(g, b, T0.x, T0.g, 0.03, { color: "s4", lw: 1.6, alpha: g.seg(p, 0.4, 0.6) }); vec(g, b, T0.xn, TR[1].g, 0.03, { color: "s4", lw: 1.6, alpha: g.seg(p, 0.5, 0.7) }); unclip(g);
+        rows(g, [["s₀ (step)", pt(T0.s), "s2"], ["g₀", pt(T0.g)], ["g₁", pt(TR[1].g)], ["y₀ = g₁ − g₀", pt(T0.y), "s4"], ["s₀ᵀy₀ > 0 ?", L.fmt(dot(T0.s, T0.y), 3)]], 24, p);
+        g.text(side(g).x, 24 + 5 * 22 + 8, "thin arrows: g₀ and g₁ (scaled ×0.03)", { size: 10.5, align: "left", color: "s4", alpha: g.seg(p, 0.6, 0.8) }); } },
+    { how: 3, title: "BFGS update: make H map y back to s", dur: 4.5,
+      text: `First $H$ is rescaled to $\\gamma I$ with $\\gamma=s^\\top y/y^\\top y$, then a rank-two correction makes the secant condition $H_1 y_0 = s_0$ hold with the smallest change (check on the right). As an ellipse (dashed orange) the estimate is still small and round next to the true inverse Hessian (gray): one pair only measures curvature along one direction.`,
+      draw(g, p) { const b = plane(g); path(g, b, 1); const u = g.seg(p, 0.2, 0.8);
+        const M = T0.H0.map((r, i) => r.map((v, j) => g.lerp(v, T0.H1[i][j], u)));
+        ell(g, b, T0.xn, Hi, 0.9, { color: "ink2", lw: 2.2 }); ell(g, b, T0.xn, M, 0.9, { color: "s2", lw: 2, dash: [5, 3] }); unclip(g);
+        const s = side(g); g.text(s.x, 22, "H₁ (estimate)", { size: 11.5, bold: true, align: "left" }); g.matrix(s.x, 34, s.w, 44, M, { lo: -0.5, hi: 1, diverge: true, labels: true, digits: 3 });
+        g.text(s.x, 96, "true inverse Hessian", { size: 11.5, bold: true, align: "left", color: "ink2" }); g.matrix(s.x, 108, s.w, 44, Hi, { lo: -0.5, hi: 1, diverge: true, labels: true, digits: 3 });
+        const Hy = L.matvec(T0.H1, T0.y); rows(g, [["H₁y₀", pt(Hy), "s2"], ["s₀", pt(T0.s)]], 176, g.seg(p, 0.75, 1)); } },
+    { how: 3, title: "Repeat: the estimate and the steps get better", dur: 4.5,
+      text: `Each iteration repeats direction → line search → move → update. After two updates the estimate is almost the true inverse Hessian, so $d_k=-H_kg_k$ points at the minimum and the gap $f-f^*$ falls ${TR.map((q) => q.gap.toExponential(0)).join(" → ")}. Gradient descent would zig-zag for hundreds of steps here.`,
+      draw(g, p) { const b = plane(g), k = Math.min(4, 1 + Math.floor(g.seg(p, 0, 0.9) * 4)); path(g, b, k);
+        const T = TR[k - 1]; ell(g, b, T.xn, Hi, 0.9, { color: "ink2", lw: 2.2 }); ell(g, b, T.xn, T.H1, 0.9, { color: "s2", lw: 2, dash: [5, 3] }); unclip(g);
+        rows(g, [["iteration", String(k)], ["line-search trials", String(T.trials.length)], ["x_k", pt(T.xn), "s2"], ["f − f*", T.gap.toExponential(1)], ["H_k vs true (rel.)", L.pct(Math.hypot(...[0, 1].flatMap((i) => [0, 1].map((j) => T.H1[i][j] - Hi[i][j]))) / Math.hypot(...Hi.flat()), 0)]], 24, 1); } },
+    { how: 4, title: "L-BFGS: two loops over the stored pairs", dur: 5,
+      text: `L-BFGS never stores $H$. At $x_2$ it keeps the pairs $(s_0,y_0),(s_1,y_1)$. Loop 1 runs newest → oldest, removing $\\alpha_i y_i$ from $q=g_2$; then $q$ is scaled by $\\gamma=s^\\top y/y^\\top y=${L.fmt(gm, 3)}$; loop 2 runs oldest → newest adding back $s_i(\\alpha_i-\\beta_i)$. Result $d=${pt3(dL)}$; BFGS with its matrix gave ${pt3(dB)}.`,
+      draw(g, p) { const W = g.W, cw = Math.min(150, (W - 40) / 4), y0 = 30;
+        const cols = [["g₂", Q[0]], ["after s₁,y₁", Q[1]], ["after s₀,y₀", Q[2]], ["× γ", R2[0]], ["+ pair 0", R2[1]], ["+ pair 1 = −d", R2[2]]];
+        const per = Math.min(cols.length, 1 + Math.floor(g.seg(p, 0, 0.9) * cols.length));
+        g.text(14, 14, "memory:", { size: 12, bold: true, align: "left" });
+        mem.forEach((_, i) => g.box(80 + i * 110, 4, 100, 22, { tone: "s3", text: `(s${"₀₁"[i]}, y${"₀₁"[i]})`, size: 12, glow: (per === 2 && i === 1) || (per === 3 && i === 0) || (per === 5 && i === 0) || (per === 6 && i === 1) ? 1 : 0 }));
+        const bw = (W - 28) / 6;
+        cols.forEach(([lab, v], k) => { const x = 14 + k * bw, on = k < per, cur = k === per - 1;
+          g.box(x + 4, y0 + 20, bw - 8, 64, { tone: k < 3 ? "s1" : "s3", alpha: on ? (cur ? 1 : 0.6) : 0.15, glow: cur ? 0.8 : 0 });
+          g.text(x + bw / 2, y0 + 10, lab, { size: 11, bold: true, alpha: on ? 1 : 0.3, max: bw - 4 });
+          if (on) { g.text(x + bw / 2, y0 + 40, L.fmt(v[0], 3), { size: 12, mono: true }); g.text(x + bw / 2, y0 + 62, L.fmt(v[1], 3), { size: 12, mono: true }); }
+          if (k) g.arrow(x - 2, y0 + 52, x + 6, y0 + 52, { alpha: on ? 1 : 0.2, head: 5 }); });
+        g.text(14 + 1.5 * bw, y0 + 100, "loop 1 (newest → oldest)", { size: 11.5, color: "s1", bold: true });
+        g.text(14 + 4.5 * bw, y0 + 100, "scale, then loop 2 (oldest → newest)", { size: 11.5, color: "s3", bold: true, max: 3 * bw });
+        const u = g.seg(p, 0.85, 1), yy = y0 + 136;
+        g.text(14, yy, `α₁ = ${L.fmt(al[1], 3)},  α₀ = ${L.fmt(al[0], 3)},  γ = ${L.fmt(gm, 3)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.3, 0.5) });
+        g.text(14, yy + 28, `L-BFGS direction d = ${pt3(dL)}`, { size: 12.5, align: "left", bold: true, color: "s3", alpha: u });
+        g.text(14, yy + 50, `BFGS direction  d = ${pt3(dB)}`, { size: 12.5, align: "left", bold: true, color: "s2", alpha: u });
+        g.text(14, yy + 76, "cost: 2 loops × m pairs × n entries = O(mn), no n×n matrix", { size: 11.5, align: "left", color: "ink2", alpha: u }); } },
+  ];
+  L.flow({ title: "Watch BFGS run: direction, line search, secant update, L-BFGS two-loop", steps, height: (w) => Math.max(300, Math.min(360, w * 0.56)) });
+})();
 </script>
 </body></html>

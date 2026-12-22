@@ -102,5 +102,92 @@ function draw() {
   L.readout("#ro", { "true effect τ": L.fmt(ui.v.eff, 2), "naive difference": L.fmt(e.naive, 3), "regression adj.": L.fmt(e.reg, 3), "stratified (5 strata)": L.fmt(e.strat, 3), "IPW": L.fmt(e.ipw, 3) });
 }
 gen(); draw();
+// ---- mechanism flow: one sample (τ = 0.5, confounding 1.5, n = 600) pushed through the naive comparison and three adjustments (reuses logit and the lab's data model) ----
+(() => {
+  const R = L.Random(11), k = 1.5, tau = 0.5, n = 600, Dd = L.range(n).map(() => { const z = R.n(), p = L.sigmoid(0.9 * k * z), u = R.u(), t = +(u < p), e = R.n(0, 0.8); return { z, p, u, t, e, y: tau * t + k * z + e }; });
+  const TR = Dd.filter((d) => d.t), CO = Dd.filter((d) => !d.t), mt = L.mean(TR.map((d) => d.y)), mc = L.mean(CO.map((d) => d.y)), naive = mt - mc;
+  const zs = Dd.map((d) => d.z).sort((a, b) => a - b), cuts = [-Infinity, ...[0.2, 0.4, 0.6, 0.8].map((q) => L.quantile(zs, q)), Infinity];
+  const ST = L.range(5).map((s) => { const g = Dd.filter((d) => d.z >= cuts[s] && d.z < cuts[s + 1]), a = g.filter((d) => d.t), b = g.filter((d) => !d.t); return { n: g.length, na: a.length, nb: b.length, ma: L.mean(a.map((d) => d.y)), mb: L.mean(b.map((d) => d.y)), lo: Math.max(-3.2, cuts[s]), hi: Math.min(3.2, cuts[s + 1]) }; });
+  const strat = L.sum(ST.map((s) => s.n * (s.ma - s.mb))) / n;
+  const A = L.zeros(3, 3), c = [0, 0, 0]; Dd.forEach((d) => { const v = [1, d.t, d.z]; for (let a = 0; a < 3; a++) { c[a] += v[a] * d.y; for (let b = 0; b < 3; b++) A[a][b] += v[a] * v[b]; } }); const RG = L.solve(A, c);
+  const lb = logit(Dd), ps = (z) => L.clamp(L.sigmoid(lb[0] + lb[1] * z), 0.01, 0.99); Dd.forEach((d) => (d.w = d.t ? 1 / ps(d.z) : 1 / (1 - ps(d.z))));
+  const ipw = L.mean(Dd.map((d) => (d.t ? d.y / ps(d.z) : -d.y / (1 - ps(d.z))))), wt = L.sum(TR.map((d) => d.w * d.y)) / n, wc = L.sum(CO.map((d) => d.w * d.y)) / n;
+  const ex = [Dd.find((d) => d.z < -1 && !d.t), Dd.find((d) => Math.abs(d.z) < 0.3 && d.t), Dd.find((d) => d.z > 1 && d.t)];
+  const ylo = Math.min(...Dd.map((d) => d.y)) - 0.3, yhi = Math.max(...Dd.map((d) => d.y)) + 0.3;
+  const PB = (g) => [40, 12, g.W * 0.62, g.H - 40];
+  const Xz = (g, z) => { const [x, , w] = PB(g); return x + ((z + 3.2) / 6.4) * w; }, Yy = (g, v) => { const [, y, , h] = PB(g); return y + h - ((v - ylo) / (yhi - ylo)) * h; };
+  function cloud(g, { alpha = 0.55, size = () => 2.4, only = null } = {}) {
+    const [x, y, w, h] = PB(g); g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+    g.text(x + w / 2, y + h + 14, "confounder Z", { size: 11, color: "ink2" }); g.text(x - 6, y + 6, "Y", { size: 11, color: "ink2", align: "right" });
+    Dd.forEach((d) => { if (only && !only(d)) return; g.dot(Xz(g, d.z), Yy(g, d.y), size(d), { tone: d.t ? "s2" : "s1", alpha }); });
+  }
+  const side = (g) => PB(g)[0] + PB(g)[2] + 24;
+  const res = (g, x, y, lab, v, tone, u = 1) => { g.text(x, y, lab, { size: 12, color: "ink2", align: "left", alpha: u }); g.text(x, y + 20, v.toFixed(2), { size: 18, bold: true, align: "left", color: tone, alpha: u, mono: true }); };
+  const steps = [
+    { how: 0, title: "The causal graph, and how each person gets T and Y", dur: 5,
+      text: "$Z$ (health-consciousness) raises both the chance of treatment and the outcome. For each person: draw $Z$; a biased coin with $P(T=1)=\\sigma(1.35\\,Z)$ decides $T$; then $Y=0.5\\,T+1.5\\,Z+$noise. The true effect of $T$ is 0.5.",
+      draw(g, p) {
+        const cx = g.W * 0.28, node = (x, y, s, tone) => { g.dot(x, y, 19, { tone }); g.text(x, y, s, { size: 14, bold: true, color: "#ffffff" }); };
+        const Zp = [cx, 50], Tp = [cx - 110, g.H - 70], Yp = [cx + 110, g.H - 70];
+        g.arrow(Zp[0] - 14, Zp[1] + 16, Tp[0] + 12, Tp[1] - 18, { color: "bad", lw: 2.5 }); g.arrow(Zp[0] + 14, Zp[1] + 16, Yp[0] - 12, Yp[1] - 18, { color: "bad", lw: 2.5 }); g.arrow(Tp[0] + 22, Tp[1], Yp[0] - 24, Yp[1], { color: "s2", lw: 2.5 });
+        node(...Zp, "Z", "s4"); node(...Tp, "T", "s1"); node(...Yp, "Y", "s3"); g.text(cx, Tp[1] + 16, "effect 0.5", { size: 12, bold: true, color: "s2" });
+        const x0 = g.W * 0.56, rw = g.W - x0 - 12; g.text(x0, 20, "three of the 600 people", { size: 12.5, bold: true, align: "left" });
+        ex.forEach((d, r) => { const u = g.seg(p, 0.1 + 0.28 * r, 0.35 + 0.28 * r), y = 40 + r * ((g.H - 60) / 3);
+          g.box(x0, y, rw, (g.H - 60) / 3 - 10, { fill: "surface", stroke: d.t ? "s2" : "s1", r: 6, alpha: u });
+          g.text(x0 + 10, y + 16, `Z = ${d.z.toFixed(2)}  →  P(T=1) = ${d.p.toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: u, max: rw - 16 });
+          g.text(x0 + 10, y + 36, `coin ${d.u.toFixed(2)} → T = ${d.t}`, { size: 12, align: "left", mono: true, alpha: u, color: d.t ? "s2" : "s1", bold: true });
+          g.text(x0 + 10, y + 56, `Y = ${d.t ? "0.5 + " : ""}1.5·${d.z.toFixed(2)} ${d.e >= 0 ? "+" : "−"} ${Math.abs(d.e).toFixed(2)} = ${d.y.toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: u, max: rw - 16 }); });
+      } },
+    { how: 1, title: "Naive: compare the two group means", dur: 4,
+      text: `Treated people (${TR.length}) mostly have high $Z$, untreated ones (${CO.length}) low $Z$. Their mean outcomes are ${mt.toFixed(2)} and ${mc.toFixed(2)}: a difference of ${naive.toFixed(2)}, far from the true 0.5, because most of it is the effect of $Z$.`,
+      draw(g, p) {
+        cloud(g); const [x, , w] = PB(g), u = g.seg(p, 0.2, 0.6);
+        g.line([[x, Yy(g, mt)], [x + w * u, Yy(g, mt)]], { color: "s2", lw: 2.5, dash: [6, 4] }); g.line([[x, Yy(g, mc)], [x + w * u, Yy(g, mc)]], { color: "s1", lw: 2.5, dash: [6, 4] });
+        const sx = side(g); g.text(sx, 30, "treated mean", { size: 12, color: "s2", bold: true, align: "left", alpha: u }); g.text(sx, 50, mt.toFixed(2), { size: 16, mono: true, align: "left", alpha: u });
+        g.text(sx, 84, "untreated mean", { size: 12, color: "s1", bold: true, align: "left", alpha: u }); g.text(sx, 104, mc.toFixed(2), { size: 16, mono: true, align: "left", alpha: u });
+        res(g, sx, 150, "naive difference", naive, "bad", g.seg(p, 0.6, 0.9));
+      } },
+    { how: 2, title: "Adjust by stratifying on Z", dur: 5,
+      text: `Cut $Z$ into 5 groups of 120 people with similar $Z$. Inside each group, treated and untreated people are comparable, so their difference in means is fair. The 5 differences (${ST.map((s) => (s.ma - s.mb).toFixed(2)).join(", ")}) are averaged with weights by group size: ${strat.toFixed(2)}. Some confounding remains inside the wide outer groups.`,
+      draw(g, p) {
+        cloud(g, { alpha: 0.35 }); const [, y, , h] = PB(g);
+        ST.forEach((s, k) => { const u = g.seg(p, 0.1 + 0.14 * k, 0.28 + 0.14 * k), x0 = Xz(g, s.lo), x1 = Xz(g, s.hi);
+          g.line([[x1, y], [x1, y + h]], { color: "grid", lw: 1, alpha: k < 4 ? 1 : 0 });
+          g.line([[x0 + 3, Yy(g, s.ma)], [x1 - 3, Yy(g, s.ma)]], { color: "s2", lw: 3, alpha: u }); g.line([[x0 + 3, Yy(g, s.mb)], [x1 - 3, Yy(g, s.mb)]], { color: "s1", lw: 3, alpha: u });
+          const ty = y + 8 + (k % 2) * 34; g.text((x0 + x1) / 2, ty, `${(s.ma - s.mb).toFixed(2)}`, { size: 11.5, bold: true, alpha: u }); g.text((x0 + x1) / 2, ty + 15, `${s.na}/${s.nb}`, { size: 10.5, color: "ink2", alpha: u }); });
+        const sx = side(g); g.wrap(sx, 26, "per group: treated mean minus untreated mean (numbers: treated / untreated count)", g.W - sx - 10, { size: 11.5, color: "ink2" });
+        res(g, sx, 130, "stratified estimate", strat, "s3", g.seg(p, 0.85, 1));
+      } },
+    { how: 2, title: "Or adjust by regression on T and Z", dur: 4,
+      text: `Fit $Y=a+b\\,T+c\\,Z$ by least squares: two parallel lines, one per group. The slope $c=${RG[2].toFixed(2)}$ takes care of $Z$; the vertical gap between the lines, $b=${RG[1].toFixed(2)}$, is the effect of $T$ at equal $Z$.`,
+      draw(g, p) {
+        cloud(g, { alpha: 0.4 }); const u = g.seg(p, 0.15, 0.7), za = -3.2, zb = g.lerp(-3.2, 3.2, u);
+        g.line([[Xz(g, za), Yy(g, RG[0] + RG[2] * za)], [Xz(g, zb), Yy(g, RG[0] + RG[2] * zb)]], { color: "s1", lw: 3 });
+        g.line([[Xz(g, za), Yy(g, RG[0] + RG[1] + RG[2] * za)], [Xz(g, zb), Yy(g, RG[0] + RG[1] + RG[2] * zb)]], { color: "s2", lw: 3 });
+        const v = g.seg(p, 0.7, 0.9), z0 = 1.6; if (v > 0) { g.arrow(Xz(g, z0), Yy(g, RG[0] + RG[2] * z0) + 2, Xz(g, z0), Yy(g, RG[0] + RG[1] + RG[2] * z0), { color: "ink", lw: 2, alpha: v, head: 6 }); g.text(Xz(g, z0) + 8, Yy(g, RG[0] + RG[2] * z0 + RG[1] / 2) + 14, `b = ${RG[1].toFixed(2)}`, { size: 12, bold: true, align: "left", alpha: v }); }
+        res(g, side(g), 40, "regression estimate b", RG[1], "s3", g.seg(p, 0.8, 1));
+      } },
+    { how: 3, title: "Or reweight by the inverse propensity", dur: 5,
+      text: `A logistic regression estimates each person's chance of treatment $e(Z)$. Treated people get weight $1/e$, untreated $1/(1-e)$: the rare ones (treated with low $Z$, untreated with high $Z$) count most (big dots). In the reweighted population $T$ no longer depends on $Z$: ${wt.toFixed(2)} − ${wc.toFixed(2)} = ${ipw.toFixed(2)}.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.35, 0.75); cloud(g, { alpha: 0.5, size: (d) => g.lerp(2.2, Math.min(9, 1.4 + 1.1 * Math.sqrt(d.w)), u) });
+        const [x, y, w, h] = PB(g), v = g.seg(p, 0, 0.35), zz = L.range(65).map((i) => -3.2 + i * 0.1).filter((z) => z <= -3.2 + 6.4 * v + 1e-9);
+        g.line(zz.map((z) => [Xz(g, z), y + h - ps(z) * h]), { color: "ink", lw: 2.2, dash: [6, 3] }); g.text(x + 8, y + 12, "dashed: e(Z) = P(T=1 | Z), from 0 (bottom) to 1 (top)", { size: 11, align: "left", alpha: v, bold: true });
+        const sx = side(g); g.text(sx, 30, "weighted treated mean", { size: 12, color: "s2", bold: true, align: "left", alpha: g.seg(p, 0.75, 0.85) }); g.text(sx, 50, wt.toFixed(2), { size: 16, mono: true, align: "left", alpha: g.seg(p, 0.75, 0.85) });
+        g.text(sx, 84, "weighted untreated mean", { size: 12, color: "s1", bold: true, align: "left", alpha: g.seg(p, 0.75, 0.85) }); g.text(sx, 104, wc.toFixed(2), { size: 16, mono: true, align: "left", alpha: g.seg(p, 0.75, 0.85) });
+        res(g, sx, 150, "IPW estimate", ipw, "s3", g.seg(p, 0.85, 1));
+      } },
+    { how: 3, title: "All estimates side by side", dur: 3,
+      text: `True effect 0.5. The naive difference (${naive.toFixed(2)}) is mostly confounding; stratifying (${strat.toFixed(2)}) removes most of it, regression (${RG[1].toFixed(2)}) lands close to the truth. IPW (${ipw.toFixed(2)}) is right on average over many samples, but noisier: a few people with large weights move it a lot.`,
+      draw(g, p) {
+        const E = [["naive", naive, "bad"], ["stratified", strat, "s3"], ["regression", RG[1], "s3"], ["IPW", ipw, "s3"]], mx = Math.max(...E.map((e) => e[1]), 0.6) * 1.1, x0 = 130, w = g.W - x0 - 70, X = (v) => x0 + (v / mx) * w, rh = (g.H - 50) / 4;
+        g.line([[X(0.5), 10], [X(0.5), g.H - 24]], { color: "ink", lw: 2, dash: [5, 4] });
+        E.forEach(([lab, v, tone], k) => { const u = g.seg(p, 0.1 * k, 0.1 * k + 0.4), y = 20 + k * rh; g.text(x0 - 10, y + rh / 2, lab, { size: 13, bold: true, align: "right" });
+          g.box(x0, y + rh * 0.2, Math.max(1, (X(v) - x0) * u), rh * 0.6, { fill: tone, stroke: tone, r: 4 }); g.text(X(v) * u + x0 * (1 - u) + 8, y + rh / 2, v.toFixed(2), { size: 13, bold: true, mono: true, align: "left", alpha: u }); });
+        g.text(X(0.5), g.H - 12, "true effect 0.5", { size: 12, bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch confounding get removed: naive, stratified, regression, IPW", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

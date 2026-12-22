@@ -107,5 +107,99 @@ function draw() {
   const bi = (m) => L.argmin(F[m].err); L.readout("#ro", { [`error with k = ${k}: PCR`]: L.fmt(F.pcr.err[k - 1], 3), [`error with k = ${k}: PLS`]: L.fmt(F.pls.err[k - 1], 3), "best PCR": `${L.fmt(F.pcr.err[bi("pcr")], 3)} at k = ${bi("pcr") + 1}`, "best PLS": `${L.fmt(F.pls.err[bi("pls")], 3)} at k = ${bi("pls") + 1}`, "best possible": L.fmt(F.best, 3) });
 }
 init(); draw();
+// ---- mechanism flow: PLS on the lab's first set of spectra, component by component ----
+(() => {
+  const NP = WL.length, n = X.length, mx = F.mx, my = F.my, Z0 = X.map((r) => r.map((v, j) => v - mx[j])), yc = y.map((v) => v - my);
+  const comps = []; let Er = Z0.map((r) => r.slice());
+  for (let a = 0; a < 3; a++) {
+    let w = new Array(NP).fill(0); Er.forEach((r, i) => { for (let j = 0; j < NP; j++) w[j] += r[j] * yc[i]; }); const nw = Math.hypot(...w); w = w.map((v) => v / nw);
+    const t = Er.map((r) => L.dot(r, w)), tt = L.dot(t, t), pl = new Array(NP).fill(0); Er.forEach((r, i) => { for (let j = 0; j < NP; j++) pl[j] += (r[j] * t[i]) / tt; });
+    const before = L.sum(Er.map((r) => L.dot(r, r))); const after = Er.map((r, i) => r.map((v, j) => v - t[i] * pl[j]));
+    comps.push({ w, t, before, Ein: Er, Eout: after, after: L.sum(after.map((r) => L.dot(r, r))) }); Er = after;
+  }
+  const tot = comps[0].before, rest = comps.map((c) => c.after / tot);
+  const cor = (a, b) => { const ma = L.mean(a), mb = L.mean(b); return L.sum(a.map((v, i) => (v - ma) * (b[i] - mb))) / Math.sqrt(L.sum(a.map((v) => (v - ma) ** 2)) * L.sum(b.map((v) => (v - mb) ** 2))); };
+  let wP = F.pcr.W[0].slice(); if (L.dot(wP, comps[0].w) < 0) wP = wP.map((v) => -v);
+  const ym = Math.max(...y.map(Math.abs)), S = L.range(Math.min(8, n)), col = (i) => L.rgbStr(L.div(y[i] / ym), 1);
+  const i0 = S.slice().sort((a, b) => Math.abs(y[b]) - Math.abs(y[a]))[0];
+  const peak = (v) => WL[L.argmax(v.map(Math.abs))].toFixed(2), K = Math.min(8, KM), errs = F.pls.err.slice(0, K), kb = L.argmin(errs);
+  const hiX = Math.max(...S.flatMap((i) => X[i].map(Math.abs))) * 1.05;
+  const plot = (g, x, y0, w, h, curves, lo, hi, { title, band = true } = {}) => {
+    g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    if (band) { g.ctx.fillStyle = g.a("s4", 0.16); g.ctx.fillRect(x + 0.34 * w, y0 + 1, 0.18 * w, h - 2); }
+    const Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h, Xp = (j) => x + WL[j] * w;
+    if (lo < 0 && hi > 0) g.line([[x, Y(0)], [x + w, Y(0)]], { color: "axis", lw: 1 });
+    curves.forEach((c) => g.line(c.v.map((v, j) => [Xp(j), Y(v)]), { color: c.color || "s1", lw: c.lw || 1.5, alpha: c.alpha ?? 1, dash: c.dash }));
+    if (title) g.text(x + 6, y0 + 11, title, { size: 11.5, align: "left", bold: true, max: w - 12 });
+    return { Y, Xp };
+  };
+  const scatter = (g, x, y0, w, h, t, u, { title, ring } = {}) => {
+    g.box(x, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const mt = Math.max(...t.map(Math.abs)) * 1.1, my2 = ym * 1.1;
+    g.line([[x + w / 2, y0 + 4], [x + w / 2, y0 + h - 4]], { color: "axis", lw: 1 }); g.line([[x + 4, y0 + h / 2], [x + w - 4, y0 + h / 2]], { color: "axis", lw: 1 });
+    t.forEach((v, i) => g.dot(x + w / 2 + (v / mt) * (w / 2 - 6), y0 + h / 2 - (y[i] / my2) * (h / 2 - 6), 3.5, { fill: col(i), alpha: i < u * n ? 1 : 0 }));
+    if (ring != null) g.ring(x + w / 2 + (t[ring] / mt) * (w / 2 - 6), y0 + h / 2 - (y[ring] / my2) * (h / 2 - 6), 8, { tone: "ink", alpha: u > 0.99 ? 1 : 0 });
+    if (title) g.text(x + 6, y0 + 11, title, { size: 11.5, align: "left", bold: true, max: w - 12 });
+    g.text(x + w - 4, y0 + h / 2 + 10, "score t", { size: 10.5, align: "right", color: "ink2" }); g.text(x + w / 2 + 4, y0 + h - 10, "sugar y", { size: 10.5, align: "left", color: "ink2" });
+  };
+  const half = (g) => (g.W - 36) / 2;
+  const steps = [
+    { how: 0, title: "Centre the spectra and the target", dur: 3.5,
+      text: `Each sample is a spectrum of ${NP} numbers. The mean spectrum (dashed) is subtracted from every sample and the mean sugar ${my.toFixed(2)} from the target, so what remains are differences between samples. Colour = sugar content, as in the lab.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.3, 0.9), hw = half(g), h = g.H - 30;
+        plot(g, 12, 18, hw, h, [...S.map((i) => ({ v: X[i], color: col(i), alpha: 1 - 0.6 * u })), { v: mx, color: "ink", dash: [5, 4], lw: 2 }], -hiX, hiX, { title: "raw spectra (8 of " + n + ")" });
+        plot(g, 24 + hw, 18, hw, h, S.map((i) => ({ v: X[i].map((v, j) => v - mx[j] * u), color: col(i), alpha: g.seg(p, 0.1, 0.4) })), -hiX, hiX, { title: "minus the mean spectrum" });
+        g.arrow(12 + hw - 6, 18 + h / 2, 24 + hw + 6, 18 + h / 2, { p: g.seg(p, 0, 0.3), color: "accent" });
+      } },
+    { how: 1, title: "Weights: covariance of each wavelength with sugar", dur: 4,
+      text: `PLS weights every wavelength by its covariance with sugar, $\\mathbf w = X^\\top\\mathbf y/\\|X^\\top\\mathbf y\\|$. Its weight peaks at wavelength ${peak(comps[0].w)}, inside the shaded sugar band. PCR's first weight (dashed) only follows the largest variance and peaks at ${peak(wP)}.`,
+      draw(g, p) {
+        const m = Math.max(...comps[0].w.map(Math.abs), ...wP.map(Math.abs)) * 1.15, u = g.seg(p, 0.1, 0.7), cut = Math.round(u * (NP - 1));
+        const P2 = plot(g, 12, 18, g.W - 24, g.H - 50, [{ v: wP, color: "s2", dash: [6, 4], lw: 2, alpha: g.seg(p, 0.7, 0.95) }], -m, m, { title: "weight per wavelength" });
+        g.line(comps[0].w.slice(0, cut + 1).map((v, j) => [P2.Xp(j), P2.Y(v)]), { color: "s1", lw: 2.6 });
+        if (u > 0 && u < 1) g.dot(P2.Xp(cut), P2.Y(comps[0].w[cut]), 4, { tone: "s1" });
+        g.chip(20, g.H - 16, "PLS: w ∝ Xᵀy", { tone: "s1", align: "left" }); g.chip(150, g.H - 16, "PCR: largest variance", { tone: "s2", align: "left", alpha: g.seg(p, 0.7, 0.95) });
+      } },
+    { how: 2, title: "Score: one number per sample", dur: 4,
+      text: `Multiply each spectrum by the weights and add up: $t_i=\\mathbf x_i\\cdot\\mathbf w$. The highlighted sample gets $t = ${comps[0].t[i0].toFixed(2)}$. Over all ${n} samples the score already correlates with sugar at $r = ${cor(comps[0].t, y).toFixed(2)}$.`,
+      draw(g, p) {
+        const hw = half(g), h = g.H - 30, pr = Z0[i0].map((v, j) => v * comps[0].w[j]), m = Math.max(...pr.map(Math.abs)) * 1.2;
+        const P2 = plot(g, 12, 18, hw, h, [{ v: Z0[i0].map((v) => (v / hiX) * m * 0.9), color: col(i0), alpha: 0.5 }], -m, m, { title: "x·w, wavelength by wavelength" });
+        const bw = hw / NP, u = g.seg(p, 0.05, 0.55), k = Math.floor(u * NP);
+        for (let j = 0; j < k; j++) { const y1 = P2.Y(pr[j]), y00 = P2.Y(0); g.ctx.fillStyle = g.c(pr[j] >= 0 ? "s1" : "s2"); g.ctx.fillRect(P2.Xp(j) - bw * 0.4, Math.min(y1, y00), bw * 0.8, Math.abs(y1 - y00)); }
+        g.chip(12 + hw - 8, 40, `sum t = ${L.sum(pr.slice(0, k)).toFixed(2)}`, { tone: "s1", align: "right", alpha: u > 0 ? 1 : 0 });
+        scatter(g, 24 + hw, 18, hw, h, comps[0].t, g.seg(p, 0.55, 1), { title: "score vs sugar, all samples", ring: i0 });
+      } },
+    { how: 3, title: "Deflate: remove what component 1 explains", dur: 4,
+      text: `Each spectrum loses its part along component 1: $X\\leftarrow X-\\mathbf t\\,\\mathbf p^\\top$. ${(100 * (1 - rest[0])).toFixed(0)} % of the spectral variation is gone; the next weight is computed on what is left, so it cannot repeat the first.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.15, 0.8), hw = half(g), h = g.H - 30, c = comps[0];
+        plot(g, 12, 18, hw, h, S.map((i) => ({ v: c.Ein[i].map((v, j) => g.lerp(v, c.Eout[i][j], u)), color: col(i) })), -hiX, hiX, { title: u < 0.5 ? "centred spectra" : "residual spectra after component 1" });
+        const bx = 24 + hw, bh = h - 50; g.box(bx, 18, hw, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(bx + 6, 29, "spectral variance left", { size: 11.5, align: "left", bold: true });
+        const v = g.lerp(1, rest[0], u); g.box(bx + hw * 0.3, 40 + bh * (1 - v), hw * 0.4, bh * v, { tone: "s1", r: 3 });
+        g.text(bx + hw / 2, 40 + bh * (1 - v) - 10, `${(100 * v).toFixed(0)} %`, { size: 13, bold: true });
+      } },
+    { how: 1, title: "Repeat: components 2 and 3", dur: 4.5,
+      text: `The same two steps run on the residual: weights from covariance, then deflation. Each new weight (thinner lines) picks up what the earlier ones missed. Variance left after 1, 2, 3 components: ${rest.map((r) => (100 * r).toFixed(0) + " %").join(", ")}.`,
+      draw(g, p) {
+        const hw = g.W * 0.62, h = g.H - 30, m = Math.max(...comps.flatMap((c) => c.w.map(Math.abs))) * 1.1, tones = ["s1", "s3", "s5"];
+        const P2 = plot(g, 12, 18, hw, h, [], -m, m, { title: "weights of components 1, 2, 3" });
+        comps.forEach((c, a) => { const u = a === 0 ? 1 : g.seg(p, 0.1 + 0.4 * (a - 1), 0.45 + 0.4 * (a - 1)), cut = Math.round(u * (NP - 1)); if (u > 0) g.line(c.w.slice(0, cut + 1).map((v, j) => [P2.Xp(j), P2.Y(v)]), { color: tones[a], lw: 2.6 - 0.6 * a }); g.chip(24 + a * 46, g.H - 22, "w" + (a + 1), { tone: tones[a], align: "left", alpha: u > 0 ? 1 : 0.3 }); });
+        const bx = 24 + hw, bw = g.W - bx - 12, bh = h - 60; g.box(bx, 18, bw, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(bx + 6, 29, "variance left", { size: 11.5, align: "left", bold: true });
+        [1, ...rest].forEach((v, a) => { const u = a < 2 ? 1 : g.seg(p, 0.1 + 0.4 * (a - 2), 0.45 + 0.4 * (a - 2)), cw = bw / 4.5, x = bx + 10 + a * (cw + 4);
+          g.box(x, 40 + bh * (1 - v), cw, bh * v, { tone: a ? tones[a - 1] : "ink2", r: 3, alpha: u }); g.text(x + cw / 2, 52 + bh, a ? "after " + a : "start", { size: 10.5, color: "ink2", alpha: u }); });
+      } },
+    { how: 4, title: "Regress y on the scores, pick k", dur: 4.5,
+      text: `Sugar is regressed on the first $k$ scores and the result is turned back into one coefficient per wavelength (left, growing $k$). The true prediction error for $k=1\\ldots${K}$ is on the right: it is lowest at $k=${kb + 1}$ (${errs[kb].toFixed(3)}); the lab picks $k$ the same way.`,
+      draw(g, p) {
+        const k = p > 0.85 ? kb : Math.min(K - 1, Math.floor(g.seg(p, 0, 0.8) * K)), hw = g.W * 0.58, h = g.H - 30, bb = F.pls.B.slice(0, K), m = Math.max(...bb.flat().map(Math.abs)) * 1.1;
+        plot(g, 12, 18, hw, h, [...(k ? [{ v: bb[k - 1], color: "s1", alpha: 0.25 }] : []), { v: bb[k], color: "s1", lw: 2.4 }], -m, m, { title: `PLS coefficients, k = ${k + 1}` });
+        const bx = 24 + hw, bw = g.W - bx - 12; g.box(bx, 18, bw, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(bx + 6, 29, "prediction error by k", { size: 11.5, align: "left", bold: true });
+        g.bars(bx + 8, 44, bw - 16, h - 60, errs.map((e, q) => (q <= Math.max(k, p > 0.85 ? K : 0) ? e : 0)), { max: Math.max(...errs) * 1.05, labels: errs.map((_, q) => String(q + 1)), toneOf: (q) => (q === kb && p > 0.85 ? "s3" : "s1") });
+        if (p > 0.85) g.chip(bx + bw - 8, 29, `best k = ${kb + 1}`, { tone: "s3", align: "right" });
+      } },
+  ];
+  L.flow({ title: "Watch PLS run: weights, scores, deflation, regression", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -136,5 +136,92 @@ function draw() {
   L.readout("#ro", { "QR step": k, "off-diagonal norm": L.fmt(offNorm(A), 4), "eigenvalues deflated": ui.v.shift ? defl[k] : "–", "power-iteration error": L.fmt(pw[k], 4), "diagonal (sorted)": ev.map((v) => L.fmt(v, 3)).join(", "), "true λ": lam.map((v) => L.fmt(v, 3)).join(", ") });
 }
 init(); draw();
+// ---- mechanism flow: power iteration, QR steps, shifts + deflation and Lanczos on a small matrix ----
+(() => {
+  const N = 4, LAM = [6, 3, 1.5, 0.5], R4 = L.Random(11), Mr = L.range(N).map(() => L.range(N).map(() => R4.n()));
+  const Qv = L.eigSym(L.matmul(Mr, L.T(Mr))).vectors, A0 = L.matmul(L.matmul(Qv, L.range(N).map((i) => L.range(N).map((j) => (i === j ? LAM[i] : 0)))), L.T(Qv));
+  // power iteration
+  const q1 = Qv.map((r) => r[0]); let v = [1, 0.4, -0.6, 0.2]; v = v.map((x) => x / L.norm(v)); if (L.dot(v, q1) < 0) q1.forEach((x, i) => (q1[i] = -x));
+  const PV = [], RQ = [], PE = [];
+  for (let k = 0; k <= 8; k++) { PV.push(v); RQ.push(L.dot(v, L.matvec(A0, v))); const c = Math.abs(L.dot(v, q1)); PE.push(Math.sqrt(Math.max(0, 1 - c * c))); const w = L.matvec(A0, v), nw = L.norm(w); v = w.map((x) => x / nw); }
+  // plain QR iteration
+  const { Q: Q0, R: R0 } = qr(A0), SQ = [A0]; { let A = A0; for (let k = 0; k < 16; k++) { const { Q, R } = qr(A); A = L.matmul(R, Q); SQ.push(A); } }
+  // Wilkinson shifts + deflation
+  const SS = [A0], SM = [N], MU = [null]; { let A = A0, m = N;
+    for (let k = 0; k < 8; k++) { while (m > 1 && Math.abs(A[m - 1][m - 2]) < 1e-14 * (Math.abs(A[m - 1][m - 1]) + Math.abs(A[m - 2][m - 2]))) m--;
+      let mu = null; if (m > 1) { const a = A[m - 2][m - 2], b = A[m - 1][m - 2], c = A[m - 1][m - 1], d = (a - c) / 2; mu = c - (d >= 0 ? 1 : -1) * b * b / (Math.abs(d) + Math.hypot(d, b));
+        const { Q } = qr(L.range(m).map((i) => L.range(m).map((j) => A[i][j] - (i === j ? mu : 0)))), Qf = L.range(N).map((i) => L.range(N).map((j) => (i < m && j < m ? Q[i][j] : i === j ? 1 : 0)));
+        A = L.matmul(L.matmul(L.T(Qf), A), Qf); }
+      while (m > 1 && Math.abs(A[m - 1][m - 2]) < 1e-14 * (Math.abs(A[m - 1][m - 1]) + Math.abs(A[m - 2][m - 2]))) m--;
+      SS.push(A); SM.push(m); MU.push(mu); } }
+  // Lanczos on the lab's 200 x 200 diagonal matrix, keeping alpha, beta
+  const KL = 12, LA = [], LB = [], LR = []; { const R = L.Random(2); let w0 = L.range(NZ).map(() => R.n()); const nv = L.norm(w0); const V = [w0.map((x) => x / nv)];
+    for (let k = 0; k < KL; k++) { let w = V[k].map((x, i) => LZ[i] * x); LA.push(L.dot(w, V[k])); for (const u of V) { const c = L.dot(w, u); w = w.map((x, i) => x - c * u[i]); }
+      const T = L.range(k + 1).map((i) => L.range(k + 1).map((j) => (i === j ? LA[i] : Math.abs(i - j) === 1 ? LB[Math.min(i, j)] : 0))); LR.push(L.eigSym(T).values.slice().sort((a, b) => a - b));
+      const b = L.norm(w); LB.push(b); V.push(w.map((x) => x / b)); } }
+  const colOf = (x) => L.rgbStr(L.seq(0.06 + 0.55 * L.clamp((Math.log10(Math.abs(x) + 1e-300) + 16) / 17, 0, 1)));
+  function mat(g, x, y, s, A, { title, active = N, dg = 2, alpha = 1, hlSub = false } = {}) {
+    const ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    for (let i = 0; i < A.length; i++) for (let j = 0; j < A.length; j++) { ctx.fillStyle = colOf(A[i][j]); ctx.fillRect(x + j * s + 0.5, y + i * s + 0.5, s - 1, s - 1); }
+    ctx.restore();
+    for (let i = 0; i < A.length; i++) for (let j = 0; j < A.length; j++) { const a = A[i][j], t = Math.abs(a) < 5e-3 ? (Math.abs(a) < 1e-12 ? "0" : a.toExponential(0)) : a.toFixed(dg);
+      g.text(x + (j + 0.5) * s, y + (i + 0.5) * s, t, { size: Math.min(12, s * 0.3), mono: true, alpha, bold: i === j, max: s - 2 }); }
+    g.box(x, y, s * active, s * active, { fill: "rgba(0,0,0,0)", stroke: active < A.length ? "s2" : "axis", lw: active < A.length ? 2.5 : 1, r: 2, alpha });
+    if (hlSub) for (let i = 1; i < A.length; i++) { g.ctx.strokeStyle = g.c("s8"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + (i - 1) * s + 2, y + i * s + 2, s - 4, s - 4); }
+    if (title) g.text(x + (s * A.length) / 2, y - 12, title, { size: 12.5, bold: true, alpha });
+  }
+  const sz = (g) => Math.min(48, (g.W * 0.42) / N, (g.H - 70) / N);
+  const steps = [
+    { how: 0, title: "Power iteration: multiply and normalise", dur: 5,
+      text: "Start from any vector and keep applying $A$, rescaling to length 1. The part along the top eigenvector grows by $\\lambda_1=6$ per step, the next one only by $\\lambda_2=3$, so the error halves each step ($|\\lambda_2/\\lambda_1| = 0.5$). The Rayleigh quotient $v^\\top Av$ tends to 6.",
+      draw(g, p) { const s = sz(g), k = Math.min(8, Math.floor(p * 8.99)); mat(g, 14, 40, s, A0, { title: "A (4 × 4, λ = 6, 3, 1.5, 0.5)" });
+        const bx = 14 + N * s + 50, bw = g.W - bx - 16, by = 40, bh = s * N, cw = bw / N, mid = by + bh / 2, sc = bh / 2 / 1.0;
+        g.line([[bx, mid], [bx + bw, mid]], { color: "axis", lw: 1 }); g.text(bx + bw / 2, by - 12, `v after ${k} multiplications`, { size: 12.5, bold: true });
+        PV[k].forEach((x, i) => { const cx = bx + (i + 0.5) * cw; g.ctx.fillStyle = g.c("s2"); g.ctx.fillRect(cx - cw * 0.25, Math.min(mid, mid - x * sc), cw * 0.5, Math.abs(x * sc));
+          g.box(cx - cw * 0.3, Math.min(mid, mid - q1[i] * sc), cw * 0.6, Math.abs(q1[i] * sc), { fill: "rgba(0,0,0,0)", stroke: "ink", dash: [4, 3], lw: 1.2, r: 1 }); });
+        g.arrow(14 + N * s + 6, 40 + bh / 2, bx - 6, 40 + bh / 2, { color: "ink2" }); g.text(14 + N * s + 28, 40 + bh / 2 - 12, "Av/‖Av‖", { size: 11, color: "ink2" });
+        const y = by + bh + 26; g.text(14, y, `Rayleigh quotient vᵀAv = ${RQ[k].toFixed(4)}`, { size: 13, align: "left", bold: true, color: "s2" });
+        g.text(14, y + 22, `sin(angle to q₁) = ${PE[k].toExponential(1)}`, { size: 12.5, align: "left", color: "ink2" });
+        g.text(g.W - 14, y + 22, "dashed = true top eigenvector q₁", { size: 11.5, align: "right", color: "ink2" }); } },
+    { how: 1, title: "One QR step: factor, then multiply backwards", dur: 4.5,
+      text: "Factor $A_0 = Q_0R_0$ with $Q_0$ orthogonal and $R_0$ upper triangular, then multiply the factors the other way round: $A_1 = R_0Q_0 = Q_0^\\top A_0 Q_0$. A similarity transform: the trace (11) and all eigenvalues stay the same.",
+      draw(g, p) { const s = Math.min(34, (g.W - 120) / (3 * N) - 4, (g.H - 110) / (2 * N)), w = s * N, gap = (g.W - 3 * w) / 4, y1 = 34, y2 = y1 + w + 50, X = (k) => gap + k * (w + gap), u = g.seg(p, 0.1, 0.45), v2 = g.seg(p, 0.55, 0.95);
+        mat(g, X(0), y1, s, A0, { title: "A₀" }); g.text((X(0) + w + X(1)) / 2, y1 + w / 2, "=", { size: 18, bold: true, alpha: u });
+        mat(g, X(1), y1, s, Q0, { title: "Q₀ (orthogonal)", alpha: u }); g.text((X(1) + w + X(2)) / 2, y1 + w / 2, "·", { size: 22, bold: true, alpha: u }); mat(g, X(2), y1, s, R0, { title: "R₀ (upper triangular)", alpha: u });
+        g.arrow(X(2) + w / 2, y1 + w + 4, X(0) + w / 2, y2 - 18, { p: v2, color: "s8", bend: -0.15 }); g.arrow(X(1) + w / 2, y1 + w + 4, X(2) + w / 2, y2 - 18, { p: v2, color: "s8", bend: 0.15 });
+        mat(g, X(0), y2, s, R0, { title: "R₀", alpha: v2 }); g.text((X(0) + w + X(1)) / 2, y2 + w / 2, "·", { size: 22, bold: true, alpha: v2 }); mat(g, X(1), y2, s, Q0, { title: "Q₀", alpha: v2 });
+        g.text((X(1) + w + X(2)) / 2, y2 + w / 2, "=", { size: 18, bold: true, alpha: v2 }); mat(g, X(2), y2, s, SQ[1], { title: "A₁", alpha: v2 });
+        const tr = (A) => L.sum(A.map((r, i) => r[i])).toFixed(2); g.chip(X(2) + w + 8, y2 + w + 14, `trace ${tr(SQ[1])} = ${tr(A0)}`, { tone: "s1", align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Repeat: the lower triangle fades away", dur: 5,
+      text: "Repeat the step. Entry $(i+1,i)$ shrinks like $(\\lambda_{i+1}/\\lambda_i)^k$: here 0.5, 0.5 and 0.33 per step. After 16 steps the lower triangle is down to about $10^{-5}$ and the diagonal reads 6, 3, 1.5, 0.5. Colour = size of the entry on a log scale.",
+      draw(g, p) { const s = sz(g), k = Math.min(16, Math.floor(p * 16.99)), A = SQ[k]; mat(g, 14, 40, s, A, { title: `A after ${k} QR steps`, hlSub: true, dg: 3 });
+        const bx = 14 + N * s + 40, bw = g.W - bx - 14, by = 40, bh = s * N, lo = -12;
+        const yy = (v) => by + ((1 - Math.max(lo, Math.log10(Math.abs(v) + 1e-300))) / (1 - lo)) * bh, xx = (j) => bx + (j / 16) * bw;
+        g.line([[bx, by], [bx, by + bh], [bx + bw, by + bh]], { color: "axis", lw: 1 }); g.text(bx + 4, by - 12, "log₁₀ |entry (i+1, i)|", { size: 12, align: "left", bold: true });
+        [0, -6, -12].forEach((e) => g.text(bx - 4, yy(10 ** e), String(e), { size: 10.5, align: "right", color: "ink2" }));
+        [1, 2, 3].forEach((i, c) => { g.line(L.range(k + 1).map((t) => [xx(t), yy(SQ[t][i][i - 1])]), { color: ["s8", "s4", "s5"][c], lw: 2 }); g.text(xx(k) + 4, yy(SQ[k][i][i - 1]), `(${i + 1},${i})`, { size: 10.5, align: "left", color: ["s8", "s4", "s5"][c] }); });
+        g.text(14, by + bh + 26, "diagonal: " + L.range(N).map((i) => A[i][i].toFixed(3)).join(", "), { size: 13, align: "left", bold: true }); } },
+    { how: 3, title: "Shifts and deflation", dur: 5,
+      text: "Factor $A - \\mu I$ with $\\mu$ close to the eigenvalue the corner is heading for (Wilkinson shift). The last off-diagonal entry drops to rounding level fast (here 4 steps for the first eigenvalue, 1–2 for each next one); that eigenvalue is done, so the box shrinks by one (deflation) and the method continues on the smaller block.",
+      draw(g, p) { const s = sz(g), K = MU.findLastIndex((m) => m != null), k = Math.min(K, Math.floor(p * (K + 0.99))), A = SS[k]; mat(g, 14, 40, s, A, { title: `shifted step ${k}`, active: SM[k], dg: 3 });
+        const x = 14 + N * s + 30, w = g.W - x - 12; let y = 50;
+        for (let t = 1; t <= k; t++) { const done = N - SM[t]; g.text(x, y, `step ${t}: μ = ${MU[t] == null ? "–" : MU[t].toFixed(4)}`, { size: 12, align: "left", mono: true, max: w * 0.6 }); g.chip(g.W - 14, y, `${done} found`, { tone: done ? "s2" : "axis", align: "right", size: 10.5 }); y += 22; }
+        g.text(14, 40 + N * s + 26, `active block: ${SM[k]} × ${SM[k]}   (plain QR: still ~1e-5 after 16 steps)`, { size: 12.5, align: "left", color: "ink2", max: g.W - 28 }); } },
+    { how: 4, title: "Lanczos: a small tridiagonal matrix from products Av", dur: 5,
+      text: "For a big sparse matrix (here the lab's 200 × 200 one) Lanczos only multiplies $A$ by vectors. Each step adds one $\\alpha$ (diagonal) and one $\\beta$ (off-diagonal) to $T_k$. The eigenvalues of the small $T_k$ (dots) lock onto the extreme eigenvalues first: the four outliers at 1.25–2.2.",
+      draw(g, p) { const k = Math.min(KL, 1 + Math.floor(p * (KL - 0.01))), s = Math.min(16, (g.W * 0.3) / KL), x0 = 14, y0 = 40;
+        g.text(x0 + (s * KL) / 2, y0 - 12, `T${k < 10 ? "₀₁₂₃₄₅₆₇₈₉"[k] : "₁" + "₀₁₂"[k - 10]} (${k} × ${k})`, { size: 12.5, bold: true });
+        for (let i = 0; i < KL; i++) for (let j = 0; j < KL; j++) { const on = i < k && j < k, d = i === j ? "s1" : Math.abs(i - j) === 1 ? "s7" : null;
+          g.ctx.fillStyle = on && d ? g.a(d, 0.75) : g.a("grid", on ? 0.9 : 0.35); g.ctx.fillRect(x0 + j * s + 0.5, y0 + i * s + 0.5, s - 1, s - 1); }
+        g.text(x0, y0 + KL * s + 18, "α on the diagonal", { size: 11.5, align: "left", color: "s1" }); g.text(x0, y0 + KL * s + 36, "β beside it", { size: 11.5, align: "left", color: "s7" });
+        const bx = x0 + KL * s + 46, bw = g.W - bx - 14, X = (v) => bx + (v / 2.35) * bw, rh = Math.min(20, (g.H - y0 - 40) / KL);
+        g.ctx.fillStyle = g.a("axis", 0.25); g.ctx.fillRect(X(0), y0 - 4, X(1) - X(0), rh * KL + 8);
+        LZ.slice(-4).forEach((t) => g.line([[X(t), y0 - 4], [X(t), y0 + rh * KL + 4]], { color: "axis", dash: [3, 3], lw: 1 }));
+        g.text(X(0.5), y0 + rh * KL + 18, "196 eigenvalues in [0, 1]", { size: 11, color: "ink2" }); g.text(X(1.72), y0 + rh * KL + 18, "4 outliers", { size: 11, color: "ink2" });
+        for (let t = 0; t < k; t++) { const y = y0 + (t + 0.5) * rh; g.text(bx - 8, y, `k=${t + 1}`, { size: 10.5, align: "right", color: "ink2" });
+          LR[t].forEach((r) => g.dot(X(r), y, 3.2, { tone: LZ.slice(-4).some((q) => Math.abs(q - r) < 1e-4) ? "s3" : "s7" })); } } },
+  ];
+  L.flow({ title: "Watch eigenvalue algorithms run: power iteration, QR, shifts, Lanczos", steps, height: (w) => Math.max(320, Math.min(380, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -103,5 +103,77 @@ function draw() {
   L.readout("#ro", { "edit distance D(m, n)": done ? L.fmt(D[m][n], 2) : "…", "cells filled": `${filled} / ${total}`, "naive recursive calls": naive(m, n).toExponential(2), "matches / subs / dels / ins": `${cnt("match")} / ${cnt("sub")} / ${cnt("del")} / ${cnt("ins")}` });
 }
 init(); draw();
+// ---- mechanism flow: the edit-distance table filled and read back on HORSE → ROS ----
+(() => {
+  const SA = "HORSE", SB = "ROS", m = SA.length, n = SB.length;
+  const T = L.range(m + 1).map((i) => L.range(n + 1).map((j) => (i === 0 ? j : j === 0 ? i : 0))), C = L.range(m + 1).map(() => new Array(n + 1).fill(""));
+  const opt = (i, j) => { const eq = SA[i - 1] === SB[j - 1]; return [[T[i - 1][j - 1] + (eq ? 0 : 1), eq ? "match" : "sub", -1, -1], [T[i - 1][j] + 1, "del", -1, 0], [T[i][j - 1] + 1, "ins", 0, -1]]; };
+  const OPT = {};
+  for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) { const o = opt(i, j); OPT[i + "," + j] = o; const b = o.reduce((a, q) => (q[0] < a[0] ? q : a)); T[i][j] = b[0]; C[i][j] = b[1]; }
+  for (let i = 1; i <= m; i++) C[i][0] = "del"; for (let j = 1; j <= n; j++) C[0][j] = "ins";
+  const path = [], ops = []; { let i = m, j = n; while (i > 0 || j > 0) { path.push([i, j]); const c = C[i][j]; ops.push([c, c === "ins" ? "-" : SA[i - 1], c === "del" ? "-" : SB[j - 1]]); if (c === "del") i--; else if (c === "ins") j--; else { i--; j--; } } path.push([0, 0]); ops.reverse(); }
+  const vmax = Math.max(...T.flat());
+  const geo = (g) => { const cs = Math.min((g.W * 0.5) / (n + 2), (g.H - 20) / (m + 2)), x0 = 12, y0 = 10; return { cs, X: (j) => x0 + (j + 1) * cs, Y: (i) => y0 + (i + 1) * cs, right: x0 + (n + 2) * cs + 22 }; };
+  function table(g, { known = () => true, cur = null, onPath = null, hlRow = -1 } = {}) {
+    const { cs, X, Y } = geo(g);
+    for (let i = 0; i <= m; i++) g.text(X(-1) + cs / 2, Y(i) + cs / 2, i ? SA[i - 1] : "ε", { size: 14, bold: true, color: "s1", alpha: hlRow >= 0 && i > hlRow ? 0.35 : 1 });
+    for (let j = 0; j <= n; j++) g.text(X(j) + cs / 2, Y(-1) + cs / 2, j ? SB[j - 1] : "ε", { size: 14, bold: true, color: "s7" });
+    for (let i = 0; i <= m; i++) for (let j = 0; j <= n; j++) {
+      const k = known(i, j), x = X(j), y = Y(i);
+      g.ctx.fillStyle = k ? L.rgbStr(L.seq(0.08 + 0.55 * (T[i][j] / vmax))) : g.c("surface"); g.ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+      g.ctx.strokeStyle = g.c("grid"); g.ctx.lineWidth = 1; g.ctx.strokeRect(x + 0.5, y + 0.5, cs - 1, cs - 1);
+      if (k) g.text(x + cs / 2, y + cs / 2, String(T[i][j]), { size: 14, bold: true, mono: true });
+      if (onPath && onPath(i, j)) { g.ctx.strokeStyle = g.c("s2"); g.ctx.lineWidth = 3; g.ctx.strokeRect(x + 4, y + 4, cs - 8, cs - 8); }
+    }
+    if (cur) { const [i, j] = cur; g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.5; g.ctx.strokeRect(X(j) + 2, Y(i) + 2, cs - 4, cs - 4);
+      const w = C[i][j], from = { sub: [-1, -1], match: [-1, -1], del: [-1, 0], ins: [0, -1] }[w];
+      [[-1, -1], [-1, 0], [0, -1]].forEach(([di, dj]) => { const win = from[0] === di && from[1] === dj; g.arrow(X(j + dj) + cs / 2, Y(i + di) + cs / 2, X(j) + cs / 2 + dj * cs * 0.2, Y(i) + cs / 2 + di * cs * 0.2, { color: win ? "s2" : "axis", lw: win ? 2.5 : 1.4 }); }); }
+  }
+  const cellText = (g, i, j, y, alpha = 1) => {
+    const { right } = geo(g), w = g.W - right - 10, o = OPT[i + "," + j], best = Math.min(...o.map((q) => q[0]));
+    g.text(right, y, `D(${i},${j}): "${SA.slice(0, i)}" → "${SB.slice(0, j)}"`, { size: 13, align: "left", bold: true, alpha, max: w });
+    const lab = { match: `match ${SA[i - 1]}=${SB[j - 1]}: D(${i - 1},${j - 1}) + 0`, sub: `substitute ${SA[i - 1]}→${SB[j - 1]}: D(${i - 1},${j - 1}) + 1`, del: `delete ${SA[i - 1]}: D(${i - 1},${j}) + 1`, ins: `insert ${SB[j - 1]}: D(${i},${j - 1}) + 1` };
+    o.forEach((q, k) => { const win = q[0] === best && q[1] === C[i][j];
+      g.text(right, y + 28 + k * 24, lab[q[1]], { size: 12, align: "left", color: win ? "ink" : "ink2", alpha, max: w - 40 });
+      g.chip(g.W - 12, y + 28 + k * 24, String(q[0]), { tone: win ? "s2" : "axis", align: "right", alpha }); });
+    g.text(right, y + 28 + 3 * 24 + 4, `min = ${best}`, { size: 13, align: "left", bold: true, color: "s2", alpha });
+  };
+  const ord = []; for (let i = 1; i <= m; i++) for (let j = 1; j <= n; j++) ord.push([i, j]);
+  const steps = [
+    { how: 0, title: "One cell = one subproblem", dur: 3,
+      text: "Turn $A$ = HORSE into $B$ = ROS. The table has a cell $D(i,j)$ for every pair of prefixes: row $i$ holds the first $i$ letters of HORSE, column $j$ the first $j$ letters of ROS. 6 × 4 = 24 small problems instead of one big one.",
+      draw(g, p) { table(g, { known: () => false, cur: null });
+        const { cs, X, Y, right } = geo(g), u = g.seg(p, 0.2, 0.6);
+        g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.5; g.ctx.globalAlpha = u; g.ctx.strokeRect(X(2) + 2, Y(3) + 2, cs - 4, cs - 4); g.ctx.globalAlpha = 1;
+        g.text(X(2) + cs / 2, Y(3) + cs / 2, "?", { size: 15, bold: true, alpha: u });
+        g.wrap(right, 30, 'This cell asks: how many edits turn "HOR" into "RO"?', g.W - right - 12, { size: 13, alpha: u });
+        g.wrap(right, 110, 'The bottom-right cell asks the real question: "HORSE" → "ROS".', g.W - right - 12, { size: 13, alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 2, title: "Base cases: the empty prefix", dur: 3,
+      text: "Turning $i$ letters into nothing takes $i$ deletions, so the first column is 0, 1, …, 5. Building $j$ letters from nothing takes $j$ insertions, so the first row is 0, 1, 2, 3.",
+      draw(g, p) { const k = Math.floor(p * 9.99); table(g, { known: (i, j) => (j === 0 && i <= k) || (i === 0 && j <= k) });
+        const { right } = geo(g);
+        g.text(right, 30, "D(i, 0) = i   (delete all)", { size: 13, align: "left", mono: true, color: "s1", alpha: g.seg(p, 0, 0.3) });
+        g.text(right, 58, "D(0, j) = j   (insert all)", { size: 13, align: "left", mono: true, color: "s7", alpha: g.seg(p, 0, 0.3) }); } },
+    { how: 1, title: "The recurrence on one cell", dur: 4.5,
+      text: 'Cell $D(2,2)$: "HO" → "RO". The last letters O and O are equal, so lining them up is free: $D(1,1)+0 = 1$. Deleting O or inserting O both cost more. The cell takes the minimum of its three neighbours plus each step\'s cost.',
+      draw(g, p) { const known = (i, j) => i === 0 || j === 0 || (i - 1) * n + (j - 1) <= 4; table(g, { known: (i, j) => known(i, j) && !(i === 2 && j === 2 && p < 0.8), cur: [2, 2] });
+        cellText(g, 2, 2, 30, g.seg(p, 0.15, 0.6)); } },
+    { how: 3, title: "Fill row by row", dur: 6,
+      text: "Going left to right, top to bottom, the three neighbours of every cell (up, left, up-left) are always ready. Each cell is filled once: $(m+1)(n+1)$ cells of constant work, instead of the exponential number of calls a naive recursion makes.",
+      draw(g, p) { const k = Math.min(ord.length - 1, Math.floor(p * ord.length)), [ci, cj] = ord[k];
+        table(g, { known: (i, j) => i === 0 || j === 0 || (i - 1) * n + (j - 1) <= k, cur: p < 1 ? [ci, cj] : null });
+        if (p < 1) cellText(g, ci, cj, 30); else g.text(geo(g).right, 30, `all ${m * n} inner cells filled`, { size: 13, align: "left", bold: true }); } },
+    { how: 4, title: "Answer and backtrace", dur: 4.5,
+      text: `The bottom-right cell says the distance is ${T[m][n]}. Walking back along the winning arrows from that cell to the top-left recovers the edits themselves: diagonal = match or substitution, up = delete, left = insert.`,
+      draw(g, p) { const kk = Math.floor(g.seg(p, 0, 0.6) * (path.length - 0.01)), on = new Set(path.slice(0, kk + 1).map(([i, j]) => i + "," + j));
+        table(g, { onPath: (i, j) => on.has(i + "," + j) });
+        const { right } = geo(g), u = g.seg(p, 0.6, 0.9), cw = 22, sym = { match: "|", sub: "s", del: "d", ins: "i" }, tone = { match: "ink2", sub: "s8", del: "s4", ins: "s3" };
+        g.text(right, 30, `edit distance = ${T[m][n]}`, { size: 15, bold: true, align: "left", color: "s2" });
+        ops.forEach((o, k) => { const x = right + 26 + k * cw; g.text(x, 80, o[1], { size: 15, mono: true, bold: true, alpha: u, color: tone[o[0]] }); g.text(x, 102, sym[o[0]], { size: 13, mono: true, alpha: u, color: tone[o[0]] }); g.text(x, 124, o[2], { size: 15, mono: true, bold: true, alpha: u, color: tone[o[0]] }); });
+        g.text(right, 80, "A", { size: 12, align: "left", color: "s1", alpha: u, bold: true }); g.text(right, 124, "B", { size: 12, align: "left", color: "s7", alpha: u, bold: true });
+        g.wrap(right, 150, "| match · s substitute · d delete · i insert", g.W - right - 10, { size: 11.5, color: "ink2", alpha: u }); } },
+  ];
+  L.flow({ title: "Watch dynamic programming run: edit distance HORSE → ROS", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

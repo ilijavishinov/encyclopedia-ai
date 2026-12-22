@@ -115,5 +115,143 @@ function draw() {
   L.readout("#ro", { "steps per walker": step.toLocaleString("en"), "data points read per step": sg ? ui.v.n : N, "distance to exact posterior": S.length ? L.fmt(d, 3) : "warming up", "batch noise ÷ injected noise": sg ? L.fmt(snr, 2) : "0", "accepted": ui.v.alg === "mala" && acc[1] ? L.pct(acc[0] / acc[1]) : "no test" });
 }
 init(); L.preview(ui.els.play, () => { while (step < 4000) iterate(); }, init); draw();
+// ---- mechanism flow: one Langevin step taken apart (drift + noise), then many steps, SGLD batches and MALA (reuses the lab's data, posterior and gradient) ----
+(() => {
+  const e = 10 ** -2.5, se = Math.sqrt(e), Q = L.Random(11), add = (a, b, k = 1) => [a[0] + k * b[0], a[1] + k * b[1]], nrm = (v) => Math.hypot(v[0], v[1]);
+  const f2 = (v) => `(${L.fmt(v[0], 2)}, ${L.fmt(v[1], 2)})`;
+  const gIdx = (a, b, idx) => { let g1 = 0, g2 = 0; for (const k of idx) { const u = D[k] - a, v = u - b, r = 1 / (1 + Math.exp((v * v - u * u) / 4)); g1 += ((1 - r) * u + r * v) / 2; g2 += (r * v) / 2; } const s = N / idx.length; return [-a / 10 + s * g1, -b + s * g2]; };
+  const ALL = L.range(N), full = (x) => gIdx(x[0], x[1], ALL);
+  const lstep = (x, z) => add(add(x, full(x), e / 2), z, se);
+  // step 1–3: one step from a poor start
+  const x0 = [2.2, 2.2], g0 = full(x0), d0 = [e / 2 * g0[0], e / 2 * g0[1]], z0 = [Q.n(), Q.n()], x1 = add(add(x0, d0), z0, se);
+  // the same walker run on: path, burn-in, and three close-up iterations near the peak
+  const path = [x0]; let x = x0; for (let t = 0; t < 2400; t++) { x = lstep(x, [Q.n(), Q.n()]); path.push(x); }
+  const WARM = Math.round(1.5 / e), its = []; x = path[path.length - 1];
+  for (let k = 0; k < 3; k++) { const g = full(x), d = [e / 2 * g[0], e / 2 * g[1]], z = [Q.n(), Q.n()], y = add(add(x, d), z, se); its.push({ x, g, d, z, y }); x = y; }
+  // 64 walkers like the lab, samples after the burn-in
+  const cloud = []; for (let w = 0; w < 64; w++) { let y = [-1 + 3 * Q.u(), -2.5 + 5 * Q.u()]; for (let t = 1; t <= 1000; t++) { y = lstep(y, [Q.n(), Q.n()]); if (t > WARM && t % 8 === 0) cloud.push(y); } }
+  // SGLD: six random batches of 10 at the current point
+  const xs = its[2].y, gF = full(xs), B = L.range(6).map(() => { const idx = []; while (idx.length < 10) { const k = Q.int(N); if (!idx.includes(k)) idx.push(k); } return { idx, g: gIdx(xs[0], xs[1], idx) }; });
+  const bsd = Math.sqrt(L.mean(B.map((b) => ((b.g[0] - gF[0]) ** 2 + (b.g[1] - gF[1]) ** 2) / 2))) * e / 2;
+  // MALA with the large step 0.1: eight proposals of a chain
+  const e2 = 0.1, s2 = Math.sqrt(e2), mal = []; let m = [0.6, -0.4], mlp = logPost(...m), mg = full(m), burnM = 0;
+  for (let k = 0; k < 40; k++) { const p = [m[0] + e2 / 2 * mg[0] + s2 * Q.n(), m[1] + e2 / 2 * mg[1] + s2 * Q.n()], lp = logPost(...p), g = full(p), fwd = (p[0] - m[0] - e2 / 2 * mg[0]) ** 2 + (p[1] - m[1] - e2 / 2 * mg[1]) ** 2, back = (m[0] - p[0] - e2 / 2 * g[0]) ** 2 + (m[1] - p[1] - e2 / 2 * g[1]) ** 2; if (Math.log(Q.u()) < lp - mlp + (fwd - back) / (2 * e2)) { m = p; mlp = lp; mg = g; burnM++; } }
+  for (let k = 0; k < 8; k++) { const p = [m[0] + e2 / 2 * mg[0] + s2 * Q.n(), m[1] + e2 / 2 * mg[1] + s2 * Q.n()], lp = logPost(...p), g = full(p);
+    const fwd = (p[0] - m[0] - e2 / 2 * mg[0]) ** 2 + (p[1] - m[1] - e2 / 2 * mg[1]) ** 2, back = (m[0] - p[0] - e2 / 2 * g[0]) ** 2 + (m[1] - p[1] - e2 / 2 * g[1]) ** 2;
+    const la = lp - mlp + (fwd - back) / (2 * e2), u = Q.u(), ok = Math.log(u) < la; mal.push({ from: m, p, a: Math.min(1, Math.exp(la)), ok }); if (ok) { m = p; mlp = lp; mg = g; } }
+  const nAcc = mal.filter((q) => q.ok).length;
+  // drawing helpers
+  const bg = (g) => { if (g.colors._bg) return g.colors._bg; const c = document.createElement("canvas"); c.width = GX; c.height = GY; const cx = c.getContext("2d"), im = cx.createImageData(GX, GY);
+    for (let j = 0; j < GY; j++) for (let i = 0; i < GX; i++) { const col = L.seq(0.75 * Math.sqrt(G.M[j][i] / G.max)), o = 4 * ((GY - 1 - j) * GX + i); im.data[o] = col[0]; im.data[o + 1] = col[1]; im.data[o + 2] = col[2]; im.data[o + 3] = 255; }
+    cx.putImageData(im, 0, 0); return (g.colors._bg = c); };
+  const MB = (g) => { const h = g.H - 40, w = h * (BOX[1] - BOX[0]) / (BOX[3] - BOX[2]); return { x: 34, y: 12, w, h, lo: [BOX[0], BOX[2]], span: [BOX[1] - BOX[0], BOX[3] - BOX[2]] }; };
+  const ZB = (g, c, hw) => { const m = MB(g), s = Math.min(g.H - 56, (g.W - m.x - m.w) * 0.52); return { x: m.x + m.w + 34, y: 30, w: s, h: s, lo: [c[0] - hw, c[1] - hw], span: [2 * hw, 2 * hw] }; };
+  const P = (b, v) => [b.x + (v[0] - b.lo[0]) / b.span[0] * b.w, b.y + (1 - (v[1] - b.lo[1]) / b.span[1]) * b.h];
+  function panel(g, b, label) {
+    const ctx = g.ctx, gx = (b.lo[0] - BOX[0]) / (BOX[1] - BOX[0]) * GX, gy = (BOX[3] - b.lo[1] - b.span[1]) / (BOX[3] - BOX[2]) * GY;
+    ctx.save(); g.rrect(b.x, b.y, b.w, b.h, 4); ctx.clip(); ctx.fillStyle = g.c("surface"); ctx.fillRect(b.x, b.y, b.w, b.h); ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(bg(g), gx, gy, b.span[0] / (BOX[1] - BOX[0]) * GX, b.span[1] / (BOX[3] - BOX[2]) * GY, b.x, b.y, b.w, b.h); ctx.restore();
+    g.box(b.x, b.y, b.w, b.h, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 4, lw: 1 });
+    if (label) g.text(b.x + b.w / 2, b.y - 10, label, { size: 11.5, color: "ink2" });
+  }
+  function map(g, label = "posterior of (θ₁, θ₂)") {
+    const b = MB(g); panel(g, b); g.text(b.x + b.w / 2, b.y + b.h + 12, "θ₁", { size: 11.5, color: "ink2" }); g.text(b.x - 14, b.y + b.h / 2, "θ₂", { size: 11.5, color: "ink2" });
+    g.text(b.x + b.w / 2, b.y + b.h + 26, label, { size: 10.5, color: "ink2", max: b.w + 30 }); return b;
+  }
+  function zoomFrame(g, mb, zb) { const a = P(mb, zb.lo), c = P(mb, [zb.lo[0] + zb.span[0], zb.lo[1] + zb.span[1]]);
+    g.line([[a[0], c[1]], [c[0], c[1]], [c[0], a[1]], [a[0], a[1]]], { color: "ink", lw: 1.2, close: true });
+    g.line([[c[0], c[1]], [zb.x, zb.y]], { color: "ink2", lw: 0.8, dash: [3, 3] }); g.line([[c[0], a[1]], [zb.x, zb.y + zb.h]], { color: "ink2", lw: 0.8, dash: [3, 3] }); }
+  const tx = (g, zb) => zb.x + zb.w + 14, tw = (g, zb) => g.W - zb.x - zb.w - 20;
+  const hw1 = 1.15 * Math.max(nrm(d0) + 2 * se, 3 * se), C1 = add(x0, d0, 0.5);
+  function oneStep(g, p, stage) {
+    const mb = map(g), zb = ZB(g, C1, hw1); panel(g, zb, "close-up, " + L.fmt(2 * hw1, 2) + " wide"); zoomFrame(g, mb, zb);
+    const [ax, ay] = P(mb, x0); g.dot(ax, ay, 4.5, { tone: "s3", stroke: "surface" });
+    const A = P(zb, x0), Bp = P(zb, add(x0, d0)), Cp = P(zb, x1), X = tx(g, zb), w = tw(g, zb);
+    g.dot(...A, 6, { tone: "s3", stroke: "surface" }); g.text(A[0] + 10, A[1] + 12, "θ", { size: 12.5, bold: true, align: "left" });
+    if (stage === 0) { const u = g.seg(p, 0.15, 0.6), L0 = 0.8 * zb.w / 2, dir = [g0[0] / nrm(g0), g0[1] / nrm(g0)];
+      g.arrow(A[0], A[1], A[0] + dir[0] * L0, A[1] - dir[1] * L0, { p: u, color: "s1", lw: 2.4 }); g.text(A[0] + dir[0] * L0 * 0.6 + 12, A[1] - dir[1] * L0 * 0.6, "∇ log π", { size: 12, color: "s1", bold: true, align: "left", alpha: u });
+      let y = zb.y + 6; const t = (s, o = {}) => { g.text(X, y, s, { size: 12, align: "left", base: "top", max: w, ...o }); y += 20; };
+      t("start θ = " + f2(x0), { alpha: g.seg(p, 0, 0.2) }); t("gradient of log π:", { alpha: g.seg(p, 0.4, 0.6) }); t(f2(g0), { mono: true, color: "s1", bold: true, alpha: g.seg(p, 0.5, 0.7) });
+      t("length " + L.fmt(nrm(g0), 3), { color: "ink2", alpha: g.seg(p, 0.6, 0.8) }); y += 6; g.wrap(X, y, "100 data points, each adds a pull; the prior pulls toward 0", w, { size: 11, color: "ink2", alpha: g.seg(p, 0.7, 0.9) }); return; }
+    const u = stage === 1 ? g.seg(p, 0.1, 0.6) : 1; g.arrow(A[0], A[1], g.lerp(A[0], Bp[0], u), g.lerp(A[1], Bp[1], u), { color: "s1", lw: 2.4, p: u > 0 ? 1 : 0 });
+    let y = zb.y + 6; const t = (s, o = {}) => { g.text(X, y, s, { size: 12, align: "left", base: "top", max: w, ...o }); y += 20; };
+    t("ε = " + L.fmt(e, 4) + ",  ε/2 = " + L.fmt(e / 2, 4)); t("drift = ε/2 · ∇ log π"); t(f2(d0), { mono: true, color: "s1", bold: true }); t("length " + L.fmt(nrm(d0), 3), { color: "ink2" });
+    if (stage === 1) return;
+    const v = g.seg(p, 0.1, 0.4), k = g.seg(p, 0.45, 0.85); g.ring(...Bp, se / hw1 * zb.w / 2, { tone: "s2", alpha: v, dash: [4, 3], lw: 1.6 }); g.ring(...Bp, 2 * se / hw1 * zb.w / 2, { tone: "s2", alpha: v * 0.6, dash: [2, 4], lw: 1.2 });
+    if (k > 0) g.arrow(...Bp, g.lerp(Bp[0], Cp[0], k), g.lerp(Bp[1], Cp[1], k), { color: "s2", lw: 2.2, p: 1 });
+    if (k > 0.98) { g.dot(...Cp, 6, { tone: "s4", stroke: "surface" }); g.text(Cp[0] + 10, Cp[1] - 10, "new θ", { size: 12, bold: true, align: "left" }); }
+    y += 8; t("noise = √ε · z,  √ε = " + L.fmt(se, 3), { alpha: v }); t("z = " + f2(z0), { mono: true, color: "s2", bold: true, alpha: v }); t("new θ = " + f2(x1), { bold: true, alpha: g.seg(p, 0.85, 1) });
+  }
+  const hw4 = 4.2 * se, C4 = its[1].y;
+  const steps = [
+    { how: 0, title: "Start somewhere and measure the slope", dur: 3.5,
+      text: `The landscape is the lab's posterior (two peaks). A walker starts at a poor spot, $\\theta=(2.2,\\,2.2)$. The gradient of $\\log\\pi$ there sums one pull per data point plus the prior: length ${L.fmt(nrm(g0), 3)}, pointing back toward the probable region.`,
+      draw: (g, p) => oneStep(g, p, 0) },
+    { how: 1, title: "Drift: a small step uphill", dur: 3,
+      text: `Multiply the gradient by $\\varepsilon/2$ with the lab's default $\\varepsilon=${L.fmt(e, 4)}$. Far from the peaks the gradient is large, so this drift (length ${L.fmt(nrm(d0), 2)}, ${L.fmt(nrm(d0) / se, 2)} × the noise size $\\sqrt\\varepsilon$) is the big move here.`,
+      draw: (g, p) => oneStep(g, p, 1) },
+    { how: 2, title: "Kick: add Gaussian noise of size √ε", dur: 3.5,
+      text: `Draw $z\\sim\\mathcal N(0,I)$ and add $\\sqrt\\varepsilon\\,z$, with $\\sqrt\\varepsilon=${L.fmt(se, 3)}$ (dashed rings: 1 and 2 standard deviations). Drift plus kick gives the next point. That is one full Langevin step.`,
+      draw: (g, p) => oneStep(g, p, 2) },
+    { how: 3, title: "Near a peak the noise takes over", dur: 4.5,
+      text: `After ${path.length - 1} steps the walker sits in a peak. Three more steps in close-up: the gradient is now small, so the drift (blue) is tiny and the kicks (orange) do the moving. The walk explores instead of settling.`,
+      draw(g, p) {
+        const mb = map(g), zb = ZB(g, C4, hw4); panel(g, zb, "close-up, " + L.fmt(2 * hw4, 2) + " wide"); zoomFrame(g, mb, zb);
+        g.line(path.slice(-120).map((v) => P(mb, v)), { color: "s3", lw: 1.1, alpha: 0.8 });
+        const X = tx(g, zb), w = tw(g, zb); let y = zb.y + 6;
+        its.forEach((s, k) => { const u = g.seg(p, k / 3, (k + 0.9) / 3); if (u <= 0) return; const A = P(zb, s.x), Bp = P(zb, add(s.x, s.d)), Cp = P(zb, s.y);
+          g.arrow(...A, ...Bp, { color: "s1", lw: 2.2, p: Math.min(1, u * 3), head: 6 }); if (u > 0.33) g.arrow(...Bp, ...Cp, { color: "s2", lw: 2, p: Math.min(1, (u - 0.33) * 1.5), head: 7 });
+          g.dot(...A, 5, { tone: "s3", stroke: "surface", label: k === 0 ? "θ" : null }); if (u > 0.98) g.dot(...Cp, 5, { tone: k === 2 ? "s4" : "s3", stroke: "surface" });
+          g.text(X, y, `step ${k + 1}`, { size: 12, bold: true, align: "left", base: "top" }); g.text(X, y + 17, `drift ${L.fmt(nrm(s.d), 2)}`, { size: 11.5, color: "s1", align: "left", base: "top", max: w });
+          g.text(X, y + 33, `kick ${L.fmt(se * nrm(s.z), 2)}`, { size: 11.5, color: "s2", align: "left", base: "top", alpha: u > 0.5 ? 1 : 0, max: w }); y += 56; });
+        const [a, b] = P(mb, its[2].y); g.dot(a, b, 4, { tone: "s4", stroke: "surface" });
+      } },
+    { how: 3, title: "Repeat; drop the start, keep the rest", dur: 4.5,
+      text: `The first $1.5/\\varepsilon\\approx${WARM}$ steps depend on the start (grey) and are thrown away. After that each visited point is a sample, dependent on the previous one. Pooled over 64 walkers (orange), the samples fill both peaks in the right shape.`,
+      draw(g, p) {
+        const mb = map(g, "one walker's path, then 64 walkers"), k = Math.floor(g.seg(p, 0, 0.55) * (path.length - 1));
+        g.line(path.slice(0, Math.min(k, WARM) + 1).map((v) => P(mb, v)), { color: "ink2", lw: 1, alpha: 0.75 });
+        if (k > WARM) g.line(path.slice(WARM, k + 1).map((v) => P(mb, v)), { color: "s3", lw: 1, alpha: 0.7 });
+        g.dot(...P(mb, path[k]), 4.5, { tone: "s4", stroke: "surface" });
+        const v = g.seg(p, 0.55, 0.95), ctx = g.ctx; if (v > 0) { ctx.save(); ctx.fillStyle = g.a("s2", 0.55); const n = Math.floor(v * cloud.length);
+          for (let i = 0; i < n; i++) { const [a, b] = P(mb, cloud[i]); if (a > mb.x && a < mb.x + mb.w && b > mb.y && b < mb.y + mb.h) ctx.fillRect(a - 1, b - 1, 2.2, 2.2); } ctx.restore(); }
+        const X = mb.x + mb.w + 34, w = g.W - X - 14; let y = 30; const t = (s, o = {}) => { g.text(X, y, s, { size: 12.5, align: "left", base: "top", max: w, ...o }); y += 24; };
+        t(`steps so far: ${k.toLocaleString("en")}`, { bold: true }); t(`burn-in: first ${WARM} steps`, { color: "ink2" }); t(`kept: ${Math.max(0, k - WARM).toLocaleString("en")} points of this walker`, { color: "s3", alpha: k > WARM ? 1 : 0.3 });
+        y += 10; t(`64 walkers × 1,000 steps`, { alpha: v }); t(`every 8th point after burn-in`, { alpha: v, color: "ink2" }); t(`= ${cloud.length.toLocaleString("en")} samples`, { alpha: v, color: "s2", bold: true });
+      } },
+    { how: 4, title: "SGLD: estimate the gradient from a mini-batch", dur: 4.5,
+      text: `With much data, use 10 random points out of 100 and multiply their gradient by $N/n=10$. Each batch gives a slightly different drift (violet) around the full-data drift (blue). Their spread, about ${L.fmt(bsd, 3)}, is small next to the noise $\\sqrt\\varepsilon=${L.fmt(se, 3)}$, so SGLD still samples well.`,
+      draw(g, p) {
+        const mb = MB(g), X0 = mb.x, W0 = g.W - X0 - 14, Xmin = -4, Xmax = 5.5, hwS = 2.6 * se, zb = { x: g.W - 14 - Math.min(g.H - 120, W0 * 0.5), y: 22, w: Math.min(g.H - 120, W0 * 0.5), h: Math.min(g.H - 120, W0 * 0.5), lo: [xs[0] - hwS, xs[1] - hwS], span: [2 * hwS, 2 * hwS] };
+        const k = Math.min(5, Math.floor(g.seg(p, 0.05, 0.85) * 6)), sx = (v) => X0 + (v - Xmin) / (Xmax - Xmin) * (zb.x - X0 - 30), yD = g.H - 40;
+        g.text(X0, 22, "the 100 data points x", { size: 12, bold: true, align: "left" }); g.line([[sx(Xmin), yD], [sx(Xmax), yD]], { color: "axis", lw: 1 });
+        [-4, -2, 0, 2, 4].forEach((v) => g.text(sx(v), yD + 14, String(v), { size: 10.5, color: "ink2" }));
+        const hist = {}; D.forEach((v, i) => { const c = Math.round(v * 3), h = (hist[c] = (hist[c] || 0) + 1), on = B[k].idx.includes(i);
+          g.dot(sx(c / 3), yD - 5 - (h - 1) * 6.5, on ? 3.6 : 2.6, { tone: on ? "s7" : "ink2", alpha: on ? 1 : 0.35 }); });
+        g.text(X0, 44, `batch ${k + 1} of 6: 10 points (violet)`, { size: 12, color: "s7", bold: true, align: "left" });
+        g.text(X0, 64, `gradient × 100/10 = ${f2(B[k].g)}`, { size: 11.5, align: "left", mono: true, max: zb.x - X0 - 20 });
+        g.text(X0, 84, `full data: ${f2(gF)}`, { size: 11.5, align: "left", mono: true, color: "s1", max: zb.x - X0 - 20 });
+        panel(g, zb, "close-up of one drift"); const A = P(zb, xs);
+        g.ring(...A, se / hwS * zb.w / 2, { tone: "s2", dash: [4, 3], lw: 1.4 }); g.text(A[0], A[1] + se / hwS * zb.w / 2 + 12, "noise √ε", { size: 11, color: "s2" });
+        B.slice(0, k + 1).forEach((b, j) => { const Bp = P(zb, add(xs, b.g, e / 2)); g.arrow(...A, ...Bp, { color: "s7", lw: j === k ? 2.2 : 1.2, alpha: j === k ? 1 : 0.45, head: 6 }); });
+        g.arrow(...A, ...P(zb, add(xs, gF, e / 2)), { color: "s1", lw: 2.4, head: 7 }); g.dot(...A, 4.5, { tone: "s3", stroke: "surface" });
+      } },
+    { how: 4, title: "MALA: propose a Langevin step, then accept or reject", dur: 5,
+      text: `With the large step $\\varepsilon=0.1$ the plain step overshoots. MALA treats drift + kick as a proposal and accepts it with probability $\\alpha=\\min(1,\\,\\pi(\\theta')q(\\theta\\mid\\theta')/\\pi(\\theta)q(\\theta'\\mid\\theta))$. Here ${nAcc} of 8 proposals pass; a rejected one leaves the walker where it was.`,
+      draw(g, p) {
+        const mb = map(g, "MALA chain, ε = 0.1"), k = Math.min(7, Math.floor(g.seg(p, 0, 0.92) * 8));
+        const X = mb.x + mb.w + 34, w = g.W - X - 14, rh = Math.min(26, (g.H - 50) / 8);
+        g.text(X, 18, "proposal    α        test", { size: 11.5, bold: true, align: "left", mono: true });
+        mal.slice(0, k + 1).forEach((q, j) => { const A = P(mb, q.from), Bp = P(mb, q.p), cur = j === k;
+          g.arrow(...A, ...Bp, { color: q.ok ? "good" : "bad", lw: cur ? 2 : 1.1, alpha: cur ? 1 : 0.4, head: 6, dash: q.ok ? null : [3, 3] });
+          g.dot(...Bp, 3.5, { tone: q.ok ? "good" : "bad", alpha: cur ? 1 : 0.4 });
+          const y = 40 + j * rh; g.text(X, y, `#${j + 1}`, { size: 12, align: "left", mono: true, alpha: cur ? 1 : 0.6 }); g.text(X + 90, y, q.a.toFixed(2), { size: 12, align: "left", mono: true, alpha: cur ? 1 : 0.6 });
+          g.chip(X + 160, y, q.ok ? "accept" : "reject", { tone: q.ok ? "good" : "bad", align: "left", size: 11, alpha: cur ? 1 : 0.6 }); });
+        const cur = mal[k].ok ? mal[k].p : mal[k].from; g.dot(...P(mb, cur), 5, { tone: "s4", stroke: "surface" });
+        g.text(X, 48 + 8 * rh, `accepted ${mal.slice(0, k + 1).filter((q) => q.ok).length} of ${k + 1}`, { size: 12.5, bold: true, align: "left", max: w });
+      } },
+  ];
+  L.flow({ title: "Watch Langevin dynamics run: drift, noise, repeat", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

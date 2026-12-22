@@ -124,5 +124,83 @@ function draw() {
   L.readout("#ro", { "graph edges": edges.length, "fitted a, b": `${ab[0].toFixed(2)}, ${ab[1].toFixed(2)}`, epoch });
 }
 gen(); setup(); for (let i = 0; i < 40; i++) sgdEpoch(); draw();
+// ---- mechanism flow: UMAP on the lab's 300 points: k-NN, per-point scales, fuzzy union, then SGD with negative samples ----
+(() => {
+  const X0 = X, lab0 = lab.slice(), n = X0.length, k = ui.v.nn, [a, b] = ab, P2 = Ypca, ME = 0, dist = (u, v) => Math.sqrt(u.reduce((s, x, i) => s + (x - v[i]) ** 2, 0));
+  const knn = L.range(n).map((i) => { const nb = L.range(n).filter((j) => j !== i).map((j) => [j, dist(X0[i], X0[j])]).sort((p, q) => p[1] - q[1]).slice(0, k), rho = nb[0][1];
+    let lo = 1e-4, hi = 100; for (let it = 0; it < 50; it++) { const s = (lo + hi) / 2, tot = L.sum(nb.map(([, dd]) => Math.exp(-Math.max(0, dd - rho) / s))); if (tot > Math.log2(k)) hi = s; else lo = s; }
+    const s = (lo + hi) / 2; return { nb, rho, s, w: nb.map(([, dd]) => Math.exp(-Math.max(0, dd - rho) / s)) }; });
+  const Wd = new Map(); knn.forEach((q, i) => q.nb.forEach(([j], t) => Wd.set(i * n + j, q.w[t])));
+  const E = []; for (const [key, wa] of Wd) { const i = Math.floor(key / n), j = key % n; if (i < j || !Wd.has(j * n + i)) { const wb = Wd.get(j * n + i) || 0; E.push([i, j, wa + wb - wa * wb, wa, wb]); } }
+  const mine = knn[ME].nb.map(([j, dd], t) => { const wa = knn[ME].w[t], wb = Wd.get(j * n + ME) || 0; return { j, d: dd, wa, wb, w: wa + wb - wa * wb }; });
+  const oneWay = mine.find((m) => m.wb === 0), twoWay = mine.filter((m) => m.wb > 0).slice(0, 3), tab = [...twoWay, ...(oneWay ? [oneWay] : [])];
+  // the lab's SGD, on a private copy with a fixed random generator; snapshots for the animation
+  const R = L.Random(3), G = L.Random(21); let Y = X0.map(() => [R.n(0, 5), R.n(0, 5)]); const snaps = [Y.map((p) => p.slice())], at = [0, 1, 2, 4, 8, 15, 30, 60, 120, 200, 300];
+  let demo = null;
+  for (let ep = 0; ep < 300; ep++) { const lr = 1 - ep / 300;
+    for (const [e0, e1, w] of E) { if (G.u() > w) continue; const [i, j] = G.u() < 0.5 ? [e0, e1] : [e1, e0];
+      const rec = ep === 30 && !demo && (i === ME || j === ME) ? { i, j, before: Y.map((p) => p.slice()), neg: [] } : null;
+      let dx = Y[i][0] - Y[j][0], dy = Y[i][1] - Y[j][1], d2 = dx * dx + dy * dy + 1e-6; let gg = (-2 * a * b * d2 ** (b - 1)) / (1 + a * d2 ** b);
+      for (const [v, s] of [[i, 1], [j, -1]]) { Y[v][0] += L.clamp(gg * dx, -4, 4) * lr * s; Y[v][1] += L.clamp(gg * dy, -4, 4) * lr * s; }
+      if (rec) rec.att = [Y[i].slice(), Y[j].slice()];
+      for (let q = 0; q < 5; q++) { const m = G.int(n); if (m === i) continue; const from = Y[i].slice();
+        dx = Y[i][0] - Y[m][0]; dy = Y[i][1] - Y[m][1]; d2 = dx * dx + dy * dy + 1e-3; gg = (2 * b) / ((0.001 + d2) * (1 + a * d2 ** b));
+        Y[i][0] += L.clamp(gg * dx, -4, 4) * lr; Y[i][1] += L.clamp(gg * dy, -4, 4) * lr; if (rec) rec.neg.push({ m, from, to: Y[i].slice() }); }
+      if (rec) demo = rec; }
+    if (at.includes(ep + 1)) snaps.push(Y.map((p) => p.slice())); }
+  const box2 = (Z) => { const xs = Z.map((p) => p[0]), ys = Z.map((p) => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); return [x0, x1, y0, y1]; };
+  const BX = snaps.map(box2), BP = box2(P2);
+  const C = (i) => "s" + (lab0[i] + 1);
+  function map(g, Z, bb, { x, y, s }, { edges = 0, hl = null, dim = false, alpha = 1 } = {}) {
+    const sp = Math.max(bb[1] - bb[0], bb[3] - bb[2]) * 1.08, cx = (bb[0] + bb[1]) / 2, cy = (bb[2] + bb[3]) / 2, P = (p) => [x + s / 2 + ((p[0] - cx) / sp) * s, y + s / 2 - ((p[1] - cy) / sp) * s];
+    g.box(x, y, s, s, { fill: "surface", stroke: "grid", lw: 1, r: 4 });
+    if (edges) E.forEach(([i, j, w]) => { if (w > 0.5) g.line([P(Z[i]), P(Z[j])], { color: "axis", lw: 0.6, alpha: 0.35 * edges }); });
+    Z.forEach((p, i) => { const [u, v] = P(p); g.dot(u, v, 2.6, { tone: C(i), alpha: alpha * (dim && !(hl && hl.has(i)) ? 0.25 : 1) }); });
+    return P;
+  }
+  const L1 = (g) => { const s = Math.min(g.H - 24, g.W * 0.5); return { x: 10, y: (g.H - s) / 2, s }; }, R1 = (g) => { const s = Math.min(g.H - 24, g.W * 0.56); return { x: g.W - s - 10, y: (g.H - s) / 2, s }; };
+  const rx = (g) => L1(g).x + L1(g).s + 20;
+  const steps = [
+    { how: 0, title: `Find the ${k} nearest neighbours`, dur: 4,
+      text: `For every point, find its $k = ${k}$ nearest neighbours by distance in 10-D. Shown for one point (circled); the points are drawn at their PCA positions, but the 10-D distances decide who is a neighbour.`,
+      draw(g, p) { const q = Math.ceil(g.seg(p, 0.1, 0.8) * k), hl = new Set([ME, ...mine.slice(0, q).map((m) => m.j)]), P = map(g, P2, BP, L1(g), { hl, dim: true }), [x0, y0] = P(P2[ME]);
+        mine.slice(0, q).forEach((m) => g.line([[x0, y0], P(P2[m.j])], { color: "ink", lw: 1.2, alpha: 0.7 })); g.ring(x0, y0, 8, { tone: "ink" });
+        const x = rx(g), w = g.W - x - 12; g.text(x, 22, `neighbours of the circled point`, { size: 12.5, bold: true, align: "left" });
+        mine.slice(0, q).forEach((m, t) => g.text(x + (t % 2) * (w / 2), 46 + Math.floor(t / 2) * 20, `#${t + 1}: d = ${m.d.toFixed(2)}`, { size: 11.5, align: "left", mono: true, color: C(m.j) })); } },
+    { how: 1, title: "Distances become weights with a per-point scale", dur: 4.5,
+      text: `Weight $a_{j}=\\exp(-(d_j-\\rho)/\\sigma)$: the nearest neighbour gets 1 ($\\rho = ${knn[ME].rho.toFixed(2)}$), farther ones less. A binary search sets this point's $\\sigma = ${knn[ME].s.toFixed(3)}$ so the weights add up to $\\log_2 ${k} = ${Math.log2(k).toFixed(2)}$. Dense and sparse regions thus get the same effective number of neighbours.`,
+      draw(g, p) { const x0 = 50, w = g.W - 70, h = (g.H - 90) / 2, dm = Math.max(...mine.map((m) => m.d)), u = g.seg(p, 0.35, 0.8);
+        g.text(x0 - 8, 30 + h / 2, "d − ρ", { size: 11, align: "right", color: "ink2" }); g.text(x0 - 8, 60 + 1.5 * h, "weight", { size: 11, align: "right", color: "ink2" });
+        const ex = mine.map((m) => m.d - knn[ME].rho), em = Math.max(...ex) * 1.1 || 1, bw = w / k; g.bars(x0, 24, w, h, ex.map((v) => v * g.seg(p, 0, 0.3)), { tone: "ink2", max: em, gap: 6 });
+        mine.forEach((m, t) => g.text(x0 + (t + 0.5) * bw, 24 + h - (ex[t] / em) * h - 8, `${m.d.toFixed(2)}`, { size: 10.5, mono: true, color: "ink2" }));
+        g.text(x0 + 4, 30, `distance minus ρ = ${knn[ME].rho.toFixed(2)} (the nearest one)`, { size: 11.5, align: "left", color: "accent-ink" });
+        g.bars(x0, 54 + h, w, h, mine.map((m) => m.wa * u), { toneOf: (t) => C(mine[t].j), max: 1.05, gap: 6 }); mine.forEach((m, t) => g.text(x0 + (t + 0.5) * bw, 50 + 2 * h + 12, m.wa.toFixed(2), { size: 10.5, mono: true, alpha: u }));
+        g.chip(g.W - 12, g.H - 12, `sum of weights = ${L.sum(mine.map((m) => m.wa)).toFixed(2)} = log₂ ${k}`, { tone: "good", align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 2, title: "Fuzzy union: one symmetric graph", dur: 4,
+      text: `$i$ may list $j$ while $j$ does not list $i$. UMAP combines both directions as $w = a + b - ab$ (the probability that at least one of them holds). Result: ${E.length} edges for ${n} points.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.5), P = map(g, P2, BP, L1(g), { edges: u }); g.ring(...P(P2[ME]), 8, { tone: "ink" });
+        const x = rx(g), w = g.W - x - 12, cw = w / 5; ["edge", "a = i→j", "b = j→i", "w = a+b−ab"].forEach((h, t) => g.text(x + (t === 0 ? 0 : cw * (t + 0.6)), 30, h, { size: 11.5, bold: true, align: t ? "center" : "left" }));
+        tab.forEach((m, t) => { const y = 56 + t * 24, v = g.seg(p, 0.3 + 0.12 * t, 0.5 + 0.12 * t); g.text(x, y, `→ #${mine.indexOf(m) + 1}`, { size: 11.5, align: "left", color: C(m.j), alpha: v });
+          [m.wa, m.wb, m.w].forEach((z, c) => g.text(x + cw * (c + 1.6), y, z.toFixed(2), { size: 11.5, mono: true, alpha: v, bold: c === 2 })); });
+        if (oneWay) g.wrap(x, 66 + tab.length * 24, `Last row: the neighbour does not list this point (b = 0), yet the edge stays with w = a.`, w, { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Start the 2-D layout", dur: 3,
+      text: "The lab starts from random 2-D positions (the library default is a spectral layout of the same graph). Every point keeps its graph edges; the strong ones (w > 0.5) are drawn grey.",
+      draw(g, p) { const P = map(g, snaps[0], BX[0], R1(g), { edges: g.seg(p, 0.3, 0.8) }); g.ring(...P(snaps[0][ME]), 8, { tone: "ink" }); g.text(12, 24, "epoch 0", { size: 13, bold: true, align: "left" }); g.wrap(12, 44, "random positions, colours = the 5 true clusters (not used by UMAP)", R1(g).x - 30, { size: 11.5, color: "ink2" }); } },
+    { how: 3, title: "One SGD update: pull along an edge, push from negatives", dur: 4.5,
+      text: `An edge is picked with probability $w$. Its two ends move toward each other (attraction from $1/(1+a d^{2b})$, $a = ${a.toFixed(2)}, b = ${b.toFixed(2)}$ set by min_dist). Then 5 random points are drawn as "negatives" and the point is pushed away from each. Shown: one such update in epoch 30.`,
+      draw(g, p) { if (!demo) return; const Z = demo.before, bb = box2(Z), P = map(g, Z, bb, R1(g), { dim: true, hl: new Set([demo.i, demo.j, ...demo.neg.map((q) => q.m)]) });
+        const u = g.seg(p, 0.1, 0.45), [pi, pj] = [P(Z[demo.i]), P(Z[demo.j])], [ai, aj] = [P(demo.att[0]), P(demo.att[1])];
+        g.line([pi, pj], { color: "good", lw: 2 }); g.arrow(pi[0], pi[1], g.lerp(pi[0], ai[0], 1) + 0.01, ai[1], { p: u, color: "good", lw: 2.5 }); g.arrow(pj[0], pj[1], aj[0] + 0.01, aj[1], { p: u, color: "good", lw: 2.5 });
+        demo.neg.forEach((q, t) => { const v = g.seg(p, 0.5 + 0.08 * t, 0.62 + 0.08 * t), pm = P(Z[q.m]); g.line([ai, pm], { color: "bad", lw: 1, dash: [3, 3], alpha: v * 0.7 }); g.ring(pm[0], pm[1], 6, { tone: "bad", alpha: v }); });
+        const last = demo.neg.length ? P(demo.neg[demo.neg.length - 1].to) : ai; g.arrow(ai[0], ai[1], last[0] + 0.01, last[1], { p: g.seg(p, 0.85, 1), color: "bad", lw: 2.5 });
+        g.ring(pi[0], pi[1], 9, { tone: "ink" }); g.chip(12, 24, "pull: edge ends", { tone: "good", align: "left", alpha: u }); g.chip(12, 50, "push: 5 negatives", { tone: "bad", align: "left", alpha: g.seg(p, 0.5, 0.7) });
+        g.wrap(12, 72, `The moves are tiny here (the panel is zoomed out); thousands of them per epoch add up.`, R1(g).x - 30, { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Epochs 0 → 300: the layout settles", dur: 5.5,
+      text: "Each epoch repeats these updates for every edge, with a step size that shrinks linearly to 0. Clusters pull together within a few epochs and then separate, because negative samples keep pushing unrelated points apart.",
+      draw(g, p) { const f = p * (at.length - 1), q = Math.min(at.length - 2, Math.floor(f)), t = g.ease(f - q), Z = snaps[q].map((v, i) => [g.lerp(v[0], snaps[q + 1][i][0], t), g.lerp(v[1], snaps[q + 1][i][1], t)]), bb = BX[q].map((v, c) => g.lerp(v, BX[q + 1][c], t));
+        map(g, Z, bb, R1(g), { edges: 0.6 }); g.text(12, 24, `epoch ${Math.round(g.lerp(at[q], at[q + 1], t))}`, { size: 13, bold: true, align: "left" }); g.text(12, 46, `step size ${(1 - g.lerp(at[q], at[q + 1], t) / 300).toFixed(2)}`, { size: 12, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch UMAP run: a fuzzy neighbour graph, then a force layout", steps, height: (w) => Math.max(330, Math.min(420, w * 0.62)) });
+})();
 </script>
 </body></html>

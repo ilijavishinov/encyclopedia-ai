@@ -93,5 +93,68 @@ function draw() {
   L.readout("#ro", { "time step": t, "N_eff": L.fmt(neff(), 1) + " / " + parts.length, "estimate error": errs.length ? L.fmt(errs[errs.length - 1], 2) : "—", "mean error (last 20)": errs.length ? L.fmt(L.mean(errs.slice(-20)), 2) : "—" });
 }
 reset(); for (let i = 0; i < 4; i++) stepF(); draw();
+// ---- mechanism flow: one predict–weight–normalise–resample cycle of the lab's robot filter, then the loop running (same beacons, motion and sensor) ----
+(() => {
+  const NP = 200, SN = 0.3, PN = 0.08, wall = (c) => L.clamp(c, 0.3, 9.7), dist = (p) => Math.min(...B.map((b) => Math.hypot(p[0] - b[0], p[1] - b[1])));
+  const sim = (seed) => { const Q = L.Random(seed); let tr = [5, 5], an = 0, ps = L.range(NP).map(() => [10 * Q.u(), 10 * Q.u()]), w = ps.map(() => 1 / NP);
+  const neffOf = (w) => 1 / L.sum(w.map((v) => v * v)), meanOf = (ps, w) => [L.sum(ps.map((p, i) => p[0] * w[i])), L.sum(ps.map((p, i) => p[1] * w[i]))];
+  const CYC = [];
+  for (let t = 0; t < 16; t++) { an += 0.12; const v = [0.35 * Math.cos(an), 0.35 * Math.sin(an * 0.7)], t0 = tr.slice(); tr = [wall(tr[0] + v[0]), wall(tr[1] + v[1])];
+    const z = dist(tr) + SN * Q.n(), before = ps.map((p) => p.slice()), pred = ps.map((p) => [wall(p[0] + v[0] + PN * Q.n()), wall(p[1] + v[1] + PN * Q.n())]);
+    const lik = pred.map((p) => Math.exp(-0.5 * ((z - dist(p)) / SN) ** 2)), raw = w.map((x, i) => x * lik[i] + 1e-300), s = L.sum(raw), wn = raw.map((x) => x / s), ne = neffOf(wn), est = meanOf(pred, wn);
+    let after = pred, wa = wn, idx = null, u0 = null;
+    if (ne < NP / 2) { u0 = Q.u() / NP; idx = []; let c = wn[0], j = 0; for (let i = 0; i < NP; i++) { const u = u0 + i / NP; while (u > c && j < NP - 1) { j++; c += wn[j]; } idx.push(j); } after = idx.map((j) => pred[j].slice()); wa = after.map(() => 1 / NP); }
+    CYC.push({ t0, tr: tr.slice(), v, z, before, pred, lik, wprev: w, wn, ne, est, after, wa, idx, u0 }); ps = after; w = wa; } return CYC; };
+  const err = (q) => Math.hypot(q.est[0] - q.tr[0], q.est[1] - q.tr[1]); let CYC = null, tried = 0;
+  for (let sd = 1; sd <= 40 && !CYC; sd++) { const c = sim(sd); tried++; if (c.slice(-4).every((q) => err(q) < 0.6)) CYC = c; } CYC ||= sim(1);
+  const C = CYC[0], RS = CYC.findIndex((c) => c.idx), CR = CYC[RS], f2 = (v) => v.toFixed(2);
+  const MB = (g) => { const s = g.H - 30; return { x: 26, y: 8, s }; }, P = (b, p) => [b.x + p[0] / 10 * b.s, b.y + (1 - p[1] / 10) * b.s];
+  function room(g, c, { z = false } = {}) { const b = MB(g); g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    [0, 5, 10].forEach((v) => { g.text(P(b, [v, 0])[0], b.y + b.s + 10, String(v), { size: 10.5, color: "ink2" }); g.text(b.x - 6, P(b, [0, v])[1], String(v), { size: 10.5, color: "ink2", align: "right" }); });
+    if (z && c) B.forEach((bc) => g.ring(...P(b, bc), c.z / 10 * b.s, { tone: "ink2", dash: [4, 4], lw: 1, alpha: z === true ? 1 : z }));
+    B.forEach((bc) => { const [x, y] = P(b, bc); g.box(x - 5, y - 5, 10, 10, { fill: "s4", stroke: "s4", r: 1, lw: 1 }); }); return b; }
+  function cloud(g, b, pts, ws, { tone = "s1", alpha = 0.55, scale = 1 } = {}) { const mw = Math.max(...ws); pts.forEach((p, i) => g.dot(...P(b, p), (1.2 + 4 * Math.sqrt(ws[i] / mw)) * scale, { tone, alpha })); }
+  const robot = (g, b, p) => g.dot(...P(b, p), 7, { tone: "s2", stroke: "surface", lw: 2 });
+  const cross = (g, b, p, a = 1) => { const [x, y] = P(b, p); g.line([[x - 6, y - 6], [x + 6, y + 6]], { color: "ink", lw: 2.2, alpha: a }); g.line([[x - 6, y + 6], [x + 6, y - 6]], { color: "ink", lw: 2.2, alpha: a }); };
+  const RX = (g) => MB(g).x + MB(g).s + 24, RW = (g) => g.W - RX(g) - 10, side = (g, rows, y = 22) => rows.forEach(([s, o]) => { if (s) g.text(RX(g), y, s, { size: 12, align: "left", max: RW(g), ...(o || {}) }); y += (o && o.gap) || 21; });
+  const ex = [0, 1].map((k) => { const o = L.range(NP).sort((a, b) => C.lik[b] - C.lik[a]); return k ? o[NP - 1] : o[0]; });
+  const steps = [
+    { how: 0, title: "Predict: move every particle with the robot", dur: 4,
+      text: `${NP} particles are guesses of where the robot is, spread over the whole room at first. The robot reports its own motion, here (${f2(C.v[0])}, ${f2(C.v[1])}); every particle makes the same move plus a little noise (sd ${PN}).`,
+      draw(g, p) { const b = room(g), u = g.seg(p, 0.2, 0.8); C.before.forEach((q, i) => { const a = P(b, q), c = P(b, C.pred[i]); g.dot(g.lerp(a[0], c[0], u), g.lerp(a[1], c[1], u), 2.4, { tone: "s1", alpha: 0.6 }); if (i % 6 === 0) g.arrow(...a, g.lerp(a[0], c[0], u), g.lerp(a[1], c[1], u), { color: "s1", lw: 1, head: 4, alpha: 0.6, p: u > 0.05 ? 1 : 0 }); });
+        robot(g, b, [g.lerp(C.t0[0], C.tr[0], u), g.lerp(C.t0[1], C.tr[1], u)]);
+        side(g, [["t = 1", { bold: true }], [`motion u = (${f2(C.v[0])}, ${f2(C.v[1])})`, { mono: true }], [`x ← x + u + noise`, { mono: true }], [null, { gap: 10 }], ["orange: the true robot", { color: "s2" }], ["(the filter never sees it)", { color: "ink2" }]]); } },
+    { how: 1, title: "Weight: how well does each particle explain the reading?", dur: 4.5,
+      text: `The sensor measures the distance to the nearest beacon (yellow squares): $z$ = ${f2(C.z)}, noise sd ${SN}. A particle whose own nearest-beacon distance $d_i$ is close to $z$ gets likelihood $\\exp(-\\tfrac12((z-d_i)/\\sigma)^2)$ near 1 (big dot); far from the dashed circles it gets almost 0.`,
+      draw(g, p) { const b = room(g, C, { z: g.seg(p, 0, 0.3) }), u = g.seg(p, 0.3, 0.8); C.pred.forEach((q, i) => g.dot(...P(b, q), g.lerp(2.4, 1 + 5 * Math.sqrt(C.lik[i]), u), { tone: "s1", alpha: 0.55 })); robot(g, b, C.tr);
+        ex.forEach((i, k) => { const [x, y] = P(b, C.pred[i]); g.ring(x, y, 9, { tone: "ink", lw: 1.5, alpha: g.seg(p, 0.6, 0.8) }); });
+        side(g, [[`reading z = ${f2(C.z)}`, { bold: true }], ...ex.map((i, k) => [`${k ? "worst" : "best"}: d = ${f2(dist(C.pred[i]))} → ${C.lik[i].toExponential(1)}`, { mono: true, size: 11, alpha: g.seg(p, 0.6, 0.8) }]), [null, { gap: 8 }], [`w ← w × likelihood`, { mono: true }]]); } },
+    { how: 2, title: "Normalise and read off the estimate", dur: 3.5,
+      text: `Divide by the sum so the weights add up to 1. The weighted cloud is the filter's belief; its weighted mean (×) is the estimate. Only a few particles carry the weight now: effective number $N_{\\text{eff}}=1/\\sum w_i^2$ = ${C.ne.toFixed(1)} of ${NP}.`,
+      draw(g, p) { const b = room(g, C, { z: 0.5 }); cloud(g, b, C.pred, C.wn); robot(g, b, C.tr); cross(g, b, C.est, g.seg(p, 0.3, 0.6));
+        const X = RX(g), w = RW(g), top = L.range(NP).sort((a, c) => C.wn[c] - C.wn[a]).slice(0, 30); g.text(X, 18, "30 largest weights", { size: 11.5, color: "ink2", align: "left" });
+        g.bars(X, 28, w, 90, top.map((i) => C.wn[i]), { tone: "s1" });
+        side(g, [[`Σ w = 1`, { mono: true }], [`estimate × = (${f2(C.est[0])}, ${f2(C.est[1])})`, { mono: true, alpha: g.seg(p, 0.3, 0.6) }], [`true robot = (${f2(C.tr[0])}, ${f2(C.tr[1])})`, { mono: true, color: "s2" }], [`N_eff = ${C.ne.toFixed(1)} < ${NP / 2}`, { mono: true, bold: true, alpha: g.seg(p, 0.6, 0.9) }]], 150); } },
+    { how: 3, title: "Resample: copy the heavy, drop the light", dur: 5,
+      text: `Because $N_{\\text{eff}} < N/2$, systematic resampling lays the weights end to end and reads them with ${NP} equally spaced pointers. Heavy particles are hit several times and copied, light ones vanish: ${new Set(CR.idx).size} distinct particles survive, each with weight 1/${NP}. The next predict step spreads the copies apart again.`,
+      draw(g, p) { const c = CR, b = room(g, c, { z: 0.5 }), u = g.seg(p, 0.45, 0.85), keep = new Set(c.idx);
+        c.pred.forEach((q, i) => g.dot(...P(b, q), keep.has(i) ? 1.2 + 4 * Math.sqrt(c.wn[i] / Math.max(...c.wn)) : 2, { tone: keep.has(i) ? "s1" : "ink2", alpha: keep.has(i) ? 0.6 : 0.5 * (1 - u) }));
+        if (u > 0.98) c.after.forEach((q) => g.dot(...P(b, q), 2.6, { tone: "s1", alpha: 0.25 })); robot(g, b, c.tr);
+        const X = RX(g), w = RW(g), y = 50; let s = 0; g.text(X, 18, `t = ${RS + 1}: weights end to end`, { size: 12, bold: true, align: "left" });
+        c.wn.forEach((v, i) => { if (v * w > 0.6) g.box(X + s * w, y, v * w, 22, { tone: keep.has(i) ? (i % 2 ? "s1" : "s3") : "ink2", r: 0, lw: 0.5 }); s += v; });
+        const a = g.seg(p, 0.1, 0.45); for (let i = 0; i < NP; i += 1) { const x = X + (c.u0 + i / NP) * w; g.line([[x, y + 24], [x, y + 24 + 10 * a]], { color: "ink", lw: 0.8, alpha: a }); }
+        g.text(X, y + 50, `${NP} pointers, spacing 1/${NP}`, { size: 11, color: "ink2", align: "left", alpha: a });
+        const cnt = {}; c.idx.forEach((j) => (cnt[j] = (cnt[j] || 0) + 1)); const tops = Object.entries(cnt).sort((a2, b2) => b2[1] - a2[1]).slice(0, 4);
+        side(g, [[`N_eff before: ${c.ne.toFixed(1)}`, { mono: true }], [`distinct survivors: ${keep.size}`, { mono: true, bold: true }], [`most copies: ${tops.map((e) => e[1]).join(", ")}`, { mono: true }], ["new weights: all 1/" + NP, { mono: true }]], y + 84); } },
+    { title: "Repeat every time step", dur: 5.5,
+      text: `Predict, weight, normalise, resample when needed, at every step. One distance reading fits several places, so for a while the cloud sits in a few separate clumps and their mean (×) falls between them: the error (bars) peaks at ${f2(Math.max(...CYC.map(err)))}. As the robot moves, only one clump keeps matching the readings; the cloud collapses onto the robot and follows it, error ${f2(err(CYC[15]))}. (With this ambiguous sensor some runs lock onto a wrong clump for a long time.)`,
+      draw(g, p) { const k = Math.min(15, Math.floor(g.seg(p, 0, 0.95) * 16)), c = CYC[k], b = room(g, c, { z: 0.35 }); cloud(g, b, c.after, c.wa);
+        g.line(CYC.slice(0, k + 1).map((q) => P(b, q.tr)), { color: "s2", lw: 1.6 }); g.line(CYC.slice(0, k + 1).map((q) => P(b, q.est)), { color: "ink", lw: 1.2, dash: [3, 3] }); robot(g, b, c.tr); cross(g, b, c.est);
+        const er = CYC.slice(0, k + 1).map((q) => Math.hypot(q.est[0] - q.tr[0], q.est[1] - q.tr[1])), X = RX(g), w = RW(g);
+        side(g, [[`t = ${k + 1}`, { bold: true }], [`N_eff ${c.ne.toFixed(0)} → ${c.idx ? "resampled" : "kept"}`, { mono: true }], [`error ${f2(er[k])}`, { mono: true, color: "s2", bold: true }]]);
+        g.text(X, 104, "estimate error per step", { size: 11, color: "ink2", align: "left" }); g.bars(X, 114, w, 80, er, { tone: "s2", max: Math.max(...CYC.map((q) => Math.hypot(q.est[0] - q.tr[0], q.est[1] - q.tr[1]))) }); } },
+  ];
+  L.flow({ title: "Watch a particle filter run: predict, weight, normalise, resample", steps, height: (w) => Math.max(310, Math.min(370, w * 0.58)) });
+})();
 </script>
 </body></html>

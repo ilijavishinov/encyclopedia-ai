@@ -96,5 +96,66 @@ function draw() {
   L.readout("#ro", { "training RMSE": L.fmt(rmse(F.pred.slice(0, NT), y.slice(0, NT)), 2), "forecast RMSE (1.5 years)": L.fmt(rmse(F.pred.slice(NT), ft), 2), "repeat last year: RMSE": L.fmt(rmse(snv, ft), 2), "active bends (of 25)": F.del.filter((d) => Math.abs(d) > 0.02).length, "estimated sale effect (true 25)": v.hol ? L.fmt(F.th[F.th.length - 1] * F.sc, 1) : "not modelled", "inside 80% interval": L.pct(L.mean(ft.map((q, h) => +(q >= B.lo[h] && q <= B.hi[h]))), 0) });
 }
 draw();
+// ---- mechanism flow: changepoint hinges, Fourier season, holiday column, sparse fit, forecast with simulated bends (uses the lab's data, row, fit, bands) ----
+(() => {
+  const N0 = 6, tau = 10 ** -1.3, y = data(), F = fit(y, tau, N0, true), Bn = bands(F), TT = NT + NF, sc = F.sc, th = F.th, xs = (t) => t / NT;
+  const act = L.range(NC).filter((j) => Math.abs(th[2 + j]) > 0.02), hinge = (t, upto) => sc * (th[0] + th[1] * xs(t) + act.slice(0, upto).reduce((s, j) => s + th[2 + j] * Math.max(0, xs(t) - CP[j]), 0));
+  const fou = (t, n) => sc * L.range(n).reduce((s, k) => { const a = (2 * Math.PI * (k + 1) * t) / W; return s + th[2 + NC + 2 * k] * Math.cos(a) + th[3 + NC + 2 * k] * Math.sin(a); }, 0);
+  const hol = th[th.length - 1] * sc, H = (t) => (SALE.includes(t) ? hol : 0), seas = (t) => fou(t, N0);
+  const R = L.Random(11), lam = L.mean(F.del.map(Math.abs)), SIM = L.range(6).map(() => { let g2 = 0, sl = 0; return L.range(NF).map(() => { if (R.u() < NC / NT) sl += (R.u() < 0.5 ? -1 : 1) * R.exp(1) * lam * sc / NT; g2 += sl; return g2; }); });
+  const lo = Math.min(...y, ...Bn.lo) - 4, hi = Math.max(...y, ...Bn.hi) + 4;
+  const main = (g, h = g.H - 34, T = TT) => { const x0 = 44, y0 = 10, w = g.W - 60; g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); const X = (t) => x0 + 4 + (t / (T - 1)) * (w - 8), Y = (v) => y0 + h - 4 - ((v - lo) / (hi - lo)) * (h - 8);
+    [0, 1, 2, 3, 4, 5].forEach((yr) => yr * W < T && g.text(X(yr * W), y0 + h + 11, `year ${yr}`, { size: 10.5, color: "ink2" })); return { X, Y, x0, y0, w, h }; };
+  const pts = (g, P, { upto = NT, alpha = 0.6 } = {}) => { for (let t = 0; t < upto; t++) g.dot(P.X(t), P.Y(y[t]), 1.8, { tone: "s1", alpha }); };
+  const curve = (g, P, f, { from = 0, to = NT, tone = "s3", lw = 2.4, alpha = 1, dash } = {}) => g.line(L.range(from, to).map((t) => [P.X(t), P.Y(f(t))]), { color: tone, lw, alpha, dash });
+  const steps = [
+    { how: 0, title: "A trend that may bend at 25 places", dur: 5,
+      text: `25 potential changepoints sit evenly over the first 80% of the history (ticks). The trend is a straight line plus one hinge $\\delta_j\\,(t-s_j)_+$ per changepoint. After fitting, only ${act.length} of the 25 have a noticeable $\\delta_j$; adding them one by one bends the line into the estimated trend (green).`,
+      draw(g, p) {
+        const P = main(g); pts(g, P, { alpha: 0.35 }); CP.forEach((s, j) => { const on = act.includes(j); g.line([[P.X(s * NT), P.y0 + P.h - 10], [P.X(s * NT), P.y0 + P.h]], { color: on ? "s3" : "ink2", lw: on ? 2.5 : 1.2 }); });
+        const k = Math.round(g.seg(p, 0.1, 0.9) * act.length); curve(g, P, (t) => hinge(t, k), { lw: 2.6 }); if (k > 0) { const j = act[k - 1]; g.ring(P.X(CP[j] * NT), P.Y(hinge(CP[j] * NT, k)), 8, { tone: "s3" }); g.chip(P.X(CP[j] * NT), P.y0 + 18, `δ = ${(th[2 + j] * sc / NT).toFixed(2)} per week`, { tone: "s3", size: 11 }); }
+        g.text(P.x0 + 8, P.y0 + P.h - 18, `hinges added: ${k} of ${act.length}`, { size: 11.5, align: "left", bold: true });
+      } },
+    { how: 1, title: "The yearly shape from sine and cosine waves", dur: 5,
+      text: `The season is $\\sum_{n=1}^{${N0}}\\big(a_n\\cos\\frac{2\\pi nt}{52}+b_n\\sin\\frac{2\\pi nt}{52}\\big)$. Wave 1 gives a smooth up-and-down over the year; each higher wave adds a finer detail, here the late-year peak and the summer dip. Dashed: the true shape.`,
+      draw(g, p) {
+        const x0 = 50, y0 = 14, w = g.W - 70, h = g.H - 44, n = Math.max(1, Math.min(N0, 1 + Math.floor(g.seg(p, 0, 0.9) * N0))), vals = L.range(W).map((t) => trueS(t)), m = Math.max(...vals.map(Math.abs)) * 1.3, X = (t) => x0 + (t / (W - 1)) * w, Y = (v) => y0 + h / 2 - (v / m) * (h / 2);
+        g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis", lw: 1 }); [0, 3, 6, 9].forEach((mo) => g.text(X((mo * W) / 12), y0 + h + 11, `month ${mo}`, { size: 10.5, color: "ink2" }));
+        g.line(L.range(W).map((t) => [X(t), Y(trueS(t))]), { color: "ink2", lw: 1.4, dash: [5, 4] });
+        g.line(L.range(W).map((t) => [X(t), Y(fou(t, n) - fou(t, n - 1))]), { color: "s4", lw: 1.4, alpha: 0.9 });
+        g.line(L.range(W).map((t) => [X(t), Y(fou(t, n))]), { color: "s2", lw: 2.6 });
+        g.chip(x0 + 8, y0 + 16, `waves 1…${n}`, { tone: "s2", align: "left" }); g.chip(x0 + 8, y0 + 42, `wave ${n} alone`, { tone: "s4", align: "left" });
+      } },
+    { how: 2, title: "One indicator column for the sale event", dur: 4,
+      text: `The yearly sale falls in a different week each year (weeks ${SALE.map((t) => t % W).join(", ")}). A column that is 1 in those weeks and 0 elsewhere lets the fit learn one extra amount for it: ${hol.toFixed(1)} (true 25). Known future dates are already in the column.`,
+      draw(g, p) {
+        const P = main(g, g.H * 0.58); pts(g, P); SALE.forEach((t, k) => { const u = g.seg(p, 0.1 + 0.1 * k, 0.3 + 0.1 * k); if (t < NT) g.ring(P.X(t), P.Y(y[t]), 7, { tone: "accent", alpha: u }); });
+        const y1 = P.y0 + P.h + 24, h1 = g.H - y1 - 8; g.box(P.x0, y1, P.w, h1, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(P.x0 - 4, y1 + h1 / 2, "h(t)", { size: 11, color: "ink2", align: "right" });
+        SALE.forEach((t, k) => { const u = g.seg(p, 0.1 + 0.1 * k, 0.3 + 0.1 * k); g.box(P.X(t) - 3, y1 + 6, 6, h1 - 12, { tone: t < NT ? "accent" : "s2", alpha: u, r: 2 }); });
+        g.chip(P.X(TT - 1) - 4, y1 + h1 / 2, `effect ${hol.toFixed(1)}`, { tone: "accent", align: "right", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Fit all parts at once, bending costs extra", dur: 4.5,
+      text: `All columns (2 for the line, 25 hinges, ${2 * N0} waves, 1 event) are fitted together by least squares plus a Laplace penalty $\\sum|\\delta_j|/\\tau$ with $\\tau=${tau.toFixed(3)}$. Like the lasso, it sets most $\\delta_j$ to almost exactly 0 (bars) and keeps a few real bends. Model = trend + season + event.`,
+      draw(g, p) {
+        const P = main(g, g.H * 0.6); pts(g, P); const u = g.seg(p, 0.05, 0.3), v = g.seg(p, 0.3, 0.55), w = g.seg(p, 0.55, 0.8);
+        curve(g, P, F.trend.length ? (t) => F.trend[t] : () => 0, { alpha: u }); if (v > 0) curve(g, P, (t) => F.trend[t] + seas(t) * v, { tone: "s2", lw: 1.6, alpha: 0.8 }); if (w > 0) curve(g, P, (t) => F.trend[t] + seas(t) + H(t) * w, { tone: "s2", lw: 2 });
+        g.chip(P.x0 + 8, P.y0 + 16, w > 0 ? "trend + season + event" : v > 0 ? "trend + season" : "trend", { tone: w > 0 || v > 0 ? "s2" : "s3", align: "left" });
+        const y1 = P.y0 + P.h + 22, h1 = g.H - y1 - 6, Z = y1 + h1 / 2, mx = Math.max(...F.del.map(Math.abs)) || 1; g.line([[P.x0, Z], [P.x0 + P.w, Z]], { color: "axis", lw: 1 }); g.text(P.x0 - 4, Z, "δⱼ", { size: 11, color: "ink2", align: "right" });
+        F.del.forEach((d, j) => { const bh = (d / mx) * (h1 / 2 - 2) * g.seg(p, 0.7, 1); g.box(P.X(CP[j] * NT) - 3, Math.min(Z, Z - bh), 6, Math.abs(bh) + 0.1, { tone: Math.abs(d) > 0.02 ? "s3" : "ink2", r: 1, lw: 0.5 }); });
+      } },
+    { how: 4, title: "Forecast: extend, repeat, add, and simulate bends", dur: 5,
+      text: `The last slope is carried forward, the season repeats and the known sale weeks are added (orange line). For the band, new bends are simulated at the historical rate (25 per 4 years) and average size; thin green lines are 6 such trend futures. The shaded band is the 10–90% range of 400 simulations plus noise.`,
+      draw(g, p) {
+        const P = main(g); pts(g, P, { alpha: 0.45 }); const u = g.seg(p, 0, 0.35), v = g.seg(p, 0.35, 0.7), w = g.seg(p, 0.7, 1), k = Math.round(u * NF);
+        g.line([[P.X(NT - 0.5), P.y0], [P.X(NT - 0.5), P.y0 + P.h]], { color: "ink2", dash: [4, 4], lw: 1 }); curve(g, P, (t) => F.trend[t], { tone: "s3", lw: 1.6, alpha: 0.6 });
+        if (w > 0) g.line([...L.range(NF).map((h2) => [P.X(NT + h2), P.Y(Bn.hi[h2])]), ...L.range(NF).reverse().map((h2) => [P.X(NT + h2), P.Y(Bn.lo[h2])])], { close: true, fill: g.a("s2", 0.2 * w), color: "s2", lw: 0.5, alpha: w });
+        if (v > 0) SIM.forEach((s) => g.line(L.range(Math.round(v * NF)).map((h2) => [P.X(NT + h2), P.Y(F.trend[NT + h2] + s[h2])]), { color: "s3", lw: 1, alpha: 0.7 }));
+        if (k > 0) curve(g, P, (t) => F.pred[t], { from: NT, to: NT + k, tone: "s2", lw: 2.2 });
+        g.line(L.range(NT, TT).map((t) => [P.X(t), P.Y(y[t])]), { color: "s1", lw: 1, alpha: 0.5 * w, dash: [2, 3] });
+        g.text(P.X(NT) + 6, P.y0 + 14, "forecast →", { size: 11, color: "ink2", align: "left" });
+      } },
+  ];
+  L.flow({ title: "Watch Prophet run: trend hinges, Fourier season, events, sparse fit, forecast", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -130,5 +130,167 @@ function draw() {
   L.readout("#ro", { [`true corr(${i + 1}, ${j + 1})`]: L.fmt(toCorr(C.Sig)[i][j], 3), "sample corr": L.fmt(toCorr(C.S)[i][j], 3), "condition number: true": cn(ep), "sample": cn(es), "‖S − Σ‖ / ‖Σ‖": rel(C.S), "Ledoit–Wolf α": L.fmt(C.alpha, 3), "‖Ŝ_LW − Σ‖ / ‖Σ‖": rel(C.Slw) });
 }
 draw();
+// ---- mechanism flow: from a small data table to S, R, eigen-axes, PSD and shrinkage (same colour scale as the lab's matrices) ----
+(() => {
+  const R = L.Random(23), N = 8, D = 3, SUB = ["₁", "₂", "₃"];
+  const raw = L.range(N).map(() => { const f = R.n(); return [5 + 0.9 * f + 0.45 * R.n(), 10 + 1.6 * f + 1.1 * R.n(), 3 - 0.5 * f + 0.8 * R.n()].map((v) => Math.round(v * 10) / 10); });
+  const mean = L.range(D).map((j) => L.mean(raw.map((r) => r[j])));
+  const X = raw.map((r) => r.map((v, j) => v - mean[j]));
+  const S = L.range(D).map((i) => L.range(D).map((j) => L.sum(X.map((x) => x[i] * x[j])) / (N - 1)));
+  const Rm = S.map((r, i) => r.map((v, j) => v / Math.sqrt(S[i][i] * S[j][j])));
+  const E = L.eigSym(S), lam = E.values, Q = L.range(D).map((k) => E.vectors.map((r) => r[k]));
+  Q.forEach((q) => { if (q[0] < 0) q.forEach((_, k) => (q[k] = -q[k])); });
+  const prod = X.map((x) => x[0] * x[1]), sum01 = L.sum(prod);
+  // Ledoit–Wolf, same formula as the lab
+  const Sm = S.map((r) => r.map((v) => (v * (N - 1)) / N)), mu = L.sum(L.range(D).map((i) => Sm[i][i])) / D;
+  const d2 = L.sum(Sm.flat().map((v, k) => (v - (k % (D + 1) === 0 ? mu : 0)) ** 2)) / D;
+  let b2 = 0; X.forEach((x) => { let s = 0; for (let i = 0; i < D; i++) for (let j = 0; j < D; j++) s += (x[i] * x[j] - Sm[i][j]) ** 2; b2 += s / D; }); b2 = Math.min(b2 / (N * N), d2);
+  const alpha = d2 > 0 ? b2 / d2 : 1, muS = L.sum(L.range(D).map((i) => S[i][i])) / D, Slw = S.map((r, i) => r.map((v, j) => (1 - alpha) * v + (i === j ? alpha * muS : 0)));
+  const lamLW = L.eigSym(Slw).values, lamM = lam;
+  const f1 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(1), f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const vmax = Math.max(...S.flat().map(Math.abs));
+  // matrix painter in the lab's diverging colours; show(r, c) -> 0..1 alpha of the value
+  function mat(g, x, y, cs, M, { show = () => 1, hl = [], fmt = f2, vm = vmax, title } = {}) {
+    if (title) g.text(x + (D * cs) / 2, y - 12, title, { size: 12, bold: true });
+    for (let r = 0; r < D; r++) for (let c = 0; c < D; c++) {
+      const u = show(r, c), v = M[r][c], t = L.clamp(v / vm, -1, 1);
+      g.box(x + c * cs, y + r * cs, cs - 2, cs - 2, { fill: "surface", stroke: "grid", r: 3, lw: 1 });
+      g.box(x + c * cs, y + r * cs, cs - 2, cs - 2, { fill: L.rgbStr(L.div(t)), stroke: hl.some(([a, b]) => a === r && b === c) ? "ink" : "grid", lw: hl.some(([a, b]) => a === r && b === c) ? 2.5 : 1, r: 3, alpha: u });
+      g.text(x + c * cs + cs / 2 - 1, y + r * cs + cs / 2 - 1, fmt(v), { size: Math.min(12.5, cs * 0.3), mono: true, color: Math.abs(t) > 0.6 ? "#ffffff" : "ink", alpha: u });
+    }
+    for (let k = 0; k < D; k++) { g.text(x - 9, y + k * cs + cs / 2, "x" + SUB[k], { size: 11, color: "ink2", alpha: 0.9 }); g.text(x + k * cs + cs / 2, y + D * cs + 8, "x" + SUB[k], { size: 11, color: "ink2" }); }
+  }
+  const rowH = (g) => Math.min(25, (g.H - 64) / (N + 2));
+  function table(g, x0, y0, cw, heads, cell, { rowA = () => 1 } = {}) {
+    const rh = rowH(g);
+    heads.forEach((h, j) => g.text(x0 + (j + 0.5) * cw, y0, h, { size: 12, bold: true }));
+    g.line([[x0, y0 + 11], [x0 + heads.length * cw, y0 + 11]], { color: "axis", lw: 1 });
+    for (let k = 0; k < N; k++) heads.forEach((_, j) => cell(k, j, x0 + (j + 0.5) * cw, y0 + 12 + (k + 0.6) * rh, rowA(k)));
+    return y0 + 12 + N * rh;
+  }
+  const sgnTone = (v) => (v >= 0 ? "s2" : "s1");
+  // 3-D view of the centred cloud
+  const sc3 = Math.max(...X.flat().map(Math.abs));
+  function proj(v, th, cx, cy, s) { const a = Math.cos(th) * v[0] - Math.sin(th) * v[1], dep = Math.sin(th) * v[0] + Math.cos(th) * v[1]; return [cx + s * a, cy - s * (0.92 * v[2] - 0.38 * dep)]; }
+  const steps = [
+    { how: 0, title: "Centre every variable", dur: 4,
+      text: `Eight rows, three variables. First compute each column's mean (x̄₁ = ${f2(mean[0])}, x̄₂ = ${f2(mean[1])}, x̄₃ = ${f2(mean[2])}) and subtract it. The cloud slides so that its centre sits at the origin; its shape does not change.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.45, 0.85), cw = Math.min(62, g.W * 0.085), x0 = 14;
+        const y1 = table(g, x0, 16, cw, ["x₁", "x₂", "x₃"], (k, j, x, y) => {
+          g.text(x, y, raw[k][j].toFixed(1), { size: 12, mono: true, alpha: 1 - u });
+          g.text(x, y, f1(X[k][j]), { size: 12, mono: true, bold: true, color: sgnTone(X[k][j]), alpha: u });
+        });
+        const ma = g.seg(p, 0.12, 0.4);
+        g.line([[x0, y1 + 3], [x0 + 3 * cw, y1 + 3]], { color: "axis", lw: 1, alpha: ma });
+        mean.forEach((m, j) => g.text(x0 + (j + 0.5) * cw, y1 + 16, f2(m), { size: 12, mono: true, bold: true, color: "accent-ink", alpha: ma }));
+        g.text(x0 + 3 * cw + 8, y1 + 16, "mean", { size: 11.5, align: "left", color: "ink2", alpha: ma });
+        g.text(x0 + 3 * cw + 8, 16, u > 0.5 ? "x − x̄" : "raw", { size: 11.5, align: "left", color: "ink2" });
+        // scatter x1 vs x2
+        const px = x0 + 3 * cw + 60, pw = g.W - px - 14, py = 22, ph = g.H - 60;
+        const xr = [-3, 7.5], yr = [-6, 15], sx = (v) => px + ((v - xr[0]) / (xr[1] - xr[0])) * pw, sy = (v) => py + ph - ((v - yr[0]) / (yr[1] - yr[0])) * ph;
+        g.box(px, py, pw, ph, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+        g.line([[sx(0), py], [sx(0), py + ph]], { color: "axis", lw: 1 }); g.line([[px, sy(0)], [px + pw, sy(0)]], { color: "axis", lw: 1 });
+        g.text(px + pw - 4, sy(0) - 9, "x₁", { size: 11.5, align: "right", color: "ink2" }); g.text(sx(0) + 6, py + 10, "x₂", { size: 11.5, align: "left", color: "ink2" });
+        raw.forEach((r, k) => g.dot(sx(g.lerp(r[0], X[k][0], u)), sy(g.lerp(r[1], X[k][1], u)), 4.5, { tone: "s1", alpha: 0.85 }));
+        const mx = sx(g.lerp(mean[0], 0, u)), my = sy(g.lerp(mean[1], 0, u));
+        g.line([[mx - 8, my], [mx + 8, my]], { color: "accent", lw: 2.5, alpha: ma }); g.line([[mx, my - 8], [mx, my + 8]], { color: "accent", lw: 2.5, alpha: ma });
+        g.text(mx + 10, my - 12, "mean", { size: 11.5, align: "left", color: "accent-ink", alpha: ma });
+        g.text(px + pw / 2, py + ph + 16, "x₁ against x₂: the cloud moves to the origin", { size: 11.5, color: "ink2" });
+      } },
+    { how: 0, title: "Multiply deviations, then average", dur: 5,
+      text: `For the pair (x₁, x₂), multiply the two deviations in every row. Rows where both are above or both below their mean give positive products. The sum is ${f2(sum01)}; divided by n − 1 = 7 it gives $S_{12}=${f2(S[0][1])}$. The same recipe fills every cell; the diagonal ($i=j$) holds the variances.`,
+      draw(g, p) {
+        const cw = Math.min(66, g.W * 0.095), x0 = 12, done = (k) => g.seg(p, 0.05 + 0.065 * k, 0.11 + 0.065 * k);
+        const cur = Math.min(N - 1, Math.floor((p - 0.05) / 0.065));
+        const y1 = table(g, x0, 16, cw, ["x₁−x̄₁", "x₂−x̄₂", "product"], (k, j, x, y, a) => {
+          if (j < 2) g.text(x, y, f1(X[k][j]), { size: 12, mono: true, color: sgnTone(X[k][j]), bold: k === cur && p < 0.6 });
+          else g.text(x, y, f2(prod[k]), { size: 12, mono: true, bold: true, color: sgnTone(prod[k]), alpha: done(k) });
+        });
+        if (p < 0.6 && cur >= 0) { const rh = rowH(g); g.box(x0 - 3, 28 + cur * rh, 3 * cw + 6, rh, { fill: "rgba(0,0,0,0)", stroke: "accent", lw: 1.5, r: 4 }); }
+        const su = g.seg(p, 0.58, 0.7);
+        g.line([[x0 + 2 * cw, y1 + 3], [x0 + 3 * cw, y1 + 3]], { color: "axis", lw: 1, alpha: su });
+        g.text(x0 + 2.5 * cw, y1 + 16, "Σ " + f2(sum01), { size: 12, mono: true, bold: true, alpha: su });
+        g.text(x0 + 2.5 * cw, y1 + 34, "÷ 7 = " + f2(S[0][1]), { size: 12, mono: true, bold: true, color: "accent-ink", alpha: g.seg(p, 0.66, 0.76) });
+        const cs = Math.min(62, (g.H - 80) / 3), mx = Math.max(x0 + 3 * cw + 70, g.W - 3 * cs - 40), my = 50;
+        mat(g, mx, my, cs, S, { show: (r, c) => ((r === 0 && c === 1) || (r === 1 && c === 0) ? g.seg(p, 0.72, 0.82) : g.seg(p, 0.84, 1)), hl: [[0, 1], [1, 0]], title: "sample covariance S" });
+        g.arrow(x0 + 3 * cw + 6, y1 + 34, mx - 22, my + cs * 0.5, { p: g.seg(p, 0.66, 0.8), color: "accent", bend: 0.08 });
+        g.text(mx + 1.5 * cs, my + 3 * cs + 26, "diagonal = variances", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "Divide by the standard deviations", dur: 4,
+      text: `Each entry is divided by the two standard deviations: $R_{12}=S_{12}/\\sqrt{S_{11}S_{22}}=${f2(S[0][1])}/\\sqrt{${f2(S[0][0])}\\cdot${f2(S[1][1])}}=${f2(Rm[0][1])}$. The diagonal becomes 1 and units disappear: x₂ has the largest variance (${f2(S[1][1])}) but that no longer dominates the colours.`,
+      draw(g, p) {
+        const cs = Math.min(74, (g.H - 110) / 3), gap = Math.max(70, g.W - 6 * cs - 80), xa = 40, xb = xa + 3 * cs + gap, y = 40;
+        mat(g, xa, y, cs, S, { title: "covariance S", hl: [[0, 1], [0, 0], [1, 1]] });
+        const order = [[0, 1], [1, 0], [0, 0], [1, 1], [2, 2], [0, 2], [2, 0], [1, 2], [2, 1]];
+        mat(g, xb, y, cs, Rm, { title: "correlation R", vm: 1, show: (r, c) => g.seg(p, 0.2 + 0.07 * order.findIndex(([a, b]) => a === r && b === c), 0.3 + 0.07 * order.findIndex(([a, b]) => a === r && b === c)), hl: [[0, 1]] });
+        g.arrow(xa + 3 * cs + 8, y + 1.5 * cs, xb - 18, y + 1.5 * cs, { p: g.seg(p, 0, 0.25), color: "accent" });
+        g.text((xa + 3 * cs + xb) / 2 - 5, y + 1.5 * cs - 14, "÷ √(Sᵢᵢ Sⱼⱼ)", { size: 12.5, bold: true, color: "accent-ink" });
+        g.text(g.W / 2, y + 3 * cs + 40, `R₁₂ = ${f2(S[0][1])} / √(${f2(S[0][0])} × ${f2(S[1][1])}) = ${f2(Rm[0][1])}`, { size: 13, mono: true, alpha: g.seg(p, 0.2, 0.4), max: g.W - 20 });
+      } },
+    { how: 2, title: "Diagonalise: the axes of the cloud", dur: 5,
+      text: `$S=Q\\Lambda Q^\\top$ gives three perpendicular directions. Along $q_1$ the eight centred points spread most (variance λ₁ = ${f2(lam[0])}), along $q_3$ least (λ₃ = ${f2(lam[2])}). The arrows are drawn ±2√λ long; the view rotates so you can see they fit the 3-D cloud.`,
+      draw(g, p) {
+        const lw = Math.min(210, g.W * 0.32), cx = lw + (g.W - lw) / 2, cy = g.H / 2 + 8, s = Math.min(g.W - lw, g.H) / (2.6 * sc3), th = 0.6 + 1.3 * p;
+        const ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]], Lx = sc3 * 1.05;
+        ax.forEach((a, k) => { const A = proj(a.map((v) => v * Lx), th, cx, cy, s), B = proj(a.map((v) => -v * Lx), th, cx, cy, s); g.line([B, A], { color: "grid", lw: 1.2 }); g.text(A[0] + 8, A[1] - 6, "x" + SUB[k], { size: 11.5, color: "ink2" }); });
+        X.forEach((x) => { const P = proj(x, th, cx, cy, s); g.dot(P[0], P[1], 4.5, { tone: "s1", alpha: 0.85 }); });
+        const T = ["s3", "s4", "s5"];
+        Q.forEach((q, k) => { const u = g.seg(p, 0.1 + 0.22 * k, 0.32 + 0.22 * k), Lq = 2 * Math.sqrt(Math.max(lam[k], 0));
+          const A = proj(q.map((v) => v * Lq), th, cx, cy, s), B = proj(q.map((v) => -v * Lq), th, cx, cy, s);
+          g.arrow(cx, cy, A[0], A[1], { p: u, color: T[k], lw: 3 }); g.arrow(cx, cy, B[0], B[1], { p: u, color: T[k], lw: 3, head: 0 });
+          g.text(A[0] + 10, A[1] + 2, "q" + SUB[k], { size: 12.5, bold: true, color: T[k], alpha: u });
+          const y = 26 + k * 60;
+          g.box(10, y, lw - 10, 50, { tone: T[k], alpha: u, r: 6 });
+          g.text(20, y + 15, `λ${SUB[k]} = ${f2(lam[k])}`, { size: 13, bold: true, align: "left", alpha: u });
+          g.text(20, y + 35, `q${SUB[k]} = (${q.map(f2).join(", ")})`, { size: 11.5, mono: true, align: "left", alpha: u, max: lw - 24 }); });
+        g.wrap(12, 26 + 3 * 60 + 4, `λ₁ + λ₂ + λ₃ = ${f2(L.sum(lam))} = total variance (trace of S)`, lw - 14, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Every direction has variance ≥ 0", dur: 5,
+      text: `Turn a unit weight vector $w$ from $q_1$ through $q_3$ to $-q_1$ and project the points onto it. Their variance is exactly $w^\\top S w$. It swings between λ₁ = ${f2(lam[0])} and λ₃ = ${f2(lam[2])} but can never drop below 0: a spread cannot be negative. That is positive semi-definiteness.`,
+      draw(g, p) {
+        const th = Math.PI * p, w = L.range(D).map((k) => Math.cos(th) * Q[0][k] + Math.sin(th) * Q[2][k]);
+        const proj1 = X.map((x) => L.sum(x.map((v, k) => v * w[k]))), vr = L.sum(proj1.map((v) => v * v)) / (N - 1);
+        const qf = L.sum(L.range(D).map((i) => L.sum(L.range(D).map((j) => w[i] * S[i][j] * w[j]))));
+        // left: curve of w'Sw against angle
+        const px = 46, pw = g.W * 0.46 - 50, py = 26, ph = g.H - 78, top = lam[0] * 1.12, sx = (a) => px + (a / Math.PI) * pw, sy = (v) => py + ph - (v / top) * ph;
+        g.line([[px, py], [px, py + ph], [px + pw, py + ph]], { color: "axis", lw: 1 });
+        g.text(px - 6, sy(0), "0", { size: 11, align: "right", color: "ink2" }); g.text(px - 6, sy(lam[0]), f1(lam[0]), { size: 11, align: "right", color: "ink2" });
+        g.line([[px, sy(lam[0])], [px + pw, sy(lam[0])]], { color: "s3", lw: 1, dash: [4, 4] }); g.line([[px, sy(lam[2])], [px + pw, sy(lam[2])]], { color: "s5", lw: 1, dash: [4, 4] });
+        g.text(px + pw, sy(lam[2]) - 9, "λ₃", { size: 11.5, align: "right", color: "s5", bold: true }); g.text(px + pw, sy(lam[0]) - 9, "λ₁", { size: 11.5, align: "right", color: "s3", bold: true });
+        const cur = L.range(61).map((k) => (k / 60) * th).map((a) => [sx(a), sy(lam[0] * Math.cos(a) ** 2 + lam[2] * Math.sin(a) ** 2)]);
+        g.line(cur, { color: "accent", lw: 2.5 }); g.dot(sx(th), sy(qf), 5, { tone: "accent" });
+        g.text(px, py + ph + 14, "w = q₁", { size: 11, align: "left", color: "ink2" }); g.text(px + pw, py + ph + 14, "w = −q₁", { size: 11, align: "right", color: "ink2" });
+        g.text(px + pw / 2, py + ph + 14, "w = q₃", { size: 11, color: "ink2" });
+        g.text(px + 4, py - 12, "wᵀSw", { size: 12, bold: true, align: "left", color: "accent-ink" });
+        // right: projections on w
+        const rx = g.W * 0.52, rw = g.W - rx - 16, ly = g.H * 0.42, m = Math.max(...X.map((x) => Math.hypot(...x))) * 1.05, s1 = (v) => rx + rw / 2 + (v / m) * (rw / 2);
+        g.text(rx + rw / 2, 24, `w = (${w.map(f2).join(", ")})`, { size: 12, mono: true });
+        g.line([[rx, ly], [rx + rw, ly]], { color: "axis", lw: 1.5 }); g.text(rx + rw, ly + 14, "projection wᵀx", { size: 11, align: "right", color: "ink2" });
+        const sd = Math.sqrt(vr); g.box(s1(-sd), ly - 22, s1(sd) - s1(-sd), 12, { tone: "accent", r: 3 });
+        g.text(s1(0), ly - 34, "± 1 SD", { size: 11, color: "accent-ink" });
+        proj1.forEach((v) => g.dot(s1(v), ly, 5, { tone: "s1", alpha: 0.85 }));
+        g.text(rx + rw / 2, ly + 46, `spread of the 8 projections = ${f2(vr)}`, { size: 12.5 });
+        g.text(rx + rw / 2, ly + 68, `wᵀSw = ${f2(qf)}  ≥ 0`, { size: 13.5, bold: true, color: "accent-ink" });
+      } },
+    { how: 4, title: "Shrink towards a sphere", dur: 4.5,
+      text: `Sample eigenvalues are too spread out: the largest too large, the smallest too small. Ledoit–Wolf blends S with (tr S / d)·I, the sphere with the same average variance ${f2(muS)}. From these 8 rows it picks α = ${f2(alpha)}: each eigenvalue moves ${Math.round(alpha * 100)}% of the way to ${f2(muS)}, and off-diagonal entries shrink by the same factor. With n close to d, α would be much larger.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.2, 0.75), bx = 50, bw = g.W * 0.42 - 50, by = 34, bh = g.H - 90, top = Math.max(...lamM) * 1.1, sy = (v) => by + bh - (v / top) * bh;
+        g.line([[bx, by], [bx, by + bh], [bx + bw, by + bh]], { color: "axis", lw: 1 }); g.text(bx + 2, by - 14, "eigenvalues", { size: 12, bold: true, align: "left" });
+        g.line([[bx, sy(muS)], [bx + bw, sy(muS)]], { color: "ink2", lw: 1, dash: [5, 4] }); g.text(bx + bw, sy(muS) - 9, "average " + f2(muS), { size: 11, align: "right", color: "ink2" });
+        const cwid = bw / 3;
+        lamM.forEach((l, k) => { const v = g.lerp(l, lamLW[k], u), x = bx + (k + 0.25) * cwid, w = cwid * 0.5;
+          g.box(x, sy(v), w, by + bh - sy(v), { fill: g.a(u > 0.02 ? "s3" : "s2", 0.75), stroke: u > 0.02 ? "s3" : "s2", r: 3, lw: 1 });
+          g.box(x, sy(l), w, 0.5, { stroke: "s2", lw: 2, alpha: u > 0.02 ? 1 : 0 }); if (k === 0) g.text(x + w + 4, sy(l), "before", { size: 11, align: "left", color: "s2", alpha: u > 0.02 ? 1 : 0 });
+          g.text(x + w / 2, sy(v) - 10, f2(v), { size: 11.5, mono: true }); g.text(x + w / 2, by + bh + 12, "λ" + SUB[k], { size: 11.5, color: "ink2" }); });
+        const cs = Math.min(58, (g.H - 110) / 3), mx = g.W - 3 * cs - 28, my = 50, Mx = S.map((r, i) => r.map((v, j) => g.lerp(v, Slw[i][j], u)));
+        mat(g, mx, my, cs, Mx, { title: u > 0.5 ? "Ledoit–Wolf estimate" : "sample covariance" });
+        g.chip(mx + 1.5 * cs, my + 3 * cs + 34, `α = ${f2(alpha * u)}`, { tone: "s3", size: 12.5 });
+        g.text(g.W * 0.5, g.H - 14, "(1 − α)·S + α·(tr S / d)·I", { size: 12.5, mono: true, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch it run: from a data table to S, R and its axes", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

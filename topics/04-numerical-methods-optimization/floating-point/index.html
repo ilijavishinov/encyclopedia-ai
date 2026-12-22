@@ -146,5 +146,66 @@ function draw() {
   }
 }
 draw();
+// ---- mechanism flow: encoding, the grid of a tiny format, rounding, and Kahan summation (reuses the lab's rnd and formats) ----
+(() => {
+  const bf = F.bf16, x0 = 0.1, chain = [x0]; while (chain[chain.length - 1] < 1) chain.push(chain[chain.length - 1] * 2);
+  const E = -(chain.length - 1), frac = x0 / 2 ** E - 1, mf = Math.round(frac * 2 ** bf.m), stored = rnd(x0, bf), ef = E + bias(bf);
+  const BITS = ["0", ...ef.toString(2).padStart(bf.e, "0"), ...mf.toString(2).padStart(bf.m, "0")];
+  const f4 = F.e2m1, F4 = L.range(8).map((c) => { const e = c >> 1, m = c & 1; return { c, e, m, v: e === 0 ? m * 0.5 : (1 + m / 2) * 2 ** (e - bias(f4)) }; });
+  // naive vs Kahan in bfloat16: add 1 eight times to 256
+  const KS = [{ s: 256, k: 256, c: 0 }]; { let s = 256, k = 256, c = 0; for (let i = 0; i < 8; i++) { s = rnd(s + 1, bf); const y = rnd(1 - c, bf), t = rnd(k + y, bf); c = rnd(rnd(t - k, bf) - y, bf); k = t; KS.push({ s, k, c, y }); } }
+  const gap01 = 2 ** (E - bf.m), lo01 = Math.floor(x0 / gap01) * gap01;
+  function bitRow(g, y, { hl = null, alpha = 1 } = {}) {
+    const n = BITS.length, w = Math.min(38, (g.W - 40) / n), x0p = (g.W - w * n) / 2;
+    BITS.forEach((b, k) => { const tone = k === 0 ? "s3" : k <= bf.e ? "s2" : "s1"; g.box(x0p + k * w + 1, y, w - 2, 30, { tone, text: b, size: 14, alpha: alpha * (hl && !hl(k) ? 0.3 : 1) }); });
+    g.text(x0p + w * 0.5, y + 44, "sign", { size: 11, color: "s3", alpha }); g.text(x0p + w * (1 + bf.e / 2), y + 44, `exponent field = ${ef} = E + ${bias(bf)}`, { size: 11, color: "s2", alpha });
+    g.text(x0p + w * (1 + bf.e + bf.m / 2), y + 44, `fraction f = ${mf}/128`, { size: 11, color: "s1", alpha });
+  }
+  function grid4(g, p, mode) {
+    const x0p = 40, x1 = g.W - 30, X = (v) => x0p + (v / 6.4) * (x1 - x0p), y = g.H * 0.45;
+    g.line([[x0p - 10, y], [x1, y]], { color: "axis" });
+    [[0, 1, "subnormal", "s8"], [1, 2, "E = 0", "s1"], [2, 4, "E = 1", "s2"], [4, 6.4, "E = 2", "s4"]].forEach(([a, b, t, c], k) => { const u = mode === "range" ? g.seg(p, 0.1 + 0.12 * k, 0.3 + 0.12 * k) : 0;
+      if (u > 0) { g.ctx.fillStyle = g.a(c, 0.15 * u); g.ctx.fillRect(X(a), y - 70, X(b) - X(a), 90); g.text((X(a) + X(b)) / 2, y - 80, t, { size: 11.5, bold: true, color: c, alpha: u }); } });
+    F4.forEach((q, k) => { const u = g.seg(p, 0.05 + 0.08 * k, 0.25 + 0.08 * k), yy = y - 26 - (k % 2) * 24;
+      g.dot(X(q.v), y, 5, { tone: "s1", alpha: u }); g.line([[X(q.v), y - 6], [X(q.v), yy + 8]], { color: "axis", lw: 1, alpha: u });
+      g.text(X(q.v), yy, `0 ${q.e.toString(2).padStart(2, "0")} ${q.m}`, { size: 11.5, mono: true, alpha: u, color: mode === "range" ? "s2" : "ink" });
+      g.text(X(q.v), y + 20, String(q.v), { size: 11.5, bold: true, alpha: u, color: "s1" }); });
+    return { X, y };
+  }
+  const steps = [
+    { how: 0, title: "Encode 0.1: sign, exponent, fraction", dur: 5,
+      text: `To store $x = 0.1$ in bfloat16, double it until it lands in $[1, 2)$: ${chain.length - 1} doublings give 1.6, so $x = +1.6 \\times 2^{${E}}$. The exponent is stored with a bias of 127 ($${E} + 127 = ${ef}$); the fraction 0.6 gets only 7 bits: $0.6 \\times 128 = 76.8$, rounded to ${mf}.`,
+      draw(g, p) { const cw = Math.min(90, (g.W - 40) / chain.length);
+        chain.forEach((v, k) => { const u = g.seg(p, 0.05 + 0.1 * k, 0.15 + 0.1 * k), x = 20 + cw * k + cw / 2; g.box(x - cw * 0.42, 24, cw * 0.84, 34, { tone: k === chain.length - 1 ? "s1" : "axis", text: v.toPrecision(2), size: 14, alpha: u });
+          if (k) g.text(x - cw / 2, 41, "×2", { size: 10.5, color: "ink2", alpha: u }); });
+        g.text(20, 82, `${chain.length - 1} doublings → E = ${E}, mantissa 1.f = 1.6`, { size: 13, align: "left", bold: true, alpha: g.seg(p, 0.5, 0.65) });
+        bitRow(g, 108, { alpha: g.seg(p, 0.55, 0.85) });
+        g.text(g.W / 2, 196, `stored: (1 + ${mf}/128) × 2^${E} = ${stored}   (relative error ${(Math.abs(stored - x0) / x0).toExponential(1)})`, { size: 13, bold: true, color: "s1", alpha: g.seg(p, 0.8, 1), max: g.W - 20 }); } },
+    { how: 1, title: "Mantissa bits split each binade evenly", dur: 4.5,
+      text: "A tiny format makes the grid visible: FP4 E2M1 has 1 sign, 2 exponent and 1 mantissa bit, so only 8 non-negative values. Inside each power-of-two interval the single mantissa bit gives 2 equal steps, so the gap is always about half the value: relative precision $2^{-1}$, whatever the size.",
+      draw(g, p) { const { X, y } = grid4(g, p, "prec"); const u = g.seg(p, 0.75, 1);
+        [[1, 1.5], [2, 3], [4, 6]].forEach(([a, b]) => { g.arrow(X(a), y + 56, X(b), y + 56, { color: "s7", alpha: u, head: 5 }); g.text((X(a) + X(b)) / 2, y + 70, `gap ${b - a}`, { size: 11, color: "s7", alpha: u }); }); } },
+    { how: 2, title: "Exponent bits set the range", dur: 4.5,
+      text: "The exponent field picks the binade: $2^{E}$ with $E = $ field − bias (bias 1 here). Its largest value gives the largest number, $1.5 \\times 2^2 = 6$; its smallest (field 00) is reserved for 0 and the subnormal 0.5. With 8 exponent bits (FP32, bfloat16) the same scheme reaches $3.4\\times10^{38}$; FP16's 5 bits stop at 65504.",
+      draw(g, p) { const { X, y } = grid4(g, p, "range"); g.chip(X(6), y + 60, "largest = 6", { tone: "s4", alpha: g.seg(p, 0.7, 0.9) }); g.chip(X(0.5), y + 60, "subnormal 0.5", { tone: "s8", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 3, title: "Every result is rounded to the nearest grid point", dur: 5,
+      text: `Top: near 0.1, bfloat16 values are ${gap01.toExponential(2)} apart; 0.1 snaps to the closer one, ${stored}. Bottom: near 256 the gap is 2, so the exact sum $256 + 1 = 257$ is a tie between 256 and 258; ties go to the even mantissa, and the result is 256: the $+1$ is lost.`,
+      draw(g, p) { const pad = 50, w = g.W - 2 * pad;
+        const line = (y, a, b, step, xv, rv, lab, fmt) => { const X = (v) => pad + ((v - a) / (b - a)) * w; g.line([[pad - 10, y], [g.W - pad + 10, y]], { color: "axis" });
+          for (let v = Math.ceil(a / step) * step; v <= b + 1e-12; v += step) { g.line([[X(v), y - 8], [X(v), y + 8]], { color: "ink2", lw: 1.5 }); g.text(X(v), y + 22, fmt(v), { size: 11, mono: true, color: v === rv ? "s1" : "ink2", bold: v === rv }); }
+          const u = g.seg(p, 0.3, 0.7), xx = g.lerp(X(xv), X(rv), u); g.dot(X(xv), y - 26, 5, { tone: "s4" }); g.text(X(xv), y - 42, lab, { size: 12, bold: true, color: "s4" });
+          g.arrow(X(xv), y - 20, xx, y - 6, { p: u > 0 ? 1 : 0, color: "s1" }); if (u >= 1) g.dot(X(rv), y, 6, { tone: "s1" }); };
+        line(g.H * 0.3, lo01 - gap01 * 1.5, lo01 + gap01 * 2.5, gap01, x0, stored, "exact 0.1", (v) => v.toFixed(5));
+        line(g.H * 0.75, 252.5, 261.5, 2, 257, 256, "exact 257", (v) => String(v)); } },
+    { how: 4, title: "Rearranging: compensated (Kahan) summation", dur: 5.5,
+      text: "Add 1 eight times to 256 in bfloat16. The naive sum stays stuck at 256. Kahan keeps the lost part in $c$ and feeds it back: $y = 1 - c$, $t = s + y$, $c = (t - s) - y$. The lost 1 comes back in the next step as $y = 2$, and the sum ends at the exact 264.",
+      draw(g, p) { const k = Math.min(8, Math.floor(p * 8.99)), cols = ["step", "naive s", "Kahan y", "Kahan s", "c (lost part)"], cw = (g.W - 40) / cols.length, rh = Math.min(26, (g.H - 70) / 9.5);
+        cols.forEach((c, j) => g.text(20 + (j + 0.5) * cw, 24, c, { size: 12, bold: true, color: ["ink2", "s4", "s7", "s1", "s8"][j] }));
+        for (let i = 0; i <= k; i++) { const r = KS[i], y = 48 + i * rh, on = i === k;
+          [String(i), String(r.s), i ? String(r.y) : "–", String(r.k), String(r.c)].forEach((s, j) => g.text(20 + (j + 0.5) * cw, y, s, { size: 12.5, mono: true, bold: on, alpha: on ? 1 : 0.6 })); }
+        g.text(20, g.H - 16, `true sum: ${256 + k}   naive: ${KS[k].s}   Kahan: ${KS[k].k}`, { size: 13, bold: true, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch floating point work: store, round, and sum carefully", steps, height: (w) => Math.max(300, Math.min(340, w * 0.55)) });
+})();
 </script>
 </body></html>

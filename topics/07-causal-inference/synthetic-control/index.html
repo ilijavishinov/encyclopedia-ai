@@ -116,5 +116,68 @@ function draw() {
 }
 init(); draw();
 
+// ---- mechanism flow: donor weights found step by step, carried forward, then placebo-tested (lab's world at its defaults) ----
+(() => {
+  const Y0 = Y.map((r) => r.slice()), F0 = { ...fit }, P0 = plc.slice(), T0 = ui.v.T0, pool = F0.pool, n = pool.length, ts = L.range(T), EFF = ts.map(eff);
+  // the lab's projected-gradient weight search, re-run with snapshots of w
+  const KS = [0, 1, 3, 6, 12, 25, 50, 100, 200, 400, 899], snaps = [];
+  { const y = Y0[0], Dd = pool.map((j) => Y0[j].slice(0, T0).map((v, t) => v - y[t])), Gm = Dd.map((p) => Dd.map((q) => L.dot(p, q)));
+    let top = new Array(n).fill(1), lam = 1; for (let k = 0; k < 25; k++) { top = L.matvec(Gm, top); lam = L.norm(top) || 1; top = top.map((v) => v / lam); }
+    let w = new Array(n).fill(1 / n), z = w.slice(), m = 1; const st = 1 / (1.02 * lam);
+    for (let k = 0; k < 900; k++) { if (KS.includes(k)) snaps.push(w.slice()); const g = L.matvec(Gm, z), nw = simplex(z.map((v, j) => v - st * g[j])), m2 = (1 + Math.sqrt(1 + 4 * m * m)) / 2; z = nw.map((v, j) => v + ((m - 1) / m2) * (v - w[j])); w = nw; m = m2; } }
+  const synOf = (w) => ts.map((t) => L.sum(pool.map((j, k) => w[k] * Y0[j][t])));
+  const rms = (a) => Math.sqrt(L.mean(a.map((v) => v * v))), preR = (s) => rms(ts.slice(0, T0).map((t) => Y0[0][t] - s[t]));
+  const SS = snaps.map(synOf), SR = SS.map(preR), syn = F0.syn, gap = F0.gap, truthAvg = L.mean(EFF.slice(T0));
+  const ratio = (f) => f.post / Math.max(1e-9, f.pre), rT = ratio(F0), rank = 1 + P0.filter((f) => ratio(f) >= rT).length, pv = rank / (P0.length + 1);
+  const top3 = pool.map((j, k) => [j, F0.w[k]]).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const all = Y0.flat(), yl = [Math.min(...all) - 3, Math.max(...all) + 3];
+  const geo = (g, bars = true) => { const x0 = 44, x1 = g.W - 14, y0 = 18, y1 = bars ? Math.round(g.H * 0.6) : g.H - 30; return { x0, x1, y0, y1, X: (t) => x0 + (t / (T - 1)) * (x1 - x0), Y: (v) => y1 - ((v - yl[0]) / (yl[1] - yl[0])) * (y1 - y0) }; };
+  const frame = (g, B, lab = "outcome") => { g.line([[B.x0, B.y0], [B.x0, B.y1], [B.x1, B.y1]], { color: "axis", lw: 1 }); g.text(B.x0 + 4, B.y0 - 8, lab, { size: 11, color: "ink2", align: "left" });
+    g.line([[B.X(T0 - 0.5), B.y0], [B.X(T0 - 0.5), B.y1]], { color: "ink", lw: 1.3, dash: [4, 4] }); g.text(B.X(T0 - 0.5) + 4, B.y0 + 2, "treatment starts", { size: 10.5, color: "ink2", align: "left", base: "top" }); };
+  const series = (g, B, v, upto = T, o = {}) => g.line(ts.slice(0, upto).map((t) => [B.X(t), B.Y(v[t])]), o);
+  const wbars = (g, w, hl = []) => { const y0 = g.H * 0.68, h = g.H - y0 - 22, x0 = 44, bw = (g.W - 14 - x0) / n, mx = Math.max(0.5, ...F0.w);
+    g.text(x0 - 6, y0 + 2, "weight", { size: 10.5, color: "ink2", align: "right" }); g.line([[x0, y0 + h], [g.W - 14, y0 + h]], { color: "axis", lw: 1 });
+    w.forEach((v, k) => { const bh = (v / mx) * h; g.box(x0 + k * bw + 2, y0 + h - bh, bw - 4, Math.max(0.5, bh), { tone: "s1", r: 2, lw: 1 }); g.text(x0 + (k + 0.5) * bw, y0 + h + 9, String(pool[k]), { size: 10, color: hl.includes(k) ? "ink" : "ink2", bold: hl.includes(k) }); }); };
+  const steps = [
+    { how: 0, title: "Collect the treated unit and its donor pool", dur: 3.5,
+      text: `One treated unit (orange) and ${n} untreated donors (grey), observed for ${T} periods. Treatment starts after period ${T0}. The donors' plain average (dotted) runs well off the treated line: no single donor, and not the average, is a good twin.`,
+      draw(g, p) { const B = geo(g, false); frame(g, B); const k = Math.max(2, Math.round(T * g.seg(p, 0, 0.8)));
+        pool.forEach((j) => series(g, B, Y0[j], k, { color: "ink2", lw: 1, alpha: 0.35 })); series(g, B, Y0[0], k, { color: "s2", lw: 3 });
+        series(g, B, SS[0], k, { color: "s4", lw: 2, dash: [2, 4], alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Search for weights that reproduce the past", dur: 5,
+      text: `Projected gradient descent: start from equal weights, step downhill on the pre-period squared error, and project back so the weights stay ≥ 0 and sum to 1. The error falls from ${SR[0].toFixed(1)} to ${SR[SR.length - 1].toFixed(2)}; most donors end at exactly 0.`,
+      draw(g, p) { const B = geo(g); frame(g, B); const u = g.seg(p, 0, 0.9) * (snaps.length - 1), a = Math.min(snaps.length - 2, Math.floor(u)), fr = u - a;
+        const w = snaps[a].map((v, k) => g.lerp(v, snaps[a + 1][k], fr)), s = synOf(w), r = g.lerp(SR[a], SR[a + 1], fr);
+        pool.forEach((j, k) => series(g, B, Y0[j], T0, { color: w[k] > 0.02 ? "s1" : "ink2", lw: 1, alpha: w[k] > 0.02 ? 0.3 + 0.6 * w[k] : 0.2 }));
+        series(g, B, Y0[0], T0, { color: "s2", lw: 3 }); series(g, B, s, T0, { color: "s1", lw: 2.6, dash: [7, 4] });
+        g.chip(B.X(T0 - 0.5) - 8, B.y1 - 14, `iteration ${Math.round(g.lerp(KS[a], KS[a + 1], fr))} · pre-period error ${r.toFixed(2)}`, { tone: "ink2", align: "right" });
+        wbars(g, w); } },
+    { how: 2, title: "Check the fit before the treatment date", dur: 3.5,
+      text: `The synthetic twin (dashed) tracks the treated unit closely before period ${T0}: root mean squared gap ${F0.pre.toFixed(2)}, against a noise level of about 1. Weights: ${top3.map(([j, v]) => `donor ${j} ${(100 * v).toFixed(0)}%`).join(", ")}. A poor fit here would end the analysis.`,
+      draw(g, p) { const B = geo(g); frame(g, B); pool.forEach((j, k) => F0.w[k] > 0.02 && series(g, B, Y0[j], T0, { color: "s1", lw: 1, alpha: 0.3 + 0.6 * F0.w[k] }));
+        series(g, B, Y0[0], T0, { color: "s2", lw: 3 }); series(g, B, syn, T0, { color: "s1", lw: 2.6, dash: [7, 4] });
+        const u = g.seg(p, 0.2, 0.8); ts.slice(0, Math.round(T0 * u)).forEach((t) => g.line([[B.X(t), B.Y(Y0[0][t])], [B.X(t), B.Y(syn[t])]], { color: "s8", lw: 2 }));
+        g.chip(B.X(T0 / 2), B.y1 - 14, `pre-period RMSPE = ${F0.pre.toFixed(2)}`, { tone: "s8", alpha: g.seg(p, 0.75, 1) });
+        wbars(g, F0.w, top3.map(([j]) => pool.indexOf(j))); } },
+    { how: 3, title: "Carry the weights forward: the gap is the effect", dur: 4.5,
+      text: `The same weights are applied to the donors after period ${T0}. The synthetic twin shows what would have happened without treatment; the shaded gap is the effect, period by period. Average gap ${F0.est.toFixed(1)}, true average effect ${truthAvg.toFixed(1)}.`,
+      draw(g, p) { const B = geo(g); frame(g, B); const k = T0 + Math.round((T - T0) * g.seg(p, 0, 0.7));
+        const pts = ts.slice(T0 - 1, k); if (pts.length > 1) g.line([...pts.map((t) => [B.X(t), B.Y(Y0[0][t])]), ...pts.slice().reverse().map((t) => [B.X(t), B.Y(syn[t])])], { color: "s2", lw: 0.5, fill: g.a("s2", 0.2), close: true });
+        series(g, B, Y0[0], k, { color: "s2", lw: 3 }); series(g, B, syn, k, { color: "s1", lw: 2.6, dash: [7, 4] });
+        g.chip(B.X(T0 + (T - T0) / 2), B.y0 + 30, `average gap ${F0.est.toFixed(1)} (true ${truthAvg.toFixed(1)})`, { tone: "s2", alpha: g.seg(p, 0.75, 1) });
+        wbars(g, F0.w); } },
+    { how: 4, title: "Placebo tests: let every donor pretend", dur: 5,
+      text: `Each donor in turn is treated as if it were the treated unit and gets its own synthetic twin from the others. Their gaps (grey) show how big a gap arises by chance. Ranking by post/pre error ratio, the real unit is ${rank === 1 ? "the most extreme" : `number ${rank}`} of ${P0.length + 1}: placebo p-value ${pv.toFixed(2)}.`,
+      draw(g, p) { const x0 = 44, x1 = g.W - 14, y0 = 18, y1 = g.H - 30, gs = gap.concat(P0.flatMap((f) => f.gap)), m = Math.min(45, 1.05 * Math.max(5, ...gs.map(Math.abs)));
+        const X = (t) => x0 + (t / (T - 1)) * (x1 - x0), Yg = (v) => (y0 + y1) / 2 - (v / m) * ((y1 - y0) / 2);
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1 }); g.line([[x0, Yg(0)], [x1, Yg(0)]], { color: "axis", lw: 1 }); g.line([[X(T0 - 0.5), y0], [X(T0 - 0.5), y1]], { color: "ink", lw: 1.3, dash: [4, 4] });
+        g.text(x0 + 4, y0 - 8, "actual − synthetic", { size: 11, color: "ink2", align: "left" }); [-Math.round(m * 0.8), Math.round(m * 0.8)].forEach((v) => g.text(x0 - 6, Yg(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        const k = Math.round(P0.length * g.seg(p, 0, 0.7)); P0.slice(0, k).forEach((f, q) => g.line(ts.map((t) => [X(t), Yg(L.clamp(f.gap[t], -m, m))]), { color: "ink2", lw: q === k - 1 && p < 0.7 ? 2 : 1, alpha: q === k - 1 && p < 0.7 ? 0.9 : 0.35 }));
+        g.line(ts.map((t) => [X(t), Yg(gap[t])]), { color: "s2", lw: 3 }); g.line(ts.map((t) => [X(t), Yg(EFF[t])]), { color: "ink", lw: 1.6, dash: [3, 4] });
+        g.chip(x0 + 8, y1 - 16, `placebos run: ${k} of ${P0.length}`, { tone: "ink2", align: "left" });
+        g.chip(x1, y0 + 6, `rank ${rank} of ${P0.length + 1} → p = ${pv.toFixed(2)}`, { tone: "s2", align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+  ];
+  L.flow({ title: "Watch synthetic control run: weights, fit, gap, placebos", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

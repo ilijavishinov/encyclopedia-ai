@@ -100,5 +100,97 @@ function draw() {
   L.readout("#ro", { "this series: zero-shot vs fitted": `${L.fmt(err(med), 2)} vs ${L.fmt(err(ar), 2)}`, "24 series, similar length: zero-shot vs fitted": `${at(T.fm)} vs ${at(T.ar)}`, "inside P10–P90": `${inn} of ${H}`, "distance to the closest stored window": L.fmt(first.best, 2), "scaling used": `(x − ${L.fmt(m, 1)}) / ${L.fmt(sc, 2)}` });
 }
 draw();
+// ---- mechanism flow: one Chronos-style forecast, token by token (reuses makeSeries, scale, token, centre, bank, nextProbs; the toy "transformer" is the lab's nearest-window vote) ----
+(() => {
+  const C = 18, B = 40, s0 = makeSeries(L.Random(1003), "saw", HMAX + H), x = s0.slice(HMAX - C, HMAX), y = s0.slice(HMAX), bk = bank(C, B);
+  const [m, sc] = scale(x, 0, C), z = x.map((v) => (v - m) / sc), tk = z.map((v) => token(v, B));
+  const P0 = nextProbs(bk, x), p0 = Array.from(P0.p), near = L.range(bk.n).sort((a, b) => bk.D[a] - bk.D[b]).slice(0, 3);
+  const NB = near.map((j) => ({ w: L.range(C).map((i) => bk.Z[j * C + i]), nx: bk.nx[j], d: Math.sqrt(bk.D[j] / C) }));
+  const R = L.Random(42), NS = 30, paths = [], trace = [];
+  for (let k = 0; k < NS; k++) { const hist = x.slice(), out = []; for (let h = 0; h < H; h++) { const { p, m: mm, s } = nextProbs(bk, hist); let u = R.u(), i = 0; while (i < B - 1 && (u -= p[i]) > 0) i++;
+    if (k === 0) trace.push({ p: Array.from(p), i, mm, s }); const v = mm + s * centre(i, B); hist.push(v); out.push(v); } paths.push(out); }
+  const qt = (q) => L.range(H).map((h) => L.quantile(paths.map((p) => p[h]).sort((a, b) => a - b), q)), lo = qt(0.1), med = qt(0.5), hi = qt(0.9);
+  const kt = L.range(B).filter((i) => p0[i] > 0.002), k0 = Math.max(0, Math.min(...kt) - 2), k1 = Math.min(B - 1, Math.max(...kt) + 2), best = p0.indexOf(Math.max(...p0));
+  const ZL = Math.min(...z) - 0.4, ZH = Math.max(...z) + 0.4, all = [...x, ...y, ...lo, ...hi], VL = Math.min(...all), VH = Math.max(...all), pad = 0.1 * (VH - VL);
+  function frame(g, x0, y0, w, h, t0, t1, a, b, { ticks = [], unit = "" } = {}) {
+    const X = (t) => x0 + ((t - t0) / (t1 - t0)) * w, Y = (v) => y0 + h - ((v - a) / (b - a)) * h;
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+    ticks.forEach((v) => { g.line([[x0 - 3, Y(v)], [x0, Y(v)]], { color: "axis", lw: 1 }); g.text(x0 - 5, Y(v), v.toFixed(unit === "raw" ? 1 : 0), { size: 10.5, align: "right", color: "ink2" }); });
+    return { X, Y };
+  }
+  const tN = (k) => k - C + 1;   // history at t = -17..0, future at 1..12
+  const steps = [
+    { how: 0, title: "Scale the history", dur: 3.5,
+      text: `Your history: the last ${C} values of a sawtooth series. Its level and size are arbitrary, so subtract the mean $m=${m.toFixed(1)}$ and divide by the spread $s=${sc.toFixed(2)}$. Every series in the training collection was scaled the same way, so now they all look alike.`,
+      draw(g, p) {
+        const w = g.W * 0.4, h = g.H - 70, u = g.seg(p, 0.35, 0.8);
+        const A = frame(g, 50, 24, w, h, tN(0), 0, Math.min(...x) - 0.3 * sc, Math.max(...x) + 0.3 * sc, { ticks: [Math.min(...x), Math.max(...x)], unit: "raw" });
+        g.line(x.map((v, k) => [A.X(tN(k)), A.Y(v)]), { color: "s1", lw: 1.8 }); x.forEach((v, k) => g.dot(A.X(tN(k)), A.Y(v), 2.6, { tone: "s1" }));
+        g.text(50 + w / 2, g.H - 26, "raw values", { size: 12, bold: true });
+        const x1 = g.W * 0.56, B2 = frame(g, x1, 24, w, h, tN(0), 0, ZL, ZH, { ticks: [-1, 0, 1].filter((v) => v > ZL && v < ZH) });
+        g.line([[x1, B2.Y(0)], [x1 + w, B2.Y(0)]], { color: "grid", lw: 1 });
+        x.forEach((v, k) => g.dot(g.lerp(A.X(tN(k)), B2.X(tN(k)), u), g.lerp(A.Y(v), B2.Y(z[k]), u), 2.6, { tone: "s1", alpha: u > 0 ? 1 : 0 }));
+        if (u >= 1) g.line(z.map((v, k) => [B2.X(tN(k)), B2.Y(v)]), { color: "s1", lw: 1.8 });
+        g.text(x1 + w / 2, g.H - 26, "scaled: (x − m) / s", { size: 12, bold: true, alpha: u });
+        g.chip(g.W * 0.5, 30, `m = ${m.toFixed(1)}, s = ${sc.toFixed(2)}`, { tone: "accent", alpha: g.seg(p, 0, 0.3) });
+      } },
+    { how: 1, title: "Round every value into a bin: a token", dur: 4,
+      text: `The scaled range from −3.2 to 3.2 is cut into ${B} equal bins (dashed lines). Each value is replaced by the number of its bin. The history is now a "sentence" of ${C} tokens: ${tk.slice(-6).join(", ")} at the end.`,
+      draw(g, p) {
+        const w = g.W - 90, h = g.H - 70, F = frame(g, 50, 16, w, h, tN(0) - 0.5, 0.5, ZL, ZH, { ticks: [-1, 0, 1].filter((v) => v > ZL && v < ZH) });
+        for (let i = 0; i <= B; i++) { const e = -RNG + (i * 2 * RNG) / B; if (e > ZL && e < ZH) g.line([[50, F.Y(e)], [50 + w, F.Y(e)]], { color: "axis", lw: 0.7, dash: [2, 3], alpha: g.seg(p, 0, 0.3) }); }
+        const u = g.seg(p, 0.3, 0.7);
+        z.forEach((v, k) => { const c = centre(tk[k], B), yy = g.lerp(F.Y(v), F.Y(c), u); g.dot(F.X(tN(k)), F.Y(v), 2.2, { tone: "ink2", alpha: 0.4 }); g.dot(F.X(tN(k)), yy, 3.4, { tone: "s1" });
+          g.text(F.X(tN(k)), 16 + h + 14, String(tk[k]), { size: 11, mono: true, bold: true, alpha: g.seg(p, 0.6 + 0.02 * k, 0.75 + 0.02 * k), color: "s1" }); });
+        g.text(50 + w + 6, 16 + h + 14, "tokens", { size: 10.5, color: "ink2", align: "left", alpha: g.seg(p, 0.6, 0.8) });
+      } },
+    { how: 2, title: "The model scores every possible next token", dur: 4.5,
+      text: `A pretrained transformer reads the ${C} tokens and outputs a probability for each of the ${B} tokens that could come next. In this toy the transformer is replaced by a lookup: windows from the training collection that look like your history (left, 3 closest) vote for the token that followed them.`,
+      draw(g, p) {
+        const lw = g.W * 0.36, ph = (g.H - 60) / 3 - 10;
+        NB.forEach((nb, r) => { const u = g.seg(p, 0.05 + 0.12 * r, 0.25 + 0.12 * r), y0 = 22 + r * (ph + 12), X = (k) => 14 + (k / C) * (lw - 30), Y = (v) => y0 + ph - ((L.clamp(v, ZL - 0.6, ZH + 0.6) - ZL + 0.6) / (ZH - ZL + 1.2)) * ph;
+          g.box(8, y0 - 4, lw, ph + 8, { fill: "surface", stroke: "grid", r: 5, lw: 1, alpha: u });
+          g.line(z.map((v, k) => [X(k), Y(centre(tk[k], B))]), { color: "s1", lw: 1.3, alpha: 0.8 * u, dash: [3, 3] });
+          g.line(nb.w.map((v, k) => [X(k), Y(v)]), { color: "s4", lw: 1.6, alpha: u });
+          g.dot(X(C), Y(centre(nb.nx, B)), 4, { tone: "s2", alpha: u }); g.text(X(C) - 6, y0 + 6, `→ ${nb.nx}`, { size: 11, bold: true, align: "right", alpha: u, color: "s2" }); });
+        g.text(8 + lw / 2, g.H - 12, "stored windows (dashed: yours)", { size: 11, color: "ink2", alpha: g.seg(p, 0.3, 0.5) });
+        const bx = lw + 40, bw = g.W - bx - 16, vals = L.range(k0, k1 + 1).map((i) => p0[i]), u = g.seg(p, 0.45, 0.85);
+        g.bars(bx, 30, bw, g.H - 100, vals.map((v) => v * u), { tone: "s2", max: Math.max(...p0), labels: L.range(k0, k1 + 1).map((i) => ((i - k0) % 2 ? "" : String(i))) });
+        g.line([[bx, 30 + g.H - 100], [bx + bw, 30 + g.H - 100]], { color: "axis", lw: 1 });
+        g.text(bx + bw / 2, g.H - 40, "next token", { size: 11.5, color: "ink2" });
+        g.text(bx + bw / 2, 16, `P(next token)   most likely: ${best} (${(100 * p0[best]).toFixed(0)}%)`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Draw a token, append it, repeat", dur: 5,
+      text: `One token is drawn at random from these probabilities, turned back into a value and appended to the history; the model is then asked again with the window shifted by one. After ${H} rounds: one possible future. Right: this round's probabilities, the drawn token outlined.`,
+      draw(g, p) {
+        const w = g.W * 0.62, h = g.H - 60, F = frame(g, 40, 18, w, h, tN(0) - 0.5, H + 0.5, (VL - pad - m) / sc, (VH + pad - m) / sc, {});
+        const hs = Math.min(H, Math.floor(p * (H + 0.99)));
+        g.line([[F.X(0.5), 18], [F.X(0.5), 18 + h]], { color: "ink2", lw: 1, dash: [4, 4] });
+        g.line(tk.map((k, i) => [F.X(tN(i)), F.Y(centre(k, B))]), { color: "s1", lw: 1.8 });
+        const fut = trace.slice(0, hs).map((tr, h2) => [F.X(h2 + 1), F.Y((tr.mm + tr.s * centre(tr.i, B) - m) / sc)]);
+        if (hs) g.line([[F.X(0), F.Y(centre(tk[C - 1], B))], ...fut], { color: "s2", lw: 2.6 }); fut.forEach(([a, b]) => g.dot(a, b, 3, { tone: "s2" }));
+        g.text(F.X(tN(0)) + 4, 24, "history", { size: 11.5, color: "s1", bold: true, align: "left" }); g.text(F.X(1), 24, "sampled future", { size: 11.5, color: "s2", bold: true, align: "left" });
+        const cur = trace[Math.max(0, Math.min(H - 1, hs - 1))], bx = 40 + w + 30, bw = g.W - bx - 12, ks = L.range(B).filter((i) => cur.p[i] > 0.002 || i === cur.i), a = Math.max(0, Math.min(...ks) - 1), b = Math.min(B - 1, Math.max(...ks) + 1);
+        g.text(bx + bw / 2, 24, `round ${Math.max(1, hs)} of ${H}`, { size: 12, bold: true });
+        const bh = Math.min(26, (h - 30) / (b - a + 1)), mx = Math.max(...cur.p);
+        L.range(a, b + 1).forEach((i, r) => { const yy = 40 + r * bh; if (i % 5 === 0 || i === cur.i) g.text(bx + 20, yy + bh / 2, String(i), { size: 10.5, align: "right", mono: true, color: i === cur.i ? "ink" : "ink2", bold: i === cur.i });
+          g.box(bx + 26, yy + 2, Math.max(1, ((bw - 34) * cur.p[i]) / mx), bh - 4, { fill: "s2", stroke: i === cur.i ? "ink" : "s2", lw: i === cur.i ? 2.5 : 1, r: 2 }); });
+      } },
+    { how: 4, title: "Many futures, undo the scaling, read off quantiles", dur: 4.5,
+      text: `Repeat the whole drawing ${NS} times: ${NS} different futures. Multiply by $s$ and add $m$ to return to the original units. The median of the futures at each step is the point forecast, and the band from the 10% to the 90% quantile shows the uncertainty. The black line is what really happened.`,
+      draw(g, p) {
+        const w = g.W - 70, h = g.H - 60, F = frame(g, 54, 18, w, h, tN(0) - 0.5, H + 0.5, VL - pad, VH + pad, { ticks: [VL, VH], unit: "raw" }), fut = L.range(1, H + 1);
+        g.line([[F.X(0.5), 18], [F.X(0.5), 18 + h]], { color: "ink2", lw: 1, dash: [4, 4] });
+        g.line(x.map((v, i) => [F.X(tN(i)), F.Y(v)]), { color: "s1", lw: 2 });
+        const k = Math.round(g.seg(p, 0, 0.45) * NS); paths.slice(0, k).forEach((q) => g.line([[F.X(0), F.Y(x[C - 1])], ...q.map((v, h2) => [F.X(h2 + 1), F.Y(v)])], { color: "s2", lw: 0.8, alpha: 0.35 }));
+        const u = g.seg(p, 0.5, 0.75);
+        g.line([...fut.map((t, h2) => [F.X(t), F.Y(hi[h2])]), ...fut.slice().reverse().map((t) => [F.X(t), F.Y(lo[t - 1])])], { color: "s2", lw: 0, close: true, fill: g.a("s2", 0.22 * u), alpha: u });
+        g.line(fut.map((t, h2) => [F.X(t), F.Y(med[h2])]), { color: "s2", lw: 3, alpha: u });
+        g.line([[F.X(0), F.Y(x[C - 1])], ...fut.map((t, h2) => [F.X(t), F.Y(y[h2])])], { color: "ink", lw: 1.6, alpha: g.seg(p, 0.8, 1) });
+        g.text(F.X(H) , 26, "median, P10–P90", { size: 12, bold: true, align: "right", color: "s2", alpha: u });
+      } },
+  ];
+  L.flow({ title: "Watch a zero-shot forecast run: scale, tokenize, predict, sample", steps, height: (w) => Math.max(320, Math.min(400, w * 0.62)) });
+})();
 </script>
 </body></html>

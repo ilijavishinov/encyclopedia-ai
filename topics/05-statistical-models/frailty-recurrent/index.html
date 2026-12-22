@@ -116,5 +116,114 @@ function draw() {
   L.readout("#ro", { "rate ratio, events independent (Poisson)": ci(fit.pois), "rate ratio, frailty model": ci(fit.fr), "hazard ratio, first event only": ci(fit.first), "estimated θ": L.fmt(F.th, 2), "events from the top 10% of subjects": L.pct(L.sum(srt.slice(0, Math.round(srt.length / 10))) / Math.max(1, tot), 0), ...(mc ? { "trials with p < 0.05: Poisson / frailty / first event": [mc.pois, mc.fr, mc.first].map((v) => L.pct(v, 0)).join(" / ") } : {}) });
 }
 compute(); draw();
+// ---- mechanism flow (b13): one simulated trial at the default settings, from event times to the frailty fit ----
+(() => {
+  const v = { ...ui.v }, tau = v.tau, S = simulate(L.Random(11)), A = analyse(S);
+  const grp = [0, 1].map((z) => S.filter((r) => r.z === z).slice().sort((a, b) => a.N - b.N || a.C - b.C));
+  const P = [0, 1].flatMap((z) => [0.15, 0.5, 0.8, 0.98].map((q) => grp[z][Math.floor(q * (grp[z].length - 1))]));
+  const M = [0, 1].map((z) => mcf(P.filter((r) => r.z === z))), Mtop = 1.12 * Math.max(...M.map((m) => m[m.length - 1][1]));
+  const rate = P.map((r) => r.Z * v.lam * (r.z ? v.rr : 1));
+  const r0 = 1 / v.th, mu = v.lam * tau, K = L.range(16);
+  const pois = K.map((k) => L.poissonPmf(k, mu)), nb = K.map((k) => Math.exp(L.lgamma(k + r0) - L.lgamma(r0) - L.lgamma(k + 1) + r0 * Math.log(r0 / (r0 + mu)) + k * Math.log(mu / (r0 + mu))));
+  // profile log-likelihood of θ (same formula as the lab's fit)
+  const G2 = [0, 1].map((z) => S.filter((r) => r.z === z)), base = G2.map((s) => L.sum(s.map((r) => r.N)) / L.sum(s.map((r) => r.C)));
+  const rateFor = (s, th, r) => { for (let k = 0; k < 25; k++) { let a = 0, b = 0; for (const q of s) { const w = 1 / (1 + th * r * q.C); a += w * q.N; b += w * q.C; } r = a / b; } return r; };
+  const ll = (th) => { let s = 0; G2.forEach((G, z) => { const r = rateFor(G, th, base[z]); for (const q of G) { const m = r * q.C; for (let j = 0; j < q.N; j++) s += Math.log(1 + th * j); s += q.N * Math.log(m) - (q.N + 1 / th) * Math.log(1 + th * m); } }); return s; };
+  const TH = L.range(41).map((k) => 0.05 + (k / 40) * 3.95), LL = TH.map(ll), llMax = ll(A.fr.th), llLo = Math.max(Math.min(...LL), llMax - 60);
+  const ciTxt = (e) => [Math.exp(e.b), Math.exp(e.b - 1.96 * e.se), Math.exp(e.b + 1.96 * e.se)];
+  const CI = [["events independent (Poisson)", ciTxt(A.pois), "s5"], ["frailty model", ciTxt(A.fr), "s8"], ["first event only (Cox)", ciTxt(A.first), "ink2"]];
+  const lbl = (i) => (P[i].z ? "treated " : "control ") + ((i % 4) + 1);
+  function rows(g, { T = tau, shade = false, info = null, cursor = false } = {}) {
+    const x0 = 78, x1 = x0 + g.W * 0.48, top = 30, rh = (g.H - 70) / 9, tx = (t) => x0 + (t / tau) * (x1 - x0);
+    P.forEach((r, i) => { const y = top + (i + (i > 3 ? 1 : 0)) * rh + rh / 2, e = Math.min(T, r.C);
+      g.text(x0 - 8, y, lbl(i), { size: 11, align: "right", color: GC[r.z], bold: true });
+      g.ctx.fillStyle = shade ? L.rgbStr(L.seq(L.clamp(r.Z / 3.2, 0.04, 1))) : g.a("ink2", 0.16); g.ctx.fillRect(x0, y - 6, tx(e) - x0, 12);
+      if (T >= r.C) g.line([[tx(r.C), y - 9], [tx(r.C), y + 9]], { color: "ink", lw: 1.5 });
+      r.ev.filter((t) => t <= T).forEach((t) => g.dot(tx(t), y, 4, { tone: GC[r.z], stroke: "surface", lw: 1 }));
+      if (info) info(i, y, x1 + 12); });
+    const yb = top + 9 * rh + 6; g.line([[x0, yb], [x1, yb]], { color: "axis" });
+    for (let t = 0; t <= tau; t++) g.text(tx(t), yb + 11, String(t), { size: 10.5, color: "ink2" });
+    g.text((x0 + x1) / 2, yb + 26, "years", { size: 10.5, color: "ink2" });
+    if (cursor) g.line([[tx(T), top - 4], [tx(T), yb]], { color: "accent", lw: 1.5, dash: [4, 3] });
+    return { x0, x1, tx };
+  }
+  function frame(g, x, y, w, h, xr, yr) {
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" });
+    return { X: (u) => x + ((u - xr[0]) / (xr[1] - xr[0])) * w, Y: (u) => y + h - ((u - yr[0]) / (yr[1] - yr[0])) * h };
+  }
+  const steps = [
+    { how: 0, title: "Record every event and the follow-up", dur: 4.5,
+      text: `Eight of the ${S.length} simulated subjects (${v.n} per group, true rate ratio ${v.rr}, $\\theta=${v.th}$). Each row is one subject: the grey bar is the time it was watched, a dot is one event, the tick is the end of follow-up. Some subjects have no event at all, a few have many.`,
+      draw(g, p) {
+        const T = p * tau; rows(g, { T, cursor: p < 1, info: (i, y, x) => g.text(x, y, `${((c) => c + (c === 1 ? " event " : " events"))(P[i].ev.filter((t) => t <= T).length)} in ${Math.min(T, P[i].C).toFixed(1)} y`, { size: 11.5, align: "left", mono: true }) });
+        g.text(12, 14, `time sweep: ${T.toFixed(1)} years`, { size: 11.5, align: "left", color: "ink2" });
+      } },
+    { how: 1, title: "Mean cumulative function: average events per subject", dur: 5,
+      text: "Walk along time. At each event the curve of that group jumps by 1 divided by the number of subjects still being watched, so subjects whose follow-up has ended no longer count. Here each group has only 4 subjects; the lab uses all of them.",
+      draw(g, p) {
+        const T = p * tau, R = rows(g, { T, cursor: true }), px = R.x1 + 40, pw = g.W - px - 14, F = frame(g, px, 34, pw, g.H - 104, [0, tau], [0, Mtop]);
+        g.text(px + pw / 2, 18, "mean events per subject", { size: 11.5, bold: true });
+        M.forEach((m, z) => { const pts = m.filter(([t]) => t <= T).map(([t, y]) => [F.X(t), F.Y(y)]), last = pts.length ? pts[pts.length - 1] : [F.X(0), F.Y(0)]; pts.push([F.X(T), last[1]]);
+          g.line(pts, { color: GC[z], lw: 2.4 });
+          const ev = P.filter((r) => r.z === z).flatMap((r) => r.ev).filter((t) => t <= T).sort((a, b) => a - b), te = ev[ev.length - 1];
+          if (te != null) { const n = P.filter((r) => r.z === z && r.C >= te).length; g.text(px + 4, g.H - 42 + z * 16, `${z ? "treated" : "control"}: last jump at ${te.toFixed(2)} y = +1/${n}`, { size: 11, align: "left", color: GC[z], bold: true }); } });
+        for (let t = 0; t <= tau; t++) g.text(F.X(t), F.Y(0) + 10, String(t), { size: 10.5, color: "ink2" });
+        g.text(px - 4, F.Y(Mtop / 1.12), (Mtop / 1.12).toFixed(1), { size: 10.5, color: "ink2", align: "right" }); g.text(px - 4, F.Y(0), "0", { size: 10.5, color: "ink2", align: "right" });
+      } },
+    { how: 2, title: "Each subject has its own rate: frailty × baseline × treatment", dur: 4.5,
+      text: `The simulation gave every subject a hidden frailty $Z_i$ drawn from a gamma distribution with mean 1. Its rate is $Z_i\\cdot\\lambda_0\\cdot e^{\\beta x_i}$ with $\\lambda_0=${v.lam}$ per year and $e^\\beta=${v.rr}$ for treated subjects. Dark rows have high frailty; they collect most of the dots.`,
+      draw(g, p) {
+        rows(g, { shade: true, info: (i, y, x) => { const u = g.seg(p, 0.08 * i, 0.08 * i + 0.3);
+          g.text(x, y, `${P[i].Z.toFixed(2)} × ${v.lam} × ${P[i].z ? v.rr : 1} = ${rate[i].toFixed(2)}/y`, { size: 11.5, align: "left", mono: true, alpha: u }); } });
+        g.text(g.W * 0.48 + 90, 14, "Z  ×  λ₀  ×  e^βx  =  rate", { size: 11.5, align: "left", color: "ink2", bold: true });
+      } },
+    { how: 3, title: "Average over the unseen frailty: Poisson becomes negative binomial", dur: 5,
+      text: `Given $Z$, a subject watched ${tau} years has Poisson counts with mean $Z\\cdot ${mu}$. Averaging over the gamma (left) gives the negative binomial (right, filled): same mean ${mu}, but variance $\\mu+\\theta\\mu^2=${mu}+${v.th}\\cdot${mu}^2=${(mu + v.th * mu * mu).toFixed(0)}$ instead of ${mu}. Many zeros and a long tail.`,
+      draw(g, p) {
+        const w = (g.W - 70) / 2, F1 = frame(g, 40, 40, w - 20, g.H - 90, [0, 4], [0, 1.6]);
+        g.text(40 + (w - 20) / 2, 20, `frailty Z ~ Gamma(mean 1, variance ${v.th})`, { size: 11.5, bold: true, max: w });
+        const u1 = g.seg(p, 0, 0.35), pts = []; for (let k = 1; k <= 120 * u1; k++) { const z = (k / 120) * 4; pts.push([F1.X(z), F1.Y(Math.min(1.6, L.gammaPdf(z, r0, v.th)))]); }
+        g.line(pts, { color: "s8", lw: 2.4 }); g.line([[F1.X(1), F1.Y(0)], [F1.X(1), F1.Y(1.6)]], { color: "ink2", dash: [4, 4], alpha: u1 });
+        g.text(F1.X(1) + 4, F1.Y(1.5), "mean 1", { size: 10.5, align: "left", color: "ink2", alpha: u1 });
+        P.forEach((r) => g.line([[F1.X(Math.min(4, r.Z)), F1.Y(0)], [F1.X(Math.min(4, r.Z)), F1.Y(0) - 9]], { color: GC[r.z], lw: 2, alpha: u1 }));
+        [0, 1, 2, 3, 4].forEach((z) => g.text(F1.X(z), F1.Y(0) + 11, String(z), { size: 10.5, color: "ink2" }));
+        const bx = 40 + w + 20, F2 = frame(g, bx, 40, w - 10, g.H - 90, [0, 16], [0, 0.3]), bw = (w - 10) / 16;
+        g.text(bx + (w - 10) / 2, 20, `events in ${tau} years`, { size: 11.5, bold: true });
+        const u2 = g.seg(p, 0.35, 0.6), u3 = g.seg(p, 0.6, 1);
+        K.forEach((k) => { const x = bx + k * bw;
+          g.ctx.fillStyle = g.a("s8", 0.55); const h = (nb[k] / 0.3) * (g.H - 90) * u3; g.ctx.fillRect(x + 2, F2.Y(0) - h, bw - 4, h);
+          const yp = F2.Y(pois[k]), y0 = F2.Y(0); g.line([[x + 2, y0], [x + 2, yp], [x + bw - 2, yp], [x + bw - 2, y0]], { color: "s5", lw: 1.8, alpha: u2 });
+          if (k % 3 === 0) g.text(x + bw / 2, F2.Y(0) + 11, String(k), { size: 10.5, color: "ink2" }); });
+        g.chip(bx + w - 14, 50, "Poisson, var " + mu, { tone: "s5", align: "right", alpha: u2 });
+        g.chip(bx + w - 14, 74, `neg. binomial, var ${(mu + v.th * mu * mu).toFixed(0)}`, { tone: "s8", align: "right", alpha: u3 });
+      } },
+    { how: 4, title: "Estimate θ by maximum likelihood", dur: 4,
+      text: `With the negative-binomial likelihood of all ${S.length} subjects, each $\\theta$ gives a fitted rate per group and a log-likelihood. The curve peaks at $\\hat\\theta=${A.fr.th.toFixed(2)}$ (true ${v.th}). At $\\theta=0$ the model falls back to Poisson, which fits much worse.`,
+      draw(g, p) {
+        const F = frame(g, 70, 30, g.W - 110, g.H - 80, [0, 4], [llLo, llMax + 0.06 * (llMax - llLo)]), u = g.seg(p, 0, 0.6);
+        g.line(TH.slice(0, Math.max(2, Math.ceil(u * TH.length))).map((t, k) => [F.X(t), F.Y(Math.max(llLo, LL[k]))]), { color: "s8", lw: 2.4 });
+        [0, 1, 2, 3, 4].forEach((t) => g.text(F.X(t), g.H - 38, String(t), { size: 10.5, color: "ink2" }));
+        g.text(70 + (g.W - 110) / 2, g.H - 18, "frailty variance θ", { size: 11, color: "ink2" });
+        g.text(62, 30, "log-likelihood", { size: 11, color: "ink2", align: "left", base: "bottom" });
+        const u2 = g.seg(p, 0.6, 0.9), x = F.X(A.fr.th);
+        g.line([[x, F.Y(llMax)], [x, F.Y(llLo)]], { color: "accent", dash: [4, 4], alpha: u2 }); g.dot(x, F.Y(llMax), 5, { tone: "accent", alpha: u2 });
+        g.chip(x + 10, F.Y(llMax) + 22, `θ̂ = ${A.fr.th.toFixed(2)}`, { tone: "accent", align: "left", alpha: u2 });
+        g.text(F.X(v.th), F.Y(llLo) - 10, "true " + v.th, { size: 10.5, color: "ink2", alpha: u2 });
+      } },
+    { how: 4, title: "Rate ratio with an honest interval", dur: 4,
+      text: `The fitted rates give the rate ratio $${(A.fr.r[1] / A.fr.r[0]).toFixed(2)}$. The frailty model widens the 95% interval, because events of one subject are not independent. The Poisson interval treats every event as new information and is far too narrow; the first-event analysis throws repeats away.`,
+      draw(g, p) {
+        const x0 = 230, w = g.W - x0 - 30, lo = Math.log(0.25), hi = Math.log(2), X = (r) => x0 + ((Math.log(r) - lo) / (hi - lo)) * w, yb = g.H - 50;
+        g.line([[x0, yb], [x0 + w, yb]], { color: "axis" }); [0.25, 0.5, 1, 2].forEach((r) => { g.text(X(r), yb + 12, String(r), { size: 10.5, color: "ink2" }); g.line([[X(r), 30], [X(r), yb]], { color: "grid" }); });
+        g.text(x0 + w / 2, yb + 28, "rate ratio, treated ÷ control (log scale)", { size: 11, color: "ink2" });
+        g.line([[X(v.rr), 24], [X(v.rr), yb]], { color: "ink", dash: [5, 4] }); g.text(X(v.rr), 16, `true ${v.rr}`, { size: 10.5 });
+        CI.forEach(([name, [m, a, b], tone], k) => { const y = 60 + k * ((yb - 80) / 2.4), u = g.seg(p, 0.15 + 0.25 * k, 0.45 + 0.25 * k);
+          g.text(x0 - 12, y, name, { size: 11.5, align: "right", bold: true, color: tone === "ink2" ? "ink" : tone, max: x0 - 20 });
+          g.line([[g.lerp(X(m), X(a), u), y], [g.lerp(X(m), X(b), u), y]], { color: tone, lw: 4 }); g.dot(X(m), y, 6, { tone });
+          g.text(X(m), y - 16, `${m.toFixed(2)} (${a.toFixed(2)}–${b.toFixed(2)})`, { size: 11, mono: true, alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch the frailty model run: from event times to an honest rate ratio", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

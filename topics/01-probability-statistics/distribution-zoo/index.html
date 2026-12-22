@@ -128,5 +128,115 @@ function draw() {
   L.readout("#ro", { mean: isFinite(m) ? L.fmt(m, 3) : "undefined", variance: isFinite(v0) ? L.fmt(v0, 3) : v0 === Infinity ? "∞" : "undefined", median: L.fmt(med, 3) });
 }
 buildParams(); draw();
+// ---- mechanism flow: where the families come from (sum, product, waiting, ratio), then a maximum-likelihood fit ----
+(() => {
+  const R = L.Random(31), N = 400, f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const sums = L.range(N).map(() => L.range(12).map(() => R.u() - 0.5));
+  const FL = [0.7, 1.4], prods = L.range(N).map(() => L.range(12).map(() => FL[0] + (FL[1] - FL[0]) * R.u()));
+  const lgM = (Math.log(FL[1]) * FL[1] - FL[1] - Math.log(FL[0]) * FL[0] + FL[0]) / (FL[1] - FL[0]);
+  const lg2 = (() => { const xs = L.linspace(FL[0], FL[1], 2001); return L.mean(xs.map((x) => Math.log(x) ** 2)); })();
+  const LM = 12 * lgM, LS = Math.sqrt(12 * (lg2 - lgM * lgM));
+  const waits = L.range(N).map(() => { const ev = []; let t = 0; for (let k = 0; k < 3; k++) { t += R.exp(1); ev.push(t); } return ev; });
+  const T3 = waits.map((e) => e[2]);
+  const tsm = L.range(N).map(() => { const x = L.range(4).map(() => R.n()), m = L.mean(x), s = Math.sqrt(L.sum(x.map((v) => (v - m) ** 2)) / 3); return { x, m, s, t: m / (s / 2) }; });
+  // put a typical example last, so that the finished picture of each step shows a representative run
+  const typical = (A, f) => { const i = A.findIndex(f); if (i >= 0) [A[i], A[N - 1]] = [A[N - 1], A[i]]; };
+  typical(sums, (e) => Math.abs(L.sum(e) - 0.7) < 0.15); typical(prods, (e) => { const v = e.reduce((a, b) => a * b, 1); return v > 1.6 && v < 2.4; });
+  typical(waits, (e) => e[2] > 2.6 && e[2] < 3.6 && e[0] > 0.6 && e[1] - e[0] > 0.6); typical(tsm, (o) => o.t > 1.2 && o.t < 2 && Math.max(...o.x) - Math.min(...o.x) > 1);
+  const val = { sum: sums.map((e) => L.sum(e)), prod: prods.map((e) => e.reduce((a, b) => a * b, 1)), wait: T3, t: tsm.map((o) => o.t) };
+  // maximum likelihood for Gamma(k, θ): for each k the best θ is mean/k; scan k
+  const xbar = L.mean(T3), KS = L.linspace(0.6, 7, 65), LL = KS.map((k) => L.sum(T3.map((x) => Math.log(L.gammaPdf(x, k, xbar / k)))));
+  const kb = KS[LL.indexOf(Math.max(...LL))];
+  // one histogram panel; n = how many samples are in so far
+  function hist(g, x, y, w, h, data, n, xr, pdf, { bins = 30, ymax, norm, label } = {}) {
+    const H = L.histogram(data.slice(0, Math.max(0, n)), xr[0], xr[1], bins), full = L.histogram(data, xr[0], xr[1], bins);
+    const den = (c) => c / (data.length * full.width), top = ymax || Math.max(...full.counts.map(den)) * 1.25;
+    const sx = (v) => x + ((v - xr[0]) / (xr[1] - xr[0])) * w, sy = (v) => y + h - (Math.min(v, top) / top) * h;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+    H.counts.forEach((c, k) => { const v = den(c); if (v > 0) g.box(sx(H.centers[k] - H.width / 2) + 0.5, sy(v), Math.max(1, sx(H.width) - sx(0) - 1), y + h - sy(v), { fill: g.a("s1", 0.32), stroke: g.a("s1", 0.5), lw: 0.8, r: 1 }); });
+    const xs = L.linspace(xr[0], xr[1], 160);
+    if (norm) g.line(xs.map((v) => [sx(v), sy(norm(v))]), { color: "ink", lw: 1.6, dash: [6, 4], alpha: n >= data.length * 0.6 ? 1 : 0.25 });
+    if (pdf) g.line(xs.map((v) => [sx(v), sy(pdf(v))]), { color: "s1", lw: 2.5, alpha: n >= data.length * 0.6 ? 1 : 0.25 });
+    [xr[0], (xr[0] + xr[1]) / 2, xr[1]].forEach((v) => g.text(sx(v), y + h + 11, L.fmt(v, 2), { size: 11, color: "ink2" }));
+    if (label) g.text(x + w / 2, y - 12, label, { size: 12.5, bold: true });
+    return { sx, sy };
+  }
+  const hp = (g) => [g.W * 0.5, 34, g.W * 0.5 - 14, g.H - 70];
+  const cnt = (p) => Math.floor(L.clamp(p / 0.85, 0, 1) * N);
+  const BINS = [["count", "0, 1, 2, …", "Poisson, Binomial"], ["positive amount", "x > 0", "Exponential, Gamma, Log-normal"], ["proportion", "0 ≤ x ≤ 1", "Beta"], ["any real number", "−∞ < x < ∞", "Normal, t, Laplace, Cauchy"]];
+  const EX = [["3 emails/hour", 0], ["4.2 min wait", 1], ["click rate 0.37", 2], ["Δ temp −1.4 °C", 3], ["12 defects", 0], ["price €285k", 1], ["73% voted yes", 2], ["error +0.8", 3]];
+  const steps = [
+    { how: 0, title: "What kind of number is it?", dur: 4.5,
+      text: "The range of the data already rules most families out. Counts need a discrete distribution, positive amounts one that lives on x > 0, proportions one on [0, 1], and only quantities that can take any sign fit the bell-shaped families on the whole line.",
+      draw(g, p) {
+        const bw = (g.W - 30) / 4, by = Math.max(130, g.H * 0.4), bh = g.H - by - 10;
+        g.text(g.W / 2, by - 22, "sort each quantity by the values it can take", { size: 12.5, color: "ink2", alpha: g.seg(p, 0.6, 0.9) });
+        BINS.forEach(([a, b, c], k) => { const x = 10 + k * (bw + 3.3); g.box(x, by, bw, bh, { tone: "s" + (k + 1), r: 8 });
+          g.text(x + bw / 2, by + 16, a, { size: 12.5, bold: true, max: bw - 8 }); g.text(x + bw / 2, by + 34, b, { size: 11.5, color: "ink2", mono: true, max: bw - 8 });
+          g.wrap(x + 8, by + 52, c, bw - 16, { size: 11.5, maxLines: 3, align: "left", alpha: g.seg(p, 0.75, 1) }); });
+        EX.forEach(([s, k], i) => { const u = g.seg(p, 0.05 + 0.08 * i, 0.2 + 0.08 * i), x0 = 14 + (i % 2) * (g.W / 2), y0 = 22 + Math.floor(i / 2) * 26;
+          const x1 = 10 + k * (bw + 3.3) + bw / 2, y1 = by + bh - 20 - (i >= 4 ? 0 : 26);
+          const xx = g.lerp(x0, x1, u), yy = g.lerp(y0, y1, u); g.chip(xx, yy, s, { tone: "s" + (k + 1), align: u > 0.5 ? "center" : "left", size: 11 }); });
+      } },
+    { how: 1, title: "Sum of many small effects → Normal", dur: 4.5,
+      text: "Each value is the sum of 12 small independent effects, each uniform on [−0.5, 0.5]. The path on the left adds them one by one; the end point drops into the histogram. 400 such sums already follow the normal curve $\\mathcal N(0,1)$.",
+      draw(g, p) {
+        const n = cnt(p), cur = sums[Math.min(N - 1, Math.max(0, n - 1))], lw = g.W * 0.42, sx = (v) => 20 + ((v + 3) / 6) * (lw - 30);
+        g.text(lw / 2, 16, `value ${Math.max(1, n)}: ${cur.length} effects added`, { size: 12.5, bold: true });
+        g.line([[sx(0), 30], [sx(0), g.H - 46]], { color: "grid", lw: 1 });
+        let s = 0; const pts = [[sx(0), 32]]; cur.forEach((e, k) => { s += e; pts.push([sx(s), 32 + (k + 1) * ((g.H - 84) / 12)]); });
+        g.line(pts, { color: "s1", lw: 2 }); pts.slice(1).forEach(([x, y]) => g.dot(x, y, 2.5, { tone: "s1" })); g.dot(pts[12][0], pts[12][1], 5.5, { tone: "s1", stroke: "ink" });
+        g.text(pts[12][0], g.H - 30, "sum = " + f2(s), { size: 12, mono: true, bold: true });
+        hist(g, ...hp(g), val.sum, n, [-3, 3], (x) => L.normPdf(x, 0, 1), { label: "sums so far: " + n });
+      } },
+    { how: 1, title: "Product of many factors → Log-normal", dur: 4.5,
+      text: `Now the 12 effects multiply: each is a growth factor between 0.7 and 1.4. Big values grow by big steps, so the histogram is skewed to the right. Its logarithm is a sum, hence normal, and the product is Log-normal(${f2(LM)}, ${f2(LS)}).`,
+      draw(g, p) {
+        const n = cnt(p), cur = prods[Math.min(N - 1, Math.max(0, n - 1))], lw = g.W * 0.42, sx = (v) => 20 + (v / 5) * (lw - 30);
+        g.text(lw / 2, 16, `value ${Math.max(1, n)}: start at 1, × 12 factors`, { size: 12.5, bold: true });
+        g.line([[sx(1), 30], [sx(1), g.H - 46]], { color: "grid", lw: 1 });
+        let s = 1; const pts = [[sx(1), 32]]; cur.forEach((e, k) => { s *= e; pts.push([sx(Math.min(s, 5)), 32 + (k + 1) * ((g.H - 84) / 12)]); });
+        g.line(pts, { color: "s1", lw: 2 }); pts.slice(1).forEach(([x, y]) => g.dot(x, y, 2.5, { tone: "s1" })); g.dot(pts[12][0], pts[12][1], 5.5, { tone: "s1", stroke: "ink" });
+        g.text(Math.min(pts[12][0], lw - 50), g.H - 30, "product = " + f2(s), { size: 12, mono: true, bold: true });
+        hist(g, ...hp(g), val.prod, n, [0, 4], (x) => L.lognormPdf(x, LM, LS), { label: "products so far: " + n });
+      } },
+    { how: 1, title: "Waiting for events → Exponential, Gamma", dur: 4.5,
+      text: "Events arrive at random, one per minute on average. The wait until the first event is Exponential(1); the wait until the third is the sum of three such gaps, Gamma(k = 3, θ = 1). The histogram collects 400 third-event times.",
+      draw(g, p) {
+        const n = cnt(p), cur = waits[Math.min(N - 1, Math.max(0, n - 1))], lw = g.W * 0.42, sx = (v) => 20 + (v / 9) * (lw - 34), ly = g.H * 0.42;
+        g.text(lw / 2, 16, `run ${Math.max(1, n)}: clock starts at 0`, { size: 12.5, bold: true });
+        g.arrow(sx(0), ly, sx(9) + 8, ly, { color: "axis" }); g.text(sx(9), ly + 16, "time (min)", { size: 11, align: "right", color: "ink2" });
+        cur.forEach((t, k) => { g.line([[sx(t), ly - 12], [sx(t), ly + 12]], { color: k === 2 ? "s1" : "ink2", lw: 2 }); g.text(sx(t), ly - 22, k === 2 ? "3rd event" : String(k + 1), { size: 11, color: k === 2 ? "s1" : "ink2", bold: k === 2 }); });
+        g.box(sx(0), ly + 26, sx(cur[0]) - sx(0), 10, { tone: "s3", r: 3 }); g.text(sx(0), ly + 50, "wait for 1st ~ Exponential", { size: 11.5, align: "left", color: "s3" });
+        g.box(sx(0), ly + 64, sx(cur[2]) - sx(0), 10, { tone: "s1", r: 3 }); g.text(sx(0), ly + 88, "wait for 3rd = " + f2(cur[2]) + " ~ Gamma(3, 1)", { size: 11.5, align: "left", color: "s1" });
+        hist(g, ...hp(g), val.wait, n, [0, 10], (x) => L.gammaPdf(x, 3, 1), { label: "waits for the 3rd event: " + n });
+      } },
+    { how: 1, title: "Ratio with an estimated spread → t", dur: 4.5,
+      text: "Draw 4 values from a normal, divide their mean by its estimated standard error $s/\\sqrt4$. Because $s$ is itself noisy, sometimes very small, the ratio has heavier tails than the normal (dashed): it is Student t with ν = 3.",
+      draw(g, p) {
+        const n = cnt(p), cur = tsm[Math.min(N - 1, Math.max(0, n - 1))], lw = g.W * 0.42, sx = (v) => 20 + ((v + 2.5) / 5) * (lw - 30), ly = g.H * 0.36;
+        g.text(lw / 2, 16, `sample ${Math.max(1, n)}: 4 draws from N(0, 1)`, { size: 12.5, bold: true });
+        g.line([[sx(-2.5), ly], [sx(2.5), ly]], { color: "axis", lw: 1 }); g.text(sx(0), ly + 14, "0", { size: 11, color: "ink2" });
+        cur.x.forEach((v) => g.dot(sx(L.clamp(v, -2.5, 2.5)), ly, 5, { tone: "s1", alpha: 0.85 }));
+        g.line([[sx(cur.m), ly - 18], [sx(cur.m), ly + 18]], { color: "ink", lw: 2 }); g.text(sx(cur.m), ly - 26, "mean " + f2(cur.m), { size: 11.5, bold: true });
+        g.text(lw / 2, ly + 46, `s = ${f2(cur.s)}`, { size: 12, mono: true });
+        g.text(lw / 2, ly + 70, `t = mean / (s/√4) = ${f2(cur.t)}`, { size: 12.5, mono: true, bold: true, color: "s1" });
+        hist(g, ...hp(g), val.t, n, [-6, 6], (x) => L.tPdf(x, 3), { bins: 36, norm: (x) => L.normPdf(x, 0, 1), ymax: 0.48, label: "ratios so far: " + n });
+      } },
+    { how: 2, title: "Pick the family, fit its parameters", dur: 5,
+      text: `Suppose only the 400 waiting times are known. Choose Gamma (positive, a waiting time) and search for the parameters that make the data most likely. For each shape $k$ the best scale is $\\hat\\theta=\\bar x/k$; scanning $k$, the log-likelihood peaks at $k\\approx${kb.toFixed(1)}$, $\\hat\\theta\\approx${(xbar / kb).toFixed(2)}$, close to the true (3, 1).`,
+      draw(g, p) {
+        const u = g.seg(p, 0.05, 0.85), j = Math.round(u * (KS.length - 1)), k = KS[j];
+        const px = 46, pw = g.W * 0.42 - 50, py = 34, ph = g.H - 80, lo = Math.min(...LL.slice(4)), hi = Math.max(...LL), sx = (v) => px + ((v - KS[0]) / (KS[KS.length - 1] - KS[0])) * pw, sy = (v) => py + ph - (L.clamp((v - lo) / (hi - lo), 0, 1.02)) * ph;
+        g.line([[px, py], [px, py + ph], [px + pw, py + ph]], { color: "axis", lw: 1 }); g.text(px + pw / 2, py - 14, "log-likelihood", { size: 12.5, bold: true });
+        g.line(KS.slice(0, j + 1).map((v, i) => [sx(v), sy(LL[i])]), { color: "accent", lw: 2.5 }); g.dot(sx(k), sy(LL[j]), 5, { tone: "accent" });
+        [1, 3, 5, 7].forEach((v) => g.text(sx(v), py + ph + 11, String(v), { size: 11, color: "ink2" })); g.text(px + pw, py + ph + 26, "shape k", { size: 11.5, align: "right", color: "ink2" });
+        if (p > 0.85) { g.line([[sx(kb), py], [sx(kb), py + ph]], { color: "accent", lw: 1, dash: [4, 3] }); g.chip(sx(kb), py + 12, "best k = " + kb.toFixed(1), { tone: "accent" }); }
+        const kk = p > 0.85 ? kb : k;
+        hist(g, ...hp(g), T3, N, [0, 10], (x) => L.gammaPdf(x, kk, xbar / kk), { label: `Gamma(${kk.toFixed(1)}, ${(xbar / kk).toFixed(2)}) on the data` });
+      } },
+  ];
+  L.flow({ title: "Watch where the families come from, then fit one", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

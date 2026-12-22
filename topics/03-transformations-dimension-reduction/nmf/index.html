@@ -102,5 +102,87 @@ function draw() {
   L.readout("#ro", { iterations: iter, "‖V − WH‖²": L.fmt(errs[errs.length - 1], 1), "relative error": L.pct(errs[errs.length - 1] / tot, 1), "sparsity of W (<5% of max)": L.pct(wf.filter((v) => v < 0.05 * wmax).length / wf.length, 0) });
 }
 gen(); init(); for (let i = 0; i < 20; i++) step(); draw();
+// ---- mechanism flow: V → W·H with multiplicative updates on 120 of the lab's bar images (k = 16) ----
+(() => {
+  const n = 120, k = 16, V0 = V.map((r) => r.slice(0, n)), R = L.Random(3);
+  let Wf = L.range(M).map(() => L.range(k).map(() => R.u() * 0.5 + 0.1)), Hf = L.range(k).map(() => L.range(n).map(() => R.u() * 0.5 + 0.1));
+  const H0 = Hf.map((r) => r.slice());
+  const err = () => { const WH = L.matmul(Wf, Hf); let s = 0; for (let i = 0; i < M; i++) for (let j = 0; j < n; j++) s += (V0[i][j] - WH[i][j]) ** 2; return s; };
+  const keep = [0, 1, 5, 20, 60, 200], snapW = {}, errs = [err()]; snapW[0] = Wf.map((r) => r.slice());
+  let ex = null;                                                                        // one worked H entry in the first update
+  for (let it = 1; it <= 200; it++) {
+    const Wt = L.T(Wf), num = L.matmul(Wt, V0), den = L.matmul(L.matmul(Wt, Wf), Hf);
+    if (it === 1) ex = { a: 0, j: 0, h: Hf[0][0], num: num[0][0], den: den[0][0] };
+    for (let a = 0; a < k; a++) for (let j = 0; j < n; j++) Hf[a][j] *= num[a][j] / (den[a][j] + 1e-9);
+    const Ht = L.T(Hf), n2 = L.matmul(V0, Ht), d2 = L.matmul(Wf, L.matmul(Hf, Ht));
+    for (let i = 0; i < M; i++) for (let a = 0; a < k; a++) Wf[i][a] *= n2[i][a] / (d2[i][a] + 1e-9);
+    errs.push(err()); if (keep.includes(it)) snapW[it] = Wf.map((r) => r.slice());
+  }
+  const tot = L.sum(V0.map((r) => L.sum(r.map((x) => x * x)))), WH = L.matmul(Wf, Hf);
+  const smp = Math.max(0, L.range(40).find((j) => L.range(k).filter((a) => Hf[a][j] > 0.3).length >= 3) ?? 4), hs = L.range(k).sort((a, b) => Hf[b][smp] - Hf[a][smp]), top = hs.slice(0, 4).filter((a) => Hf[a][smp] > 0.05);
+  const img = (vec) => L.range(S).map((r) => L.range(S).map((c) => vec[r * S + c]));
+  const tile = (g, x, y, s, vec, { tone = "s1", hi, alpha = 1, hl = false } = {}) => { g.matrix(x, y, s, s, img(vec), { lo: 0, hi: hi ?? Math.max(1e-9, ...vec), tone, alpha }); g.box(x, y, s, s, { fill: "rgba(0,0,0,0)", stroke: hl ? "ink" : "grid", lw: hl ? 2 : 1, r: 1, alpha }); };
+  const col = (A, j) => A.map((r) => r[j]);
+  const parts = (g, x, y, w, Wm, { cols = 8, label = true } = {}) => { const s = Math.min(cols === 6 ? 62 : 46, (w - (cols - 1) * 6) / cols, (g.H - 40) / Math.ceil(k / cols) - 6); L.range(k).forEach((a) => tile(g, x + (a % cols) * (s + 6), y + Math.floor(a / cols) * (s + 6), s, col(Wm, a))); return s; };
+  const steps = [
+    { how: 0, title: "Images become the columns of V", dur: 4,
+      text: `Each sample is an 8×8 image of a few horizontal and vertical bars plus a little noise. Unrolled into 64 numbers, it becomes one column of the non-negative matrix $V$ (64 pixels × ${n} images here; the lab uses ${N}).`,
+      draw(g, p) {
+        const s = 40; L.range(6).forEach((j) => { const u = g.seg(p, j * 0.1, j * 0.1 + 0.3); tile(g, 14 + j * (s + 8), 26, s, col(V0, j), { hi: 1.3 }); g.arrow(14 + j * (s + 8) + s / 2, 30 + s, 14 + (g.W - 28) * (0.45 + (0.55 * (j + 0.5)) / n), 98, { p: u, alpha: 0.5, lw: 1 }); });
+        g.text(14, 12, "6 of the images", { size: 12.5, align: "left", bold: true });
+        const x = 14, y = 100, w = g.W - 28, h = g.H - y - 22, cols = Math.max(1, Math.round(g.seg(p, 0.3, 1) * n));
+        g.matrix(x + w * 0.45, y, w * 0.55, h, V0.map((r) => r.map((v, j) => (j < cols ? v : 0))), { lo: 0, hi: 1.3, tone: "s1" });
+        g.wrap(x, y + 10, `V: 64 rows (pixels) × ${n} columns (images). Every entry ≥ 0. A bar shows up as 8 lit pixels in a column.`, w * 0.4, { size: 12 });
+      } },
+    { how: 1, title: "Model: V ≈ W · H", dur: 4,
+      text: `Pick $k = ${k}$ parts. $W$ (64×${k}) holds one 8×8 template per column; $H$ (${k}×${n}) holds how much of each template each image uses. Both start as random positive numbers, so the templates are grey noise and the reconstruction error is $\\lVert V - WH\\rVert^2 = ${errs[0].toFixed(0)}$.`,
+      draw(g, p) {
+        const W0 = snapW[0], x = 14, h = g.H - 60;
+        g.text(x, 12, "W  (64 × 16)", { size: 12.5, align: "left", bold: true }); g.matrix(x, 28, 60, h, W0, { lo: 0, hi: 0.6, tone: "s3" });
+        g.text(x + 90, 12, "×", { size: 18, bold: true }); g.text(x + 110, 12, `H  (16 × ${n}), random start`, { size: 12.5, align: "left", bold: true });
+        g.matrix(x + 110, 28, g.W * 0.36, 70, H0, { lo: 0, hi: 0.6, tone: "s4", alpha: g.seg(p, 0, 0.3) });
+        const pw = g.W - (x + 130 + g.W * 0.36); g.text(x + 130 + g.W * 0.36, 12, "templates (columns of W)", { size: 12.5, align: "left", bold: true, max: pw });
+        parts(g, x + 130 + g.W * 0.36, 28, pw - 10, W0, { cols: 4 });
+        g.wrap(x + 110, 114, "Each image is modelled as a sum of templates with non-negative amounts: parts can only be added, never subtracted.", g.W * 0.36, { size: 12, alpha: g.seg(p, 0.4, 0.8) });
+      } },
+    { how: 2, title: "One multiplicative update", dur: 5,
+      text: `Update every entry by a ratio of two positive numbers: $H \\leftarrow H \\odot \\frac{W^\\top V}{W^\\top W H}$, then $W \\leftarrow W \\odot \\frac{V H^\\top}{W H H^\\top}$. Example: $H_{1,1}$ = ${ex.h.toFixed(3)} × ${ex.num.toFixed(2)} / ${ex.den.toFixed(2)} = ${(ex.h * ex.num / ex.den).toFixed(3)}. A ratio above 1 means "the data want more of this part here". Nothing can turn negative.`,
+      draw(g, p) {
+        const x = 14; g.text(x, 14, "H₁,₁  ←  H₁,₁  ×  (WᵀV)₁,₁ / (WᵀWH)₁,₁", { size: 13, align: "left", bold: true, mono: true });
+        const vals = [[ex.h, "old H₁,₁", "s4"], [ex.num, "(WᵀV)₁,₁  data pull", "s1"], [ex.den, "(WᵀWH)₁,₁  current model", "s3"], [(ex.h * ex.num) / ex.den, "new H₁,₁", "s4"]];
+        const mx = Math.max(...vals.map((v) => v[0])), bw = g.W * 0.66 - x - 190 - 64;
+        vals.forEach(([v, t, c], q) => { const y = 44 + q * 34, u = g.seg(p, q * 0.18, q * 0.18 + 0.25); g.text(x, y + 8, t, { size: 12, align: "left", alpha: u });
+          g.box(x + 190, y, Math.max(3, bw * (v / mx) * u), 16, { tone: c, r: 3, alpha: u }); g.text(x + 196 + bw, y + 8, v.toFixed(3), { size: 11.5, align: "left", mono: true, alpha: u }); });
+        const px = g.W * 0.66; g.text(px, 12, "templates after 1 update", { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.7, 1) });
+        if (p > 0.7) parts(g, px, 28, g.W - px - 10, snapW[1], { cols: 4 });
+        g.text(x, g.H - 18, `error ${errs[0].toFixed(0)} → ${errs[1].toFixed(0)}`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 2, title: "Repeat: the templates turn into bars", dur: 6,
+      text: `Running the same two updates again and again, the noisy templates sharpen into single bars: NMF has discovered the parts the images were built from. Shown after ${keep.slice(1).join(", ")} updates.`,
+      draw(g, p) {
+        const kk = keep[Math.min(keep.length - 1, Math.floor(p * keep.length))], x = 14;
+        g.text(x, 12, `templates after ${kk} update${kk === 1 ? "" : "s"}`, { size: 12.5, align: "left", bold: true });
+        parts(g, x, 28, g.W * 0.62, snapW[kk], { cols: 6 });
+        const cx = g.W * 0.68, w = g.W - cx - 14, h = g.H - 80, top0 = Math.log(errs[0]), bot = Math.log(errs[200]);
+        g.text(cx, 12, "error (log scale)", { size: 12.5, align: "left", bold: true });
+        g.line([[cx, 30 + h], [cx + w, 30 + h]], { color: "axis", lw: 1 });
+        g.line(errs.slice(0, kk + 1).map((e, i) => [cx + (i / 200) * w, 30 + ((top0 - Math.log(e)) / (top0 - bot)) * h]), { color: "s1", lw: 2 });
+        g.text(cx, 48 + h, `‖V − WH‖² = ${errs[kk].toFixed(1)}`, { size: 12, align: "left", mono: true, bold: true });
+      } },
+    { how: 3, title: "Error only goes down; read off the parts", dur: 5,
+      text: `Each update can only lower the error (${errs[0].toFixed(0)} → ${errs[200].toFixed(1)}, ${(100 * errs[200] / tot).toFixed(1)}% of $\\lVert V\\rVert^2$ after 200), so one stops when the curve is flat. Now image ${smp + 1} is rebuilt as a positive mix of the few templates it uses most, with weights from its column of $H$.`,
+      draw(g, p) {
+        const s = Math.min(72, (g.W - 110 - 76 * top.length) / (top.length + 2)), y = g.H * 0.3, x0 = 14, st = s + 76;
+        tile(g, x0, y, s, col(V0, smp), { hi: 1.3 }); g.text(x0 + s / 2, y + s + 12, `image ${smp + 1}`, { size: 11.5 });
+        g.text(x0 + s + 14, y + s / 2, "≈", { size: 20, bold: true });
+        top.forEach((a, q) => { const u = g.seg(p, 0.1 + q * 0.15, 0.3 + q * 0.15), x = x0 + s + 30 + q * st; tile(g, x + 70, y, s, col(Wf, a), { alpha: u });
+          g.text(x + 64, y + s / 2, (q ? "+ " : "") + Hf[a][smp].toFixed(2) + " ×", { size: 12, mono: true, bold: true, align: "right", alpha: u }); g.text(x + 70 + s / 2, y + s + 12, `part ${a + 1}`, { size: 11, color: "ink2", alpha: u }); });
+        const xr = x0 + s + 30 + top.length * st + 26; g.text(xr, y + s / 2, "→", { size: 18, alpha: g.seg(p, 0.75, 0.9) });
+        tile(g, xr + 16, y, s, col(WH, smp), { hi: 1.3, alpha: g.seg(p, 0.75, 0.95) }); g.text(xr + 16 + s / 2, y + s + 12, "W·h (all 16)", { size: 11, alpha: g.seg(p, 0.75, 0.95) });
+        g.text(x0, 16, `weights h for image ${smp + 1}: ${Hf.map((r) => r[smp]).filter((v) => v > 0.05).length} of ${k} above 0.05`, { size: 12.5, align: "left", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch NMF run: images → V ≈ W·H → multiplicative updates → parts", steps, height: (w) => Math.max(300, Math.min(380, w * 0.54)) });
+})();
 </script>
 </body></html>
