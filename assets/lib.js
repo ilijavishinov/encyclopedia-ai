@@ -1163,7 +1163,7 @@
       <div class="flow-viz"><canvas></canvas></div>
       <div class="flow-cap"><div class="flow-title"></div><div class="flow-text"></div></div>
       <div class="flow-bar"><button class="btn flow-prev" type="button" title="Previous step (←)">◀</button><button class="btn primary flow-play" type="button">▶ Play</button><button class="btn flow-next" type="button" title="Next step (→)">▶|</button>
-      <div class="flow-dots"></div><select class="flow-speed" title="Speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></div>`;
+      <div class="flow-dots"></div><div class="flow-speed" role="group" aria-label="Speed"><button type="button" data-v="0.5" title="Half speed">0.5×</button><button type="button" data-v="1" title="Normal speed">1×</button><button type="button" data-v="2" title="Double speed">2×</button></div></div>`;
     const anchor = o.after ? document.querySelector(o.after) : document.querySelector(".lesson .intuition");
     if (anchor) anchor.after(sec); else (document.querySelector(".lesson") || document.body).prepend(sec);
     const cv = sec.querySelector("canvas"), ctx = cv.getContext("2d");
@@ -1194,7 +1194,7 @@
     const tick = (now) => {
       raf = null; if (!playing || !visible) return;
       const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016; last = now;
-      t += dt * +$(".flow-speed").value;
+      t += dt * speed;
       const s = steps[i];
       if (once && t >= dur(s)) { t = dur(s); paint(); return pause(); }   // show(k): play one step, then hold
       if (t >= dur(s) + (s.hold ?? 1.6)) { if (i < n - 1) { i++; t = 0; caption(); } else { t = dur(s); paint(); return pause(); } }
@@ -1204,6 +1204,10 @@
     let once = null; // set by show(k): called when that step has finished
     const play = () => { once = null; if (i === n - 1 && t >= dur(steps[i])) go(0); playing = true; $(".flow-play").textContent = "⏸ Pause"; kick(); };
     const pause = () => { playing = false; $(".flow-play").textContent = "▶ Play"; if (once) { const f = once; once = null; f(); } };
+    let speed = +localStorage.getItem("iml-flow-speed") || 1; // the reader's last choice, on every page
+    const showSpeed = () => sec.querySelectorAll(".flow-speed button").forEach((b) => { const on = +b.dataset.v === speed; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); });
+    sec.querySelectorAll(".flow-speed button").forEach((b) => (b.onclick = () => { speed = +b.dataset.v; try { localStorage.setItem("iml-flow-speed", speed); } catch { /* private mode */ } showSpeed(); }));
+    showSpeed();
     $(".flow-play").onclick = () => (playing ? pause() : play());
     $(".flow-prev").onclick = () => go(i - 1, true);
     $(".flow-next").onclick = () => { go(i + 1, true); };
@@ -1215,7 +1219,7 @@
     if (location.hash === "#autoplay") setTimeout(play, 200);
     const fh = location.hash.match(/flow=(\d+)/); if (fh) { go(+fh[1] - 1, true); t = dur(steps[i]); paint(); if (/flowshot/.test(location.hash)) document.body.classList.add("flowshot"); else setTimeout(() => sec.scrollIntoView(), 50); }
     const show = (k) => new Promise((done) => { go(k, true); once = done; playing = true; $(".flow-play").textContent = "⏸ Pause"; kick(); });
-    const api = { go: (k) => go(k, true), play, pause, show, redraw: paint, get step() { return i; }, get playing() { return playing; }, section: sec, title: o.title || "",
+    const api = { go: (k) => go(k, true), play, pause, show, redraw: paint, get step() { return i; }, get playing() { return playing; }, get speed() { return speed; }, section: sec, title: o.title || "",
       steps: steps.map((s) => ({ title: s.title, text: s.text || "", how: s.how })) };
     (L.flow.all ||= []).push(api); document.dispatchEvent(new CustomEvent("flowready", { detail: api }));
     return api;
