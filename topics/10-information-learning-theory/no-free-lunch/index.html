@@ -111,5 +111,61 @@ function draw() {
   const w = weights(J), same = L.sum(w.map((v, s) => (v * byAgree[s].length * s) / EDGES)); L.readout("#ro", { "neighbours with equal colours": L.pct(same), ...Object.fromEntries(LEARN.map((l, a) => [l.name, L.pct(acc(a, J))])) });
 }
 pick(); train(); draw();
+// ---- mechanism flow: one world, train, score off the training set, all worlds, then a biased prior (lab's training places at load) ----
+(() => {
+  const T = tr.slice(), OFF = off, U = u, P0 = pred.map((q) => q.slice()), Rf = L.Random(11), JB = 0.6;
+  const patT = (f) => { let p = 0; for (let i = 0; i < T.length; i++) p |= ((f >> T[i]) & 1) << i; return p; };
+  const W0 = cur, p0 = patT(W0), NN = P0[0][p0], score = (f, a) => POP[~(f ^ P0[a][patT(f)]) & OFF];
+  const ALT = L.range(14).map(() => (W0 & ~OFF) | (Math.floor(Rf.u() * ALL) & OFF)); // worlds that agree on the training places
+  const D0 = dist(0, 0), A0 = LEARN.map((_, a) => acc(a, 0)), AB = LEARN.map((_, a) => acc(a, JB));
+  const wB = weights(JB), sB = Rf.categorical(wB.map((v, i) => v * byAgree[i].length)), WB = Rf.choice(byAgree[sB]);
+  function grid(g, x0, y0, size, mask, { truth = null, seen = true, frame = true, alpha = 1, hide = false } = {}) {
+    const w = size / S, c = g.ctx;
+    for (let i = 0; i < N; i++) { const [cx, cy] = cell(i), X = x0 + cx * w, Y = y0 + cy * w, isT = T.includes(i);
+      c.globalAlpha = alpha * (hide && !isT ? 0.12 : truth != null && isT ? 0.25 : 0.85); c.fillStyle = hide && !isT ? g.c("ink2") : g.c((mask >> i) & 1 ? "s1" : "s2"); c.fillRect(X + 1, Y + 1, w - 2, w - 2); c.globalAlpha = alpha;
+      if (frame && isT && truth == null) { c.strokeStyle = g.c("ink"); c.lineWidth = 2.6; c.strokeRect(X + 3, Y + 3, w - 6, w - 6); }
+      if (hide && !isT) g.text(X + w / 2, Y + w / 2, "?", { size: Math.min(18, w * 0.4), color: "ink2", bold: true, alpha });
+      if (truth != null && !isT && ((mask ^ truth) >> i) & 1) { c.strokeStyle = g.c("ink"); c.lineWidth = 2; c.beginPath(); c.moveTo(X + w * 0.28, Y + w * 0.28); c.lineTo(X + w * 0.72, Y + w * 0.72); c.moveTo(X + w * 0.72, Y + w * 0.28); c.lineTo(X + w * 0.28, Y + w * 0.72); c.stroke(); }
+      c.globalAlpha = 1; }
+  }
+  const sz = (g) => Math.min(g.H - 80, g.W * 0.3);
+  const steps = [
+    { how: 0, title: "A world of 16 places", dur: 4,
+      text: "A world colours each of 16 places blue or orange. There are $2^{16}=65{,}536$ different worlds; a few of them flash by on the right. The big grid is the world used in the lab right now.",
+      draw(g, p) { const s = sz(g); grid(g, 20, 40, s, W0, { frame: false }); g.text(20 + s / 2, 22, "this world", { size: 12.5, bold: true });
+        const k = Math.floor(p * 30), sm = Math.min(70, (g.W - s - 80) / 4);
+        for (let j = 0; j < 8; j++) { const R = L.Random(100 + j + 8 * k), f = Math.floor(R.u() * ALL); grid(g, s + 50 + (j % 4) * (sm + 12), 40 + Math.floor(j / 4) * (sm + 16), sm, f, { frame: false, alpha: 0.9 }); }
+        g.text(s + 50, 40 + 2 * (sm + 16) + 16, "… 65,536 worlds in all", { size: 12.5, align: "left", bold: true }); } },
+    { how: 1, title: `Show ${T.length} places, let the learner fill in the rest`, dur: 4.5,
+      text: `The learner sees the colours of the ${T.length} framed places only. Nearest neighbour copies the colour of the closest seen place (ties: vote). It has to guess the other ${U}.`,
+      draw(g, p) { const s = sz(g); grid(g, 20, 40, s, W0, { hide: true }); g.text(20 + s / 2, 22, "what the learner sees", { size: 12.5, bold: true });
+        const u2 = g.seg(p, 0.3, 0.9), x1 = s + 90; g.arrow(30 + s, 40 + s / 2, x1 - 10, 40 + s / 2, { p: g.seg(p, 0.15, 0.35) });
+        grid(g, x1, 40, s, (NN & OFF) | (W0 & ~OFF), { alpha: u2 }); g.text(x1 + s / 2, 22, "nearest neighbour's guess", { size: 12.5, bold: true, alpha: u2, max: g.W - x1 }); } },
+    { how: 2, title: "Score only the unseen places", dur: 4,
+      text: `Compare the guesses with the true world, but only on the ${U} places the learner did not see (the seen ones are faded: copying them earns nothing). ✕ marks a wrong guess: ${score(W0, 0)} of ${U} right in this world.`,
+      draw(g, p) { const s = sz(g); grid(g, 20, 40, s, W0, {}); g.text(20 + s / 2, 22, "true world", { size: 12.5, bold: true });
+        const x1 = s + 90, u2 = g.seg(p, 0.2, 0.7); grid(g, x1, 40, s, (NN & OFF) | (W0 & ~OFF), { truth: u2 > 0.5 ? W0 : null }); g.text(x1 + s / 2, 22, "guess, scored", { size: 12.5, bold: true });
+        g.chip(x1 + s / 2, 40 + s + 24, `${score(W0, 0)} of ${U} right`, { tone: "accent", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 3, title: "Average over all 65,536 worlds", dur: 6,
+      text: `Many worlds agree with what the learner saw but differ on the unseen places; the guess stays the same in all of them. For every unseen place, half of these worlds make the guess right and half wrong. So the scores spread out symmetrically around ${U / 2} and the average is exactly 50%, for nearest neighbour, for the contrarian (${L.pct(A0[1])}), for every learner.`,
+      draw(g, p) { const s = Math.min(g.H - 90, g.W * 0.26), k = Math.min(ALT.length - 1, Math.floor(g.seg(p, 0, 0.6) * ALT.length)), f = ALT[k];
+        grid(g, 20, 40, s, (NN & OFF) | (f & ~OFF), { truth: f }); g.text(20 + s / 2, 22, `a world like it: ${score(f, 0)} of ${U}`, { size: 12, bold: true, max: s + 30 });
+        const x0 = s + 70, w = g.W - x0 - 16, h = g.H - 100, mx = Math.max(...D0), u2 = g.seg(p, 0.45, 0.85);
+        g.bars(x0, 40, w, h, D0.map((v) => v * u2), { tone: "s1", max: mx, labels: L.range(U + 1).map(String) });
+        g.text(x0 + w / 2, 22, "share of all worlds by number right", { size: 12, bold: true });
+        g.text(x0 + w / 2, 40 + h + 28, `right answers out of ${U}`, { size: 11, color: "ink2" });
+        g.chip(x0 + w, 60, `average: ${L.pct(A0[0])}`, { tone: "accent", align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Make patchy worlds more likely: the tie breaks", dur: 5,
+      text: `Now weight the worlds so that neighbours tend to share a colour (setting +${JB} in the lab). A typical world (left) has patches, and nearest neighbour, whose assumption matches, gets ${L.pct(AB[0], 0)} on average. The contrarian drops to ${L.pct(AB[1], 0)}. Same learners, different world prior.`,
+      draw(g, p) { const s = Math.min(g.H - 90, g.W * 0.26); grid(g, 20, 40, s, (P0[0][patT(WB)] & OFF) | (WB & ~OFF), { truth: WB }); g.text(20 + s / 2, 22, `patchy world: ${score(WB, 0)} of ${U}`, { size: 12, bold: true, max: s + 30 });
+        const x0 = s + 70, w = g.W - x0 - 10, rh = Math.min(40, (g.H - 70) / LEARN.length), u2 = g.seg(p, 0.2, 0.8), mid = x0 + 110 + (w - 150) * 0.5;
+        g.text(x0, 22, "mean accuracy on unseen places", { size: 12, bold: true, align: "left" });
+        LEARN.forEach((l, a) => { const y = 44 + a * rh, v = g.lerp(A0[a], AB[a], u2), bw = (w - 150) * v;
+          g.text(x0, y + rh * 0.35, l.name, { size: 11.5, align: "left", color: l.col, bold: true, max: 106 });
+          g.box(x0 + 110, y + rh * 0.1, bw, rh * 0.5, { fill: l.col, stroke: l.col, r: 3 }); g.text(x0 + 116 + bw, y + rh * 0.35, L.pct(v, 0), { size: 11.5, mono: true, align: "left" }); });
+        g.line([[mid, 36], [mid, 44 + LEARN.length * rh]], { color: "ink2", dash: [3, 3], lw: 1 }); g.text(mid, 44 + LEARN.length * rh + 8, "50%", { size: 10.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch the no free lunch average being taken", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

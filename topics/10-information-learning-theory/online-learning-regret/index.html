@@ -106,5 +106,62 @@ function draw() {
   L.readout("#ro", { "loss of the best expert": L.fmt(tot[b], 0), ...Object.fromEntries(Object.entries(ALG).map(([k, a]) => [`regret: ${a.name}`, L.fmt(out[k].reg[te - 1], 1)])), "best η in theory": L.fmt(etaStar(), 3), "Hedge bound at this η": L.fmt(bound(T), 1) });
 }
 init(); draw();
+// ---- mechanism flow: Hedge with 4 experts for 12 rounds, then follow-the-leader against a spiteful world (own small loss tables from the lab's generator) ----
+(() => {
+  const N = 4, TT = 12, ETA = 0.5, LS = losses("one", N, TT, 5), cut = Math.exp(-ETA);
+  const Wt = [new Array(N).fill(1)], Pt = [], pay = []; LS.forEach((l, t) => { const w = Wt[t], s = L.sum(w), p = w.map((v) => v / s); Pt.push(p); pay.push(L.sum(p.map((q, i) => q * l[i]))); Wt.push(w.map((v, i) => v * (l[i] ? cut : 1))); });
+  const cumE = L.range(TT + 1).map((t) => L.range(N).map((i) => L.sum(LS.slice(0, t).map((l) => l[i])))), cumMe = L.range(TT + 1).map((t) => L.sum(pay.slice(0, t)));
+  const bestI = L.argmin(cumE[TT]), reg = cumMe[TT] - cumE[TT][bestI];
+  const FT = 40, LF = losses("foe", N, FT, 1), rF = play("ftl", LF, 0, true), rH = play("hedge", LF, ETA, true);
+  const COL = (i) => L.series(i);
+  function panel(g, t, phase, u) { // phase: "trust" (show p and pay), "update" (weights shrink)
+    const x0 = 14, rh = Math.min(52, (g.H - 70) / N), y0 = 40, bw = g.W * 0.24, lw = 86;
+    g.text(x0, 16, `round ${t + 1}`, { size: 13, bold: true, align: "left" });
+    g.text(x0 + lw, 16, "weight w", { size: 11, color: "ink2", align: "left" }); g.text(x0 + lw + bw + 48, 16, "trust p", { size: 11, color: "ink2", align: "left" }); g.text(x0 + lw + bw + 104, 16, "loss", { size: 11, color: "ink2", align: "left" });
+    for (let i = 0; i < N; i++) { const y = y0 + i * rh, w0 = Wt[t][i], w1 = Wt[t + 1][i], w = phase === "update" ? g.lerp(w0, w1, u) : w0;
+      g.text(x0, y + rh * 0.35, `expert ${i + 1}`, { size: 12, bold: true, align: "left", color: COL(i) });
+      g.box(x0 + lw, y + rh * 0.1, bw * w, rh * 0.5, { fill: COL(i), stroke: COL(i), r: 3 }); g.text(x0 + lw + bw * w + 4, y + rh * 0.35, w.toFixed(2), { size: 10.5, mono: true, align: "left", color: "ink2" });
+      g.text(x0 + lw + bw + 48, y + rh * 0.35, L.pct((phase === "update" && u > 0.95 ? Pt[t + 1] : Pt[t])[i], 0), { size: 12, mono: true, align: "left", bold: true });
+      const la = phase === "trust" ? u : phase === "start" ? 0 : 1; if (la > 0) g.chip(x0 + lw + bw + 118, y + rh * 0.35, LS[t][i] ? "✗ 1" : "✓ 0", { tone: LS[t][i] ? "s2" : "good", alpha: la, size: 11 });
+      if (phase === "update" && LS[t][i]) g.text(x0 + lw + bw + 146, y + rh * 0.35, `× e^−${ETA} = × ${cut.toFixed(2)}`, { size: 10.5, mono: true, align: "left", color: "s2", alpha: u, max: g.W - (x0 + lw + bw + 150) }); }
+    return { x0, y: y0 + N * rh + 10 };
+  }
+  function table(g, t, x0, y0, w, h) { const cw = w / TT, ch = Math.min(22, h / (N + 1.6));
+    for (let s = 0; s <= t; s++) for (let i = 0; i < N; i++) g.box(x0 + s * cw + 1, y0 + i * ch + 1, cw - 2, ch - 2, { fill: LS[s][i] ? g.a("s2", 0.75) : g.a("good", 0.3), stroke: "surface", r: 2, lw: 0.5 });
+    for (let i = 0; i < N; i++) g.text(x0 - 6, y0 + (i + 0.5) * ch, `${i + 1}`, { size: 10.5, color: COL(i), bold: true, align: "right" });
+    for (let s = 0; s <= t; s++) g.box(x0 + s * cw + 1, y0 + (N + 0.3) * ch, cw - 2, ch - 2, { fill: g.a("s1", 0.12 + 0.7 * pay[s]), stroke: "surface", r: 2, lw: 0.5 });
+    g.text(x0 - 6, y0 + (N + 0.8) * ch, "you", { size: 10.5, bold: true, align: "right" }); return y0 + (N + 1.6) * ch; }
+  const steps = [
+    { how: 0, title: "Everyone starts with weight 1", dur: 3,
+      text: `${N} forecasters, ${TT} rounds. You know nothing about them yet, so each gets weight $w_i=1$ and therefore 25% of your trust. The learning rate is $\\eta=${ETA}$.`,
+      draw(g, p) { panel(g, 0, "start", 0); } },
+    { how: 1, title: "Round 1: follow the mix, then see the losses", dur: 4,
+      text: `You spread your bet as $p_i=w_i/\\sum_j w_j$. Then the outcome is revealed: each expert loses 1 (wrong) or 0 (right). You pay the trust-weighted average, here ${pay[0].toFixed(2)}.`,
+      draw(g, p) { const r = panel(g, 0, "trust", g.seg(p, 0.2, 0.6)); g.chip(r.x0, r.y + 14, `you pay Σ pᵢℓᵢ = ${pay[0].toFixed(2)}`, { tone: "s1", align: "left", alpha: g.seg(p, 0.65, 0.9) }); } },
+    { how: 3, title: "Cut the weights of the experts who were wrong", dur: 4,
+      text: `Every weight is multiplied by $e^{-\\eta\\ell_i}$: experts who were right keep their weight, those who were wrong drop to $e^{-${ETA}}=${cut.toFixed(2)}$ of it. The trust for round 2 follows from the new weights.`,
+      draw(g, p) { panel(g, 0, "update", g.seg(p, 0.15, 0.8)); } },
+    { how: 2, title: `Repeat for ${TT} rounds`, dur: 6,
+      text: `Round after round the same two moves: bet by trust, pay, cut. Expert ${bestI + 1} is wrong least often and gathers most of the trust, without anyone telling you which expert is good. The table records every loss (orange = wrong); your row shows what you paid.`,
+      draw(g, p) { const t = Math.min(TT - 1, Math.floor(g.seg(p, 0, 0.95) * TT)); panel(g, t, "trust", 1);
+        const x0 = g.W * 0.7, w = g.W - x0 - 10; g.text(x0, 16, "loss table", { size: 11.5, bold: true, align: "left" }); table(g, t, x0, 30, w, g.H * 0.55);
+        g.text(x0, g.H * 0.55 + 50, `your total: ${cumMe[t + 1].toFixed(2)}`, { size: 11.5, mono: true, align: "left", color: "s1", bold: true }); } },
+    { how: 4, title: "Regret: you versus the best expert in hindsight", dur: 4,
+      text: `After ${TT} rounds you paid ${cumMe[TT].toFixed(2)}; the best single expert (expert ${bestI + 1}) lost ${cumE[TT][bestI]} times. Your regret is ${reg.toFixed(2)}. Hedge guarantees regret at most $\\ln N/\\eta+\\eta T/8=${(Math.log(N) / ETA + (ETA * TT) / 8).toFixed(2)}$ whatever the losses are, so the regret per round goes to zero.`,
+      draw(g, p) { const x0 = 90, w = g.W - 130, rh = Math.min(40, (g.H - 80) / (N + 1)), mx = Math.max(...cumE[TT], cumMe[TT]), u = g.seg(p, 0.1, 0.7);
+        g.text(x0, 18, `total loss after ${TT} rounds`, { size: 12, bold: true, align: "left" });
+        [...L.range(N).map((i) => [`expert ${i + 1}`, cumE[TT][i], COL(i)]), ["you (Hedge)", cumMe[TT], "ink"]].forEach(([nm, v, c], j) => { const y = 36 + j * rh;
+          g.text(x0 - 8, y + rh * 0.35, nm, { size: 11.5, bold: true, align: "right", color: c }); g.box(x0, y + rh * 0.1, (w * v * u) / mx, rh * 0.5, { fill: c, stroke: c, r: 3, alpha: j === N ? 0.7 : 1 }); g.text(x0 + (w * v * u) / mx + 6, y + rh * 0.35, v.toFixed(j === N ? 2 : 0), { size: 11, mono: true, align: "left" }); });
+        const xb = x0 + (w * cumE[TT][bestI]) / mx, xm = x0 + (w * cumMe[TT]) / mx, yy = 36 + (N + 1) * rh + 8, a = g.seg(p, 0.7, 1);
+        g.line([[xb, 36], [xb, yy]], { color: "ink2", dash: [3, 3], lw: 1, alpha: a }); g.line([[xb, yy], [xm, yy]], { color: "accent", lw: 3, alpha: a }); g.text((xb + xm) / 2, yy + 14, `regret ${reg.toFixed(2)}`, { size: 12, bold: true, color: "accent-ink", alpha: a }); } },
+    { title: "Why not just follow the leader?", dur: 5,
+      text: `A spiteful world makes exactly the current leader (fewest losses so far) wrong. Follow the leader pays 1 every round and its regret grows in a straight line (${rF.reg[FT - 1].toFixed(0)} after ${FT} rounds). Hedge never puts all its trust on one expert and stays at ${rH.reg[FT - 1].toFixed(1)}.`,
+      draw(g, p) { const x0 = 50, w = g.W - 80, y0 = 30, h = g.H - 70, top = Math.max(...rF.reg) * 1.1, k = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * FT));
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); g.text(x0 + w / 2, y0 + h + 14, "round", { size: 10.5, color: "ink2" }); g.text(x0 - 6, y0, top.toFixed(0), { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 6, y0 + h, "0", { size: 10.5, color: "ink2", align: "right" });
+        [[rF.reg, ALG.ftl.col, "follow the leader"], [rH.reg, ALG.hedge.col, "Hedge"]].forEach(([r, c, nm], j) => { g.line(r.slice(0, k).map((v, t) => [x0 + (t / (FT - 1)) * w, y0 + h - (Math.max(0, v) / top) * h]), { color: c, lw: 2.6 }); g.text(x0 + 10, y0 + 8 + 16 * j, nm, { size: 11.5, color: c, bold: true, align: "left" }); });
+        g.text(x0 + w, y0 - 14, "regret", { size: 10.5, color: "ink2", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch Hedge share its trust among 4 experts", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -117,5 +117,64 @@ function draw() {
   L.readout("#ro", { [`exact W${ui.v.p === "2" ? "₂" : "₁"}`]: L.fmt(S.W, 3), "cost of the shown plan": L.fmt(S.c, 3), "targets per source point": L.fmt(S.spread, 1), "Sinkhorn rounds": ui.v.solver === "exact" ? "–" : S.it + (S.it >= 1500 ? " (limit)" : ""), "Jensen–Shannon": L.fmt(js, 3) + " bits" });
 }
 init(); draw();
+// ---- mechanism flow: 6 grains → cost matrix → plans → exact matching → Sinkhorn → moving the sand (points taken from the lab's blob example) ----
+(() => {
+  const n = 6, XA = X.map((x) => x.slice()), YA = Y0.map((y) => [y[0] + ui.v.off, y[1]]); // the lab's clouds at load
+  const far = (P, k, start) => { const S = [start]; while (S.length < k) { let b = -1, bd = -1; P.forEach((p, i) => { if (S.includes(i)) return; const d = Math.min(...S.map((j) => Math.hypot(p[0] - P[j][0], p[1] - P[j][1]))); if (d > bd) { bd = d; b = i; } }); S.push(b); } return S; }; // well-spread picks
+  const Xs = far(XA, n, 0).map((i) => XA[i]), Ys = far(YA, n, 0).map((j) => YA[j]).sort((a, b) => b[1] - a[1]);
+  const C = Xs.map((x) => Ys.map((y) => Math.hypot(x[0] - y[0], x[1] - y[1]) ** 2)), M = hungarian(C), W2 = Math.sqrt(L.mean(M.map((j, i) => C[i][j])));
+  const UNI = Xs.map(() => Ys.map(() => 1 / (n * n))), cU = L.sum(UNI.map((r, i) => L.sum(r.map((v, j) => v * C[i][j])))), cM = L.mean(M.map((j, i) => C[i][j]));
+  const EPS = 0.25, K = C.map((r) => r.map((c) => Math.exp(-c / EPS))), SK = []; let u = new Array(n).fill(1), v = new Array(n).fill(1);
+  const plan = () => K.map((r, i) => r.map((k, j) => u[i] * k * v[j])); SK.push(plan());
+  for (let h = 0; h < 40; h++) { if (h % 2 === 0) u = K.map((r) => (1 / n) / L.sum(r.map((k, j) => k * v[j]))); else v = L.range(n).map((j) => (1 / n) / L.sum(K.map((r, i) => r[j] * u[i]))); SK.push(plan()); }
+  const sinkC = L.sum(SK[40].map((r, i) => L.sum(r.map((q, j) => q * C[i][j]))));
+  const CA = costM(YA, 2), MA = hungarian(CA);
+  const view = (g, x0, y0, w, h) => { const xl = [-0.9, 2.7], yl = [-1.35, 1.35], s = Math.min(w / (xl[1] - xl[0]), h / (yl[1] - yl[0])); return (p) => [x0 + (p[0] - xl[0]) * s, y0 + h / 2 - p[1] * s]; };
+  const pts = (g, P, { lab = true, a = 1 } = {}) => { Xs.forEach((x, i) => { const [px, py] = P(x); g.dot(px, py, 7, { tone: "s1", alpha: a }); if (lab) g.text(px, py, String(i + 1), { size: 10, bold: true, color: "#ffffff", alpha: a }); });
+    Ys.forEach((y, j) => { const [px, py] = P(y); g.dot(px, py, 7, { tone: "s2", alpha: a }); if (lab) g.text(px, py, "abcdef"[j], { size: 10, bold: true, color: "#ffffff", alpha: a }); }); };
+  function mat(g, x, y, s, Mx, { hl = [], lo = 0, hi, digits = 2, title = "", sums = false } = {}) {
+    const m = g.matrix(x, y, s, s, Mx, { lo, hi, tone: "s3", hl, labels: true, digits });
+    L.range(n).forEach((i) => { g.text(x - 8, y + (i + 0.5) * m.ch, String(i + 1), { size: 10.5, color: "s1", bold: true, align: "right" }); g.text(x + (i + 0.5) * m.cw, y - 9, "abcdef"[i], { size: 10.5, color: "s2", bold: true }); });
+    if (title) g.text(x + s / 2, y + s + 14, title, { size: 11.5, bold: true });
+    if (sums) { const rs = Mx.map((r) => L.sum(r)), cs = L.range(n).map((j) => L.sum(Mx.map((r) => r[j])));
+      rs.forEach((v2, i) => g.text(x + s + 6, y + (i + 0.5) * m.ch, (v2 * n).toFixed(2), { size: 10, mono: true, align: "left", color: Math.abs(v2 * n - 1) < 0.01 ? "good" : "bad" }));
+      cs.forEach((v2, j) => g.text(x + (j + 0.5) * m.cw, y + s + 30, (v2 * n).toFixed(2), { size: 10, mono: true, color: Math.abs(v2 * n - 1) < 0.01 ? "good" : "bad" })); }
+    return m;
+  }
+  const layout = (g) => { const s = Math.min(g.H - 80, g.W * 0.4); return { s, mx: g.W - s - 54, my: 30, P: view(g, 10, 10, g.W - s - 90, g.H - 20) }; };
+  const steps = [
+    { how: 0, title: "Price every possible move", dur: 4.5,
+      text: "Six grains of sand (blue, mass 1/6 each) have to fill six holes (orange). Moving grain $i$ to hole $j$ costs the squared distance $C_{ij}=|x_i-y_j|^2$. All 36 prices go into the cost matrix.",
+      draw(g, p) { const l = layout(g), k = Math.min(35, Math.floor(g.seg(p, 0, 0.9) * 36)), i = Math.floor(k / n), j = k % n;
+        pts(g, l.P); const a = l.P(Xs[i]), b = l.P(Ys[j]); if (p < 1) g.arrow(a[0], a[1], b[0], b[1], { color: "ink", lw: 2 });
+        mat(g, l.mx, l.my, l.s, C.map((r, q) => r.map((c, t) => (q * n + t <= k ? c : 0))), { hl: p < 1 ? [[i, j]] : [], hi: Math.max(...C.flat()), digits: 1, title: "cost C = distance²" }); } },
+    { how: 1, title: "A plan: how much goes where", dur: 4,
+      text: `A transport plan $\\pi_{ij}$ fills a 6×6 table. Each row must add up to the grain's mass and each column to the hole's size (numbers ×6 shown beside: all 1). Spreading every grain evenly over all holes is a valid plan, but it costs ${cU.toFixed(2)}.`,
+      draw(g, p) { const l = layout(g), u2 = g.seg(p, 0.1, 0.7); pts(g, l.P);
+        Xs.forEach((x) => Ys.forEach((y) => { const a = l.P(x), b = l.P(y); g.line([a, b], { color: "ink2", lw: 1, alpha: 0.35 * u2 }); }));
+        mat(g, l.mx, l.my, l.s, UNI.map((r) => r.map((q) => q * u2)), { lo: 0, hi: 1 / n, digits: 3, title: "plan π: everyone everywhere", sums: u2 > 0.95 }); } },
+    { how: 2, title: "The cheapest plan: a matching", dur: 4.5,
+      text: `Minimising $\\sum_{ij}\\pi_{ij}C_{ij}$ under these constraints is a linear program. For equal masses its answer sends each grain to exactly one hole, found here by the Hungarian algorithm. Average cost ${cM.toFixed(2)}, so $W_2=\\sqrt{${cM.toFixed(2)}}=${W2.toFixed(2)}$.`,
+      draw(g, p) { const l = layout(g); pts(g, l.P);
+        M.forEach((j, i) => { const a = l.P(Xs[i]), b = l.P(Ys[j]), u2 = g.seg(p, 0.1 + 0.1 * i, 0.35 + 0.1 * i); g.arrow(a[0], a[1], g.lerp(a[0], b[0], 0.92), g.lerp(a[1], b[1], 0.92), { p: u2, color: "s3", lw: 2.4 }); });
+        mat(g, l.mx, l.my, l.s, C, { hl: M.map((j, i) => [i, j]).filter((_, i) => g.seg(p, 0.1 + 0.1 * i, 0.35 + 0.1 * i) > 0.9), hi: Math.max(...C.flat()), digits: 1, title: "outlined: the chosen moves" }); } },
+    { how: 3, title: "Sinkhorn: rescale rows, then columns, repeat", dur: 6,
+      text: `Faster and smooth: add a reward for spreading ($\\varepsilon=${EPS}$). The plan then has the form $u_i\\,e^{-C_{ij}/\\varepsilon}\\,v_j$. Start from $e^{-C/\\varepsilon}$ and alternately rescale the rows to sum to 1/6 and the columns to sum to 1/6. Red sums are still wrong; after 20 rounds all are right and the cost is ${sinkC.toFixed(2)}, a bit above the exact ${cM.toFixed(2)}.`,
+      draw(g, p) { const l = layout(g), h = Math.min(40, Math.floor(g.seg(p, 0, 0.92) * 41)), P = SK[h], mx = Math.max(...P.flat());
+        pts(g, l.P); P.forEach((r, i) => r.forEach((q, j) => { if (q > 0.02 * mx) { const a = l.P(Xs[i]), b = l.P(Ys[j]); g.line([a, b], { color: "s3", lw: 0.6 + 3 * (q / mx), alpha: 0.25 + 0.6 * (q / mx) }); } }));
+        const m2 = mat(g, l.mx, l.my, l.s, P.map((r) => r.map((q) => (h ? q * n : q / mx))), { lo: 0, hi: 1, digits: 2, title: h === 0 ? "start: e^(−C/ε), scaled to max 1" : `round ${Math.ceil(h / 2)}, ${h % 2 ? "rows" : "columns"} fixed: share of grain per hole`, sums: false });
+        const rs = P.map((r) => L.sum(r) * n), cs = L.range(n).map((j) => L.sum(P.map((r) => r[j])) * n);
+        rs.forEach((q, i) => g.text(l.mx + l.s + 6, l.my + (i + 0.5) * m2.ch, q.toFixed(2), { size: 10, mono: true, align: "left", color: Math.abs(q - 1) < 0.01 ? "good" : "bad" }));
+        cs.forEach((q, j) => g.text(l.mx + (j + 0.5) * m2.cw, l.my + l.s + 30, q.toFixed(2), { size: 10, mono: true, color: Math.abs(q - 1) < 0.01 ? "good" : "bad" })); } },
+    { how: 4, title: "Move the sand along the plan", dur: 5,
+      text: `With the full lab example (${N} grains, exact plan) every grain travels a fraction $t$ of the way to its hole. The in-between cloud (green, here halfway at $t=0.5$) shows the source blob splitting into the two target blobs: displacement interpolation.`,
+      draw(g, p) { const P = view(g, 10, 10, g.W - 20, g.H - 20), t = p < 0.6 ? g.seg(p, 0.05, 0.6) : 1 - 0.5 * g.seg(p, 0.65, 0.95);
+        XA.forEach((x, i) => { const y = YA[MA[i]], a = P(x), b = P(y); g.line([a, b], { color: "ink2", lw: 1, alpha: 0.18 }); });
+        XA.forEach((x) => { const [px, py] = P(x); g.dot(px, py, 3.6, { tone: "s1", alpha: 0.5 }); }); YA.forEach((y) => { const [px, py] = P(y); g.dot(px, py, 3.6, { tone: "s2", alpha: 0.5 }); });
+        XA.forEach((x, i) => { const y = YA[MA[i]], [px, py] = P([g.lerp(x[0], y[0], t), g.lerp(x[1], y[1], t)]); g.dot(px, py, 4.2, { tone: "s3" }); });
+        g.chip(g.W - 14, 20, `t = ${t.toFixed(2)}`, { tone: "s3", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch optimal transport plan the moves, exactly and with Sinkhorn", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

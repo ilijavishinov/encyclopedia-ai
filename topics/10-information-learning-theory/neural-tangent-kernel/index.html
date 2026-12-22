@@ -102,5 +102,66 @@ function draw() {
 }
 sweep = { ntk: L.range(9).map(() => []), mf: L.range(9).map(() => []) }; addSweep(100); addSweep(101); addSweep(102);
 init(); run(TMAX); draw();
+// ---- mechanism flow: gradients → tangent kernel → one step → width → training = kernel regression (own small and wide networks, lab's 5 points) ----
+(() => {
+  const small = make(8, "ntk", 3), wide = make(1024, "ntk", 3), XI = 3, xa = X[2], xb = X[XI];
+  const grad = (N, x) => { const g = []; for (let j = 0; j < N.m; j++) { const u = N.w[j] * x + N.b[j], on = u > 0 ? 1 : 0; g.push(N.s * relu(u), N.s * N.a[j] * x * on, N.s * N.a[j] * on); } return g; };
+  const ga = grad(small, xa), gb = grad(small, xb), pr = ga.map((v, i) => v * gb[i]), th = L.sum(pr);
+  const TH = X.map((a) => X.map((b) => kernelNet(wide, a, b, true)));
+  // one gradient step on example XI only, on the wide network
+  const LR = 0.5, r0 = out(wide, xb) - Y[XI], stepN = { ...wide, a: wide.a.slice(), w: wide.w.slice(), b: wide.b.slice() };
+  for (let j = 0; j < wide.m; j++) { const u = wide.w[j] * xb + wide.b[j]; if (u > 0) { const a = wide.a[j]; stepN.a[j] -= LR * r0 * wide.s * u; stepN.w[j] -= LR * r0 * wide.s * a * xb; stepN.b[j] -= LR * r0 * wide.s * a; } }
+  const f1 = G.map((g) => out(stepN, g)), fp = G.map((g) => -LR * r0 * kernelNet(wide, g, xb, true));
+  // kernel Θ(x0, ·) for three random draws at two widths, and the infinite-width kernel
+  const x0 = 0.8, KS = [8, 1024].map((m) => [11, 12, 13].map((s) => G.map((g) => kernelNet(make(m, "ntk", s), x0, g, true)))), KI = G.map((g) => kernel(x0, g));
+  // training the wide network, with the kernel formula at the same steps
+  const TT = [0, 20, 100, 400, 2000], tr = make(1024, "ntk", 3), FT = [], done = [0]; let tt = 0;
+  TT.forEach((t) => { train(tr, t - tt); tt = t; FT.push(G.map((g) => out(tr, g))); }); const FK = TT.map((t) => theory(t)), mv = moved(tr), dk = G.map((g) => kernelNet(tr, x0, g, false)), k0w = G.map((g) => kernelNet(tr, x0, g, true));
+  const kch = rms(k0w, dk) / Math.sqrt(L.mean(k0w.map((v) => v * v)));
+  const box = (g, x0_, y0, w, h, xl = [-2.2, 2.2], yl = [-1.5, 1.6]) => ({ X: (x) => x0_ + ((x - xl[0]) / (xl[1] - xl[0])) * w, Y: (y) => y0 + h - ((y - yl[0]) / (yl[1] - yl[0])) * h, x0: x0_, y0, w, h });
+  const axes = (g, b, yl) => { g.line([[b.x0, b.y0], [b.x0, b.y0 + b.h], [b.x0 + b.w, b.y0 + b.h]], { color: "axis", lw: 1 }); if (yl) g.line([[b.x0, b.Y(0)], [b.x0 + b.w, b.Y(0)]], { color: "grid", lw: 1 }); };
+  const crv = (g, b, ys, o) => g.line(G.map((x, i) => [b.X(x), b.Y(ys[i])]), o);
+  const pts = (g, b) => X.forEach((x, i) => g.dot(b.X(x), b.Y(Y[i]), 5, { tone: "ink", stroke: "surface" }));
+  const steps = [
+    { how: 0, title: "A random network, scaled by 1/√m", dur: 4,
+      text: "Each hidden neuron adds one bent line $a_j\\,\\mathrm{ReLU}(w_jx+b_j)/\\sqrt m$ (thin lines: 8 neurons). In the lab every neuron has a twin with the opposite output weight, so the sum, the network's output (thick), starts at exactly 0. The 5 black points are the training data.",
+      draw(g, p) { const b = box(g, 40, 16, g.W - 60, g.H - 40); axes(g, b, true); pts(g, b);
+        for (let j = 0; j < small.m; j++) { const u = g.seg(p, 0.05 + 0.08 * j, 0.25 + 0.08 * j); crv(g, b, G.map((x) => (u * small.a[j] * relu(small.w[j] * x + small.b[j]) * small.s)), { color: j < 4 ? "s1" : "s2", lw: 1.3, alpha: 0.7 }); }
+        crv(g, b, G.map(() => 0), { color: "ink", lw: 3, alpha: g.seg(p, 0.8, 1) }); g.text(b.x0 + b.w - 4, b.Y(0) - 10, "sum f(x) = 0", { size: 12, bold: true, align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 1, title: "Compare gradients: the tangent kernel", dur: 5,
+      text: `For an input $x$, the gradient $\\nabla_\\theta f(x)$ lists how the output reacts to each of the 24 weights (8 neurons × $a,w,b$). Do it for $x=${xa}$ and $x'=${xb}$, multiply entry by entry and add up: $\\Theta(x,x')=${th.toFixed(3)}$. Doing this for all pairs of training points gives the kernel matrix (right, wide network).`,
+      draw(g, p) { const w = g.W * 0.56, x0_ = 64, bh = (g.H - 70) / 3, mxv = Math.max(...ga.map(Math.abs), ...gb.map(Math.abs)), mp = Math.max(...pr.map(Math.abs));
+        [[ga, `∇f(${xa})`, "s1", 0], [gb, `∇f(${xb})`, "s4", 0.25], [pr, "product", "ink2", 0.5]].forEach(([v, nm, t, d], k) => { const a = g.seg(p, d, d + 0.25), y = 14 + k * (bh + 14), bw = w / v.length, mx = k === 2 ? mp : mxv;
+          g.text(x0_ - 6, y + bh / 2, nm, { size: 11, align: "right", bold: true, color: t === "ink2" ? "ink" : t, alpha: a });
+          g.line([[x0_, y + bh / 2], [x0_ + w, y + bh / 2]], { color: "axis", lw: 1, alpha: a });
+          v.forEach((q, i) => { const hh = (q / (mx || 1)) * (bh / 2); g.box(x0_ + i * bw + 1, Math.min(y + bh / 2, y + bh / 2 - hh), bw - 2, Math.abs(hh) || 0.5, { fill: t, stroke: t, r: 1, lw: 0.5, alpha: a }); }); });
+        g.chip(x0_ + w / 2, g.H - 14, `sum of products: Θ(${xa}, ${xb}) = ${th.toFixed(3)}`, { tone: "accent", alpha: g.seg(p, 0.7, 0.85) });
+        const s = Math.min(g.W - x0_ - w - 40, g.H - 80), mx0 = g.W - s - 12, u = g.seg(p, 0.8, 1);
+        if (s > 60) { g.matrix(mx0, 30, s, s, TH, { tone: "s1", alpha: u, labels: s / 5 > 26, digits: 1 }); g.text(mx0 + s / 2, 16, "Θ on the 5 points", { size: 11, bold: true, alpha: u }); } } },
+    { how: 2, title: "One step on one example moves every prediction", dur: 4.5,
+      text: `Take a gradient step on the point at $x'=${xb}$ only (its error is ${r0.toFixed(2)}). The prediction at every $x$ moves by $-\\eta\\,(f(x')-y')\\,\\Theta(x,x')$ (here $\\eta=0.5$): the shape of the change is the kernel itself, so the other points move too. The real step (blue) and this kernel prediction (orange dashes) coincide.`,
+      draw(g, p) { const b = box(g, 40, 16, g.W - 60, g.H - 40); axes(g, b, true); pts(g, b); const u = g.seg(p, 0.2, 0.8);
+        g.ring(b.X(xb), b.Y(Y[XI]), 11, { tone: "accent", lw: 2.5 });
+        crv(g, b, f1.map((v) => v * u), { color: "s1", lw: 3 }); crv(g, b, fp.map((v) => v * u), { color: "s2", lw: 2.2, dash: [7, 5] });
+        g.arrow(b.X(xb), b.Y(0), b.X(xb), b.Y(f1[G.findIndex((x) => Math.abs(x - xb) < 1e-9)] * u), { p: u > 0.05 ? 1 : 0, color: "accent" });
+        g.text(b.x0 + 8, 24, "blue: network after the step   orange: −η r Θ(x, x′)", { size: 11.5, align: "left", alpha: g.seg(p, 0.6, 1) }); } },
+    { how: 3, title: "Wider network: the kernel stops depending on luck", dur: 4.5,
+      text: "The kernel $\\Theta(0.8,\\cdot)$ for three random starts. With 8 neurons the three draws disagree; with 1024 they lie almost on top of each other and on the infinite-width formula (dashed). The wide network's kernel also barely changes during training.",
+      draw(g, p) { const yl = [-1, 5], w = (g.W - 90) / 2, h = g.H - 60;
+        [0, 1].forEach((k) => { const b = box(g, 40 + k * (w + 40), 30, w, h, [-2.2, 2.2], yl), u = g.seg(p, k * 0.4, k * 0.4 + 0.4); axes(g, b, true);
+          g.text(b.x0 + w / 2, 14, k ? "m = 1024 neurons" : "m = 8 neurons", { size: 12.5, bold: true, alpha: Math.max(0.3, u) });
+          crv(g, b, KI, { color: "s2", lw: 2, dash: [6, 4], alpha: u });
+          KS[k].forEach((ks, j) => crv(g, b, ks.map((v) => L.clamp(v, yl[0], yl[1])), { color: "s1", lw: 1.8, alpha: u * (0.5 + 0.25 * j) }));
+          g.line([[b.X(x0), b.y0], [b.X(x0), b.y0 + h]], { color: "ink2", dash: [2, 3], lw: 1, alpha: u }); });
+        g.text(g.W - 20, g.H - 12, `wide net after training: kernel changed by ${L.pct(kch)}`, { size: 11.5, align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Training = kernel regression with Θ", dur: 5.5,
+      text: `Train the 1024-neuron network by gradient descent and, separately, run the linear kernel formula with the infinite-width $\\Theta$. At steps 0, 20, 100, 400 and 2000 the two curves agree, and the weights moved only ${L.pct(mv)} in total: lazy training.`,
+      draw(g, p) { const b = box(g, 40, 16, g.W - 60, g.H - 40); axes(g, b, true); pts(g, b); const k = Math.min(TT.length - 1, Math.floor(g.seg(p, 0, 0.9) * TT.length));
+        for (let q = 0; q < k; q++) crv(g, b, FT[q], { color: "s1", lw: 1.2, alpha: 0.25 });
+        crv(g, b, FT[k], { color: "s1", lw: 3 }); crv(g, b, FK[k], { color: "s2", lw: 2.2, dash: [7, 5] });
+        g.chip(b.x0 + 8, 22, `step ${TT[k]}`, { tone: "ink2", align: "left" }); g.text(b.x0 + 80, 22, "blue: trained network   orange: kernel formula", { size: 11.5, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch a wide network turn into a kernel machine", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
