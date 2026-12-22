@@ -156,5 +156,85 @@ function draw() {
   const acc = chains.length ? L.mean(chains.map((C) => C.acc / Math.max(1, C.na))) : NaN; L.readout("#ro", { "program runs": chains.length ? 4 * step : step, "random choices": names.length, "acceptance rate": isNaN(acc) ? "–" : L.pct(acc, 0), "worst R̂": chains.length && worst > 1 ? L.fmt(worst, 3) : "–", "fewest effective samples": isFinite(least) ? L.fmt(least, 0) : "–" });
 }
 init(); L.preview(ui.els.play, () => { while (advance(500)); }, init); draw();
+
+// ---- mechanism flow: one program, one trace, its log probability, one Metropolis proposal, then many rounds (linear-regression example) ----
+(() => {
+  const X = XY.x, Yd = XY.y, NMS = ["a", "b", "sigma"], c0f = 0.5 * Math.log(2 * Math.PI);
+  const lpN = (v, m, s) => -0.5 * ((v - m) / s) ** 2 - Math.log(s) - c0f;
+  const lpr = { a: (v) => lpN(v, 0, 10), b: (v) => lpN(v, 0, 5), sigma: (v) => (v > 0 ? Math.LN2 + lpN(v, 0, 5) : -Infinity) };
+  const terms = (t) => X.map((x, i) => lpN(Yd[i], t.a + t.b * x, t.sigma));
+  const score = (t) => { const pr = NMS.map((k) => lpr[k](t[k])), li = terms(t); return { pr, li, P: L.sum(pr), Lk: L.sum(li), tot: L.sum(pr) + L.sum(li) }; };
+  const NIT = 4000, WU = 1500;
+  const chains = L.range(4).map((c) => { const R = L.Random(100 + c), t = { a: R.n(0, 10), b: R.n(0, 5), sigma: Math.abs(R.n(0, 5)) }, start = { ...t }, ST = { a: 0.5, b: 0.1, sigma: 0.3 }; let S = score(t).tot; const tr = [], props = [];
+    for (let i = 0; i < NIT; i++) { const nm = R.choice(NMS), x = t[nm]; let y, lq = 0; if (nm === "sigma") { y = x * Math.exp(ST.sigma * R.n()); lq = Math.log(y / x); } else y = x + ST[nm] * R.n();
+      const nt = { ...t, [nm]: y }, S2 = score(nt).tot, al = Math.min(1, Math.exp(S2 - S + lq)) || 0, u = R.u(), ok = u < al;
+      props.push({ i, nm, from: { ...t }, to: nt, S, S2, al, u, ok }); if (ok) { t[nm] = y; S = S2; } if (i < WU) ST[nm] *= Math.exp(0.08 * (al - 0.4)); tr.push({ ...t }); }
+    return { start, tr, props }; });
+  const C0 = chains.slice().sort((p, q) => score(q.start).tot - score(p.start).tot)[0], T0 = C0.start, S0 = score(T0), PRP = C0.props.find((q) => q.nm === "b" && q.ok && q.S2 > q.S) || C0.props[0];
+  const PRW = C0.props.find((q) => q.i > PRP.i && q.S2 < q.S && q.al > 0.05) || C0.props.find((q) => q.S2 < q.S);
+  const POST = chains.flatMap((C) => C.tr.slice(WU).filter((_, i) => i % 5 === 0)), bs = POST.map((t) => t.b);
+  const rhat = (() => { const S = chains.map((C) => C.tr.slice(WU).map((t) => t.b)), n = S[0].length, mu = S.map(L.mean), W = L.mean(S.map((s) => L.variance(s, 1))), B = n * L.variance(mu, 1); return Math.sqrt(((n - 1) / n * W + B / n) / W); })();
+  const CODE = ['const a = sample("a", Normal(0, 10));', 'const b = sample("b", Normal(0, 5));', 'const sigma = sample("sigma", HalfNormal(5));', "data.x.forEach((x, i) =>", "  observe(Normal(a + b * x, sigma), data.y[i]));", "return (x) => a + b * x;"];
+  const f2 = (v) => (Math.abs(v) >= 1000 ? Math.round(v).toString() : v.toFixed(2)), CC4 = ["s1", "s2", "s3", "s7"];
+  const YL0 = [-2, 12], YL1 = [Math.max(-30, Math.min(-2, T0.a, T0.a + 10 * T0.b) - 1), Math.min(30, Math.max(12, T0.a, T0.a + 10 * T0.b) + 1)], pane = (g) => [g.W * 0.56, 16, g.W * 0.44 - 12, g.H - 50];
+  function data(g, b, lines = [], { resid = null, alpha = 1, yl = YL0 } = {}) { const [x, y, w, h] = b, PX = (v) => x + (v / 10) * w, PY = (v) => y + h - ((v - yl[0]) / (yl[1] - yl[0])) * h;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis" }); g.line([[x, y], [x, y + h]], { color: "axis" }); [0, 5, 10].forEach((v) => g.text(PX(v), y + h + 12, String(v), { size: 10.5, color: "ink2" })); [...new Set([Math.ceil(yl[0] / 10) * 10, 0, 10, Math.floor(yl[1] / 10) * 10])].forEach((v) => g.text(x - 4, PY(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    const k = g.ctx; k.save(); k.beginPath(); k.rect(x, y, w, h); k.clip();
+    if (resid) X.forEach((xx, i) => g.line([[PX(xx), PY(Yd[i])], [PX(xx), PY(resid.a + resid.b * xx)]], { color: "s2", lw: 1.2, alpha: 0.7 }));
+    lines.forEach(([t, o]) => g.line([[PX(0), PY(t.a)], [PX(10), PY(t.a + 10 * t.b)]], { color: "s1", lw: 2, ...o })); k.restore();
+    X.forEach((xx, i) => g.dot(PX(xx), PY(Yd[i]), 3.2, { tone: "ink", alpha })); }
+  function code(g, upto = 99, hl = -1) { const lh = 17, w = g.W * 0.53; g.box(8, 8, w, CODE.length * lh + 14, { fill: "surface", stroke: "axis", r: 6, lw: 1 });
+    CODE.forEach((s, j) => { if (j === hl) g.box(10, 13 + j * lh, w - 4, lh, { tone: "accent", r: 3, lw: 0.5 }); g.text(16, 22 + j * lh, s, { size: 10.5, mono: true, align: "left", alpha: j < upto ? 1 : 0.35, color: /sample/.test(s) ? "s5" : /observe/.test(s) ? "s2" : "ink", max: w - 14 }); });
+    return 8 + CODE.length * lh + 14; }
+  const trace = (g, y0, t, { show = 3, hl = null, cmp = null } = {}) => NMS.slice(0, show).forEach((k, j) => { const y = y0 + 16 + j * 22; g.text(18, y, `"${k}"`, { size: 12, mono: true, align: "left", bold: k === hl, color: "s5" });
+    g.text(90, y, cmp ? `${f2(cmp[k])}  →  ${f2(t[k])}` : f2(t[k]), { size: 12, mono: true, align: "left", bold: k === hl, color: cmp && k === hl ? "accent-ink" : "ink" }); });
+  const steps = [
+    { how: 0, title: "Write the story as a program", dur: 3,
+      text: "Three unknowns are drawn with <code>sample</code>: intercept a, slope b and noise sigma, each from a prior. The 20 data points enter through <code>observe</code>: each $y_i$ is claimed to come from Normal(a + b·x, sigma). That is the whole model; no formulas for the posterior.",
+      draw(g, p) { const y = code(g, 99, -1); data(g, pane(g));
+        g.chip(16, y + 26, "sample = a die the engine may re-roll", { tone: "s5", align: "left", alpha: g.seg(p, 0.2, 0.5) }); g.chip(16, y + 54, "observe = this roll came out as the data", { tone: "s2", align: "left", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Run it once and record a trace", dur: 4,
+      text: `The engine runs the program. Every <code>sample</code> call returns a fresh draw from its prior and is stored under its name: a = ${f2(T0.a)}, b = ${f2(T0.b)}, sigma = ${f2(T0.sigma)}. This named record of random choices is the trace. Its line is drawn on the right. This is the best of the four chains' starting draws; the other three start far off the data.`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0, 0.9) * 6.99), y = code(g, k, Math.min(k, 5)); g.text(16, y + 14, "trace", { size: 12, bold: true, align: "left" }); trace(g, y + 14, T0, { show: Math.min(3, k) });
+        data(g, pane(g), k >= 5 ? [[T0, { alpha: g.seg(p, 0.75, 0.9) }]] : [], { yl: YL1 }); } },
+    { how: 2, title: "Add up the log probabilities while running", dur: 4.5,
+      text: `Each <code>sample</code> adds the prior log density of its value (sum ${f2(S0.P)}). Each <code>observe</code> adds the log density of a data point under the current line: points far from the line (vertical segments) cost more. The 20 terms give ${f2(S0.Lk)}, so this trace scores ${f2(S0.tot)} in total.`,
+      draw(g, p) { const lh = 22, u = g.seg(p, 0, 0.3), v = g.seg(p, 0.3, 0.8);
+        NMS.forEach((k, j) => g.text(16, 24 + j * lh, `log p(${k} = ${f2(T0[k])}) = ${f2(S0.pr[j])}`, { size: 12, mono: true, align: "left", alpha: g.seg(u, j / 3, j / 3 + 0.34), max: g.W * 0.52 }));
+        g.text(16, 24 + 3 * lh + 4, `prior part: ${f2(S0.P)}`, { size: 12.5, bold: true, align: "left", alpha: u });
+        const bx = 16, by = 24 + 4 * lh + 8, bw = g.W * 0.5, bh = g.H - by - 70, mx = Math.max(...S0.li.map(Math.abs)), m = Math.floor(v * 20);
+        g.text(bx, by, "20 observe terms (log density, all negative):", { size: 11.5, color: "ink2", align: "left", alpha: v > 0 ? 1 : 0 });
+        g.bars(bx, by + 10, bw, bh, S0.li.slice(0, m).map((q) => -q).concat(new Array(20 - m).fill(0)), { tone: "s2", max: mx, gap: 2 });
+        g.text(16, g.H - 44, `likelihood part: ${f2(L.sum(S0.li.slice(0, m)))}`, { size: 12.5, bold: true, align: "left", alpha: v > 0 ? 1 : 0 });
+        g.text(16, g.H - 18, `total log probability: ${f2(S0.tot)}`, { size: 13.5, bold: true, align: "left", color: "accent-ink", alpha: g.seg(p, 0.85, 1) });
+        data(g, pane(g), [[T0, {}]], { resid: v > 0 ? T0 : null, yl: YL1 }); } },
+    { how: 3, title: "Propose a change, re-run, compare", dur: 5,
+      text: `Metropolis–Hastings picks one choice at random, here "${PRP.nm}", nudges it, runs the program again and recomputes the total: ${f2(PRP.S)} → ${f2(PRP.S2)}. Better is always accepted; worse only with probability $e^{\\Delta}$, as in the second example below.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.5, 0.75), w2 = g.seg(p, 0.75, 1);
+        g.text(16, 18, `round ${PRP.i + 1}: change "${PRP.nm}"`, { size: 12.5, bold: true, align: "left" }); trace(g, 22, u > 0.5 ? PRP.to : PRP.from, { hl: PRP.nm, cmp: u > 0.5 ? PRP.from : null });
+        g.text(16, 120, `total before: ${f2(PRP.S)}`, { size: 12, mono: true, align: "left", alpha: v }); g.text(16, 142, `total after:  ${f2(PRP.S2)}`, { size: 12, mono: true, align: "left", alpha: v });
+        g.chip(16, 170, `better → accepted`, { tone: "good", align: "left", alpha: v });
+        g.text(16, 206, `a worse proposal (round ${PRW.i + 1}, "${PRW.nm}"):`, { size: 11.5, align: "left", color: "ink2", alpha: w2, max: g.W * 0.53 });
+        g.text(16, 228, `Δ = ${(PRW.S2 - PRW.S).toFixed(2)},  α = e^Δ = ${PRW.al.toFixed(2)},  u = ${PRW.u.toFixed(2)}`, { size: 11.5, mono: true, align: "left", alpha: w2, max: g.W * 0.53 });
+        g.chip(16, 254, PRW.ok ? "u < α → accepted anyway" : "u > α → rejected, keep old trace", { tone: PRW.ok ? "good" : "bad", align: "left", alpha: w2 });
+        data(g, pane(g), [[PRP.from, { dash: [5, 4], color: "ink2" }], ...(u > 0 ? [[PRP.to, { alpha: u }]] : [])], { yl: YL1 }); } },
+    { how: 3, title: "Many rounds, four chains", dur: 5,
+      text: `Four chains start from four different prior draws and each makes ${NIT} proposals. The slope b of every chain wanders from its wild start into the same narrow band around 0.8 (the slope used to simulate the data). The first ${WU} rounds are warm-up and are thrown away.`,
+      draw(g, p) { const x0 = 50, y0 = 16, w = g.W - 70, h = g.H - 60, lo = -2.5, hi = 3, n = Math.max(2, Math.floor(g.seg(p, 0, 0.9) * NIT)), PY = (v) => y0 + h - ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * h;
+        g.box(x0, y0, (WU / NIT) * w, h, { fill: g.a("ink2", 0.08), stroke: "grid", r: 0, lw: 0.5 }); g.text(x0 + (WU / NIT) * w / 2, y0 + 12, "warm-up", { size: 11, color: "ink2" });
+        g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [lo, 0, 0.8, hi].forEach((v) => g.text(x0 - 5, PY(v), String(v), { size: 10.5, color: "ink2", align: "right" })); g.line([[x0, PY(0.8)], [x0 + w, PY(0.8)]], { color: "ink", dash: [3, 4], lw: 1 });
+        chains.forEach((C, c) => { const pts = []; for (let i = 0; i < n; i += 2) pts.push([x0 + (i / NIT) * w, PY(C.tr[i].b)]); g.line(pts, { color: CC4[c], lw: 1.3 }); });
+        g.text(x0 + w / 2, g.H - 18, `round (1 to ${NIT}): value of b in each chain's trace`, { size: 11.5, color: "ink2" }); } },
+    { how: 4, title: "Keep the traces: they are posterior samples", dur: 4,
+      text: `After warm-up, the recorded traces of all chains are draws from the posterior. Slope b: mean ${L.mean(bs).toFixed(2)}, 90% between ${L.quantile(bs.slice().sort((a, b) => a - b), 0.05).toFixed(2)} and ${L.quantile(bs.slice().sort((a, b) => a - b), 0.95).toFixed(2)}. R̂ = ${rhat.toFixed(3)} (close to 1: the four chains agree). Lines drawn from 40 traces show what the program returns.`,
+      draw(g, p) { const sb = bs.slice().sort((a, b) => a - b), lo = L.quantile(sb, 0.003), hi = L.quantile(sb, 0.997), H = L.histogram(bs, lo, hi, 24), mx = Math.max(...H.counts), x0 = 16, y0 = 30, w = g.W * 0.48, h = g.H - 90, u = g.seg(p, 0, 0.6);
+        g.text(x0, 14, "posterior of b (all four chains)", { size: 12, bold: true, align: "left" });
+        g.bars(x0, y0, w, h * u, H.counts, { tone: "s1", max: mx, gap: 1 }); g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+        [lo, hi].forEach((v, j) => g.text(x0 + j * w, y0 + h + 12, v.toFixed(2), { size: 10.5, color: "ink2", align: j ? "right" : "left" }));
+        const tx = x0 + ((0.8 - lo) / (hi - lo)) * w; if (tx > x0 && tx < x0 + w) { g.line([[tx, y0], [tx, y0 + h]], { color: "ink", dash: [3, 3] }); g.text(tx, y0 + h + 26, "0.8 used to simulate", { size: 10.5, color: "ink2" }); }
+        const k = Math.floor(g.seg(p, 0.3, 1) * 40); data(g, pane(g), L.range(k).map((i) => [POST[Math.floor((i + 0.5) * POST.length / 40)], { lw: 1, alpha: 0.3 }])); } },
+  ];
+  L.flow({ title: "Watch a probabilistic program get inverted: trace, score, propose, repeat", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

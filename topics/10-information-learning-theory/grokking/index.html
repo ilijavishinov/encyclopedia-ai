@@ -99,5 +99,73 @@ function draw() {
   const at = (k, v) => { const h = hist.find((h) => h[k] >= v); return h ? h.t : "not yet"; }; L.readout("#ro", { step: t, "training accuracy": L.pct(z.tr), "accuracy on unseen pairs": L.pct(z.te), "all training pairs right at step": at("tr", 1), "95% of unseen pairs at step": at("te", 0.95), "length of the weight vector": L.fmt(z.norm, 1) });
 }
 init(); draw();
+
+// ---- mechanism flow: the clock task, the split, one forward pass of the memorising net (lab weights after 100 steps), weight decay, and the clock circuit ----
+(() => {
+  const SN = P.map((x) => x.slice()), T0 = t, R = L.Random(5), TRS = R.shuffle(L.range(PP)).slice(0, Math.round(0.45 * PP)), INTR = new Uint8Array(PP); TRS.forEach((i) => (INTR[i] = 1));
+  const fwd = (i) => { const [U, V, W] = SN, a = Math.floor(i / p) * N, b = (i % p) * N, o = new Float64Array(p), hs = new Float64Array(N); for (let j = 0; j < N; j++) { const h = U[a + j] + V[b + j]; hs[j] = h; for (let c = 0; c < p; c++) o[c] += h * h * W[j * p + c]; } return { o, hs }; };
+  const SUM = (i) => (Math.floor(i / p) + (i % p)) % p, PRED = L.range(PP).map((i) => L.argmax(Array.from(fwd(i).o)));
+  const sameSplit = trainIdx.length === TRS.length && trainIdx.every((i) => INTR[i]) && ui.v.op === "add";
+  const accTr = L.mean(TRS.map((i) => +(PRED[i] === SUM(i)))), TE = L.range(PP).filter((i) => !INTR[i]), accTe = L.mean(TE.map((i) => +(PRED[i] === SUM(i))));
+  const A0 = 5, B0 = 9, I0 = A0 * p + B0, iTr = TRS.find((i) => PRED[i] === SUM(i)), iTe = TE.find((i) => PRED[i] !== SUM(i)) ?? TE[0];
+  const FQ = [1, 4, 7], score = (a, b, ks) => L.range(p).map((c) => L.sum(ks.map((k) => Math.cos((2 * Math.PI * k * (a + b - c)) / p))));
+  const idealOK = L.range(PP).every((i) => L.argmax(score(Math.floor(i / p), i % p, FQ)) === SUM(i));
+  const pairTxt = (i) => `${Math.floor(i / p)} + ${i % p}`;
+  function grid(g, x, y, s, col) { const c = s / p; for (let a = 0; a < p; a++) for (let b = 0; b < p; b++) { const t2 = col(a * p + b); if (t2) { g.ctx.fillStyle = t2; g.ctx.fillRect(x + b * c, y + a * c, c - 0.6, c - 0.6); } } g.ctx.strokeStyle = g.c("axis"); g.ctx.lineWidth = 1; g.ctx.strokeRect(x, y, s, s); }
+  function clock(g, cx, cy, r, hands, { k = 1 } = {}) { g.ring(cx, cy, r, { tone: "axis", lw: 1.5 });
+    for (let h = 0; h < p; h++) { const an = (2 * Math.PI * h) / p - Math.PI / 2; g.line([[cx + (r - 4) * Math.cos(an), cy + (r - 4) * Math.sin(an)], [cx + r * Math.cos(an), cy + r * Math.sin(an)]], { color: "axis" }); if (h % 2 === 0 && r > 60) g.text(cx + (r + 11) * Math.cos(an), cy + (r + 11) * Math.sin(an), String(h), { size: 10.5, color: "ink2" }); }
+    hands.forEach(([v, tone, u = 1, len = 0.8]) => { const an = (2 * Math.PI * k * v * u) / p - Math.PI / 2; g.line([[cx, cy], [cx + r * len * Math.cos(an), cy + r * len * Math.sin(an)]], { color: tone, lw: 3 }); }); g.dot(cx, cy, 3, { tone: "ink" }); }
+  const strip = (g, x, y, w, h, vals, tone, { lo, hi, hl = -1 } = {}) => { const n = vals.length, cw = w / n; lo ??= Math.min(...vals); hi ??= Math.max(...vals);
+    vals.forEach((v, k) => { g.ctx.fillStyle = g.a(tone, 0.1 + 0.85 * L.clamp((v - lo) / (hi - lo || 1), 0, 1)); g.ctx.fillRect(x + k * cw, y, cw - 0.5, h); }); if (hl >= 0) { g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + hl * cw, y, cw, h); } };
+  const steps = [
+    { how: 0, title: "The task: adding hours on a 23-hour clock", dur: 4,
+      text: "The full table has 23 × 23 = 529 entries. Entry (a, b) is $(a+b) \\bmod 23$: for example 5 + 9 = 14, and 15 + 12 = 27 wraps around to 4. On a clock this is just turning the hand by a, then by b.",
+      draw(g, p2) { const s = Math.min(g.H - 40, g.W * 0.45), x = 16, y = 20, c = s / p, u = g.seg(p2, 0.1, 0.6);
+        grid(g, x, y, s, (i) => g.a("s3", 0.08 + 0.6 * (SUM(i) / p) * u)); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + B0 * c, y + A0 * c, c, c);
+        g.text(x + s / 2, y + s + 12, "b →   (row a, colour = answer)", { size: 11, color: "ink2" });
+        const r = Math.min(g.H * 0.32, (g.W - s - 60) / 2.6), cx = x + s + 30 + r * 1.3, cy = g.H / 2 - 6, v = g.seg(p2, 0.3, 0.9);
+        clock(g, cx, cy, r, [[A0, "s1", 1, 0.55], [A0 + B0, "s2", v, 0.85]]); g.text(cx, cy + r + 30, `5 + 9 = ${v > 0.99 ? 14 : "…"}`, { size: 14, bold: true }); } },
+    { how: 1, title: "Train on 45% of the pairs; inputs are just symbols", dur: 4,
+      text: `238 of the 529 pairs are training pairs (blue), the other 291 are never shown. The network does not see numbers: a and b are only row indices into two tables of 48 learned numbers each (U and V). Whatever "5" means must be learned.`,
+      draw(g, p2) { const s = Math.min(g.H - 40, g.W * 0.45), x = 16, y = 20, k = Math.floor(g.seg(p2, 0, 0.7) * TRS.length);
+        const shown = new Set(TRS.slice(0, k)); grid(g, x, y, s, (i) => (shown.has(i) ? g.a("s1", 0.55) : g.a("ink2", 0.08))); g.text(x + s / 2, y + s + 12, `${k} training pairs`, { size: 11.5, bold: true });
+        const tx = x + s + 24, tw = g.W - tx - 12, u = g.seg(p2, 0.6, 0.95); g.text(tx, 34, "a = 5  →  row 5 of U", { size: 12, align: "left", mono: true, alpha: u }); strip(g, tx, 46, tw, 16, Array.from(SN[0].slice(A0 * N, A0 * N + N)), "s1");
+        g.text(tx, 88, "b = 9  →  row 9 of V", { size: 12, align: "left", mono: true, alpha: u }); strip(g, tx, 100, tw, 16, Array.from(SN[1].slice(B0 * N, B0 * N + N)), "s1");
+        g.wrap(tx, 136, "48 numbers per symbol, random at the start and shaped by training", tw, { size: 11.5, color: "ink2", alpha: u }); } },
+    { how: 2, title: "Memorised: every training pair right, unseen pairs guessed", dur: 5,
+      text: `These are the lab's own weights after ${T0} training steps. Forward pass: add the rows of U and V, square each of the 48 sums, mix them with W into 23 scores, take the largest. Training pairs: ${L.pct(accTr, 0)} right. Unseen pairs: ${L.pct(accTe, 0)} right${sameSplit ? "" : " (lab settings changed before load)"}. Below, a training pair and an unseen pair.`,
+      draw(g, p2) { const s = Math.min(g.H - 40, g.W * 0.4), x = 16, y = 20, u = g.seg(p2, 0, 0.5);
+        grid(g, x, y, s, (i) => (INTR[i] ? g.a("s1", 0.35) : (PRED[i] === SUM(i) ? g.a("s3", 0.9 * u) : g.a("s8", 0.75 * u))));
+        const tx = x + s + 24, tw = g.W - tx - 12;
+        [[iTr, "training pair"], [iTe, "unseen pair"]].forEach(([i, lab], q) => { const yy = 22 + q * (g.H / 2 - 8), { o, hs } = fwd(i), v = g.seg(p2, 0.2 + 0.35 * q, 0.5 + 0.35 * q), pr = L.argmax(Array.from(o)), ok = pr === SUM(i);
+          g.text(tx, yy, `${lab}: ${pairTxt(i)}  (answer ${SUM(i)})`, { size: 12, bold: true, align: "left", alpha: v, max: tw });
+          g.text(tx, yy + 20, "U[a] + V[b], squared", { size: 10.5, color: "ink2", align: "left", alpha: v }); strip(g, tx, yy + 28, tw, 12, Array.from(hs, (h) => h * h), "s5");
+          g.text(tx, yy + 56, "23 scores", { size: 10.5, color: "ink2", align: "left", alpha: v }); if (v > 0) strip(g, tx, yy + 64, tw, 16, Array.from(o), "s2", { hl: pr });
+          g.chip(tx, yy + 98, `picks ${pr} → ${ok ? "right" : "wrong"}`, { tone: ok ? "good" : "bad", align: "left", alpha: g.seg(v, 0.8, 1) }); }); } },
+    { how: 3, title: "Weight decay: every weight must keep earning its place", dur: 4.5,
+      text: "Each AdamW step first shrinks every weight by 1% (learning rate 0.01 × λ = 1), then the gradient pushes back. A weight that serves one memorised pair gets a small push; one that serves a rule used by many pairs gets a big one. Toy picture: with pushes of 0.2% and 5% per step, the first settles at 17% of full size, the second at 83%.",
+      draw(g, p2) { const x0 = 50, x1 = g.W - 20, y0 = 26, y1 = g.H - 50, n = 400, X = (k) => g.lerp(x0, x1, k / n), Y = (v) => g.lerp(y1, y0, v), m = Math.floor(g.seg(p2, 0.05, 0.9) * n);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); g.line([[x0, y0], [x0, y1]], { color: "axis" }); [0, 0.5, 1].forEach((v) => g.text(x0 - 6, Y(v), L.pct(v, 0), { size: 10.5, color: "ink2", align: "right" })); [0, 100, 200, 300, 400].forEach((k) => g.text(X(k), y1 + 13, String(k), { size: 10.5, color: "ink2" }));
+        g.text((x0 + x1) / 2, g.H - 14, "training step (toy)", { size: 11, color: "ink2" });
+        [[0, "ink2", "no push: 0.99ᵗ"], [0.002, "s8", "serves 1 pair"], [0.05, "s3", "serves many pairs"]].forEach(([gp, tone, lab], q) => { const pts = []; let w = 1; for (let k = 0; k <= m; k++) { pts.push([X(k), Y(w)]); w = 0.99 * w + gp * (1 - w); }
+          g.line(pts, { color: tone, lw: 2.4 }); if (m > 10) g.text(pts[pts.length - 1][0] - 4, pts[pts.length - 1][1] - 10, lab, { size: 11.5, bold: true, color: tone, align: "right" }); }); } },
+    { how: 4, title: "One neuron, one rotation", dur: 5,
+      text: "The general solution the network grows is the clock itself. A neuron tuned to frequency k turns a into the angle $2\\pi k a/23$, b into $2\\pi k b/23$, and squaring their sum produces a term in the angle of a + b. Comparing it with every candidate c gives the score $\\cos(2\\pi k(a+b-c)/23)$: highest at c = 14, but 13 and 15 are close behind.",
+      draw(g, p2) { const r = Math.min(g.H * 0.28, g.W * 0.16), cx = 20 + r * 1.3, cy = g.H * 0.4, u = g.seg(p2, 0.05, 0.5);
+        clock(g, cx, cy, r, [[A0, "s1", 1, 0.5], [B0, "s5", 1, 0.65], [A0 + B0, "s2", u, 0.9]]); g.chip(cx, cy + r + 40, "k = 1:  angle(5) + angle(9) = angle(14)", { tone: "ink2", size: 10.5 });
+        const bx = cx + r * 1.5 + 20, bw = g.W - bx - 14, by = 40, bh = g.H - 120, sc = score(A0, B0, [1]), v = g.seg(p2, 0.45, 0.9);
+        g.text(bx, 18, "score of each candidate answer c", { size: 12, bold: true, align: "left" });
+        g.bars(bx, by, bw, bh * v, sc.map((q) => q + 1), { tone: "s2", max: 2, hl: [14], gap: 2 });
+        [0, 7, 14, 21].forEach((c) => g.text(bx + (c + 0.5) * bw / p, by + bh + 12, String(c), { size: 10.5, color: "ink2" }));
+        g.text(bx + bw, by + bh + 32, `c = 13, 14, 15: ${[13, 14, 15].map((c) => sc[c].toFixed(2)).join(", ")}`, { size: 11.5, align: "right", mono: true, alpha: g.seg(p2, 0.85, 1) }); } },
+    { how: 4, title: "Several frequencies agree: every pair right", dur: 4.5,
+      text: `Neurons with other frequencies (here k = 1, 4, 7) each give a wave that peaks at the same c = a + b mod 23 and disagrees everywhere else. Added together, the peak is sharp. This circuit answers ${idealOK ? "all 529 pairs" : "almost all pairs"} correctly with a few dozen shared weights, far cheaper than 238 memorised facts, which is why weight decay lets it win. (Idealised circuit, not the lab's weights.)`,
+      draw(g, p2) { const bx = 50, bw = g.W - 70, by = 30, bh = g.H - 90, S = FQ.map((k) => score(A0, B0, [k])), u = g.seg(p2, 0, 0.75), m = Math.min(3, Math.floor(u * 3.99)), X = (c) => bx + (c / (p - 1)) * bw, Y = (v) => by + bh / 2 - (v / 3.2) * (bh / 2);
+        g.line([[bx, Y(0)], [bx + bw, Y(0)]], { color: "axis" }); [0, 7, 14, 21].forEach((c) => g.text(X(c), by + bh + 10, String(c), { size: 10.5, color: "ink2" })); g.text(bx + bw / 2, g.H - 14, "candidate answer c for 5 + 9", { size: 11, color: "ink2" });
+        S.forEach((sv, q) => { if (q >= m) return; g.line(sv.map((v, c) => [X(c), Y(v)]), { color: ["s4", "s6", "s7"][q], lw: 1.4, alpha: 0.6 }); g.chip(bx + bw, by + q * 22, `k = ${FQ[q]}`, { tone: ["s4", "s6", "s7"][q], align: "right" }); });
+        if (m >= 2) { const tot = L.range(p).map((c) => L.sum(S.slice(0, m).map((s) => s[c]))); g.line(tot.map((v, c) => [X(c), Y(v)]), { color: "s2", lw: 3 }); g.dot(X(14), Y(tot[14]), 6, { tone: "s2" }); g.text(X(14), Y(tot[14]) - 14, "14", { size: 12, bold: true }); } } },
+  ];
+  L.flow({ title: "Watch grokking's two solutions: the memorised table and the clock", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

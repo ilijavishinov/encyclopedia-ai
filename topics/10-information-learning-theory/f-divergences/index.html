@@ -103,5 +103,62 @@ function draw() {
   const big = (v) => (v > 1e4 ? "> 10⁴" : L.fmt(v, 3)), o = {}; Object.entries(F).forEach(([q, v]) => (o[v.name + (["kl", "rkl", "js"].includes(q) ? " (bits)" : "")] = big(D(q, m, s)))); o["slope of the chosen one in Q's mean"] = Math.abs(gm) < 1e-3 && gm !== 0 ? gm.toExponential(1) : big(gm); o["Q now"] = `mean ${L.fmt(m, 2)}, sd ${L.fmt(s, 2)}`; L.readout("#ro", o);
 }
 draw();
+
+// ---- mechanism flow: the recipe ratio → penalty → q-weighted average on 9 cells, then forward vs reverse KL, then saturation ----
+(() => {
+  const QM = 1, QS = 1.5, NB = 9, CEN = L.range(NB).map((k) => k - 4), lpP = LPF.two;
+  const binned = (lf) => { const v = CEN.map((c) => { let t = 0; for (let i = 0; i < N; i++) if (Math.abs(XS[i] - c) <= 0.5) t += Math.exp(lf(XS[i])); return t; }), s = L.sum(v); return v.map((x) => x / s); };
+  const PB = binned(lpP), QB = binned((x) => lnorm(x, QM, QS)), T = PB.map((p, k) => p / QB[k]);
+  const contrib = (key) => QB.map((q, k) => q * F[key].f(T[k])), CK = contrib("kl"), CR = contrib("rkl"), DK = L.sum(CK), DR = L.sum(CR), KLd = L.sum(PB.map((p, k) => p * Math.log2(p / QB[k])));
+  const D2 = (key, m, s) => { const g = F[key].g, lp = LP.two; let t = 0; for (let i = 0; i < N; i++) { const a = lp[i], b = lnorm(XS[i], m, s); if (a < -80 && b < -80) continue; t += g(Math.exp(a), Math.exp(b), a, b); } return t * DX; };
+  const MS = L.linspace(2, 9, 36), SN = { rkl: "reverse KL", js: "Jensen–Shannon", hel: "Hellinger²", tv: "total variation" }, SAT = ["rkl", "js", "hel", "tv"].map((k) => ({ k, v: MS.map((m) => D2(k, m, 0.6)) }));
+  const fmtT = (t) => (t >= 10 ? t.toFixed(0) : t >= 1 ? t.toFixed(1) : t >= 0.1 ? t.toFixed(2) : t.toExponential(0));
+  const LX = (g) => [40, g.W - 20];
+  function cells(g, y0, h, { show = 1, ratio = 0, hi = null } = {}) { const [x0, x1] = LX(g), cw = (x1 - x0) / NB, mx = Math.max(...PB, ...QB);
+    CEN.forEach((c, k) => { const x = x0 + k * cw, on = !hi || hi(k); g.text(x + cw / 2, y0 + h + 12, String(c), { size: 10.5, color: "ink2" });
+      g.box(x + cw * 0.12, y0 + h - (h * PB[k] / mx) * show, cw * 0.36, (h * PB[k] / mx) * show, { fill: g.a("ink", 0.75), stroke: "ink", r: 2, lw: 1, alpha: on ? 1 : 0.35 });
+      g.box(x + cw * 0.52, y0 + h - (h * QB[k] / mx) * show, cw * 0.36, (h * QB[k] / mx) * show, { fill: g.a("ink2", 0.2), stroke: "ink2", r: 2, lw: 1, dash: [3, 2], alpha: on ? 1 : 0.35 });
+      if (ratio > 0) g.chip(x + cw / 2, y0 - 10, "t=" + fmtT(T[k]), { tone: T[k] > 1 ? "s1" : "s2", size: 10.5, alpha: g.seg(ratio, k / NB, k / NB + 0.2) * (on ? 1 : 0.35) }); });
+    g.line([[x0, y0 + h], [x1, y0 + h]], { color: "axis" }); }
+  function contribBars(g, y0, h, C, key, u, mx) { const [x0, x1] = LX(g), cw = (x1 - x0) / NB;
+    C.forEach((v, k) => { const bh = (h * v / mx) * u; g.box(x0 + k * cw + cw * 0.2, y0 + h - bh, cw * 0.6, bh, { tone: F[key].c, r: 2, lw: 1 }); if (u > 0.95) g.text(x0 + (k + 0.5) * cw, y0 + h - bh - 8, v.toFixed(2), { size: 10.5, mono: true }); });
+    g.line([[x0, y0 + h], [x1, y0 + h]], { color: "axis" }); }
+  const steps = [
+    { how: 0, title: "At each cell, take the ratio t = p/q", dur: 4.5,
+      text: "P (solid) has two bumps at −2 and +2; Q (dashed) is one wide bump at 1. To keep the numbers visible both are binned into 9 cells. In each cell compute $t=p/q$: above 1 where Q has too little, below 1 where Q has too much.",
+      draw(g, p) { cells(g, 46, g.H - 110, { show: g.seg(p, 0, 0.35), ratio: g.seg(p, 0.35, 0.95) });
+        g.text(44, 14, "P solid,  Q dashed", { size: 12, bold: true, align: "left" }); g.text(g.W - 20, g.H - 14, "cell centre x", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 1, title: "Look up the penalty f(t)", dur: 4.5,
+      text: "Forward KL uses $f(t)=t\\log_2 t$ (shown in the lab's shifted form $\\frac{t\\ln t-t+1}{\\ln 2}$, same total). It is 0 at $t=1$ and climbs steeply for large $t$. Each cell's ratio drops onto the curve.",
+      draw(g, p) { const x0 = 50, x1 = g.W - 20, y0 = 20, y1 = g.H - 50, lo = -7, hi = 4, X = (lt) => g.lerp(x0, x1, (lt - lo) / (hi - lo)), fm = 5, Y = (v) => y1 - (Math.min(v, fm) / fm) * (y1 - y0);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); [-6, -4, -2, 0, 2, 4].forEach((e) => g.text(X(e), y1 + 13, e === 0 ? "1" : e > 0 ? String(2 ** e) : "1/" + 2 ** -e, { size: 10.5, color: "ink2" }));
+        g.line([[X(0), y0], [X(0), y1]], { color: "grid", dash: [3, 3] }); g.text((x0 + x1) / 2, g.H - 14, "ratio t = p/q (log scale)", { size: 11, color: "ink2" });
+        g.line(L.linspace(lo, hi, 200).map((e) => [X(e), Y(F.kl.f(2 ** e))]), { color: F.kl.c, lw: 2.6 });
+        T.forEach((t, k) => { const u = g.seg(p, 0.1 + 0.08 * k, 0.3 + 0.08 * k), e = L.clamp(Math.log2(t), lo, hi); if (u <= 0) return; g.line([[X(e), y0], [X(e), Y(F.kl.f(t))]], { color: t > 1 ? "s1" : "s2", lw: 1, dash: [2, 3], alpha: u * 0.7 });
+          g.dot(X(e), g.lerp(y0, Y(F.kl.f(t)), u), 5, { tone: t > 1 ? "s1" : "s2" }); g.text(X(e), Y(F.kl.f(t)) - 12 - (k % 2) * 12, `x=${CEN[k]}`, { size: 10.5, alpha: u }); });
+        g.text(x0 + 6, y0 + 4, "penalty f(t), bits", { size: 11, color: "ink2", align: "left" }); } },
+    { how: 2, title: "Weight by q and add up", dur: 4.5,
+      text: `Each cell contributes $q\\cdot f(t)$. The biggest cost is at x = −2, where P has a bump and Q very little. The sum is KL(P‖Q) = ${DK.toFixed(2)} bits, the same as $\\sum p\\log_2(p/q)$ = ${KLd.toFixed(2)}.`,
+      draw(g, p) { const h1 = (g.H - 90) * 0.4; cells(g, 30, h1, { ratio: 1 });
+        const mx = Math.max(...CK), u = g.seg(p, 0.1, 0.7); contribBars(g, 30 + h1 + 40, g.H - 110 - h1, CK, "kl", u, mx);
+        g.text(g.W - 20, 30 + h1 + 30, `sum = ${(L.sum(CK) * u).toFixed(2)} bits`, { size: 13, bold: true, align: "right", alpha: g.seg(p, 0.5, 1) }); g.text(44, 30 + h1 + 30, "q · f(t)", { size: 12, bold: true, color: F.kl.c, align: "left" }); } },
+    { how: 3, title: "Forward KL: Q must cover P", dur: 4,
+      text: `Forward KL's penalty grows without limit for large $t$, so a cell where Q is too thin under P can cost anything (x = −2: ${CK[2].toFixed(2)}). For $t<1$ it never exceeds 1.44 per unit of q (the valley at x = 0: ${CK[4].toFixed(2)}). To lower it Q must spread over both bumps.`,
+      draw(g, p) { const h1 = (g.H - 90) * 0.4; cells(g, 30, h1, { ratio: 1, hi: (k) => T[k] > 1 }); contribBars(g, 30 + h1 + 40, g.H - 110 - h1, CK, "kl", 1, Math.max(...CK, ...CR));
+        g.text(44, 30 + h1 + 30, `forward KL(P‖Q) = ${DK.toFixed(2)} bits`, { size: 12, bold: true, color: F.kl.c, align: "left" }); } },
+    { how: 4, title: "Reverse KL: Q must avoid empty places", dur: 4,
+      text: `Reverse KL uses $f(t)=-\\log_2 t$: steep for small $t$. Now the biggest cost sits where Q has mass but P has almost none: the valley at x = 0 (${CR[4].toFixed(2)}). Under-covering P's left bump costs only ${CR[2].toFixed(2)} at x = −2 (forward KL: ${CK[2].toFixed(2)}), so a fitted Q tends to sit on one bump. Total ${DR.toFixed(2)} bits.`,
+      draw(g, p) { const h1 = (g.H - 90) * 0.4; cells(g, 30, h1, { ratio: 1, hi: (k) => T[k] < 1 }); contribBars(g, 30 + h1 + 40, g.H - 110 - h1, CR, "rkl", g.seg(p, 0.1, 0.6), Math.max(...CK, ...CR));
+        g.text(44, 30 + h1 + 30, `reverse KL(Q‖P) = ${DR.toFixed(2)} bits`, { size: 12, bold: true, color: F.rkl.c, align: "left" }); } },
+    { how: 5, title: "Bounded penalties saturate", dur: 5,
+      text: "Start Q exactly on P's right bump (mean 2, sd 0.6) and slide it to the right. Reverse KL keeps growing without limit. Jensen–Shannon, Hellinger and total variation level off at 1 once the two no longer overlap: from then on moving Q changes nothing, so a fit gets no direction from them.",
+      draw(g, p) { const x0 = 50, x1 = g.W - 160, y0 = 20, y1 = g.H - 50, X = (m) => g.lerp(x0, x1, (m - 2) / 7), ym = 3, Y = (v) => y1 - (Math.min(v, ym) / ym) * (y1 - y0), k = Math.floor(g.seg(p, 0, 0.9) * (MS.length - 1));
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); g.line([[x0, y0], [x0, y1]], { color: "axis" }); [2, 4, 6, 8].forEach((m) => g.text(X(m), y1 + 13, String(m), { size: 10.5, color: "ink2" })); [0, 1, 2, 3].forEach((v) => g.text(x0 - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.line([[x0, Y(1)], [x1, Y(1)]], { color: "grid", dash: [4, 3] }); g.text((x0 + x1) / 2, g.H - 14, "mean of Q", { size: 11, color: "ink2" });
+        SAT.forEach(({ k: key, v }, j) => { g.line(v.slice(0, k + 1).map((d, i) => [X(MS[i]), Y(d)]), { color: F[key].c, lw: 2.4 }); g.dot(X(MS[k]), Y(v[k]), 4.5, { tone: F[key].c });
+          g.text(x1 + 10, y0 + 10 + j * 22, `${SN[key]}: ${v[k] > ym ? v[k].toFixed(0) : v[k].toFixed(2)}`, { size: 11, align: "left", color: F[key].c, bold: true, max: g.W - x1 - 12 }); }); } },
+  ];
+  L.flow({ title: "Watch an f-divergence get computed: ratio, penalty, weighted sum", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

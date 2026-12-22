@@ -114,5 +114,64 @@ function draw() {
   L.readout("#ro", { "Gibbs sweeps": it, "documents × words": `${docs.length} × 40`, "vocabulary V": V, "avg log-lik per token": L.fmt(loglik(), 3) });
 }
 gen(); init(); for (let i = 0; i < 3; i++) sweep(); draw();
+
+// ---- mechanism flow: collapsed Gibbs sampling on a tiny corpus (6 documents x 10 words, K = 3), step by step ----
+(() => {
+  const VW = THEMES.slice(0, 3).flatMap((t) => t.slice(0, 5)).concat(["today", "great"]), NV = VW.length, KK = 3, A = 0.1, B = 0.05, ND = 6, NW = 10;
+  const DT = [[0], [0, 1], [1], [1, 2], [2], [2, 0]], NAMES = ["sports", "food", "space"], KT = ["s1", "s2", "s3"];
+  const R0 = L.Random(4), DOCS = DT.map((T) => L.range(NW).map(() => (R0.u() < 0.1 ? 15 + R0.int(2) : T[R0.int(T.length)] * 5 + R0.int(5))));
+  function runG(seed, nsw) { const R = L.Random(seed), z = DOCS.map((ws) => ws.map(() => R.int(KK))), ndk = DOCS.map(() => new Array(KK).fill(0)), nkw = L.range(KK).map(() => new Array(NV).fill(0)), nk = new Array(KK).fill(0);
+    DOCS.forEach((ws, d) => ws.forEach((w, n) => { const k = z[d][n]; ndk[d][k]++; nkw[k][w]++; nk[k]++; }));
+    const snaps = [z.map((r) => r.slice())], first = { ndk: ndk.map((r) => r.slice()), nkw: nkw.map((r) => r.slice()), nk: nk.slice() }; let upd = null; const ch = [];
+    for (let s = 1; s <= nsw; s++) { let c = 0; DOCS.forEach((ws, d) => ws.forEach((w, n) => { const k0 = z[d][n]; ndk[d][k0]--; nkw[k0][w]--; nk[k0]--;
+        const p = L.range(KK).map((k) => (ndk[d][k] + A) * (nkw[k][w] + B) / (nk[k] + NV * B)), tot = L.sum(p); let u = R.u() * tot, k1 = 0; while (u > p[k1] && k1 < KK - 1) { u -= p[k1]; k1++; }
+        if (s === 1 && d === 1 && n === DOCS[1].findIndex((x) => x < 15)) upd = { d, n, w, k0, k1, ndk: ndk[d].slice(), nkw: L.range(KK).map((k) => nkw[k][w]), nk: nk.slice(), p, P: p.map((v) => v / tot) };
+        z[d][n] = k1; ndk[d][k1]++; nkw[k1][w]++; nk[k1]++; if (k1 !== k0) c++; })); snaps.push(z.map((r) => r.slice())); ch.push(c); }
+    return { snaps, ndk, nkw, nk, upd, ch, first };
+  }
+  const purity = (G) => { const z = G.snaps[G.snaps.length - 1], m = L.range(KK).map((k) => { const c = [0, 0, 0]; DOCS.forEach((ws, d) => ws.forEach((w, n) => { if (w < 15 && z[d][n] === k) c[Math.floor(w / 5)]++; })); return L.argmax(c); });
+    if (new Set(m).size < KK) return 0; let ok = 0, all = 0; DOCS.forEach((ws, d) => ws.forEach((w, n) => { if (w < 15) { all++; if (m[z[d][n]] === Math.floor(w / 5)) ok++; } })); return ok / all; };
+  let G = null, best = -1; for (let s = 1; s <= 40 && best < 0.95; s++) { const H = runG(s, 30), q = purity(H); if (q > best) { best = q; G = H; } }
+  const SN = G.snaps, U = G.upd, PHI = L.range(KK).map((k) => G.nkw[k].map((c) => (c + B) / (G.nk[k] + NV * B))), TH = G.ndk.map((r) => r.map((c) => (c + A) / (NW + KK * A)));
+  const changes = (s) => (s > 0 ? G.ch[s - 1] : 0);
+  function corpus(g, z, { y0 = 10, rh, hl = null, dimAll = false, alpha = 1, w = g.W - 20, lab = true, words = true } = {}) { const lx = 10, tw = (w - 46) / NW;
+    DOCS.forEach((ws, d) => { const y = y0 + d * rh; if (lab) g.text(lx, y + rh / 2 - 2, `doc ${d + 1}`, { size: 11, color: "ink2", align: "left" });
+      ws.forEach((wd, n) => { const on = !hl || (hl[0] === d && hl[1] === n), k = z ? z[d][n] : null;
+        g.box(lx + 44 + n * tw, y, tw - 3, rh - 5, { tone: k == null ? null : KT[k], text: words ? VW[wd] : null, size: 10.5, bold: false, r: 4, lw: on && hl ? 2.5 : 1, stroke: on && hl ? "ink" : undefined, alpha: alpha * (dimAll && !on ? 0.3 : 1) }); }); }); }
+  const steps = [
+    { how: 0, title: "Give every word a random topic", dur: 4,
+      text: "Six short documents (10 words each) about sports, food and space, two of them mixing two subjects. With $K=3$ topics, every word token gets a random topic colour. The counts of these colours are all the sampler keeps: per document, per topic and word, per topic.",
+      draw(g, p) { const rh = Math.min(40, (g.H - 50) / ND), u = g.seg(p, 0.35, 0.8), m = Math.floor(u * ND * NW);
+        corpus(g, null, { rh }); if (m > 0) { const z = SN[0].map((r, d) => r.map((k, n) => (d * NW + n < m ? k : null))); corpus(g, z, { rh }); }
+        L.range(KK).forEach((k) => g.chip(14 + k * 100, g.H - 16, `topic ${k + 1}`, { tone: KT[k], align: "left", alpha: g.seg(p, 0.4, 0.6) })); } },
+    { how: 1, title: "Resample one word from two counts", dur: 5.5,
+      text: `Take "${VW[U.w]}" in doc ${U.d + 1}. Remove its current topic from the counts, then score each topic: (how many words of doc ${U.d + 1} it has $+\\alpha$) × (how often it has "${VW[U.w]}" $+\\beta$) / (its size $+V\\beta$). Normalise, draw a new topic: here topic ${U.k1 + 1} with probability ${L.pct(U.P[U.k1], 0)}. The counts are still random this early, so later sweeps can change it again.`,
+      draw(g, p) { const rh = Math.min(26, (g.H * 0.5) / ND); corpus(g, SN[0].map((r, d) => r.map((k, n) => (d === U.d && n === U.n && p > 0.85 ? U.k1 : k))), { rh, hl: [U.d, U.n], dimAll: true });
+        const y0 = ND * rh + 26, cols = [g.W * 0.03, g.W * 0.18, g.W * 0.34, g.W * 0.6], rh2 = Math.min(30, (g.H - y0 - 12) / 4);
+        ["topic", `doc ${U.d + 1} has`, `"${VW[U.w]}" in topic`, "probability"].forEach((s, j) => g.text(cols[j], y0, s, { size: 11.5, bold: true, color: "ink2", align: "left", alpha: g.seg(p, 0.1, 0.2) }));
+        L.range(KK).forEach((k) => { const y = y0 + (k + 1) * rh2, u = g.seg(p, 0.2 + 0.1 * k, 0.35 + 0.1 * k), v = g.seg(p, 0.55, 0.8);
+          g.chip(cols[0], y, `topic ${k + 1}`, { tone: KT[k], align: "left", alpha: u });
+          g.text(cols[1], y, `${U.ndk[k]} + α`, { size: 12, mono: true, align: "left", alpha: u }); g.text(cols[2], y, `(${U.nkw[k]}+β) / (${U.nk[k]}+${NV}β)`, { size: 12, mono: true, align: "left", alpha: u, max: cols[3] - cols[2] - 6 });
+          g.box(cols[3], y - 8, (g.W - cols[3] - 120) * U.P[k] * v, 16, { tone: KT[k], r: 3, lw: 1 }); g.text(cols[3] + (g.W - cols[3] - 120) * U.P[k] * v + 6, y, L.pct(U.P[k], 0), { size: 12, bold: k === U.k1, align: "left", alpha: v });
+          if (k === U.k1 && p > 0.85) g.chip(g.W - 8, y, "drawn", { tone: "accent", align: "right" }); }); } },
+    { how: 2, title: "Sweep through every word, again and again", dur: 6,
+      text: `One sweep resamples all 60 tokens in turn. Sweeps 1, 3, 10 and 30 are shown. Each colour drifts towards the words it already holds, and documents drift towards the colours they already hold, so sports, food and space words end up with their own topic (${L.pct(best, 0)} of subject words agree after 30 sweeps). Filler words stay mixed.`,
+      draw(g, p) { const ks = [1, 3, 10, 30], j = Math.min(3, Math.floor(g.seg(p, 0, 0.95) * 4)), s = ks[j], rh = Math.min(38, (g.H - 50) / ND);
+        corpus(g, SN[s], { rh }); g.text(14, g.H - 16, `after sweep ${s}`, { size: 13, bold: true, align: "left" }); g.text(140, g.H - 16, `${changes(s)} of 60 tokens changed topic in this sweep`, { size: 11.5, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Read off the topics: φ from the topic–word counts", dur: 4,
+      text: "Each topic's word distribution is its counts plus β, normalised: $\\phi_{k,w}=\\frac{n_{kw}+\\beta}{n_k+V\\beta}$. The top words of each topic are now one subject each. Nobody told the sampler which words belong together; co-occurrence in documents did it.",
+      draw(g, p) { const cw = (g.W - 40) / KK, rh = Math.min(26, (g.H - 60) / 6);
+        L.range(KK).forEach((k) => { const x = 14 + k * (cw + 6), top = L.range(NV).sort((a, b) => PHI[k][b] - PHI[k][a]).slice(0, 6), mx = PHI[k][top[0]], u = g.seg(p, 0.1 + 0.2 * k, 0.45 + 0.2 * k);
+          g.chip(x, 16, `topic ${k + 1}`, { tone: KT[k], align: "left" });
+          top.forEach((w, r) => { const y = 38 + r * rh; g.box(x, y, (cw - 60) * (PHI[k][w] / mx) * u + 2, rh - 6, { tone: KT[k], r: 3, lw: 1, alpha: 0.9 }); g.text(x + 4, y + rh / 2 - 3, VW[w], { size: 11.5, align: "left", alpha: u }); g.text(x + cw - 8, y + rh / 2 - 3, PHI[k][w].toFixed(2), { size: 11, mono: true, align: "right", color: "ink2", alpha: u }); }); }); } },
+    { how: 3, title: "…and θ from the document–topic counts", dur: 4,
+      text: "Each document's mixture is its topic counts plus α, normalised: $\\theta_{d,k}=\\frac{n_{dk}+\\alpha}{n_d+K\\alpha}$. Docs 1, 3 and 5 are almost pure; the mixed docs 2, 4 and 6 split between two topics, just as they were written.",
+      draw(g, p) { const rh = Math.min(38, (g.H - 40) / ND), w = g.W * 0.42, bx = 24 + w, bw = g.W - bx - 14; corpus(g, SN[30], { rh, w, words: false });
+        DOCS.forEach((_, d) => { const y = 10 + d * rh; let x = bx; const u = g.seg(p, 0.1 + 0.1 * d, 0.4 + 0.1 * d);
+          TH[d].forEach((t, k) => { const ww = bw * t * u; g.box(x, y, ww, rh - 5, { tone: KT[k], r: 2, lw: 1 }); if (t > 0.15 && u > 0.9) g.text(x + ww / 2, y + (rh - 5) / 2, L.pct(t, 0), { size: 11, bold: true }); x += ww; }); });
+        g.text(bx + bw / 2, 10 + ND * rh + 10, "θ: topic mixture per document", { size: 11.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch LDA's Gibbs sampler sort words into topics", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

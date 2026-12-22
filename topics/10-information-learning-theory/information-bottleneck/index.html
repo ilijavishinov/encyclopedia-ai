@@ -108,5 +108,66 @@ function draw() {
   L.readout("#ro", { "β": L.fmt(S.beta, 1), "distinct states in use": G.length, "size I(X;T)": L.fmt(S.ixt, 3) + " bits", "usefulness I(T;Y)": L.fmt(S.ity, 3) + " bits", "share of relevant info kept": L.pct(S.ity / IXY), "full input: size log₂ 60": L.fmt(Math.log2(NX), 2) + " bits", "full input: usefulness": L.fmt(IXY, 3) + " bits", "first split predicted at β": L.fmt(BC, 2) });
 }
 init(); draw();
+
+// ---- mechanism flow: the iterative IB algorithm on the lab's first 9 inputs (3 states): p(y|x), soft assignment, state predictions, KL reassignment, iterate, raise β ----
+(() => {
+  const R = L.Random(4), X9 = L.range(9).map((i) => norm(CENT.hier[i % 3].map((v) => v * Math.exp(R.n(0, 0.17))))), n9 = 9, K3 = 3, py9 = L.range(NY).map((y) => L.mean(X9.map((p) => p[y])));
+  const kl = (p, q) => L.sum(p.map((v, y) => v * Math.log(v / q[y])));
+  const fromQ = (Q) => { const pt = new Array(K3).fill(1e-12), yt = L.range(K3).map(() => [1e-14, 1e-14, 1e-14]); Q.forEach((q, i) => q.forEach((v, t) => { pt[t] += v / n9; for (let y = 0; y < NY; y++) yt[t][y] += (v / n9) * X9[i][y]; })); return { pt: norm(pt), yt: yt.map(norm) }; };
+  const toQ = (pt, yt, beta) => X9.map((p) => { const d = yt.map((q, t) => Math.log(pt[t]) - beta * kl(p, q)), m = Math.max(...d), e = d.map((v) => Math.exp(v - m)); return norm(e); });
+  const R2 = L.Random(21), Q0 = X9.map(() => norm(L.range(K3).map(() => 0.3 + R2.u())));
+  const groupsOf = (pt, yt) => { const G = []; pt.forEach((w, t) => { if (w < 0.01) return; const g = G.find((h) => Math.hypot(...h.y.map((v, k) => v - yt[t][k])) < 0.03); if (g) { g.y = g.y.map((v, k) => (v * g.w + yt[t][k] * w) / (g.w + w)); g.w += w; g.ts.push(t); } else G.push({ w, y: yt[t].slice(), ts: [t] }); }); return G; };
+  const runFixed = (beta) => { const it = [{ Q: Q0, ...fromQ(Q0) }]; for (let k = 0; k < 300; k++) { const a = it[it.length - 1], Q = toQ(a.pt, a.yt, beta), b = fromQ(Q); it.push({ Q, ...b }); if (Math.max(...b.yt.flatMap((q, t) => q.map((v, y) => Math.abs(v - a.yt[t][y])))) < 1e-5) break; } return it; };
+  const clean = (Q) => { const lab = Q.map((q) => L.argmax(q)); return lab.every((a, i) => lab.every((b, j) => (i % 3 === j % 3) === (a === b))) && Q.every((q) => Math.max(...q) > 0.8); };
+  let BF = 80, IT = null; for (const b of [10, 15, 20, 30, 40, 60, 80]) { const r = runFixed(b), last = r[r.length - 1]; if (clean(last.Q)) { BF = b; IT = r; break; } } if (!IT) IT = runFixed(BF);
+  const I0 = IT[0], I1 = IT[1], IL = IT[IT.length - 1], NIT = IT.length - 1, KL0 = I0.yt.map((q) => kl(X9[0], q));
+  const BS = L.range(40).map((k) => 10 ** (2.2 * k / 39)), AN = []; { const RN = L.Random(11); let pt = [1 / 3, 1 / 3, 1 / 3], yt = L.range(K3).map(() => py9.slice());
+    BS.forEach((beta) => { yt = yt.map((q) => norm(q.map((v) => v * Math.exp(RN.n(0, 0.02))))); pt = norm(pt.map((v) => v + 0.02 / K3)); let Q; for (let k = 0; k < 400; k++) { Q = toQ(pt, yt, beta); const b = fromQ(Q), ch = Math.max(...b.yt.flatMap((q, t) => q.map((v, y) => Math.abs(v - yt[t][y])))); pt = b.pt; yt = b.yt; if (k > 5 && ch < 1e-6) break; } AN.push({ beta, Q, G: groupsOf(pt, yt) }); }); }
+  const firstB = (m) => (AN.find((a) => a.G.length >= m) || AN[AN.length - 1]).beta;
+  const TC = ["s1", "s2", "s3"], tri = (g) => { const s = Math.min(g.H - 50, g.W * 0.48); return [16, 24, s / 0.866 > g.W * 0.5 ? g.W * 0.5 : s / 0.866, s]; };
+  function triangle(g, { pts = true, Q = null, yt = null, pt = null, G = null, alpha = 1, hl = -1 } = {}) { const [x, y, w] = tri(g), h = w * 0.866, P = (p) => { const [a, b] = xy(p); return [x + a * w, y + h - b * w]; };
+    g.line([[x, y + h], [x + w, y + h], [x + w / 2, y], [x, y + h]], { color: "ink2", lw: 1.2 });
+    g.text(x, y + h + 12, "Y=1", { size: 10.5, color: "ink2" }); g.text(x + w, y + h + 12, "Y=2", { size: 10.5, color: "ink2" }); g.text(x + w / 2, y - 10, "Y=3", { size: 10.5, color: "ink2" });
+    if (yt && Q) X9.forEach((p, i) => yt.forEach((q, t) => { if (Q[i][t] > 0.05) g.line([P(p), P(q)], { color: TC[t], lw: 1, alpha: Q[i][t] * 0.6 * alpha }); }));
+    if (pts) X9.forEach((p, i) => { const [a, b] = P(p); if (Q) { let a0 = -Math.PI / 2; Q[i].forEach((v, t) => { const k = g.ctx; k.save(); k.globalAlpha = alpha; k.beginPath(); k.moveTo(a, b); k.arc(a, b, 7, a0, a0 + 2 * Math.PI * v); k.closePath(); k.fillStyle = g.c(TC[t]); k.fill(); k.restore(); a0 += 2 * Math.PI * v; }); } else g.dot(a, b, 5, { tone: "ink", alpha });
+      if (i === hl) g.ring(a, b, 11, { tone: "ink", lw: 2 }); });
+    if (yt) yt.forEach((q, t) => { if (pt && pt[t] < 0.01) return; const [a, b] = P(q); g.dot(a, b, 6 + 16 * Math.sqrt(pt ? pt[t] : 0.33), { tone: TC[t], alpha: 0.3 * alpha }); g.line([[a - 5, b - 5], [a + 5, b + 5]], { color: TC[t], lw: 2.5 }); g.line([[a - 5, b + 5], [a + 5, b - 5]], { color: TC[t], lw: 2.5 }); });
+    if (G) G.forEach((gr, j) => { const [a, b] = P(gr.y); g.dot(a, b, 6 + 16 * Math.sqrt(gr.w), { tone: TC[j % 3], alpha: 0.35 }); g.line([[a - 5, b - 5], [a + 5, b + 5]], { color: TC[j % 3], lw: 2.5 }); g.line([[a - 5, b + 5], [a + 5, b - 5]], { color: TC[j % 3], lw: 2.5 }); });
+    return { P, right: x + w + 24 }; }
+  const pc = (v) => Math.round(100 * v) + "%", f3 = (q) => q.map((v) => v.toFixed(2)).join(" / ");
+  const steps = [
+    { how: 0, title: "Each input is what it says about Y", dur: 4,
+      text: `Nine inputs (the lab's first nine). Each is placed in the triangle by its $p(y\\mid x)$ over three classes: x1 says ${f3(X9[0])}. Three of them are clearly class 1; six lean to classes 2 and 3, in two close sub-groups. The inputs' own features no longer matter, only these predictions.`,
+      draw(g, p) { const { right } = triangle(g, { hl: g.seg(p, 0.4, 0.5) > 0 ? 0 : -1 }); const u = g.seg(p, 0.4, 0.9), bw = (g.W - right - 20) / 3, rh = Math.min(28, (g.H - 40) / 9.5);
+        X9.forEach((q, i) => { const y = 22 + i * rh; g.text(right, y + rh / 2 - 3, `x${i + 1}`, { size: 11, align: "left", bold: i === 0, alpha: u }); q.forEach((v, k) => g.box(right + 30 + k * bw, y, Math.max(1, (bw - 6) * v * u), rh - 8, { fill: g.a("ink", 0.2 + 0.25 * k), stroke: "ink2", lw: 0.5, r: 2 })); });
+        g.text(right + 30, 12, "p(y=1)      p(y=2)      p(y=3)", { size: 10.5, color: "ink2", align: "left", alpha: u }); } },
+    { how: 1, title: "Start with a random soft assignment", dur: 3.5,
+      text: "Three summary states t1, t2, t3. Every input is split among them at random; each pie shows its $p(t\\mid x)$. Nothing is decided yet.",
+      draw(g, p) { triangle(g, { Q: Q0.map((q) => q.map((v) => g.lerp(1 / 3, v, g.seg(p, 0.1, 0.8)))) }); const [x, , w] = tri(g);
+        TC.forEach((c, t) => g.chip(x + w + 24, 30 + t * 26, `state t${t + 1}`, { tone: c, align: "left" })); } },
+    { how: 2, title: "Each state predicts with its members' average", dur: 4,
+      text: `$p(y\\mid t)=\\sum_x p(x\\mid t)\\,p(y\\mid x)$: each state's prediction (×, disc = its share) is the weighted average of the inputs that partly belong to it. With random members, all three averages sit near the middle: ${I0.yt.map((q) => "(" + f3(q) + ")").join(", ")}.`,
+      draw(g, p) { triangle(g, { Q: Q0, yt: I0.yt.map((q) => q.map((v, k) => g.lerp(py9[k], v, g.seg(p, 0.2, 0.9)))), pt: I0.pt }); } },
+    { how: 3, title: "Reassign by KL divergence", dur: 5,
+      text: `x1 compares its own prediction with each state's: KL = ${KL0.map((v) => v.toFixed(3)).join(", ")} nats. Then $p(t\\mid x)\\propto p(t)\\,e^{-\\beta\\,\\mathrm{KL}}$ with β = ${BF}: small differences in KL become big differences in probability. x1 now belongs ${pc(I1.Q[0][L.argmax(I1.Q[0])])} to t${L.argmax(I1.Q[0]) + 1}. All inputs do the same.`,
+      draw(g, p) { const u = g.seg(p, 0.5, 0.9), Q = Q0.map((q, i) => q.map((v, t) => g.lerp(v, I1.Q[i][t], u))); const { right } = triangle(g, { Q, yt: I0.yt, pt: I0.pt, hl: 0 });
+        const bw = g.W - right - 70, v = g.seg(p, 0.05, 0.45); g.text(right, 22, "x1 vs each state", { size: 12, bold: true, align: "left" });
+        KL0.forEach((k, t) => { const y = 46 + t * 30; g.chip(right, y, `t${t + 1}`, { tone: TC[t], align: "left" }); g.text(right + 36, y, `KL ${k.toFixed(3)}`, { size: 11.5, mono: true, align: "left", alpha: v });
+          g.box(right + 36, y + 9, bw * I1.Q[0][t] * u, 7, { tone: TC[t], r: 2, lw: 0.5 }); g.text(right + 40 + bw * I1.Q[0][t] * u, y + 12, u > 0.9 ? pc(I1.Q[0][t]) : "", { size: 10.5, align: "left" }); }); } },
+    { how: 4, title: "Repeat until nothing changes", dur: 5,
+      text: `Alternate the two moves: average, reassign, average, reassign. After ${NIT} rounds the states have settled on the three sub-groups: one state per kind of prediction, holding ${IL.pt.map(pc).join(", ")} of the inputs. Inputs that say the same thing about Y share a state, whatever else differs about them.`,
+      draw(g, p) { const k = Math.round(g.seg(p, 0, 0.9) * NIT), S = IT[k]; const { right } = triangle(g, { Q: S.Q, yt: S.yt, pt: S.pt });
+        g.text(right, 30, `round ${Math.min(k, NIT)} of ${NIT}`, { size: 13, bold: true, align: "left" }); g.text(right, 54, `β = ${BF}`, { size: 12, color: "ink2", align: "left" }); } },
+    { how: 4, title: "Raise β: states split when a distinction pays", dur: 6,
+      text: `Now sweep β from 1 to 158, starting each β from the last answer. At small β one prediction (all inputs merged) is cheapest. Around β ≈ ${firstB(2).toFixed(1)} the class-1 inputs split off; only at β ≈ ${firstB(3).toFixed(1)} is the finer difference between the two remaining sub-groups worth its bits.`,
+      draw(g, p) { const k = Math.min(AN.length - 1, Math.floor(g.seg(p, 0, 0.92) * AN.length)), A = AN[k]; const { right } = triangle(g, { Q: null, G: A.G, pts: true });
+        const bx = right, bw = g.W - bx - 14, by = 30, bh = g.H - 90, X = (i) => bx + (i / (AN.length - 1)) * bw, Y = (v) => by + bh - v * bh;
+        g.line([[bx, by + bh], [bx + bw, by + bh]], { color: "axis" }); g.line([[bx, by], [bx, by + bh]], { color: "axis" }); [1, 10, 100].forEach((b) => g.text(bx + (Math.log10(b) / 2.2) * bw, by + bh + 12, String(b), { size: 10.5, color: "ink2" }));
+        g.text(bx + bw / 2, by + bh + 30, "β (log)", { size: 11, color: "ink2" }); g.text(bx, by - 12, "P(Y = 2 | t) of each distinct state", { size: 11, color: "ink2", align: "left" });
+        AN.slice(0, k + 1).forEach((a, i) => a.G.forEach((gr) => g.dot(X(i), Y(gr.y[1]), 1.5 + 4 * Math.sqrt(gr.w), { tone: "s3", alpha: 0.8 })));
+        g.chip(bx + bw, by + 8, `β = ${A.beta.toFixed(1)}: ${A.G.length} state${A.G.length > 1 ? "s" : ""}`, { tone: "accent", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch the information bottleneck algorithm group inputs by what they say about Y", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -96,5 +96,87 @@ function draw() {
   L.readout("#ro", { "total log-odds": clash ? "+∞ − ∞" : isFinite(tot) ? L.fmt(tot, 2) : tot > 0 ? "+∞" : "−∞", "P(spam | msg)": clash ? "0/0" : L.pct(post, 1), verdict: clash ? "undefined" : post > 0.5 ? "SPAM" : "ham", "known words": `${words.length} / ${tok(msg).length}` });
 }
 draw();
+
+// ---- mechanism flow: count, smooth, then add the votes of the lab's default message (alpha = 1, prior 0.5) ----
+(() => {
+  const MSG = "claim your free lunch with the team today", WD = tok(MSG).filter((w) => V.has(w)), A = 1, NV = V.size;
+  const DOCS = SPAM.map((d) => [d, 0]).concat(HAM.map((d) => [d, 1]));
+  const cum = [WD.map(() => [0, 0])]; DOCS.forEach(([d, c]) => { const r = cum[cum.length - 1].map((x) => x.slice()); tok(d).forEach((w) => { const k = WD.indexOf(w); if (k >= 0) r[k][c]++; }); cum.push(r); });
+  const pS = (w) => ((CS.m.get(w) || 0) + A) / (CS.tot + A * NV), pH = (w) => ((CH.m.get(w) || 0) + A) / (CH.tot + A * NV);
+  const VO = WD.map((w) => Math.log(pS(w) / pH(w))), RUN = [0]; VO.forEach((v) => RUN.push(RUN[RUN.length - 1] + v));
+  const TOT = RUN[RUN.length - 1], POST = L.sigmoid(TOT), PMAX = Math.max(...WD.map((w) => Math.max(pS(w), pH(w))));
+  const tone = (v) => (v > 0 ? "s2" : "s1"), f2 = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const msgChips = (g, y, upto = 99, alpha = 1) => { let x = 12; WD.forEach((w, k) => { const on = k < upto; x += 6 + g.chip(x, y, w, { tone: on ? "ink2" : "grid", align: "left", size: 11.5, alpha }); }); };
+  const steps = [
+    { how: 0, title: "Count every word in each class", dur: 5,
+      text: `Read the 20 labelled messages one by one and count each word per class. The spam set has ${CS.tot} words, the ham set ${CH.tot}; together they use ${NV} different words. On the right, the counts of the eight words of the message we will classify.`,
+      draw(g, p) {
+        const k = Math.min(20, Math.floor(g.seg(p, 0, 0.9) * 20.99)), lh = Math.min(14, (g.H - 50) / 22), cw = g.W * 0.48;
+        [["spam (10 messages)", 0, "s2"], ["ham (10 messages)", 1, "s1"]].forEach(([hd, c], q) => {
+          const y0 = 12 + q * (lh * 11 + 12); g.text(12, y0, hd, { size: 11.5, bold: true, align: "left", color: tone(q ? -1 : 1) });
+          (q ? HAM : SPAM).forEach((d, j) => { const di = q * 10 + j, y = y0 + (j + 1) * lh + 2, on = di < k;
+            if (di === k - 1) g.box(8, y - lh / 2, cw, lh, { tone: tone(q ? -1 : 1), r: 3, lw: 1 });
+            let x = 14; g.font(10.5); tok(d).forEach((w) => { const hit = WD.includes(w); g.text(x, y, w, { size: 10.5, align: "left", bold: hit && on, color: hit && on ? tone(q ? -1 : 1) : "ink2", alpha: on ? 1 : 0.45 }); g.font(10.5, hit && on); x += g.ctx.measureText(w + " ").width; }); }); });
+        const tx = g.W * 0.56, cx1 = g.W * 0.78, cx2 = g.W * 0.92, rh = Math.min(26, (g.H - 70) / WD.length), C = cum[k];
+        g.text(tx, 24, "word", { size: 11.5, bold: true, align: "left" }); g.text(cx1, 24, "spam", { size: 11.5, bold: true, color: "s2" }); g.text(cx2, 24, "ham", { size: 11.5, bold: true, color: "s1" });
+        WD.forEach((w, j) => { const y = 50 + j * rh; g.text(tx, y, w, { size: 12, align: "left" }); g.text(cx1, y, String(C[j][0]), { size: 12.5, mono: true, bold: C[j][0] > 0 }); g.text(cx2, y, String(C[j][1]), { size: 12.5, mono: true, bold: C[j][1] > 0 }); });
+        g.text(tx, 50 + WD.length * rh + 6, `messages read: ${k} of 20`, { size: 11.5, align: "left", color: "ink2" });
+      } },
+    { how: 0, title: "Turn counts into smoothed word frequencies", dur: 4.5,
+      text: `$P(w\\mid\\text{spam})=\\dfrac{\\text{count}+\\alpha}{${CS.tot}+\\alpha\\cdot ${NV}}$ with $\\alpha=1$, and the same for ham. Without the $+\\alpha$, "lunch" (never seen in spam) would get probability 0 and veto spam on its own, whatever the other words say.`,
+      draw(g, p) {
+        const rh = Math.min(36, (g.H - 50) / WD.length), lx = 12, bx = g.W * 0.2, bw = g.W * 0.55, u = g.seg(p, 0.1, 0.7);
+        g.text(bx, 14, "upper bar: P(word | spam)", { size: 11.5, bold: true, color: "s2", align: "left" }); g.text(bx + bw * 0.55, 14, "lower bar: P(word | ham)", { size: 11.5, bold: true, color: "s1", align: "left" });
+        WD.forEach((w, j) => { const y = 34 + j * rh, s = pS(w), h = pH(w), hot = w === "lunch";
+          if (hot) g.box(4, y - 3, g.W - 8, rh - 4, { tone: "accent", r: 4, lw: 1, alpha: g.seg(p, 0.7, 0.85) });
+          g.text(lx, y + rh * 0.4 - 2, w, { size: 12, align: "left", bold: hot });
+          g.box(bx, y, (bw * s / PMAX) * u, rh * 0.32, { tone: "s2", r: 2, lw: 1 }); g.box(bx, y + rh * 0.38, (bw * h / PMAX) * u, rh * 0.32, { tone: "s1", r: 2, lw: 1 });
+          g.text(bx + bw + 8, y + rh * 0.4 - 2, `${(CS.m.get(w) || 0) + A}/${CS.tot + A * NV} vs ${(CH.m.get(w) || 0) + A}/${CH.tot + A * NV}`, { size: 11, align: "left", mono: true, alpha: u, max: g.W - bx - bw - 12 }); });
+        g.text(g.W / 2, g.H - 10, "unsmoothed: P(lunch | spam) = 0/47 = 0  →  log ratio −∞", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.75, 0.95) });
+      } },
+    { how: 1, title: "Start from the prior log-odds", dur: 3,
+      text: "Before reading any word, the score is the log prior odds $\\log\\frac{P(\\text{spam})}{P(\\text{ham})}$. With the lab's prior 0.5 it is 0. A prior of 0.2 (most mail is ham) would start at −1.39 instead.",
+      draw(g, p) {
+        msgChips(g, 26, 0); const ax = [40, g.W - 40], y = g.H * 0.55, X = (v) => g.lerp(ax[0], ax[1], (v + 3) / 7);
+        g.line([[ax[0], y], [ax[1], y]], { color: "axis" }); for (let v = -3; v <= 4; v++) { g.line([[X(v), y - 4], [X(v), y + 4]], { color: "axis" }); g.text(X(v), y + 16, String(v), { size: 11, color: "ink2" }); }
+        g.text(X(-2.6), y + 36, "← ham", { size: 11.5, color: "s1", bold: true }); g.text(X(3.6), y + 36, "spam →", { size: 11.5, color: "s2", bold: true });
+        const u = g.seg(p, 0.1, 0.5); g.dot(X(0), y, 8, { tone: "accent", alpha: u }); g.text(X(0), y - 26, "start: log(0.5 / 0.5) = 0", { size: 12.5, bold: true, alpha: u });
+        const v = g.seg(p, 0.55, 0.85); g.ring(X(-1.386), y, 7, { tone: "ink2", dash: [3, 3], alpha: v }); g.text(X(-1.386), y - 52, "prior 0.2 would start at −1.39", { size: 11.5, color: "ink2", alpha: v });
+        g.text(g.W / 2, g.H - 18, "log-odds for spam", { size: 11.5, color: "ink2" });
+      } },
+    { how: 2, title: "Each word adds its vote", dur: 5.5,
+      text: `A word's vote is $\\log\\frac{P(w\\mid\\text{spam})}{P(w\\mid\\text{ham})}$. "free" adds ${f2(VO[WD.indexOf("free")])}, "the" adds ${f2(VO[WD.indexOf("the")])}, "today" (2 and 2) only ${f2(VO[WD.indexOf("today")])}. The running total climbs to ${RUN[3].toFixed(2)} after three spammy words, then the ham words pull it back to ${TOT.toFixed(2)}.`,
+      draw(g, p) {
+        const k = g.seg(p, 0.02, 0.95) * WD.length, n = Math.floor(k), fr = k - n, lx = 12, x0 = g.W * 0.2, x1 = g.W * 0.82, X = (v) => g.lerp(x0, x1, (v + 2) / 7);
+        const rh = Math.min(30, (g.H - 60) / (WD.length + 1));
+        g.line([[X(0), 14], [X(0), 24 + (WD.length + 1) * rh]], { color: "axis", dash: [3, 3] }); g.text(X(0), 8, "0", { size: 11, color: "ink2" });
+        g.text(lx, 24 + rh * 0.4, "prior", { size: 12, bold: true, align: "left" }); g.dot(X(0), 24 + rh * 0.4, 4, { tone: "accent" });
+        WD.forEach((w, j) => { if (j > n) return; const y = 24 + (j + 1) * rh, u = j < n ? 1 : fr, a = RUN[j], b = a + VO[j] * u;
+          g.text(lx, y + rh * 0.4, w, { size: 12, align: "left" });
+          g.box(Math.min(X(a), X(b)), y + 2, Math.abs(X(b) - X(a)), rh - 8, { tone: tone(VO[j]), r: 3, lw: 1 });
+          g.line([[X(a), y - rh + rh * 0.4 + 6], [X(a), y + 2]], { color: "ink2", lw: 1, alpha: 0.6 });
+          g.text(Math.max(X(a), X(b)) + 6, y + rh * 0.4, f2(VO[j]), { size: 11, align: "left", mono: true, alpha: u }); });
+        const cur = RUN[Math.min(n, WD.length - 1)] + (n < WD.length ? VO[n] * fr : 0);
+        g.text(x1 + 10, 24 + rh * 0.4, "total", { size: 11.5, color: "ink2", align: "left" });
+        g.text(x1 + 10, 24 + rh * 0.4 + 22, f2(n >= WD.length ? TOT : cur), { size: 15, bold: true, align: "left", mono: true });
+      } },
+    { how: 3, title: "Sign decides, sigmoid gives the probability", dur: 4,
+      text: `The total ${TOT.toFixed(2)} is below 0, so the message is classified as ham. The sigmoid turns the log-odds into a probability: $\\sigma(${TOT.toFixed(2)})=${(100 * POST).toFixed(1)}\\%$ spam. A total of 0 would be exactly 50%.`,
+      draw(g, p) {
+        const x0 = 50, x1 = g.W - 30, y0 = 30, y1 = g.H - 50, X = (v) => g.lerp(x0, x1, (v + 6) / 12), Y = (q) => g.lerp(y1, y0, q);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); g.line([[X(0), y0], [X(0), y1]], { color: "axis", dash: [3, 3] }); g.line([[x0, Y(0.5)], [x1, Y(0.5)]], { color: "grid", dash: [3, 3] });
+        [-6, -4, -2, 0, 2, 4, 6].forEach((v) => g.text(X(v), y1 + 14, String(v), { size: 11, color: "ink2" })); g.text((x0 + x1) / 2, y1 + 34, "total log-odds", { size: 11.5, color: "ink2" });
+        [0, 0.5, 1].forEach((q) => g.text(x0 - 6, Y(q), L.pct(q, 0), { size: 11, color: "ink2", align: "right" }));
+        g.line(L.linspace(-6, 6, 80).map((v) => [X(v), Y(L.sigmoid(v))]), { color: "ink", lw: 2 });
+        g.text(X(-3.5), Y(0.85), "ham side", { size: 12, bold: true, color: "s1" }); g.text(X(3.5), Y(0.15), "spam side", { size: 12, bold: true, color: "s2" });
+        const u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.5, 0.8);
+        g.line([[X(TOT), y1], [X(TOT), g.lerp(y1, Y(POST), u)]], { color: "accent", lw: 2 });
+        g.line([[X(TOT), Y(POST)], [g.lerp(X(TOT), x0, v), Y(POST)]], { color: "accent", lw: 2, alpha: v > 0 ? 1 : 0 });
+        g.dot(X(TOT), Y(POST), 6, { tone: "accent", alpha: u });
+        g.chip(X(TOT) + 14, Y(POST) - 20, `P(spam) = ${(100 * POST).toFixed(1)}%  →  ham`, { tone: "s1", align: "left", alpha: g.seg(p, 0.75, 0.95) });
+      } },
+  ];
+  L.flow({ title: "Watch naive Bayes classify a message: count, smooth, add the votes", steps, height: (w) => Math.max(330, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -115,5 +115,138 @@ function draw() {
   L.readout("#ro", { "partition function Z": L.fmt(Q.Z, 1), "configurations summed": obs.reduce((a, o) => (o ? a / 2 : a), 64), "P(F = +1)": L.pct(Q.p[5], 1), "what A tells you about F": (infl() >= 0.0005 ? "+" : "") + L.fmt(100 * infl(), 1) + " points", "sweeps": sweeps, "wrong before → after": `${L.pct(err(Y), 1)} → ${L.pct(err(dec), 1)}` });
 }
 initIm(); L.preview(ui.els.play, () => { while (step()); }, initIm, { text: "The pictures show a finished restoration. ▶ starts it from the beginning." }); draw();
+
+// ---- mechanism flow: build the six-person MRF, score a configuration, condition, then restore the lab's noisy picture by Gibbs sweeps ----
+(() => {
+  const J = 0.7, NM = V.map((v) => v[0]);
+  const ex = (ob, tri = false) => { // exact marginals with fixed J (pairwise attracting or parity triangles)
+    const F = tri ? [[TRI[0], 1], [[2, 3], 1], [TRI[1], 1]] : ED.map((e) => [e, 1]), p = new Array(6).fill(0); let Z = 0;
+    for (let s = 0; s < 64; s++) { const x = V.map((_, i) => ((s >> i) & 1 ? 1 : -1)); if (ob.some((o, i) => o && o !== x[i])) continue;
+      let e = 0; for (const [c, w] of F) e += J * w * c.reduce((a, i) => a * x[i], 1); const q = Math.exp(e); Z += q; x.forEach((v, i) => { if (v > 0) p[i] += q; }); }
+    return { Z, p: p.map((v) => v / Z) };
+  };
+  const score = (s) => Math.exp(J * L.sum(ED.map(([i, j]) => ((s >> i) & 1 ? 1 : -1) * ((s >> j) & 1 ? 1 : -1))));
+  const SC = L.range(64).map(score), Z0 = L.sum(SC), SORT = L.range(64).sort((a, b) => SC[b] - SC[a]);
+  const X3 = [1, 1, 1, -1, -1, -1], S3 = 7, FV = ED.map(([i, j]) => Math.exp(J * X3[i] * X3[j]));
+  const M0 = ex([0, 0, 0, 0, 0, 0]), MA = ex([1, 0, 0, 0, 0, 0]), MAn = ex([-1, 0, 0, 0, 0, 0]), MC = ex([1, 0, 1, 0, 0, 0]), MCn = ex([-1, 0, 1, 0, 0, 0]);
+  // the lab's picture at 15% noise (same seed), then Gibbs sweeps with J = 0.7
+  const eps = 0.15, h = 0.5 * Math.log((1 - eps) / eps), rr = L.Random(31), Y0 = TRUE.map((v) => (rr.u() < eps ? -v : v));
+  const Xs = Y0.slice(), av = new Float64Array(N * N), snap = {};
+  for (let k = 1; k <= 60; k++) { sweep(Xs, Y0, J, h, rr, false, k > BURN ? av : null); if (k === 1 || k === 3 || k === 10) snap[k] = Xs.slice(); }
+  const RES = Array.from(av, (v) => (v / 50 > 0.5 ? 1 : -1));
+  const PX = L.range(N * N).find((i) => { const r = Math.floor(i / N), c = i % N; return r > 8 && r < 40 && c > 8 && c < 40 && Y0[i] === 1 && TRUE[i] === -1 && [i - N, i + N, i - 1, i + 1].every((j) => Y0[j] === -1) && L.range(25).filter((k) => Y0[i + (Math.floor(k / 5) - 2) * N + (k % 5) - 2] === 1).length === 1; }) ?? L.range(N * N).find((i) => Y0[i] === 1 && TRUE[i] === -1 && i > N && i < N * N - N);
+  const pr = Math.floor(PX / N), pc = PX % N, PP = L.sigmoid(2 * J * -4 + 2 * h);
+  const at = (b, i) => [b[0] + ((V[i][1] + 3.2) / 6.4) * b[2], b[1] + ((1.05 - V[i][2]) / 2.1) * b[3]];
+  const sq = (g, x, y, tone, a = 1) => { const k = g.ctx; k.save(); k.globalAlpha = a; k.fillStyle = g.c(tone); k.strokeStyle = g.c("surface"); k.lineWidth = 2; k.fillRect(x - 7, y - 7, 14, 14); k.strokeRect(x - 7, y - 7, 14, 14); k.restore(); };
+  function graph(g, b, { edgeP = 1, hl = [], prob = null, obs = [], sub = null, fac = null, facA = 0, r = 19, alpha = 1 } = {}) {
+    ED.forEach(([a, c], k) => { const A = at(b, a), Cc = at(b, c), tri = fac === "tri" && k !== 3, u = L.clamp(edgeP * 7 - k, 0, 1); if (u <= 0) return;
+      g.line([A, [g.lerp(A[0], Cc[0], u), g.lerp(A[1], Cc[1], u)]], { color: hl.includes(k) ? "accent" : "s1", lw: hl.includes(k) ? 4 : 2.5, alpha: alpha * (tri ? 1 - facA : 1) * (hl.length && !hl.includes(k) ? 0.35 : 1) });
+      if (fac === "pair") sq(g, (A[0] + Cc[0]) / 2, (A[1] + Cc[1]) / 2, "s1", facA * alpha); });
+    if (fac === "tri") { const A = at(b, 2), Cc = at(b, 3); sq(g, (A[0] + Cc[0]) / 2, (A[1] + Cc[1]) / 2, "s1", facA);
+      TRI.forEach((t) => { const ps = t.map((i) => at(b, i)), cx = L.mean(ps.map((q) => q[0])), cy = L.mean(ps.map((q) => q[1])); ps.forEach((q) => g.line([[cx, cy], q], { color: "s3", lw: 2.5, alpha: facA })); sq(g, cx, cy, "s3", facA); }); }
+    V.forEach((v, i) => { const [x, y] = at(b, i), q = prob ? prob[i] : 0.5, t = 2 * q - 1;
+      g.dot(x, y, r, { tone: "surface", stroke: obs[i] ? "ink" : "ink2", lw: obs[i] ? 3.5 : 1.2, alpha });
+      g.dot(x, y, r - 1, { tone: t > 0 ? "s1" : "s2", alpha: alpha * (0.1 + 0.75 * Math.abs(t)) * (prob ? 1 : 0) });
+      g.text(x, y - (sub ? 5 : 0), v[0], { size: 13, bold: true, alpha });
+      if (sub) g.text(x, y + 8, sub(i), { size: 10.5, alpha, mono: true }); });
+  }
+  const pct = (v) => Math.round(100 * v) + "%", sg = (v) => (v > 0 ? "+1" : "−1");
+  function pix(g, a, x, y, s, { prob = false, upto = N } = {}, base = null) {
+    const k = g.ctx, c = s / N; k.save(); k.fillStyle = g.c("surface"); k.fillRect(x, y, s, s); k.fillStyle = g.a("ink", 0.06); k.fillRect(x, y, s, s);
+    if (!prob) { k.fillStyle = g.c("ink"); for (let i = 0; i < N * N; i++) { const r = Math.floor(i / N), v = r < upto ? a[i] : base[i]; if (v > 0) k.fillRect(x + (i % N) * c, y + r * c, c + 0.3, c + 0.3); } }
+    k.strokeStyle = g.c("axis"); k.lineWidth = 1; k.strokeRect(x, y, s, s); k.restore();
+  }
+  const err = (a) => L.mean(a.map((v, i) => (v === TRUE[i] ? 0 : 1)));
+  const top = (g) => [10, 14, g.W - 20, g.H * 0.5];
+  const steps = [
+    { how: 0, title: "One node per person, one line per interaction", dur: 3,
+      text: "Six people at a table: A, B, C sit together, so do D, E, F, and only C and D talk across. That gives 7 lines and no arrows: influence goes both ways.",
+      draw(g, p) {
+        const b = [20, 30, g.W - 40, g.H - 90]; graph(g, b, { edgeP: g.seg(p, 0.1, 0.9) });
+        g.text(g.W / 2, g.H - 30, `6 variables, each −1 or +1  ·  ${Math.round(7 * g.seg(p, 0.1, 0.9))} of 7 lines`, { size: 12.5, color: "ink2" });
+      } },
+    { how: 1, title: "Every line gets a factor table", dur: 3.5,
+      text: "The factor on the line A–B is $\\psi(x_A,x_B)=e^{J x_A x_B}$ with $J=0.7$. Agreeing scores 2.01, disagreeing 0.50. The four entries add up to 5.03, not 1: a factor is a score, not a probability.",
+      draw(g, p) {
+        const b = [10, 20, g.W * 0.55, g.H * 0.6]; graph(g, b, { hl: [0], r: 17 });
+        const x0 = g.W * 0.62, w = Math.min(170, g.W * 0.3), y0 = 70, u = g.seg(p, 0.15, 0.6);
+        g.text(x0 + w / 2, y0 - 30, "factor on A–B", { size: 12.5, bold: true });
+        g.matrix(x0, y0, w, w * 0.7, [[Math.exp(J), Math.exp(-J)], [Math.exp(-J), Math.exp(J)]], { lo: 0, hi: 2.2, labels: true, digits: 2, tone: "s1", alpha: u });
+        g.text(x0 + w / 4, y0 - 10, "B = +1", { size: 11, color: "ink2" }); g.text(x0 + 3 * w / 4, y0 - 10, "B = −1", { size: 11, color: "ink2" });
+        g.text(x0 - 6, y0 + w * 0.175, "A = +1", { size: 11, color: "ink2", align: "right" }); g.text(x0 - 6, y0 + w * 0.525, "A = −1", { size: 11, color: "ink2", align: "right" });
+        const v = g.seg(p, 0.6, 0.9);
+        g.text(g.W / 2, g.H - 58, "agree: exp(+0.7) = 2.01      disagree: exp(−0.7) = 0.50", { size: 12.5, alpha: v, mono: true });
+        g.text(g.W / 2, g.H - 32, "agreeing is exp(1.4) = 4.06 times as likely, all else equal", { size: 12, color: "ink2", alpha: v });
+      } },
+    { how: 2, title: "Multiply the factors, divide by Z", dur: 5,
+      text: `Score one configuration: A, B, C = +1 and D, E, F = −1. Six lines agree, only C–D disagrees, so the product is $e^{0.7\\cdot 5}=${SC[S3].toFixed(1)}$. Summing all 64 scores gives $Z=${Z0.toFixed(0)}$, so this configuration has probability ${(100 * SC[S3] / Z0).toFixed(2)}%.`,
+      draw(g, p) {
+        const b = [10, 8, g.W * 0.58, g.H * 0.5], k = Math.min(7, Math.floor(g.seg(p, 0.05, 0.5) * 7.99));
+        graph(g, b, { prob: X3.map((x) => (x > 0 ? 0.95 : 0.05)), sub: (i) => sg(X3[i]), hl: L.range(k), r: 18 });
+        ED.slice(0, k).forEach(([i, j], e) => { const A = at(b, i), Cc = at(b, j); g.chip((A[0] + Cc[0]) / 2, (A[1] + Cc[1]) / 2 + (e === 3 ? -12 : 0), FV[e].toFixed(2), { tone: FV[e] > 1 ? "s1" : "s2", size: 10.5 }); });
+        const prod = L.range(k).reduce((a, e) => a * FV[e], 1), tx = g.W * 0.62;
+        g.text(tx, 26, "running product", { size: 12, align: "left", color: "ink2" });
+        g.text(tx, 50, k ? FV.slice(0, k).map((v) => v.toFixed(2)).join(" × ") : "—", { size: 11, align: "left", mono: true, max: g.W - tx - 10 });
+        g.text(tx, 78, `= ${prod.toFixed(1)}`, { size: 16, align: "left", bold: true });
+        const u = g.seg(p, 0.55, 0.85), bx = 20, by = g.H * 0.6, bw = g.W - 40, bh = g.H * 0.27;
+        g.text(bx, by - 10, "scores of all 64 configurations, sorted (Z = their sum)", { size: 11.5, align: "left", color: "ink2", alpha: u });
+        g.bars(bx, by, bw * u, bh, SORT.map((s) => SC[s]), { tone: "s1", hl: [SORT.indexOf(S3)], gap: 1, alpha: u });
+        const v = g.seg(p, 0.85, 1);
+        g.text(g.W / 2, g.H - 14, `p(x) = ${SC[S3].toFixed(1)} / Z = ${SC[S3].toFixed(1)} / ${Z0.toFixed(0)} = ${(100 * SC[S3] / Z0).toFixed(2)}%    (best: all equal, ${SC[0].toFixed(0)} each)`, { size: 12, alpha: v });
+      } },
+    { how: 3, title: "Observe A, then observe C", dur: 5,
+      text: `Observing A = +1 pulls everyone towards +1: F goes to ${pct(MA.p[5])} (${pct(MAn.p[5])} if A = −1, a shift of ${Math.round(100 * (MA.p[5] - MAn.p[5]))} points). Now observe C as well. Every path from A to F runs through C, so A and F become independent: F is ${pct(MC.p[5])} whatever A is.`,
+      draw(g, p) {
+        const ph = p > 0.5, M = ph ? MC : MA, b = [20, 14, g.W - 40, g.H * 0.62];
+        graph(g, b, { prob: M.p, obs: ph ? [1, 0, 1, 0, 0, 0] : [1, 0, 0, 0, 0, 0], sub: (i) => (i === 0 || (ph && i === 2) ? "= +1" : pct(M.p[i])), hl: [1, 3, 5] });
+        const y = g.H * 0.74;
+        g.text(g.W / 2, y, `A = +1 → P(F=+1) = ${pct(MA.p[5])};  A = −1 → ${pct(MAn.p[5])};  A moves F by ${Math.round(100 * (MA.p[5] - MAn.p[5]))} points`, { size: 12, alpha: g.seg(p, 0.1, 0.3), max: g.W - 20 });
+        g.text(g.W / 2, y + 26, `C observed: A = +1 → ${pct(MC.p[5])};  A = −1 → ${pct(MCn.p[5])};  A moves F by ${Math.round(100 * (MC.p[5] - MCn.p[5]))} points`, { size: 12, bold: true, alpha: g.seg(p, 0.55, 0.75), max: g.W - 20 });
+        if (ph) { const [x, yy] = at(b, 2); g.chip(x, yy + 32, "blocks the path", { tone: "accent", size: 10.5, alpha: g.seg(p, 0.55, 0.7) }); }
+      } },
+    { how: 4, title: "Draw the factors: a factor graph", dur: 4.5,
+      text: "Both models below have the same undirected graph. The factor graph tells them apart: on the left seven factors of two people each; on the right one parity factor per triangle that links all three at once. In the parity model A alone leaves everyone at 50%.",
+      draw(g, p) {
+        const u = g.seg(p, 0.3, 0.75), w = (g.W - 30) / 2, b1 = [10, 30, w, g.H * 0.55], b2 = [20 + w, 30, w, g.H * 0.55];
+        const P1 = MA.p, P2 = ex([1, 0, 0, 0, 0, 0], true).p, v = g.seg(p, 0.75, 1);
+        graph(g, b1, { fac: "pair", facA: u, r: 15, prob: v > 0 ? P1 : null, obs: [1], sub: v > 0 ? (i) => (i ? pct(P1[i]) : "+1") : null });
+        graph(g, b2, { fac: "tri", facA: u, r: 15, prob: v > 0 ? P2 : null, obs: [1], sub: v > 0 ? (i) => (i ? pct(P2[i]) : "+1") : null });
+        g.text(10 + w / 2, 16, "pairwise: 7 factors of 2", { size: 12, bold: true }); g.text(20 + 1.5 * w, 16, "parity: 2 factors of 3, 1 of 2", { size: 12, bold: true });
+        g.text(g.W / 2, g.H * 0.72, "same lines before the squares appear: the undirected picture is ambiguous", { size: 11.5, color: "ink2", alpha: 1 - u * 0.6 });
+        g.text(g.W / 2, g.H * 0.84, `with A = +1 observed: F is ${pct(P1[5])} on the left, ${pct(P2[5])} on the right`, { size: 12.5, alpha: v });
+      } },
+    { title: "Image: redraw one pixel from its neighbours", dur: 5,
+      text: `The picture is a grid MRF: each pixel is linked to its 4 neighbours and to its own noisy observation. Gibbs sampling redraws one pixel at a time. This speck reads +1 but its neighbours sum to −4, so $P(+1)=\\sigma(2\\cdot0.7\\cdot(-4)+2\\cdot${h.toFixed(2)}\\cdot1)=${(100 * PP).toFixed(1)}\\%$: almost surely redrawn as −1.`,
+      draw(g, p) {
+        const s = Math.min(g.H - 60, g.W * 0.36), x0 = 12, y0 = 30, c = s / N;
+        pix(g, Y0, x0, y0, s); g.text(x0 + s / 2, 16, "observed (15% flipped)", { size: 11.5, color: "ink2" });
+        const k = g.ctx; k.save(); k.strokeStyle = g.c("accent"); k.lineWidth = 2; k.strokeRect(x0 + (pc - 2) * c, y0 + (pr - 2) * c, 5 * c, 5 * c); k.restore();
+        const zx = x0 + s + 30, cs = Math.min(34, (g.H - 120) / 5), zy = 30, u = g.seg(p, 0.15, 0.4), done = p > 0.8;
+        g.line([[x0 + (pc + 3) * c, y0 + (pr - 2) * c], [zx, zy]], { color: "accent", lw: 1, alpha: 0.6 });
+        for (let r = -2; r <= 2; r++) for (let q = -2; q <= 2; q++) { const i = PX + r * N + q, v = r === 0 && q === 0 && done ? -1 : Y0[i], nb = Math.abs(r) + Math.abs(q) === 1;
+          k.save(); k.fillStyle = v > 0 ? g.c("ink") : g.a("ink", 0.08); k.fillRect(zx + (q + 2) * cs, zy + (r + 2) * cs, cs - 1, cs - 1); k.restore();
+          if (nb) g.ring(zx + (q + 2.5) * cs - 0.5, zy + (r + 2.5) * cs - 0.5, cs * 0.42, { tone: "s2", alpha: u });
+          if (!r && !q) { k.save(); k.strokeStyle = g.c("accent"); k.lineWidth = 3; k.strokeRect(zx + 2 * cs + 1, zy + 2 * cs + 1, cs - 3, cs - 3); k.restore(); } }
+        const tx = zx + 5 * cs + 16, tw = g.W - tx - 10, L1 = [
+          [0.15, "4 neighbours: −1 −1 −1 −1 → sum −4"], [0.35, `observation y = +1, trust h = ${h.toFixed(2)}`],
+          [0.55, `z = −5.6 + ${(2 * h).toFixed(2)} = ${(2 * J * -4 + 2 * h).toFixed(2)}`], [0.7, `P(+1) = σ(z) = ${(100 * PP).toFixed(1)}%`], [0.85, "draw → −1: speck removed"]];
+        if (tw > 150) L1.forEach(([a, s2], j) => g.text(tx, zy + 10 + j * 26, s2, { size: 11.5, align: "left", mono: j > 1 && j < 4, bold: j === 4, alpha: g.seg(p, a, a + 0.12), max: tw }));
+        else L1.forEach(([a, s2], j) => g.text(zx, zy + 5 * cs + 20 + j * 20, s2, { size: 11, align: "left", bold: j === 4, alpha: g.seg(p, a, a + 0.12), max: g.W - zx - 6 }));
+      } },
+    { title: "Sweep after sweep, then average", dur: 5,
+      text: `One sweep visits all 2304 pixels in turn. Isolated specks vanish within a few sweeps while the shapes stay, because their pixels have neighbours that agree. After 10 burn-in sweeps, 50 more are averaged and each pixel takes its more frequent value: ${(100 * err(Y0)).toFixed(1)}% wrong becomes ${(100 * err(RES)).toFixed(1)}%.`,
+      draw(g, p) {
+        const n = 5, gap = 10, s = Math.min((g.W - 20 - gap * (n - 1)) / n, g.H - 90), y0 = (g.H - s) / 2 - 6;
+        const imgs = [[Y0, "observed", err(Y0)], [snap[1], "after sweep 1", err(snap[1])], [snap[3], "sweep 3", err(snap[3])], [snap[10], "sweep 10", err(snap[10])], [RES, "average of 11–60", err(RES)]];
+        const x0 = (g.W - n * s - (n - 1) * gap) / 2;
+        imgs.forEach(([a, cap, e], j) => { const a0 = j === 0 ? 0 : 0.05 + 0.19 * (j - 1), u = g.seg(p, a0, a0 + 0.17); if (j && u <= 0) return;
+          const x = x0 + j * (s + gap); pix(g, a, x, y0, s, { upto: j ? Math.ceil(u * N) : N }, j ? imgs[j - 1][0] : null);
+          if (j && u < 1) g.line([[x, y0 + u * s], [x + s, y0 + u * s]], { color: "accent", lw: 2 });
+          g.text(x + s / 2, y0 - 12, cap, { size: 11, color: "ink2", max: s + gap });
+          g.text(x + s / 2, y0 + s + 16, `${(100 * e).toFixed(1)}% wrong`, { size: 11.5, bold: true, alpha: j ? g.seg(u, 0.9, 1) : 1, color: j === 4 ? "accent-ink" : "ink" }); });
+      } },
+  ];
+  L.flow({ title: "Watch an MRF work: factors, Z, conditioning, and Gibbs restoration", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -109,5 +109,61 @@ function draw() {
   L.readout("#ro", { "KL(q‖p)": L.fmt(KL(m, s, "rev"), 4), "KL(p‖q)": L.fmt(KL(m, s, "fwd"), 4), "true mean of p": L.fmt(-ui.v.sep / 2 * ui.v.w + ui.v.sep / 2 * (1 - ui.v.w), 3), "true std of p": L.fmt(Math.sqrt(0.64 + ui.v.w * (1 - ui.v.w) * ui.v.sep ** 2), 3) });
 }
 draw();
+
+// ---- mechanism flow: family, KL, ELBO, gradient steps on (m, log s), and where reverse vs forward KL end up (lab defaults) ----
+(() => {
+  const SEP = 5, WL = 0.6, pf = (x) => WL * L.normPdf(x, -SEP / 2, 0.8) + (1 - WL) * L.normPdf(x, SEP / 2, 0.8), PX = xs.map(pf);
+  const kl = (m, s) => { let v = 0; xs.forEach((x, i) => { const q = L.normPdf(x, m, s) + 1e-300; v += q * Math.log(q / (PX[i] + 1e-300)); }); return v * dx; };
+  const LPX = Math.log(0.05), M0 = 1.2, S0 = 0.8, path = [[M0, S0, kl(M0, S0)]];
+  for (let it = 0; it < 300; it++) { const [m, s] = path[path.length - 1], h = 1e-3, ls = Math.log(s), gm = (kl(m + h, s) - kl(m - h, s)) / (2 * h), gl = (kl(m, Math.exp(ls + h)) - kl(m, Math.exp(ls - h))) / (2 * h);
+    const nm = L.clamp(m - 0.25 * gm, -6, 6), ns = L.clamp(Math.exp(ls - 0.25 * gl), 0.1, 5); path.push([nm, ns, kl(nm, ns)]); if (Math.abs(gm) + Math.abs(gl) < 5e-3) break; }
+  const FIN = path[path.length - 1], NIT = path.length - 1, FM = -SEP / 2 * WL + SEP / 2 * (1 - WL), FS = Math.sqrt(0.64 + WL * (1 - WL) * SEP ** 2), KF = kl(FM, FS);
+  const IG0 = xs.map((x, i) => { const q = L.normPdf(x, M0, S0); return q * Math.log((q + 1e-300) / (PX[i] + 1e-300)); });
+  const f2 = (v) => v.toFixed(2);
+  function plot(g, b, { curves = [], fills = [], ymax = 0.62, xl = true } = {}) { const [x, y, w, h] = b, X = (z) => x + ((z + 7) / 14) * w, Y = (v) => y + h - (v / ymax) * h;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis" }); if (xl) [-6, -3, 0, 3, 6].forEach((z) => g.text(X(z), y + h + 12, String(z), { size: 10.5, color: "ink2" }));
+    fills.forEach(([f, tone, a]) => { const pts = xs.filter((_, i) => i % 3 === 0).map((z) => [X(z), Y(Math.max(0, f(z)))]); g.line([[X(-8), y + h], ...pts, [X(8), y + h]], { color: tone, lw: 0, fill: g.a(tone, a) }); });
+    const k = g.ctx; k.save(); k.beginPath(); k.rect(x, y - 4, w, h + 4); k.clip();
+    curves.forEach(([f, o]) => g.line(xs.filter((_, i) => i % 3 === 0).map((z) => [X(z), Y(f(z))]), { color: "ink", lw: 2, ...o })); k.restore(); return { X, Y }; }
+  const qf = (m, s) => (z) => L.normPdf(z, m, s), PB = (g) => [30, 30, g.W - 50, g.H - 80];
+  const steps = [
+    { how: 0, title: "Pick a simple family", dur: 3.5,
+      text: "The target $p(z)$ (black) has two peaks: 60% of its mass at −2.5, 40% at +2.5. We approximate it by a Gaussian $q=N(m,s^2)$: two knobs, $\\phi=(m,s)$. A few members of the family are shown faded; the search starts at m = 1.2, s = 0.8.",
+      draw(g, p) { const fam = [[-4, 1.2], [-1, 0.5], [0, 2.2], [3.5, 0.7], [5, 1.5]], u = g.seg(p, 0.2, 0.7);
+        plot(g, PB(g), { fills: [[pf, "ink2", 0.1]], curves: [[pf, {}], ...fam.map(([m, s], j) => [qf(m, s), { color: "s1", lw: 1.2, alpha: 0.35 * g.seg(u, j / 5, j / 5 + 0.3), dash: [4, 3] }]), [qf(M0, S0), { color: "s1", lw: 2.6, alpha: g.seg(p, 0.7, 0.9) }]] });
+        g.chip(40, 18, "target p(z)", { tone: "ink2", align: "left" }); g.chip(140, 18, "q = N(1.2, 0.8²)", { tone: "s1", align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "Measure the mismatch with KL(q‖p)", dur: 4,
+      text: `$\\mathrm{KL}(q\\|p)=\\int q(z)\\log\\frac{q(z)}{p(z)}dz$, averaged under $q$. The shaded curve is the integrand: its positive part is large where $q$ puts mass but $p$ has little (the valley between p's peaks), and it is zero wherever $q$ is zero, even under p's big left peak. Here KL = ${f2(path[0][2])}.`,
+      draw(g, p) { const b = PB(g), u = g.seg(p, 0.2, 0.8), mx = Math.max(...IG0), b2 = [b[0], b[1], b[2], b[3]];
+        plot(g, b, { curves: [[pf, {}], [qf(M0, S0), { color: "s1", lw: 2.4 }]] });
+        const { X } = plot(g, b2, { ymax: mx / 0.45 * 1.2, xl: false, fills: [[(z) => (z < -7 + 14 * u ? Math.max(0, L.normPdf(z, M0, S0) * Math.log((L.normPdf(z, M0, S0) + 1e-300) / (pf(z) + 1e-300))) : 0), "s2", 0.45]] });
+        g.text(X(3.6), 46, "q log(q/p)", { size: 12, bold: true, color: "s2", alpha: u }); g.text(g.W - 24, 22, `KL(q‖p) = ${f2(path[0][2])}`, { size: 13.5, bold: true, align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 2, title: "Maximise the ELBO instead", dur: 4.5,
+      text: `KL needs the normalised posterior, which we cannot compute. But $\\log p(x)=\\mathrm{ELBO}(q)+\\mathrm{KL}(q\\|p)$, and $\\log p(x)$ does not depend on $q$. The ELBO $=E_q[\\log p(x,z)-\\log q(z)]$ uses only the unnormalised joint. Raising it by some amount lowers KL by exactly that amount. (Toy: $p(x)=0.05$, so $\\log p(x)=${f2(LPX)}$.)`,
+      draw(g, p) { const x0 = 40, x1 = g.W - 40, lo = LPX - 3.2, X = (v) => g.lerp(x0, x1, (v - lo) / (LPX + 0.4 - lo)), y = g.H * 0.45, u = g.seg(p, 0.15, 0.5), v = g.seg(p, 0.5, 0.85);
+        g.line([[x0, y], [x1, y]], { color: "axis" }); for (let t = Math.ceil(lo); t <= LPX + 0.4; t++) { g.line([[X(t), y - 4], [X(t), y + 4]], { color: "axis" }); g.text(X(t), y + 16, String(t), { size: 10.5, color: "ink2" }); }
+        g.line([[X(LPX), y - 60], [X(LPX), y + 30]], { color: "ink", lw: 2 }); g.text(X(LPX), y - 70, `log p(x) = ${f2(LPX)}  (fixed)`, { size: 12, bold: true });
+        const e0 = LPX - path[0][2], e1 = LPX - FIN[2];
+        g.box(X(e0), y - 34, X(LPX) - X(e0), 20, { tone: "s2", r: 3, alpha: u, text: `KL ${f2(path[0][2])}`, size: 11.5 }); g.dot(X(e0), y, 7, { tone: "s1", alpha: u }); g.text(X(e0), y + 34, `ELBO at start ${f2(e0)}`, { size: 12, color: "s1", bold: true, alpha: u });
+        g.box(X(e1), y + 60, X(LPX) - X(e1), 20, { tone: "s2", r: 3, alpha: v, text: X(LPX) - X(e1) > 60 ? `KL ${f2(FIN[2])}` : "", size: 11.5 });
+        g.text(X(e1) - 6, y + 70, `after optimising: ELBO ${f2(e1)}`, { size: 12, color: "s1", bold: true, align: "right", alpha: v });
+        g.text(g.W / 2, g.H - 22, "ELBO + KL always adds up to log p(x): push the ELBO right and the gap shrinks", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Gradient steps on m and log s", dur: 5.5,
+      text: `Each step moves $(m,\\log s)$ along the gradient of the ELBO (in the lab: finite differences, step size 0.25). q slides right and narrows onto the nearer peak at +2.5. After ${NIT} steps: m = ${f2(FIN[0])}, s = ${f2(FIN[1])}, KL = ${f2(FIN[2])}.`,
+      draw(g, p) { const k = Math.min(NIT, Math.floor(g.seg(p, 0, 0.9) * NIT)), [m, s, K] = path[k], b = [30, 30, g.W * 0.62 - 40, g.H - 80];
+        plot(g, b, { fills: [[pf, "ink2", 0.08]], curves: [[pf, {}], ...[0, 3, 8].filter((j) => j < k).map((j) => [qf(path[j][0], path[j][1]), { color: "s1", lw: 1, alpha: 0.35, dash: [4, 3] }]), [qf(m, s), { color: "s1", lw: 2.6 }]] });
+        g.chip(40, 16, `step ${k}:  m = ${f2(m)},  s = ${f2(s)}`, { tone: "s1", align: "left" });
+        const cx = g.W * 0.66, cw = g.W - cx - 16, cy = 40, ch = g.H - 110, KM = path[0][2] * 1.05, Xi = (i) => cx + (i / NIT) * cw, Yk = (v) => cy + ch - (v / KM) * ch;
+        g.line([[cx, cy + ch], [cx + cw, cy + ch]], { color: "axis" }); g.line([[cx, cy], [cx, cy + ch]], { color: "axis" });
+        g.line(path.slice(0, k + 1).map((q, i) => [Xi(i), Yk(q[2])]), { color: "s2", lw: 2 }); g.dot(Xi(k), Yk(K), 4, { tone: "s2" });
+        g.text(cx + cw / 2, cy - 14, `KL(q‖p) = ${f2(K)}`, { size: 12, bold: true }); g.text(cx + cw / 2, cy + ch + 14, "step", { size: 11, color: "ink2" }); } },
+    { how: 3, title: "Reverse KL picks one peak", dur: 4,
+      text: `Reverse KL punishes q for putting mass where p is small, so q hides inside one peak (here the smaller right one, because it started closer). Forward KL(p‖q) would instead match p's mean ${f2(FM)} and spread ${f2(FS)}, covering both peaks and the empty valley between them.`,
+      draw(g, p) { const u = g.seg(p, 0.3, 0.8);
+        plot(g, PB(g), { fills: [[pf, "ink2", 0.1]], curves: [[pf, {}], [qf(FIN[0], FIN[1]), { color: "s1", lw: 2.6 }], [qf(FM, FS), { color: "s3", lw: 2.4, dash: [6, 4], alpha: u }]] });
+        g.chip(40, 18, `reverse KL: N(${f2(FIN[0])}, ${f2(FIN[1])}²)`, { tone: "s1", align: "left" }); g.chip(g.W - 20, 18, `forward KL: N(${f2(FM)}, ${f2(FS)}²)`, { tone: "s3", align: "right", alpha: u }); } },
+  ];
+  L.flow({ title: "Watch variational inference fit a Gaussian to a two-peaked posterior", steps, height: (w) => Math.max(310, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>
