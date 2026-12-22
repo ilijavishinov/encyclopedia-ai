@@ -1,6 +1,6 @@
 # Encyclopedia AI: the Interactive ML Atlas
 
-**814 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
+**815 concepts of statistics, machine learning and AI, one page each, and every one has a live lab you can play with.**
 From coin flips (1713) to GraphRAG, reasoning models and world models (2026).
 
 ![A page of the atlas: plain-language intuition and formulas on the left, a live Gaussian process lab on the right](docs/page-dark.webp)

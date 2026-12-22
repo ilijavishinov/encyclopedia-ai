@@ -2497,6 +2497,9 @@ window.TOPICS = [
   { slug: "model-monitoring", cat: "data", year: 2020, title: "Model monitoring: is the model still good, and how soon do you know?",
     who: "<r-n n='Klaise et al.'>Researchers</r-n> (2020); <r-n n='Guillory et al.'>researchers</r-n> (2021); <r-n n='Garg et al.'>researchers</r-n> (2022)", paper: "Monitoring and explainability of models in production (2020)", paperUrl: "https://arxiv.org/abs/2007.06299",
     blurb: "True answers arrive weeks late. Compare three early signals: the model's own confidence, a small audit and scores by group." },
+  { slug: "llm-history", cat: "llmeval", year: 2018, title: "History of LLMs: model cards from the Transformer to today",
+    who: "<r-n n='Vaswani et al.'>Researchers</r-n> (2017); <r-n n='Radford et al.'>researchers</r-n> (2018); <r-n n='Brown et al.'>researchers</r-n> (2020); <r-n n='Hoffmann et al.'>researchers</r-n> (2022); <r-n n='Ouyang et al.'>researchers</r-n> (2022)", paper: "Attention is all you need (2017)",
+    blurb: "A clickable timeline of the large language models that changed the field, with a model card for each." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.
