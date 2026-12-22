@@ -117,5 +117,87 @@ function draw() {
   L.readout("#ro", { "ideal code: distortion D": L.fmt(q.D, 4), "ideal code: rate R(D)": L.fmt(q.R, 3) + " bits", "quantizer: distortion": L.fmt(Z.D, 4), "quantizer: rate": L.fmt(Z.R, 3) + " bits", "R(D) at that distortion": L.fmt(ideal, 3) + " bits", "bits wasted by the quantizer": L.fmt(Z.R - ideal, 3), ...(sq ? { "signal-to-noise of ideal": L.fmt(10 * Math.log10(1 / q.D), 1) + " dB" } : {}) });
 }
 draw();
+// ---- mechanism flow: Blahut–Arimoto on a 9-value source, step by step (same update as the lab's BA, on a coarse grid) ----
+(() => {
+  const NB = 9, XB = L.range(NB).map((i) => -2 + 0.5 * i), pw = XB.map((x) => Math.exp(-x * x / 2)), zp = L.sum(pw), PB = pw.map((v) => v / zp);
+  const DB = XB.map((a) => XB.map((b) => (a - b) ** 2));
+  function ba(beta, iters, keep = []) {
+    let r = new Array(NB).fill(1 / NB), Q; const K = DB.map((row) => row.map((d) => Math.exp(-beta * d))), out = [];
+    for (let t = 1; t <= iters; t++) {
+      Q = K.map((row) => { const w = row.map((k, j) => r[j] * k), z = L.sum(w); return w.map((v) => v / z); });
+      r = L.range(NB).map((j) => L.sum(PB.map((p, i) => p * Q[i][j])));
+      if (keep.includes(t) || t === iters) { let D = 0, R = 0; Q.forEach((row, i) => row.forEach((q, j) => { if (q > 1e-14) { D += PB[i] * q * DB[i][j]; R += PB[i] * q * Math.log2(q / r[j]); } })); out.push({ t, Q, r, D, R: Math.max(0, R) }); }
+    }
+    return out;
+  }
+  const ITS = [1, 2, 3, 5, 10, 30, 300], ST = ba(1, 300, ITS), BETAS = [0.5, 1, 2, 4, 8], SW = BETAS.map((b) => ba(b, 300).pop()), U = new Array(NB).fill(1 / NB);
+  const f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3), FIN = ST[ST.length - 1];
+  const top = FIN.r.map((v, j) => [v, j]).sort((a, b) => b[0] - a[0]).slice(0, 2).map((q) => XB[q[1]]);
+  const lay = (g) => { const s = Math.min(g.H - 84, g.W * 0.42), mx = 92, my = 14, c = s / NB, px = mx + s + 38; return { s, mx, my, c, px, pw: g.W - px - 12 }; };
+  const toM = (A) => L.range(NB).map((row) => L.range(NB).map((col) => A[col][NB - 1 - row])); // columns = x, rows = x̂ (top = +2)
+  function frame(g, M, { tone = "s4", hi = 0.7, r = null, rAlpha = 1, hl = [] } = {}) {
+    const { s, mx, my, c } = lay(g);
+    g.matrix(mx, my, s, s, M, { lo: 0, hi, tone, hl });
+    XB.forEach((x, j) => { if (j % 2 === 0) g.text(mx + s + 6, my + (NB - 1 - j + 0.5) * c, (x > 0 ? "+" : "") + x, { size: 10.5, align: "left", color: "ink2" }); });
+    g.text(mx + s + 6, my - 2, "x̂", { size: 11.5, align: "left", bold: true, base: "top", color: "ink2" });
+    const by = my + s + 46, pm = Math.max(...PB);
+    PB.forEach((v, i) => { const h = (v / pm) * 32; g.box(mx + i * c + c * 0.2, by - h, c * 0.6, h, { fill: "s7", stroke: "s7", r: 2 }); if (i % 2 === 0) g.text(mx + (i + 0.5) * c, by + 9, String(XB[i]), { size: 10.5, color: "ink2" }); });
+    g.text(mx - 6, by - 14, "p(x)", { size: 11, align: "right", color: "ink2" }); g.text(mx + s + 6, by + 9, "x", { size: 11.5, align: "left", bold: true, color: "ink2" });
+    if (r) { const rm = 0.5; r.forEach((v, j) => { const w = Math.min(1, v / rm) * 66; g.box(mx - 6 - w, my + (NB - 1 - j) * c + c * 0.2, w, c * 0.6, { fill: "s3", stroke: "s3", r: 2, alpha: rAlpha }); });
+      g.text(mx - 40, my - 2, "r(x̂)", { size: 11, base: "top", color: "ink2", alpha: rAlpha }); }
+  }
+  function drPlot(g, pts, { x0, y0, w, h, xl, yl, labs, p = 1 }) {
+    const X = (d) => x0 + ((d - xl[0]) / (xl[1] - xl[0])) * w, Y = (r) => y0 + h - ((r - yl[0]) / (yl[1] - yl[0])) * h;
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+    g.text(x0 + w, y0 + h + 12, "distortion D", { size: 10.5, align: "right", color: "ink2" }); g.text(x0 + 4, y0 - 2, "bits R", { size: 10.5, align: "left", color: "ink2", base: "bottom" });
+    if (pts.length > 1) g.line(pts.map((q) => [X(q[0]), Y(q[1])]), { color: "s1", lw: 1.6, alpha: 0.6 });
+    pts.forEach((q, k) => { const last = k === pts.length - 1; g.dot(X(q[0]), Y(q[1]), last ? 5.5 : 3.8, { tone: "s1", alpha: last ? p : 0.7 }); if (labs && (last || pts.length < 6)) g.text(X(q[0]) + 8, Y(q[1]) - 8, labs[k], { size: 10.5, align: "left", color: "ink2", alpha: last ? p : 0.8 }); });
+  }
+  const QM = (Q) => toM(Q), DM = toM(DB), CM = (Q) => toM(Q.map((row, i) => row.map((q, j) => PB[i] * q * DB[i][j])));
+  const steps = [
+    { how: 0, title: "Fix the source and the error measure", dur: 3.5,
+      text: "A toy source with 9 values from −2 to +2, Gaussian-shaped (purple bars below). Squared error gives a 9 × 9 table of costs $d(x,\\hat x)=(x-\\hat x)^2$: zero on the diagonal, 16 in the corners.",
+      draw(g, p) { const { px, pw, my } = lay(g); frame(g, DM, { tone: "s2", hi: 16, hl: p > 0.5 ? [[NB - 1 - 3, 6]] : [] });
+        g.text(px, my + 10, "cost table d(x, x̂)", { size: 12.5, align: "left", bold: true });
+        g.wrap(px, my + 32, "darker = bigger error. Diagonal: x̂ = x, no error.", pw, { size: 12, color: "ink2" });
+        g.chip(px, my + 100, "d(+1, −0.5) = 1.5² = 2.25", { tone: "s2", align: "left", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Start: every x̂ equally popular, build the blurry map", dur: 4,
+      text: "Popularity $r(\\hat x)$ starts uniform (green bars, 1/9 each). Each column $x$ becomes a probability over answers: $p(\\hat x\\mid x)\\propto r(\\hat x)\\,e^{-\\beta d(x,\\hat x)}$ with price $\\beta=1$. Close answers get most of the weight, far ones almost none.",
+      draw(g, p) { const k = Math.floor(g.seg(p, 0.1, 0.85) * NB + 0.001), Q = ST[0].Q.map((row, i) => (i < k ? row : row.map(() => 0)));
+        const { px, pw, my } = lay(g); frame(g, QM(Q), { r: U, hl: k > 0 && k <= NB ? [] : [] });
+        g.text(px, my + 10, "blurry map p(x̂ | x)", { size: 12.5, align: "left", bold: true });
+        g.wrap(px, my + 32, `each column sums to 1. Column x = 0: ${f2(ST[0].Q[4][4])} on x̂ = 0, ${f2(ST[0].Q[4][3])} on each neighbour.`, pw, { size: 12, color: "ink2", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 1, title: "Recount how popular each answer is", dur: 3.5,
+      text: `Now count how often each answer is used: $r(\\hat x)=\\sum_x p(x)\\,p(\\hat x\\mid x)$. Answers near 0 are used more (the source is there); ±2 drops from 0.11 to ${f3(ST[0].r[0])}. Popular answers are cheap to send, so the next map will lean on them.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8), r = U.map((v, j) => g.lerp(v, ST[0].r[j], u)); const { px, pw, my } = lay(g);
+        frame(g, QM(ST[0].Q), { r });
+        g.text(px, my + 10, "popularity r(x̂)", { size: 12.5, align: "left", bold: true });
+        g.wrap(px, my + 32, `x̂ = 0: 0.111 → ${f3(ST[0].r[4])}`, pw, { size: 12, mono: true, alpha: g.seg(p, 0.6, 0.9) });
+        g.wrap(px, my + 52, `x̂ = 2: 0.111 → ${f3(ST[0].r[8])}`, pw, { size: 12, mono: true, alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 2, title: "Measure the error D and the bits R", dur: 4,
+      text: `Average error: each cell contributes $p(x)\\,p(\\hat x\\mid x)\\,d(x,\\hat x)$ (shaded), summed: $D=${f3(ST[0].D)}$. Bits: $I(X;\\hat X)=\\sum p(x)p(\\hat x\\mid x)\\log_2\\frac{p(\\hat x\\mid x)}{r(\\hat x)}=${f3(ST[0].R)}$ bits per sample.`,
+      draw(g, p) { const { px, pw, my } = lay(g), C = CM(ST[0].Q);
+        frame(g, C, { tone: "s2", hi: Math.max(...C.flat()), r: ST[0].r });
+        g.text(px, my + 10, "after iteration 1", { size: 12.5, align: "left", bold: true });
+        g.chip(px, my + 44, `D = ${f3(ST[0].D)}`, { tone: "s2", align: "left", alpha: g.seg(p, 0.2, 0.45) });
+        g.chip(px, my + 76, `R = ${f3(ST[0].R)} bits`, { tone: "s1", align: "left", alpha: g.seg(p, 0.55, 0.8) }); } },
+    { how: 3, title: "Repeat: popular answers win, the bits drop", dur: 5,
+      text: `Map, recount, map, recount. The two updates never raise $D+R/\\beta$ (here $\\beta$ = 1), and the answers far out die off. After 300 rounds only 5 answers are left, ±${Math.abs(top[0])} most popular: $D=${f3(FIN.D)}$ for $R=${f3(FIN.R)}$ bits, down from ${f3(ST[0].R)}. This is the fewest bits for that error.`,
+      draw(g, p) { const k = Math.min(ITS.length - 1, Math.floor(g.seg(p, 0, 0.92) * ITS.length)), S = ST[k], { px, pw, my, s } = lay(g);
+        frame(g, QM(S.Q), { r: S.r });
+        g.text(px, my + 10, `iteration ${S.t}`, { size: 12.5, align: "left", bold: true });
+        g.text(px, my + 32, `D = ${f3(S.D)}   R = ${f3(S.R)}`, { size: 12, align: "left", mono: true, max: pw });
+        const xs = ST.map((q) => q.D), ys = ST.map((q) => q.R);
+        drPlot(g, ST.slice(0, k + 1).map((q) => [q.D, q.R]), { x0: px + 6, y0: my + 66, w: pw - 16, h: s - 70, xl: [Math.min(...xs) - 0.01, Math.max(...xs) + 0.01], yl: [Math.min(...ys) - 0.03, Math.max(...ys) + 0.03], labs: ST.map((q) => "t=" + q.t) }); } },
+    { how: 4, title: "Change the price, get another point of the curve", dur: 5,
+      text: `Run the same loop for other prices $\\beta$. Cheap error ($\\beta$ = 0.5): send nothing, always answer 0, $D$ = ${f2(SW[0].D)}, 0 bits. Expensive error ($\\beta$ = 8): $D$ = ${f3(SW[4].D)} for ${f2(SW[4].R)} bits. The points trace this source's $R(D)$ curve; the lab does the same with 141 values.`,
+      draw(g, p) { const k = Math.min(BETAS.length - 1, Math.floor(g.seg(p, 0, 0.92) * BETAS.length)), S = SW[k], { px, pw, my, s } = lay(g);
+        frame(g, QM(S.Q), { r: S.r });
+        g.text(px, my + 10, `price β = ${BETAS[k]}`, { size: 12.5, align: "left", bold: true });
+        g.text(px, my + 32, `D = ${f3(S.D)}   R = ${f2(S.R)} bits`, { size: 12, align: "left", mono: true, max: pw });
+        drPlot(g, SW.slice(0, k + 1).map((q) => [q.D, q.R]), { x0: px + 6, y0: my + 66, w: pw - 16, h: s - 70, xl: [0, 0.95], yl: [0, 2.2], labs: BETAS.map((b) => "β=" + b) }); } },
+  ];
+  L.flow({ title: "Watch Blahut–Arimoto find the cheapest code for a 9-value source", steps, height: (w) => Math.max(330, Math.min(380, w * 0.6)) });
+})();
 </script>
 </body></html>

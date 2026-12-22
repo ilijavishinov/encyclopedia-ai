@@ -108,5 +108,76 @@ function draw() {
   L.readout("#ro", { "train accuracy": L.pct(acc(D)), "test accuracy": L.pct(acc(Dt)), leaves: Tree.leaves(tree), depth: Tree.depth(tree) });
 }
 gen(); fit(); draw();
+// ---- mechanism flow: growing a depth-3 Gini tree on 24 moons points, split by split ----
+(() => {
+  let X, Y, nodes; const MAXD = 3;
+  const gini = (c) => { const n = c[0] + c[1]; return n ? 1 - (c[0] / n) ** 2 - (c[1] / n) ** 2 : 0; }, cnt = (idx) => [idx.filter((i) => !Y[i]).length, idx.filter((i) => Y[i]).length];
+  function grow(idx, d, box) {
+    const c = cnt(idx), nd = { idx, d, c, g: gini(c), box, id: nodes.length }; nodes.push(nd);
+    if (d >= MAXD || !c[0] || !c[1]) { nd.leaf = true; return nd; }
+    nd.curve = [0, 1].map((f) => { const o = idx.slice().sort((a, b) => X[a][f] - X[b][f]), out = [];
+      for (let k = 1; k < o.length; k++) { if (X[o[k]][f] === X[o[k - 1]][f]) continue; const l = cnt(o.slice(0, k)), r = cnt(o.slice(k)); out.push({ f, th: (X[o[k]][f] + X[o[k - 1]][f]) / 2, w: (k * gini(l) + (o.length - k) * gini(r)) / o.length, l, r }); } return out; });
+    const best = nd.curve.flat().reduce((a, b) => (b.w < a.w - 1e-12 ? b : a));
+    Object.assign(nd, { f: best.f, th: best.th, w: best.w, bl: best.l, br: best.r });
+    const L1 = idx.filter((i) => X[i][best.f] <= best.th), R1 = idx.filter((i) => X[i][best.f] > best.th);
+    const bl = box.slice(), br = box.slice(); if (best.f === 0) { bl[2] = best.th; br[0] = best.th; } else { bl[3] = best.th; br[1] = best.th; }
+    nd.left = grow(L1, d + 1, bl); nd.right = grow(R1, d + 1, br); return nd;
+  }
+  let root, B; // pick the first sample (fixed seeds) whose tree uses depth 3 on both sides of the root, so every step has something to show
+  for (let sd = 1; sd < 60; sd++) { const S = L.data.moons(24, L.Random(sd), 0.15); X = S.X; Y = S.y; nodes = [];
+    const xs = X.map((p) => p[0]), ys = X.map((p) => p[1]); B = [Math.min(...xs) - 0.12, Math.min(...ys) - 0.12, Math.max(...xs) + 0.12, Math.max(...ys) + 0.12];
+    root = grow(L.range(X.length), 0, B); const nl = nodes.filter((n) => n.leaf).length; if (!root.left.leaf && !root.right.leaf && nl >= 5 && nl <= 7) break; }
+  const leaves = nodes.filter((n) => n.leaf);
+  let slot = 0; (function place(n) { if (n.leaf) { n.sx = slot++; return; } place(n.left); place(n.right); n.sx = (n.left.sx + n.right.sx) / 2; })(root);
+  const Q = [0.3, 0.2], path = []; for (let n = root; ; n = Q[n.f] <= n.th ? n.left : n.right) { path.push(n); if (n.leaf) break; }
+  const f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3), maj = (n) => (n.c[1] > n.c[0] ? 1 : 0), cl = (k) => (k ? "B" : "A"), cut = (n) => `${n.f ? "y" : "x"} ≤ ${f2(n.th)}`;
+  const lay = (g) => { const Sz = Math.min(g.H - 20, g.W * 0.48); return { Sz, x0: 10, y0: 10, px: 10 + Sz + 24, pw: g.W - Sz - 46, PX: (v) => 10 + ((v - B[0]) / (B[2] - B[0])) * Sz, PY: (v) => 10 + ((B[3] - v) / (B[3] - B[1])) * Sz }; };
+  function plot(g, { upto = -1, shade = -1, scan = null, pts = true, q = false } = {}) {
+    const { PX, PY } = lay(g), c = g.ctx; g.box(PX(B[0]), PY(B[3]), PX(B[2]) - PX(B[0]), PY(B[1]) - PY(B[3]), { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    if (shade >= 0) nodes.filter((n) => (n.leaf && n.d <= shade) || (!n.leaf && n.d === shade)).forEach((n) => { c.save(); c.fillStyle = g.a(maj(n) ? "s2" : "s1", 0.1 + 0.25 * (1 - 2 * n.g)); c.fillRect(PX(n.box[0]), PY(n.box[3]), PX(n.box[2]) - PX(n.box[0]), PY(n.box[1]) - PY(n.box[3])); c.restore(); });
+    nodes.filter((n) => !n.leaf && n.d <= upto).forEach((n) => { const a = n.f === 0 ? [[PX(n.th), PY(n.box[1])], [PX(n.th), PY(n.box[3])]] : [[PX(n.box[0]), PY(n.th)], [PX(n.box[2]), PY(n.th)]]; g.line(a, { color: "ink", lw: Math.max(1, 2.6 - 0.6 * n.d) }); });
+    if (scan) { const n = scan.n, a = scan.f === 0 ? [[PX(scan.th), PY(n.box[1])], [PX(scan.th), PY(n.box[3])]] : [[PX(n.box[0]), PY(scan.th)], [PX(n.box[2]), PY(scan.th)]]; g.line(a, { color: "accent", lw: 2, dash: [5, 4] }); }
+    if (pts) X.forEach((p, i) => g.dot(PX(p[0]), PY(p[1]), 4.5, { tone: Y[i] ? "s2" : "s1" }));
+    if (q) { g.dot(PX(Q[0]), PY(Q[1]), 6, { tone: "ink" }); g.ring(PX(Q[0]), PY(Q[1]), 10, { tone: "ink" }); }
+  }
+  function curves(g, n, kx, ky) { const { px, pw } = lay(g), h = (g.H - 90) / 2;
+    [0, 1].forEach((f) => { const cv = n.curve[f], y0 = 38 + f * (h + 30), k = f ? ky : kx, X2 = (i) => px + 30 + (i / Math.max(1, cv.length - 1)) * (pw - 40), Y2 = (w) => y0 + h - (w / 0.5) * h;
+      g.text(px, y0 - 12, `cuts on ${f ? "y" : "x"}: weighted Gini`, { size: 11.5, align: "left", bold: true });
+      g.line([[px + 30, y0], [px + 30, y0 + h], [px + pw - 10, y0 + h]], { color: "axis" }); g.text(px + 26, y0, "0.5", { size: 10.5, align: "right", color: "ink2" }); g.text(px + 26, y0 + h, "0", { size: 10.5, align: "right", color: "ink2" });
+      if (k > 0) g.line(cv.slice(0, k).map((c, i) => [X2(i), Y2(c.w)]), { color: "accent", lw: 2 });
+      if (k > 0 && k <= cv.length) g.dot(X2(k - 1), Y2(cv[k - 1].w), 3.5, { tone: "accent" }); }); }
+  function diagram(g, { maxd = 3, hl = [], tok = null } = {}) { const { px, pw } = lay(g), sw = pw / leaves.length, dy = Math.min(70, (g.H - 50) / 3.3), X2 = (n) => px + (n.sx + 0.5) * sw, Y2 = (n) => 30 + n.d * dy;
+    nodes.forEach((n) => { if (n.d > maxd || n.leaf || n.d >= maxd) return; [n.left, n.right].forEach((ch) => g.line([[X2(n), Y2(n) + 11], [X2(ch), Y2(ch) - 11]], { color: "axis" })); });
+    nodes.forEach((n) => { if (n.d > maxd) return; const on = hl.includes(n), isLeaf = n.leaf || n.d === maxd, w = isLeaf ? Math.min(sw - 4, 52) : Math.min(sw * 2 - 6, 64);
+      g.box(X2(n) - w / 2, Y2(n) - 11, w, 22, { fill: isLeaf && n.leaf ? g.a(maj(n) ? "s2" : "s1", 0.25) : "surface", stroke: on ? "ink" : "axis", lw: on ? 2 : 1, r: 5 });
+      g.text(X2(n), Y2(n), n.leaf ? `${n.c[0]}|${n.c[1]}` : n.d === maxd ? "…" : cut(n), { size: 10.5, bold: !n.leaf, mono: n.leaf, max: w - 4 }); });
+    if (tok) { const [a, b] = tok; g.dot(g.lerp(X2(a), X2(b), tok[2]) - 18, g.lerp(Y2(a), Y2(b), tok[2]), 6, { tone: "ink" }); }
+    g.text(px, g.H - 12, "boxes: split rule; leaves: count of A | B", { size: 10.5, align: "left", color: "ink2", max: pw }); }
+  const R0 = root, L1 = nodes.filter((n) => n.d === 1 && !n.leaf);
+  const steps = [
+    { how: 0, title: "Root: try every cut on x", dur: 4.5,
+      text: `24 points from the moons data, ${R0.c[0]} of class A (blue) and ${R0.c[1]} of class B. For every cut between two neighbouring x values, the impurity of the two sides is measured: weighted Gini $=\\frac{n_L}{n}G_L+\\frac{n_R}{n}G_R$, with $G=1-p_A^2-p_B^2$. Before any split $G=${f3(R0.g)}$.`,
+      draw(g, p) { const cv = R0.curve[0], k = Math.max(1, Math.ceil(g.seg(p, 0, 0.95) * cv.length)); plot(g, { scan: { n: R0, f: 0, th: cv[k - 1].th } }); curves(g, R0, k, 0); } },
+    { how: 0, title: "…and every cut on y", dur: 4,
+      text: `The same scan over y. The lowest weighted Gini over both scans is ${cut(R0)} with ${f3(R0.w)}: left side ${R0.bl[0]} A and ${R0.bl[1]} B, right side ${R0.br[0]} A and ${R0.br[1]} B.`,
+      draw(g, p) { const cv = R0.curve[1], k = Math.max(1, Math.ceil(g.seg(p, 0, 0.75) * cv.length)), done = p > 0.8; plot(g, { scan: done ? { n: R0, f: R0.f, th: R0.th } : { n: R0, f: 1, th: cv[k - 1].th } }); curves(g, R0, R0.curve[0].length, k);
+        if (done) { const { px, pw } = lay(g); g.chip(px + pw / 2, g.H - 14, `best: ${cut(R0)}, Gini ${f3(R0.w)}`, { tone: "accent" }); } } },
+    { how: 1, title: "Split on the winner", dur: 3.5,
+      text: `The root asks "${cut(R0)}?". Each side is purer than the whole: Gini ${f3(gini(R0.bl))} on the left and ${f3(gini(R0.br))} on the right, against ${f3(R0.g)} before.`,
+      draw(g, p) { plot(g, { upto: 0, shade: g.seg(p, 0.3, 0.6) > 0.5 ? 1 : -1 }); diagram(g, { maxd: 1, hl: [R0] }); } },
+    { how: 2, title: "Recurse: each side gets its own best cut", dur: 4.5,
+      text: `The same search runs again inside each side, using only the points there: ${L1.map((n) => `${cut(n)} (Gini ${f3(n.g)} → ${f3(n.w)})`).join("; ")}.`,
+      draw(g, p) { const k = p < 0.5 ? 0 : 1, n = L1[Math.min(k, L1.length - 1)], cv = n.curve[n.f], j = Math.max(1, Math.ceil(g.seg(p < 0.5 ? p * 2 : (p - 0.5) * 2, 0, 0.8) * cv.length));
+        plot(g, { upto: k === 0 ? 0 : 1, shade: 1, scan: { n, f: n.f, th: cv[j - 1].th } }); diagram(g, { maxd: 2, hl: [n] }); } },
+    { how: 2, title: "Stop at depth 3 or when a group is pure", dur: 3.5,
+      text: `Splitting continues until the maximum depth ${MAXD} is reached or a group holds one class only. This tree has ${leaves.length} leaves; ${leaves.filter((n) => !n.c[0] || !n.c[1]).length} of them are pure.`,
+      draw(g, p) { plot(g, { upto: Math.round(g.seg(p, 0, 0.7) * 2), shade: 3 }); diagram(g, { maxd: 3 }); } },
+    { how: 3, title: "Predict: walk down to a leaf, take its majority", dur: 4.5,
+      text: `A new point at (${Q.join(", ")}) answers the questions ${path.slice(0, -1).map((n) => `"${cut(n)}?" ${Q[n.f] <= n.th ? "yes" : "no"}`).join(", ")}. Its leaf holds ${path[path.length - 1].c[0]} A and ${path[path.length - 1].c[1]} B, so the prediction is class ${cl(maj(path[path.length - 1]))}.`,
+      draw(g, p) { plot(g, { upto: 2, shade: 3, q: true }); const u = g.seg(p, 0.05, 0.9) * (path.length - 1), k = Math.min(path.length - 2, Math.floor(u));
+        diagram(g, { maxd: 3, hl: path.slice(0, k + 2), tok: [path[k], path[k + 1], Math.min(1, u - k)] }); } },
+  ];
+  L.flow({ title: "Watch a decision tree grow on 24 points", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

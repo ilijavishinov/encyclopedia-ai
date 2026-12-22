@@ -117,5 +117,55 @@ function draw() {
   L.readout("#ro", { "train MSE": L.fmt(mse(tr, M), 4), "test MSE": L.fmt(mse(te, M), 4), "noise floor σ²": L.fmt(ui.v.noise ** 2, 4), "best M (test)": best[0] });
 }
 gen(); fit(); draw();
+// ---- mechanism flow: gradient boosting with depth-2 trees on 20 points, round by round (same Tree.build as the lab) ----
+(() => {
+  const RG = L.Random(8), PTS = L.range(20).map(() => { const x = RG.u(); return [x, f(x) + RG.n(0, 0.15)]; }).sort((a, b) => a[0] - b[0]), ETA = 0.5, RN = 20;
+  const XG = L.linspace(0, 1, 201), F0v = L.mean(PTS.map((q) => q[1])), RD = [];
+  let fp = PTS.map(() => F0v), fg = XG.map(() => F0v);
+  for (let m = 0; m < RN; m++) { const r = PTS.map((q, i) => q[1] - fp[i]), t = Tree.build(PTS.map((q) => [q[0]]), r, { maxDepth: 2, minLeaf: 2, criterion: "mse" }), hp = PTS.map((q) => Tree.predict(t, [q[0]])), hg = XG.map((x) => Tree.predict(t, [x]));
+    RD.push({ r, hp, hg, fp, fg, mse: L.mean(r.map((v) => v * v)) }); fp = fp.map((v, i) => v + ETA * hp[i]); fg = fg.map((v, i) => v + ETA * hg[i]); }
+  RD.push({ fp, fg, mse: L.mean(PTS.map((q, i) => (q[1] - fp[i]) ** 2)), r: PTS.map((q, i) => q[1] - fp[i]) });
+  const leafVals = (k) => [...new Set(RD[k].hg.map((v) => v.toFixed(2)))], f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3);
+  const lay = (g) => { const h1 = (g.H - 40) * 0.58, h2 = (g.H - 40) * 0.42 - 10; return { x0: 40, x1: g.W - 14, t1: 10, h1, t2: 10 + h1 + 30, h2 }; };
+  function top(g, { F = null, F2 = null, u = 1, sticks = null, chip, rounds } = {}) {
+    const { x0, x1, t1, h1 } = lay(g), X = (x) => g.lerp(x0, x1, x), Y = (v) => t1 + h1 - ((v + 1.0) / 2.4) * h1;
+    g.box(x0, t1, x1 - x0, h1, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); g.text(x0 - 6, t1 + 10, "y", { size: 11, align: "right", color: "ink2" });
+    g.line(XG.map((x) => [X(x), Y(f(x))]), { color: "ink2", dash: [5, 4], lw: 1.4 });
+    if (sticks) PTS.forEach((q, i) => g.line([[X(q[0]), Y(sticks[i])], [X(q[0]), Y(q[1])]], { color: "s2", lw: 1.2, alpha: 0.6 }));
+    if (F) g.line(XG.map((x, i) => [X(x), Y(F2 ? g.lerp(F[i], F2[i], u) : F[i])]), { color: "s1", lw: 2.6 });
+    PTS.forEach((q) => g.dot(X(q[0]), Y(q[1]), 3.8, { tone: "s2" }));
+    if (chip) g.chip(x1 - 8, t1 + 16, chip, { tone: "s1", align: "right" });
+  }
+  function bottom(g, r, { h = null, u = 1, label, rm = 1.0, a = 1 } = {}) {
+    const { x0, x1, t2, h2 } = lay(g), X = (x) => g.lerp(x0, x1, x), Y = (v) => t2 + h2 / 2 - (v / rm) * (h2 / 2);
+    g.box(x0, t2, x1 - x0, h2, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); g.line([[x0, Y(0)], [x1, Y(0)]], { color: "axis" });
+    g.text(x0 - 6, Y(0), "0", { size: 10.5, align: "right", color: "ink2" }); if (label) g.text(x0 + 6, t2 - 9, label, { size: 11.5, align: "left", bold: true, max: x1 - x0 });
+    if (r) PTS.forEach((q, i) => { g.line([[X(q[0]), Y(0)], [X(q[0]), Y(r[i] * a)]], { color: "s2", lw: 1, alpha: 0.5 }); g.dot(X(q[0]), Y(r[i] * a), 3.4, { tone: "s2" }); });
+    if (h) { const n = Math.max(2, Math.round(u * XG.length)); g.line(XG.slice(0, n).map((x, i) => [X(x), Y(h[i])]), { color: "s7", lw: 2.6 }); }
+  }
+  const steps = [
+    { how: 0, title: "Start with a constant: the mean", dur: 3,
+      text: `20 noisy points from the lab's curve (dashed). The first model ignores $x$ and predicts the mean of the targets: $F_0(x)=${f2(F0v)}$. Training MSE ${f3(RD[0].mse)}.`,
+      draw(g, p) { top(g, { F: RD[0].fg, chip: `F₀ = ${f2(F0v)}` }); bottom(g, null, { label: "residuals (next step)" }); } },
+    { how: 1, title: "Compute the residuals", dur: 3.5,
+      text: "Residual $r_i=y_i-F_0(x_i)$: how far each point is above or below the current model. For squared error this is exactly the negative gradient of the loss with respect to the prediction.",
+      draw(g, p) { const u = g.seg(p, 0.1, 0.7); top(g, { F: RD[0].fg, sticks: RD[0].fp }); bottom(g, RD[0].r, { a: u, label: "residuals r = y − F₀" }); } },
+    { how: 2, title: "Fit a small tree to the residuals", dur: 3.5,
+      text: `A depth-2 regression tree (4 leaves) is fitted to the residuals, not to $y$. Its leaf values: ${leafVals(0).join(", ")}. It captures the biggest pattern still left.`,
+      draw(g, p) { top(g, { F: RD[0].fg }); bottom(g, RD[0].r, { h: RD[0].hg, u: g.seg(p, 0.1, 0.8), label: "tree h₁ fitted to the residuals (purple)" }); } },
+    { how: 3, title: `Add the tree, scaled by η = ${ETA}`, dur: 3.5,
+      text: `$F_1(x)=F_0(x)+\\eta\\,h_1(x)$: only half of each correction is taken, so later trees can still adjust. Training MSE ${f3(RD[0].mse)} → ${f3(RD[1].mse)}.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8); top(g, { F: RD[0].fg, F2: RD[1].fg, u, chip: `MSE ${f3(g.lerp(RD[0].mse, RD[1].mse, u))}` }); bottom(g, RD[0].r, { h: RD[0].hg, label: "tree h₁, added with weight η" }); } },
+    { how: 1, title: "Repeat: new residuals, new tree, add", dur: 6,
+      text: `Round 2 fits a tree to what $F_1$ still gets wrong, round 3 to what $F_2$ gets wrong. Each tree is small; the residuals shrink: MSE ${f3(RD[1].mse)} → ${f3(RD[2].mse)} → ${f3(RD[3].mse)}.`,
+      draw(g, p) { const k = p < 0.5 ? 1 : 2, q = p < 0.5 ? p * 2 : (p - 0.5) * 2, A = RD[k], B = RD[k + 1];
+        top(g, { F: A.fg, F2: B.fg, u: g.seg(q, 0.55, 0.9), sticks: q < 0.3 ? A.fp : null, chip: `round ${k + 1}` });
+        bottom(g, A.r, { h: A.hg, u: g.seg(q, 0.2, 0.55), label: `residuals y − F${"₀₁₂₃"[k]} and tree h${"₁₂₃₄"[k + 1 - 1]}` }); } },
+    { title: `After ${RN} rounds`, dur: 4,
+      text: `Twenty small corrections later the model follows the curve; training MSE ${f3(RD[RN].mse)}. That is ${RD[RN].mse < 0.0225 ? "already below" : "close to"} the noise level $0.15^2=0.0225$: with only 20 points the later trees have begun to chase the noise (see the small wiggles). The lab's test curve shows when more rounds stop helping.`,
+      draw(g, p) { const k = Math.min(RN, 3 + Math.floor(g.seg(p, 0, 0.85) * (RN - 3))); top(g, { F: RD[k].fg, chip: `round ${k}: MSE ${f3(RD[k].mse)}` }); bottom(g, RD[k].r, { label: `residuals after ${k} rounds` }); } },
+  ];
+  L.flow({ title: "Watch gradient boosting add trees", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+})();
 </script>
 </body></html>
