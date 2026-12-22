@@ -82,5 +82,78 @@ function draw() {
   L.readout("#ro", { customers: n, tables: K, "expected ≈ α log(1+n/α)": L.fmt(a * Math.log(1 + n / a), 1), "largest table share": n ? L.pct(srt[0] / n, 0) : "—" });
 }
 reset(); for (let i = 0; i < 60; i++) seat(); draw();
+// ---- mechanism flow: the Chinese restaurant process seating customers (α = 1), dishes from G0, then collapsed Gibbs sampling of a DP mixture on 12 one-dimensional points ----
+(() => {
+  const AL = 1, NC = 12; let R, seat, cnt, probs;
+  for (let sd = 1; sd < 99; sd++) { R = L.Random(sd); seat = []; cnt = []; probs = [];   // first seed whose 12 customers fill 4 tables: a typical run for α = 1 (expected ≈ 3.1)
+    for (let i = 0; i < NC; i++) { const w = cnt.concat([AL]), tot = L.sum(w); probs.push(w.map((v) => v / tot)); const k = i ? R.categorical(w) : 0; seat.push(k); if (k === cnt.length) cnt.push(1); else cnt[k]++; }
+    if (cnt.length === 4 && seat[1] === 0) break; }
+  const cntAt = (m) => { const c = []; for (let i = 0; i < m; i++) c[seat[i]] = (c[seat[i]] || 0) + 1; return c; };
+  const TONE = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"], tone = (k) => TONE[k % 8];
+  // dishes: table parameters from G0 = N(0, 3²), and data from N(θ_k, 0.5²)
+  const TAU = 3, SG = 0.5, theta = L.range(8).map(() => R.n(0, TAU)), xs = seat.map((k) => theta[k] + R.n(0, SG));
+  // DP mixture: 12 points from three groups, collapsed Gibbs with known σ = 0.5 and prior mean N(0, 3²)
+  const Q = L.Random(3), X = [...L.range(4).map(() => Q.n(-3, SG)), ...L.range(4).map(() => Q.n(0.5, SG)), ...L.range(4).map(() => Q.n(3.5, SG))];
+  const pred = (x, n, s) => { const pv = 1 / (n / SG ** 2 + 1 / TAU ** 2), m = pv * s / SG ** 2; return L.normPdf(x, m, Math.sqrt(pv + SG * SG)); };
+  let z = X.map(() => 0); const G = L.Random(11), snaps = [z.slice()], moves = [];
+  for (let sw = 0; sw < 4; sw++) { for (let i = 0; i < X.length; i++) { const labs = [...new Set(z.filter((_, j) => j !== i))], w = labs.map((k) => { const mem = X.filter((_, j) => j !== i && z[j] === k); return mem.length * pred(X[i], mem.length, L.sum(mem)); });
+      w.push(AL * pred(X[i], 0, 0)); const tot = L.sum(w), c = G.categorical(w), nk = c < labs.length ? labs[c] : Math.max(...z) + 1;
+      moves.push({ sw, i, labs, p: w.map((v) => v / tot), from: z[i], to: nk }); z[i] = nk; }
+    const ord = [...new Set(z)]; z = z.map((k) => ord.indexOf(k)); snaps.push(z.slice()); }
+  const det = moves.filter((m) => m.sw === 0 && m.p.length > 2).sort((a, b) => Math.max(...a.p) - Math.max(...b.p))[0];   // the least clear-cut move of sweep 1
+  // table drawing
+  const tx = (g, k) => 50 + k * Math.min(110, (g.W - 100) / 5), TY = 70;
+  function tablesRow(g, c, { hl = -1, newT = true, upTo = c.length, dish = false } = {}) {
+    for (let k = 0; k < c.length; k++) { const x = tx(g, k); g.dot(x, TY, 24, { fill: g.a(tone(k), 0.22), stroke: tone(k), lw: k === hl ? 3 : 1.5 }); g.text(x, TY - 36, `table ${k + 1}`, { size: 11, color: "ink2" });
+      L.range(c[k] || 0).forEach((j) => { const a = (j / Math.max(6, c[k])) * 2 * Math.PI - Math.PI / 2; g.dot(x + 32 * Math.cos(a), TY + 32 * Math.sin(a), 5, { tone: tone(k) }); });
+      if (dish) g.chip(x, TY, `θ = ${theta[k].toFixed(1)}`, { tone: tone(k), size: 10.5 }); else g.text(x, TY, String(c[k] || 0), { size: 13, bold: true }); }
+    if (newT) { const x = tx(g, c.length); g.dot(x, TY, 24, { fill: "surface", stroke: "ink2", lw: 1.2 }); g.ctx.save(); g.ctx.setLineDash([3, 3]); g.ring(x, TY, 24, { tone: "ink2", lw: 1.2, dash: [3, 3] }); g.ctx.restore(); g.text(x, TY, "new", { size: 11, color: "ink2" }); } }
+  function probBars(g, pr, k, a) { const y0 = 150, h = g.H - y0 - 46; pr.forEach((v, j) => { const x = tx(g, j), last = j === pr.length - 1;
+      g.box(x - 18, y0 + h * (1 - v), 36, h * v, { tone: last ? null : tone(j), fill: last ? "grid" : null, stroke: last ? "ink2" : tone(j), r: 3, lw: j === k ? 2.5 : 1, alpha: a });
+      g.text(x, y0 + h + 12, last ? `α/(n+α)` : `n${j + 1}/(n+α)`, { size: 10.5, color: "ink2", alpha: a }); g.text(x, y0 + h * (1 - v) - 9, v.toFixed(2), { size: 11, bold: true, alpha: a }); }); }
+  function seatStep(g, p, i) { const c = cntAt(i), pr = probs[i], k = seat[i], u = g.seg(p, 0.45, 0.85);
+    tablesRow(g, u >= 1 ? cntAt(i + 1) : c, { hl: k }); probBars(g, pr, k, g.seg(p, 0, 0.35));
+    if (u < 1) { const x0 = g.W - 30, y0 = 150, x1 = tx(g, k), y1 = TY + 32; g.dot(g.lerp(x0, x1, u), g.lerp(y0, y1, u), 7, { tone: tone(k), stroke: "ink" }); }
+    g.chip(g.W - 14, 18, `customer ${i + 1}, n = ${i}`, { tone: "ink2", align: "right" }); }
+  // number line for the DP mixture
+  const NX = (g, x) => 30 + ((x + 5.5) / 11) * (g.W - 60);
+  function line(g, zz, { y = g.H * 0.62, hl = -1, alpha = 1 } = {}) { g.line([[24, y], [g.W - 24, y]], { color: "axis" }); for (let v = -5; v <= 5; v += 1) g.text(NX(g, v), y + 14, v, { size: 10, color: "ink2" });
+    X.forEach((x, i) => g.dot(NX(g, x), y - 8 - (i === hl ? 10 : 0), i === hl ? 7 : 5.5, { tone: zz[i] < 0 ? "ink2" : tone(zz[i]), stroke: i === hl ? "ink" : null, lw: 2, alpha })); }
+  const steps = [
+    { how: 0, title: "Customer 1 sits at table 1", dur: 2.5,
+      text: "The restaurant has infinitely many tables; one empty one is always drawn on the right (\u201cnew\u201d). The first customer has no choice: table 1. Here the concentration is $\\alpha = 1$.",
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8); tablesRow(g, u >= 1 ? [1] : [], {}); if (u < 1) g.dot(g.lerp(g.W - 30, tx(g, 0), u), g.lerp(150, TY + 32, u), 7, { tone: "s1", stroke: "ink" }); } },
+    { how: 1, title: "Customer 2: join table 1 or open a new one?", dur: 3.5,
+      text: `With $n = 1$ seated, table 1 is chosen with probability $n_1/(n+\\alpha) = 1/2$ and a new table with $\\alpha/(n+\\alpha) = 1/2$. This customer goes to ${seat[1] ? "a new table" : "table 1"}.`,
+      draw(g, p) { seatStep(g, p, 1); } },
+    { how: 1, title: "More customers: the rich get richer", dur: 6,
+      text: `Customers 3 to 12 follow the same rule. Big tables attract more customers; a new table gets only $\\alpha/(n+\\alpha)$, which shrinks as the room fills: ${(AL / (11 + AL)).toFixed(2)} for the 12th customer. Result: ${cnt.length} tables with ${cnt.join(", ")} customers.`,
+      draw(g, p) { const s = 2 + g.seg(p, 0, 0.95) * 10, i = Math.min(11, Math.floor(s)); seatStep(g, Math.min(1, (s - i) * 1.25 + (p >= 0.95 ? 1 : 0)), i); } },
+    { how: 2, title: "Each table serves a dish: its cluster parameter", dur: 4,
+      text: `Every table draws its own parameter from the base distribution, here a cluster mean $\\theta_k \\sim G_0 = \\mathcal N(0, 3^2)$. Each customer then gets a data point near the dish of their table, $x \\sim \\mathcal N(\\theta_k, 0.5^2)$. A whole dataset with an unbounded number of clusters has been generated.`,
+      draw(g, p) { tablesRow(g, cnt, { dish: g.seg(p, 0, 0.3) > 0.5, newT: false }); const y = g.H * 0.75;
+        g.line([[24, y], [g.W - 24, y]], { color: "axis" }); for (let v = -6; v <= 6; v += 2) g.text(30 + ((v + 7) / 14) * (g.W - 60), y + 14, v, { size: 10, color: "ink2" });
+        const P = (v) => 30 + ((v + 7) / 14) * (g.W - 60);
+        cnt.forEach((_, k) => { const a = g.seg(p, 0.2, 0.45); g.arrow(tx(g, k), TY + 40, P(theta[k]), y - 30, { p: a, color: tone(k), alpha: 0.7 }); g.line([[P(theta[k]), y - 26], [P(theta[k]), y]], { color: tone(k), lw: 2, alpha: a }); });
+        xs.forEach((x, i) => g.dot(P(x), y - 7, 5, { tone: tone(seat[i]), alpha: g.seg(p, 0.5 + 0.03 * i, 0.6 + 0.03 * i) })); } },
+    { how: 3, title: "Clustering real data: one Gibbs move", dur: 5,
+      text: `Now the reverse: 12 given points, clusters unknown. Gibbs sampling takes one point out and re-seats it with probability $\\propto n_k \\times$ (how well it fits table $k$), or $\\propto \\alpha \\times$ (fit to a brand-new cluster). Here, during the first sweep (which started with everyone at one table), the point at ${X[det.i].toFixed(1)} weighs ${det.p.length} options: ${det.p.map((v) => v.toFixed(2)).join(", ")}.`,
+      draw(g, p) { const zz = moves.slice(0, moves.indexOf(det)).reduce((a, m) => { a[m.i] = m.to; return a; }, X.map(() => 0)), ord = [...new Set(zz)];
+        const before = zz.map((k) => ord.indexOf(k)), lift = g.seg(p, 0, 0.2), done = g.seg(p, 0.8, 1) >= 1, after = before.slice(); after[det.i] = det.to === det.from ? before[det.i] : ord.includes(det.to) ? ord.indexOf(det.to) : ord.length;
+        line(g, done ? after : before.map((k, i) => (i === det.i && lift > 0.5 ? -1 : k)), { hl: det.i, y: g.H - 50 });
+        const y0 = 40, h = g.H - 150, bw = Math.min(90, (g.W - 80) / (det.p.length + 1)), a = g.seg(p, 0.25, 0.55);
+        det.p.forEach((v, j) => { const x = 60 + j * (bw + 16), last = j === det.p.length - 1, kk = last ? ord.length : ord.indexOf(det.labs[j]);
+          g.box(x, y0 + h * (1 - v), bw, h * v, { tone: tone(kk), r: 3, alpha: a, dash: last ? [4, 3] : null });
+          g.text(x + bw / 2, y0 + h + 12, last ? "new table" : `table ${kk + 1} (n = ${X.filter((_, q) => q !== det.i && zz[q] === det.labs[j]).length})`, { size: 10.5, color: "ink2", alpha: a, max: bw + 12 });
+          g.text(x + bw / 2, y0 + h * (1 - v) - 9, v.toFixed(2), { size: 11.5, bold: true, alpha: a }); }); } },
+    { how: 3, title: "Sweep after sweep, the clusters appear", dur: 5,
+      text: `One sweep re-seats all 12 points once. Starting from a single table: after sweeps 1, 2, 3, 4 there are ${snaps.slice(1).map((s) => new Set(s).size).join(", ")} tables. The number of clusters was not fixed anywhere: it came from the data and $\\alpha$ together.`,
+      draw(g, p) { const k = Math.min(4, Math.floor(g.seg(p, 0, 0.95) * 5)), zz = snaps[k], K = new Set(zz).size, c = L.range(K).map((j) => zz.filter((v) => v === j).length);
+        g.chip(14, 18, k ? `after sweep ${k}` : "start", { tone: "accent", align: "left" }); g.text(g.W - 14, 18, `${K} table${K > 1 ? "s" : ""}`, { size: 13, bold: true, align: "right" });
+        c.forEach((v, j) => { const x = 40 + j * 100; g.box(x, 40, 86, 34, { tone: tone(j), text: `table ${j + 1}`, sub: `${v} points`, size: 12 }); });
+        line(g, zz, { y: g.H - 60 }); } },
+  ];
+  L.flow({ title: "Watch the Dirichlet process seat customers, serve dishes, and cluster data", steps, height: (w) => Math.max(300, Math.min(350, w * 0.54)) });
+})();
 </script>
 </body></html>
