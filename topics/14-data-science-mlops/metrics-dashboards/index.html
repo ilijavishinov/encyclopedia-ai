@@ -103,5 +103,124 @@ function draw() {
 }
 Pa.interact({ down: (x) => { week = L.clamp(Math.round(x), 1, N); draw(); return true; }, drag: (x) => { week = L.clamp(Math.round(x), 1, N); draw(); } });
 gen(); draw();
+// ---- mechanism flow: from a decision to a tile with a learned normal range (reuses the lab's default year at load) ----
+(() => {
+  const D = { R: S.R.slice(), U: S.U.slice(), f: S.f.slice(), b: S.b.slice(), A: S.A.slice() };
+  const lim = limits(D.R), ref = D.R.slice(0, REF), mr = ref.slice(1).map((v, i) => Math.abs(v - ref[i])), mrBar = L.mean(mr);
+  const alA = alarms(D.R, "arrow", lim), alX = alarms(D.R, "xmr", lim), qA = alA.filter((t) => t < EV).length, qX = alX.filter((t) => t < EV).length, firstX = alX.find((t) => t >= EV);
+  const rows = ["U", "f", "b", "R"].map((k) => { const q = limits(D[k].map(Math.log)); return { k, d: 100 * (Math.log(D[k][EV - 1]) - q.m), w: 100 * (q.hi - q.m), avg: Math.exp(q.m) }; });
+  const K = (v) => Math.round(v).toLocaleString("en-US"), sg = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
+  const val = (k, v) => (k === "U" ? K(v) : k === "f" ? v.toFixed(3) : k === "b" ? v.toFixed(1) : K(v));
+  // a weekly series: line + dots, optional normal band and alarm dots
+  function series(g, x0, y0, w, h, xs, { n = N, upto = n, band = 0, al = [], lo, hi, ticks = [1, REF, EV, N], title } = {}) {
+    lo ??= Math.min(lim.lo, ...xs) * 0.97; hi ??= Math.max(lim.hi, ...xs) * 1.02;
+    const X = (t) => x0 + ((t - 0.5) / n) * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h, c = g.ctx;
+    if (band > 0) { c.save(); c.globalAlpha = band; c.fillStyle = g.a("s3", 0.14); c.fillRect(x0, Y(lim.hi), w * band, Y(lim.lo) - Y(lim.hi)); c.restore();
+      [lim.lo, lim.hi].forEach((v) => g.line([[x0, Y(v)], [x0 + w * band, Y(v)]], { color: "s3", lw: 1.2, dash: [5, 4] })); g.line([[x0, Y(lim.m)], [x0 + w * band, Y(lim.m)]], { color: "s3", lw: 1.3 }); }
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+    ticks.filter((t) => t <= n).forEach((t) => g.text(X(t), y0 + h + 10, "w" + t, { size: 10.5, color: "ink2" }));
+    const pts = L.range(Math.max(1, Math.floor(upto))).map((i) => [X(i + 1), Y(xs[i])]);
+    g.line(pts, { color: "s1", lw: 1.6 }); pts.forEach(([x, y]) => g.dot(x, y, 2.4, { tone: "s1" }));
+    al.forEach((t) => g.dot(X(t), Y(xs[t - 1]), 5, { tone: t < EV ? "s2" : "s8" }));
+    if (title) g.text(x0, y0 - 8, title, { size: 12, align: "left", bold: true });
+    return { X, Y };
+  }
+  const tiles = [["revenue per week", "weekly review: where to act", 1], ["active customers", "marketing: win customers back", 1], ["orders per customer", "product: fix the shop flow", 1],
+    ["money per order", "pricing: offers and bundles", 1], ["page views", "nobody would act on it", 0], ["newsletter opens", "nothing changes either way", 0]];
+  const steps = [
+    { how: 0, title: "Start from a decision", dur: 4,
+      text: "Every candidate tile gets the same question: who looks at it, how often, and what would they do differently? Tiles with no answer are dropped before anything is drawn.",
+      draw(g, p) {
+        const cw = (g.W - 36) / 2, ch = (g.H - 60) / 3;
+        g.text(12, 16, "manager of an online shop, every Monday", { size: 12, align: "left", color: "ink2" });
+        tiles.forEach(([nm, why, keep], k) => { const x = 12 + (k % 2) * (cw + 12), y = 32 + Math.floor(k / 2) * ch, u = g.seg(p, 0.1 + 0.13 * k, 0.22 + 0.13 * k);
+          g.box(x, y, cw, ch - 12, { tone: u > 0.5 ? (keep ? "s3" : "ink2") : null, alpha: u > 0.5 && !keep ? 0.45 : 1, text: nm, size: 13.5, sub: u > 0.5 ? (keep ? "decision: " : "") + why : "who acts on it?" });
+          if (u > 0.5) g.chip(x + cw - 8, y + 12, keep ? "keep" : "drop", { tone: keep ? "good" : "bad", align: "right", size: 10.5 }); });
+      } },
+    { how: 1, title: "Choose one main metric that can fall", dur: 4,
+      text: `Revenue per week grows when customers get value and falls when they stop. "Accounts ever created" only climbs (from ${K(D.A[0])} to ${K(D.A[N - 1])} this year), even after the break in week ${EV}: it can never warn.`,
+      draw(g, p) {
+        const w = (g.W - 48) / 2, h = g.H - 96, up = 1 + p * (N - 1);
+        series(g, 14, 44, w, h, D.R, { upto: up, title: "revenue per week" });
+        series(g, 34 + w, 44, w, h, D.A, { upto: up, lo: D.A[0] * 0.98, hi: D.A[N - 1] * 1.01, title: "accounts ever created" });
+        const u = g.seg(p, 0.8, 1);
+        g.chip(14 + w / 2, g.H - 18, "can fall → can warn", { tone: "good", alpha: u }); g.chip(34 + w * 1.5, g.H - 18, "never falls → never warns", { tone: "bad", alpha: u });
+      } },
+    { how: 2, title: "Split it into drivers", dur: 4.5,
+      text: `Revenue = active customers × orders per customer × money per order. Logarithms turn the product into a sum, so week ${EV}'s change against weeks 1–24 splits exactly: ${sg(rows[0].d)} ${sg(rows[1].d)} ${sg(rows[2].d)} = ${sg(rows[3].d)} (log %).`,
+      draw(g, p) {
+        const tw = Math.min(150, (g.W - 60) / 3), cx = g.W / 2, ys = 22, yd = 128, r = rows[3];
+        g.box(cx - tw / 2 - 10, ys, tw + 20, 58, { tone: "s1", text: `revenue ${K(D.R[EV - 1])}`, sub: `avg w1–24: ${K(r.avg)}` });
+        rows.slice(0, 3).forEach((q, k) => { const x = cx + (k - 1) * (tw + 20) - tw / 2, u = g.seg(p, 0.05 + 0.12 * k, 0.2 + 0.12 * k);
+          g.arrow(cx, ys + 58, x + tw / 2, yd, { p: u, color: "axis" });
+          g.box(x, yd, tw, 58, { alpha: u, tone: "s4", text: `${NAME[q.k].replace("orders per customer", "orders/customer")}`, size: 12.5, sub: `${val(q.k, D[q.k][EV - 1])} (avg ${val(q.k, q.avg)})` });
+          if (k < 2) g.text(x + tw + 10, yd + 29, "×", { size: 18, bold: true, alpha: u }); });
+        const y0 = yd + 82, mx = Math.max(...rows.map((q) => Math.abs(q.d))) * 1.15, sc = (g.W * 0.32) / mx, z = cx + 40;
+        g.line([[z, y0 - 6], [z, g.H - 8]], { color: "axis", lw: 1 });
+        const bh = Math.min(20, (g.H - y0 - 14) / 4 - 4);
+        rows.forEach((q, k) => { const u = g.seg(p, 0.45 + 0.12 * k, 0.57 + 0.12 * k), y = y0 + k * (bh + 5);
+          g.text(z - 12 - (q.d < 0 ? Math.abs(q.d) * sc : 0), y + bh / 2, k === 3 ? "= revenue" : (k ? "+ " : "") + NAME[q.k], { size: 11.5, align: "right", bold: k === 3, alpha: u });
+          g.box(q.d < 0 ? z - Math.abs(q.d) * sc * u : z, y, Math.max(1, Math.abs(q.d) * sc * u), bh, { tone: k === 3 ? "s1" : "s4", r: 3, lw: 1, alpha: u });
+          g.text((q.d < 0 ? z : z + q.d * sc) + 6, y + bh / 2, sg(q.d), { size: 11.5, align: "left", bold: true, mono: true, alpha: u }); });
+      } },
+    { how: 3, title: "Learn the normal range from quiet weeks", dur: 5,
+      text: `Weeks 1–24 average ${K(lim.m)}. The jumps from one week to the next, $mR_t=|x_t-x_{t-1}|$, average $\\overline{mR}$ = ${K(mrBar)}. The normal range is $\\bar x\\pm 2.66\\,\\overline{mR}$: ${K(lim.lo)} to ${K(lim.hi)}.`,
+      draw(g, p) {
+        const x0 = 14, w = g.W - 28, h1 = g.H * 0.42, y2 = h1 + 70, h2 = g.H - y2 - 26;
+        const { X, Y } = series(g, x0, 30, w, h1, ref, { n: REF, upto: 1 + g.seg(p, 0, 0.3) * (REF - 1), band: g.seg(p, 0.75, 0.95), ticks: [1, 12, REF], title: "revenue, weeks 1–24" });
+        const mm = Math.max(...mr), u = g.seg(p, 0.3, 0.6), Yb = (v) => y2 + h2 - (v / mm) * h2;
+        g.text(x0, y2 - 10, "moving range mR = size of each weekly jump", { size: 12, align: "left", bold: true, alpha: Math.min(1, u * 3) });
+        g.line([[x0, y2 + h2], [x0 + w, y2 + h2]], { color: "axis", lw: 1 });
+        mr.forEach((v, i) => { if (i / mr.length > u) return; const x = X(i + 2); g.box(x - 6, Yb(v), 12, y2 + h2 - Yb(v), { tone: "s5", r: 2, lw: 1 });
+          if (u < 1 && Math.abs(i / mr.length - u) < 0.06) g.line([[x, Y(ref[i])], [x, Y(ref[i + 1])]], { color: "s5", lw: 3 }); });
+        const v2 = g.seg(p, 0.6, 0.75);
+        if (v2 > 0) { g.line([[x0, Yb(mrBar)], [x0 + w * v2, Yb(mrBar)]], { color: "ink", lw: 1.5, dash: [4, 3] }); g.chip(x0 + w - 4, Yb(mrBar) - 12, `mean mR = ${K(mrBar)}`, { tone: "s5", align: "right", alpha: v2 }); }
+        const v3 = g.seg(p, 0.8, 1);
+        g.chip(x0 + w - 4, Y(lim.hi) - 2, `x̄ + 2.66·mR̄ = ${K(lim.hi)}`, { tone: "s3", align: "right", alpha: v3 }); g.chip(x0 + w - 4, Y(lim.lo) + 2, `x̄ − 2.66·mR̄ = ${K(lim.lo)}`, { tone: "s3", align: "right", alpha: v3 });
+      } },
+    { how: 3, title: "Signal only what leaves the range", dur: 5,
+      text: `Same 52 weeks, two lamps. The 5% arrow rule fires ${qA} times in the ${EV - 1} quiet weeks. The normal range fires ${qX} times before the break and from week ${firstX} on, when orders per customer really dropped.`,
+      draw(g, p) {
+        const x0 = 14, w = g.W - 28, h = (g.H - 90) / 2, u = g.seg(p, 0.05, 0.45), v = g.seg(p, 0.5, 0.9);
+        series(g, x0, 28, w, h, D.R, { al: alA.filter((t) => t <= u * N), title: `rule "more than 5% since last week": ${alA.filter((t) => t <= u * N && t < EV).length} false alarms` });
+        series(g, x0, 28 + h + 46, w, h, D.R, { band: 1, al: alX.filter((t) => t <= v * N), title: `rule "outside the normal range": ${alX.filter((t) => t <= v * N && t < EV).length} false alarms` });
+      } },
+    { how: 2, title: "Trace the alarm to its driver", dur: 4,
+      text: `Each driver has its own range (green, learned the same way). In week ${EV} only orders per customer is outside it (${sg(rows[1].d)} of the ${sg(rows[3].d)}), so that is where to look next.`,
+      draw(g, p) {
+        const mx = Math.max(...rows.map((q) => Math.max(Math.abs(q.d), q.w))) * 1.1, sc = (g.W - 250) / (2 * mx), z = 160 + mx * sc, y0 = 34, bh = (g.H - y0 - 30) / 4;
+        g.text(12, 16, `week ${EV}: change against the average of weeks 1–24 (log %)`, { size: 12, align: "left", bold: true });
+        [3, 0, 1, 2].forEach((k, j) => { const q = rows[k], y = y0 + j * bh, u = g.seg(p, 0.1 + 0.18 * j, 0.3 + 0.18 * j), out = Math.abs(q.d) > q.w, c = g.ctx;
+          c.save(); c.fillStyle = g.a("s3", 0.16); c.fillRect(z - q.w * sc, y + 4, 2 * q.w * sc, bh - 8); c.restore();
+          g.text(12, y + bh / 2, NAME[q.k], { size: 12, align: "left", bold: k === 3, color: k === 3 ? "ink" : "ink2" });
+          if (u > 0) { const L2 = q.d * sc * u; g.box(Math.min(z, z + L2), y + bh / 2 - 8, Math.max(1, Math.abs(L2)), 16, { fill: out ? "s8" : "s1", stroke: out ? "s8" : "s1", r: 3, lw: 1 });
+            g.text(q.d < 0 ? z + 6 : z + L2 + 6, y + bh / 2, sg(q.d), { size: 11.5, bold: true, align: "left", mono: true });
+            if (u > 0.9) g.chip(g.W - 12, y + bh / 2, out ? "outside" : "normal", { tone: out ? "s8" : "s3", align: "right", size: 10.5 }); } });
+        g.line([[z, y0], [z, g.H - 26]], { color: "axis", lw: 1.2 });
+      } },
+    { how: 4, title: "Add a counterweight", dur: 4,
+      text: "Toy shortcut (base values of the simulation): a team paid for orders per customer splits baskets in two. Orders per customer +10%, money per order −10%, revenue −1%. Only the counterweight tile next to it shows the trick.",
+      draw(g, p) {
+        const bw = (g.W - 60) / 3, h = 92, y = Math.max(30, (g.H - h - 110) / 2), u = g.seg(p, 0.15, 0.45), v = g.seg(p, 0.5, 0.8), z = g.seg(p, 0.8, 1);
+        g.box(12, y, bw, h, { tone: "s4", text: "orders / customer", sub: `0.500 → ${(0.5 + 0.05 * u).toFixed(3)}`, glow: u > 0.9 ? 0.6 : 0 });
+        g.chip(12 + bw / 2, y + h + 18, "target  +10%", { tone: "good", alpha: u });
+        g.box(30 + bw, y, bw, h, { tone: "s6", text: "money per order", sub: `40.0 → ${(40 - 4 * v).toFixed(1)}`, alpha: 0.4 + 0.6 * v });
+        g.chip(30 + bw * 1.5, y + h + 18, "counterweight  −10%", { tone: "bad", alpha: v });
+        g.box(48 + 2 * bw, y, bw, h, { tone: "s1", text: "revenue", sub: `40,000 → ${K(2000 * (0.5 + 0.05 * u) * (40 - 4 * v))}`, alpha: 0.4 + 0.6 * z });
+        g.text(g.W / 2, y + h + 64, "Δln R = Δln U + Δln f + Δln b = 0 + 9.5 − 10.5 = −1.0 %", { size: 13, mono: true, alpha: z });
+        g.text(g.W / 2, y + h + 92, "active customers stay at 2,000", { size: 11.5, color: "ink2", alpha: z });
+      } },
+    { how: 5, title: "Write down the definition", dur: 4.5,
+      text: `The tile ships with its card. The range on it is the one learned in step 4; a new person can rebuild the number from the card alone.`,
+      draw(g, p) {
+        const L3 = [["metric", "revenue per week (main metric)"], ["formula", "active customers × orders per customer × money per order"], ["source", "orders table, paid orders, Monday to Sunday"],
+          ["owner", "head of the shop team"], ["missing data", "an incomplete week is shown grey, not as a drop"], ["normal range", `${K(lim.lo)} – ${K(lim.hi)} (XmR, weeks 1–24)`], ["counterweight", "money per order, next to orders per customer"]];
+        const x = 20, w = g.W - 40, lh = (g.H - 50) / L3.length; g.box(x - 8, 14, w + 16, g.H - 26, { fill: "surface", stroke: "axis", r: 8, lw: 1 });
+        L3.forEach(([a, b], k) => { const u = g.seg(p, 0.05 + 0.12 * k, 0.17 + 0.12 * k), yy = 34 + k * lh;
+          g.text(x + 6, yy, a, { size: 12, align: "left", bold: true, color: "ink2", alpha: u }); g.text(x + 128, yy, b, { size: 12.5, align: "left", alpha: u, max: w - 136 }); });
+      } },
+  ];
+  L.flow({ title: "Watch a metric tile being built: decision, drivers, normal range", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -105,5 +105,101 @@ function draw() {
   L.readout("#ro", { "accuracy before": L.pct(full.acc, 1), "accuracy now": L.pct(me.acc, 1), "size before / now": `${bytes(full.bytes)} / ${bytes(me.bytes)}`, "smaller by": L.fmt(full.bytes / me.bytes, 1) + "×", "weights that are 0": L.pct(me.zeros, 0), "are zeros worth storing?": s > 1 / b ? "yes" : `no, needs more than ${L.pct(1 / b, 0)}` });
 }
 draw();
+// ---- mechanism flow: the lab's large network compressed step by step (reuses nets, compress, TEST) ----
+(() => {
+  const T = nets[BIG], n = T.length, full = compress(BIG, 0, 32, false), q8 = compress(BIG, 0, 8, false), q4 = compress(BIG, 0, 4, false), q3 = compress(BIG, 0, 3, false);
+  const pr0 = compress(BIG, 0.5, 32, false), pr1 = compress(BIG, 0.5, 32, true), both = compress(BIG, 0.5, 8, true), st = compress(8, 0, 32, false);
+  const G = 34, grid = (P, w) => L.range(G * G).map((k) => L.sigmoid(fwd(P, w, -1.1 + (2.2 * ((k % G) + 0.5)) / G, 1.1 - (2.2 * (Math.floor(k / G) + 0.5)) / G)));
+  const gT = grid(T, BIG), gB = grid(both.P, BIG), gS = grid(st.P, 8), pts = L.range(120).map((i) => [TEST.X[2 * i], TEST.X[2 * i + 1], TEST.y[i]]);
+  const [i0, i1] = parts(BIG)[2], mid = Array.from(T.slice(i0, i1)), mxw = Math.max(...mid.map(Math.abs)), D8 = mxw / 127;
+  const pick = [0, 1, 2, 3, 4, 5].map((j) => mid[j]);
+  const thr = Array.from(T).map(Math.abs).sort((a, b) => a - b)[Math.round(0.5 * n) - 1];
+  const soft = [...L.range(400).sort((i, j) => Math.abs(SOFT.y[i] - 0.5) - Math.abs(SOFT.y[j] - 0.5)).slice(0, 3), 0, 1].map((i) => [SOFT.X[2 * i], SOFT.X[2 * i + 1], SOFT.y[i], L.sigmoid(fwd(st.P, 8, SOFT.X[2 * i], SOFT.X[2 * i + 1]))]);
+  const grp = [["centre", (r) => r < 0.4], ["middle", (r) => r >= 0.4 && r < 0.75], ["outside", (r) => r >= 0.75]].map(([nm, f]) => {
+    const idx = L.range(TEST.n).filter((i) => f(Math.hypot(TEST.X[2 * i], TEST.X[2 * i + 1]))), acc = (Q) => L.mean(idx.map((i) => (fwd(Q.P, Q.w, TEST.X[2 * i], TEST.X[2 * i + 1]) > 0) === (TEST.y[i] > 0.5) ? 1 : 0));
+    return { nm, n: idx.length, a: [acc(full), acc(both), acc(q3)] }; });
+  const worst = grp.slice().sort((a, b) => (b.a[0] - b.a[2]) - (a.a[0] - a.a[2]))[0];
+  const P1 = (v) => L.pct(v, 1), B = (v) => Math.round(v).toLocaleString("en-US") + " bytes";
+  function map(g, x, y, s, gr, { alpha = 1, dots = true } = {}) {
+    const c = s / G, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    gr.forEach((p, k) => { ctx.fillStyle = g.a(p > 0.5 ? "s2" : "s1", 0.1 + 0.3 * Math.abs(2 * p - 1)); ctx.fillRect(x + (k % G) * c, y + Math.floor(k / G) * c, c + 0.5, c + 0.5); }); ctx.restore();
+    g.ctx.strokeStyle = g.c("axis"); g.ctx.strokeRect(x, y, s, s);
+    if (dots) pts.forEach(([a, b, l]) => g.dot(x + ((a + 1.1) / 2.2) * s, y + ((1.1 - b) / 2.2) * s, 2, { tone: l > 0.5 ? "s2" : "s1", alpha }));
+    return (a, b) => [x + ((a + 1.1) / 2.2) * s, y + ((1.1 - b) / 2.2) * s];
+  }
+  const steps = [
+    { how: 0, title: "Measure the large network first", dur: 3.5,
+      text: `The lab's large network: ${n} numbers at 32 bits = ${B(full.bytes)}, ${P1(full.acc)} correct on 2,000 test points. Set the budget before squeezing: here at most 1 point of accuracy may be lost (floor ${P1(full.acc - 0.01)}).`,
+      draw(g, p) {
+        const s = Math.min(g.H - 40, g.W * 0.45); map(g, 14, 20, s, gT, { alpha: g.seg(p, 0, 0.4) });
+        const x = s + 40, rows = [["weights", `${n} numbers`], ["bits each", "32"], ["memory", B(full.bytes)], ["accuracy", P1(full.acc)], ["budget", `≥ ${P1(full.acc - 0.01)}`]];
+        rows.forEach(([a, b], k) => { const u = g.seg(p, 0.3 + 0.12 * k, 0.45 + 0.12 * k); g.text(x, 44 + k * 38, a, { size: 12, align: "left", color: "ink2", alpha: u }); g.text(x + 100, 44 + k * 38, b, { size: 15, align: "left", bold: true, alpha: u, color: k === 4 ? "accent" : "ink" }); });
+      } },
+    { how: 1, title: "Quantize to 8 bits", dur: 5,
+      text: `In the middle layer the largest weight is ${mxw.toFixed(3)}, so the ruler has marks $\\Delta$ = ${mxw.toFixed(3)}/127 = ${D8.toFixed(4)} apart. Each weight is stored as its mark number. Accuracy at 8 bits: ${P1(q8.acc)}; at 4 bits ${P1(q4.acc)}, at 3 bits ${P1(q3.acc)}.`,
+      draw(g, p) {
+        const cols = ["weight w", "w / Δ", "mark", "stored ŵ", "error"], cw = Math.min(120, (g.W - 30) / 5), x0 = (g.W - 5 * cw) / 2, rh = Math.min(26, (g.H - 130) / 7);
+        cols.forEach((c, k) => g.text(x0 + (k + 0.5) * cw, 18, c, { size: 12, bold: true, color: "ink2" }));
+        pick.forEach((w, r) => { const y = 42 + r * rh, z = w / D8, m = Math.round(z), vals = [w.toFixed(4), z.toFixed(2), String(m), (m * D8).toFixed(4), (w - m * D8).toFixed(4)];
+          vals.forEach((v, k) => g.text(x0 + (k + 0.5) * cw, y, v, { size: 12.5, mono: true, alpha: g.seg(p, 0.08 + 0.15 * k, 0.22 + 0.15 * k), color: k === 2 ? "s3" : "ink" })); });
+        const w0 = pick[0], m0 = Math.round(w0 / D8), ry = 42 + 6 * rh + 22, sp = (g.W - 120) / 6, rx = (m) => g.W / 2 + (m - w0 / D8) * sp, v = g.seg(p, 0.3, 0.75);
+        g.line([[60, ry], [g.W - 60, ry]], { color: "axis", lw: 1 });
+        for (let m = Math.ceil(w0 / D8 - 3); m <= Math.floor(w0 / D8 + 3); m++) { g.line([[rx(m), ry - 7], [rx(m), ry + 7]], { color: m === m0 ? "s3" : "axis", lw: m === m0 ? 2.2 : 1.2 }); g.text(rx(m), ry + 17, String(m), { size: 10.5, color: m === m0 ? "s3" : "ink2", mono: true }); }
+        g.dot(g.lerp(rx(w0 / D8), rx(m0), v), ry, 5.5, { tone: "s3", stroke: "ink", lw: 1 }); g.text(60, ry - 20, `zoom on the first weight: it slides to the nearest mark (${m0})`, { size: 11, align: "left", color: "ink2" });
+        const y = g.H - 46, u = g.seg(p, 0.8, 1); [[full, "32 bits"], [q8, "8"], [q4, "4"], [q3, "3"]].forEach(([q, lb], k) => {
+          const x = 30 + k * ((g.W - 60) / 4); g.text(x, y, lb + (k ? " bits" : ""), { size: 12, align: "left", color: "ink2", alpha: u }); g.chip(x, y + 22, P1(q.acc), { tone: q.acc > full.acc - 0.01 ? "good" : "bad", align: "left", alpha: u }); });
+      } },
+    { how: 2, title: "Prune the weights closest to zero, then retrain", dur: 5,
+      text: `Half of all ${n} weights have $|w|$ below ${thr.toFixed(3)} and are set to 0 (the grey bars fold into the 0 bar). Right after cutting: ${P1(pr0.acc)}. After 500 more training steps in which the zeros stay zero: ${P1(pr1.acc)}.`,
+      draw(g, p) {
+        const nb = 31, H0 = L.histogram(mid, -mxw * 1.05, mxw * 1.05, nb), x0 = 30, w = g.W - 60, y0 = 30, h = g.H - 120, bw = w / nb, u = g.seg(p, 0.25, 0.55);
+        const zeros = mid.filter((v) => Math.abs(v) <= thr).length, cap = Math.max(...H0.counts, zeros * 0.6);
+        const X = (v) => x0 + ((v + mxw * 1.05) / (2.1 * mxw)) * w;
+        g.ctx.save(); g.ctx.fillStyle = g.a("bad", 0.1 * g.seg(p, 0.05, 0.25)); g.ctx.fillRect(X(-thr), y0, X(thr) - X(-thr), h); g.ctx.restore();
+        H0.counts.forEach((c, k) => { const cx = H0.centers[k], cut = Math.abs(cx) < thr, hh = (Math.min(c, cap) / cap) * h * (cut ? 1 - u : 1);
+          g.box(x0 + k * bw + 1, y0 + h - hh, bw - 2, hh, { fill: cut ? "ink2" : "s3", stroke: cut ? "ink2" : "s3", r: 2, lw: 0.5, alpha: cut ? 0.5 : 1 }); });
+        const zh = Math.min(h, (zeros / cap) * h) * u; g.box(X(0) - bw * 0.3, y0 + h - zh, bw * 0.6, zh, { fill: "bad", stroke: "bad", r: 2, lw: 0.5, alpha: u });
+        if (u > 0.5) g.text(X(0) + bw * 0.5, y0 + h - zh + 10, `${zeros} at 0`, { size: 11.5, bold: true, align: "left", alpha: u });
+        g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+        [-thr, thr].forEach((v) => { g.line([[X(v), y0], [X(v), y0 + h]], { color: "bad", lw: 1.2, dash: [4, 3], alpha: g.seg(p, 0.05, 0.25) }); g.text(X(v), y0 + h + 12, (v > 0 ? "+" : "−") + thr.toFixed(3), { size: 10.5, color: "bad" }); });
+        g.text(x0, 14, "middle-layer weights (cut uses one threshold for all layers)", { size: 12, align: "left", bold: true });
+        const v = g.seg(p, 0.6, 0.75), v2 = g.seg(p, 0.8, 0.95), y = g.H - 32;
+        g.text(x0, y, "just cut:", { size: 12, align: "left", alpha: v }); g.chip(x0 + 64, y, P1(pr0.acc), { tone: "bad", align: "left", alpha: v });
+        g.text(x0 + 170, y, "after retraining:", { size: 12, align: "left", alpha: v2 }); g.chip(x0 + 278, y, P1(pr1.acc), { tone: "good", align: "left", alpha: v2 });
+      } },
+    { how: 3, title: "Distill into a small student", dur: 5,
+      text: `The teacher rates 6,000 unlabelled points with probabilities $p_T$; a student with 8 + 8 neurons (${size(8)} numbers) is trained to match them. Its map, right, reaches ${P1(st.acc)} with ${B(st.bytes)} at 32 bits.`,
+      draw(g, p) {
+        const s = Math.min(g.H - 50, (g.W - 200) / 2), at = map(g, 12, 26, s, gT, { dots: false }), at2 = map(g, g.W - 12 - s, 26, s, gS, { dots: false, alpha: g.seg(p, 0.55, 0.9) });
+        g.text(12 + s / 2, 14, "teacher (697 numbers)", { size: 12, bold: true }); g.text(g.W - 12 - s / 2, 14, `student (${size(8)} numbers)`, { size: 12, bold: true, alpha: g.seg(p, 0.55, 0.9) });
+        const cx = g.W / 2; g.text(cx, 40, "teacher → student", { size: 12, bold: true, color: "ink2" });
+        soft.forEach(([a, b, pt, ps], k) => { const u = g.seg(p, 0.08 + 0.08 * k, 0.2 + 0.08 * k), [x, y] = at(a, b), [x2, y2] = at2(a, b);
+          g.dot(x, y, 4.5, { tone: pt > 0.5 ? "s2" : "s1", stroke: "ink", lw: 1, alpha: u }); g.text(x + 7, y, Math.round(100 * pt) + "%", { size: 10.5, align: "left", bold: true, alpha: u });
+          g.text(cx, 64 + k * 24, `${Math.round(100 * pt)}%  →  ${Math.round(100 * ps)}%`, { size: 12, mono: true, alpha: g.seg(p, 0.55 + 0.07 * k, 0.65 + 0.07 * k) });
+          g.dot(x2, y2, 4.5, { tone: ps > 0.5 ? "s2" : "s1", stroke: "ink", lw: 1, alpha: g.seg(p, 0.6, 0.9) }); });
+      } },
+    { how: 4, title: "Combine: prune, then quantize", dur: 4.5,
+      text: `Prune 50% and retrain, then store the remaining weights at 8 bits. The zeros cost one bit each to locate: ${n} + ${n - Math.round(n * 0.5)} × 8 bits = ${B(both.bytes)}, ${(full.bytes / both.bytes).toFixed(1)} times smaller, ${P1(both.acc)} correct.`,
+      draw(g, p) {
+        const bw = (g.W - 70) / 3, h = 84, y = 34, items = [["large network", B(full.bytes), P1(full.acc), "s1"], ["pruned 50% + retrained", B(compress(BIG, 0.5, 32, true).bytes), P1(pr1.acc), "s4"], ["+ 8 bits", B(both.bytes), P1(both.acc), "s3"]];
+        items.forEach(([a, b, c, t], k) => { const u = g.seg(p, 0.1 + 0.25 * k, 0.3 + 0.25 * k), x = 14 + k * (bw + 21);
+          g.box(x, y, bw, h, { tone: t, text: a, sub: `${b} · ${c}`, alpha: k ? u : 1, size: 13 }); if (k) g.arrow(x - 19, y + h / 2, x - 3, y + h / 2, { p: u }); });
+        const s = Math.min(g.H - y - h - 30, g.W / 3), u = g.seg(p, 0.75, 1);
+        map(g, g.W / 2 - s - 10, y + h + 20, s, gT, { dots: false }); map(g, g.W / 2 + 10, y + h + 20, s, gB, { dots: false, alpha: u });
+        g.text(g.W / 2 - s - 18, y + h + 20 + s / 2, "before", { size: 12, align: "right", color: "ink2" }); g.text(g.W / 2 + s + 18, y + h + 20 + s / 2, "after", { size: 12, align: "left", color: "ink2", alpha: u });
+      } },
+    { how: 5, title: "Test again, group by group", dur: 4.5,
+      text: `Accuracy split by where the test points lie. The combined network stays close to the large one everywhere; the 3-bit network, also shown, loses most in the ${worst.nm} group (${P1(worst.a[0])} → ${P1(worst.a[2])}). An average can hide such a group.`,
+      draw(g, p) {
+        const x0 = 150, w = g.W - x0 - 70, rh = (g.H - 50) / 3, lo = 0.5, X = (v) => x0 + ((v - lo) / (1 - lo)) * w, tones = ["ink2", "s3", "s8"], lab = ["large", "pruned + 8 bits", "3 bits only"];
+        lab.forEach((l, k) => g.chip(x0 + k * 130, 14, l, { tone: tones[k], align: "left", size: 10.5 }));
+        grp.forEach((q, r) => { const y = 36 + r * rh; g.text(12, y + rh / 2 - 8, q.nm, { size: 13, align: "left", bold: true }); g.text(12, y + rh / 2 + 10, `${q.n} test points`, { size: 11, align: "left", color: "ink2" });
+          q.a.forEach((a, k) => { const u = g.seg(p, 0.1 + 0.25 * k, 0.3 + 0.25 * k), yy = y + 8 + k * ((rh - 16) / 3), bh = (rh - 16) / 3 - 4;
+            g.box(x0, yy, Math.max(1, (X(a) - x0) * u), bh, { fill: tones[k], stroke: tones[k], r: 3, lw: 0.5 }); if (u > 0.9) g.text(X(a) + 6, yy + bh / 2, P1(a), { size: 11, align: "left", mono: true }); }); });
+        g.line([[x0, 30], [x0, g.H - 10]], { color: "axis", lw: 1 }); g.text(x0, g.H - 4, "50%", { size: 10.5, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch the large network shrink: measure, quantize, prune, distill, combine, test", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

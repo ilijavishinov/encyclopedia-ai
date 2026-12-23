@@ -96,5 +96,87 @@ function draw() {
   L.readout("#ro", { "alarm: confidence": f(al.est), "alarm: audit": f(al.audit), "alarm: all answers": f(al.late), "alarm: small group": f(al.small), "true accuracy, start / end": `${L.pct(A0, 1)} / ${L.pct(weeks[WEEKS - 1].A, 1)}`, "extra mistakes until the first alarm": Math.round(L.sum(weeks.filter((w) => w.t <= stop).map((w) => (A0 - w.A) * n))).toLocaleString("en-US") });
 }
 gen(); draw();
+// ---- mechanism flow: log → estimate → audit → join answers → alarm → service (reuses the lab's default run at load: "cases get harder") ----
+(() => {
+  const V = W, wk = V.weeks, n = V.n, m = ui.v.m, lag = ui.v.lag, sHard = ui.v.s, pc = (v) => L.pct(v, 1);
+  const ORD = [3, 0, 6, 4, 1, 7, 5, 2], cases = (sd) => ORD.map((i) => { const x = sd * L.normInv((i + 0.5) / 8), p = L.sigmoid(SLOPE * x); return { x, p, c: Math.max(p, 1 - p) }; });
+  const C1 = cases(SX), C20 = cases(SX * (1 - 0.7 * sHard)), e1 = L.mean(C1.map((q) => q.c)), e20 = L.mean(C20.map((q) => q.c));
+  const aw = V.al.audit || 24, aud = wk[aw - 1].audit, right = Math.round(aud * m), jw = 18, J = wk[jw - 1];
+  const R2 = L.Random(aw), wrongSet = new Set(L.range(m).map((i) => [R2.u(), i]).sort((a, b) => a[0] - b[0]).slice(0, m - right).map((q) => q[1]));
+  const R3 = L.Random(11), tiles = [["slowest 1% of answers (ms)", (t) => 120 + 12 * R3.n() + (t > 40 ? 90 : 0)], ["failed requests (%)", (t) => 0.4 + 0.08 * R3.n()], ["cost per 1,000 predictions", (t) => 2 + 0.1 * R3.n()], ["loans repaid (business)", (t) => 96 + 0.5 * R3.n() - (t > 20 ? 1.5 : 0)]].map(([nm, f]) => [nm, L.range(WEEKS).map((t) => f(t + 1))]);
+  const lo = Math.min(V.lim(m), ...wk.map((w) => Math.min(w.A, w.audit))) - 0.02, hi = V.A0 + 0.06;
+  function chart(g, x0, y0, w, h, { upto = WEEKS, est = 1, aud = 1, late = 1, lim = 0, marks = 0 } = {}) {
+    const X = (t) => x0 + ((t - 0.5) / WEEKS) * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); [1, T0, 30, WEEKS].forEach((t) => g.text(X(t), y0 + h + 11, "w" + t, { size: 10.5, color: "ink2" }));
+    g.line(wk.filter((q) => q.t <= upto).map((q) => [X(q.t), Y(q.A)]), { color: "ink", lw: 1.6, dash: [6, 4] });
+    if (est) g.line(wk.filter((q) => q.t <= upto).map((q) => [X(q.t), Y(q.est)]), { color: "s3", lw: 2.2, alpha: est });
+    if (aud) wk.filter((q) => q.t <= upto).forEach((q) => g.dot(X(q.t), Y(q.audit), 2.6, { tone: "s4", alpha: aud }));
+    if (late) g.line(wk.filter((q) => q.t + lag <= Math.min(upto, WEEKS)).map((q) => [X(q.t + lag), Y(q.late)]), { color: "s1", lw: 2.2, alpha: late });
+    if (lim > 0) [[V.lim(n), "s3", "limit, 2,000 cases"], [V.lim(m), "s4", `limit, ${m} audited`]].forEach(([v, c, t]) => { g.line([[x0, Y(v)], [x0 + w * lim, Y(v)]], { color: c, lw: 1.2, dash: [5, 4] }); g.text(x0 + 4, Y(v) - 7, t, { size: 10.5, color: c, align: "left", alpha: lim }); });
+    if (marks > 0) [["est", "s3"], ["audit", "s4"], ["late", "s1"]].forEach(([k, c], j) => { const t = V.al[k]; if (!t || marks < (j + 1) / 3) return; const v = k === "late" ? wk[t - lag - 1].late : wk[t - 1][k]; g.ring(X(t), Y(v), 9, { tone: c, lw: 2.4 }); g.chip(X(t), Y(v) + 22 + 0 * j, "w" + t, { tone: c, size: 10.5 }); });
+    return { X, Y };
+  }
+  const steps = [
+    { how: 0, title: "Log every prediction", dur: 4,
+      text: "Each prediction is written down with its time, the model version, its input and its confidence. Eight evenly spread cases of week 1 are shown (the lab's model, $p=\\sigma(2x)$); the true answer column stays empty for now.",
+      draw(g, p) {
+        const cols = ["time", "version", "input x", "p(yes)", "decision", "true answer"], cw = (g.W - 24) / 6, rh = Math.min(30, (g.H - 50) / 9);
+        cols.forEach((c, k) => g.text(12 + (k + 0.5) * cw, 18, c, { size: 12, bold: true, color: "ink2" }));
+        C1.forEach((q, r) => { const u = g.seg(p, 0.05 + 0.1 * r, 0.15 + 0.1 * r), y = 44 + r * rh, vals = [`Mon 09:${String(10 + 6 * r).padStart(2, "0")}`, "v3", q.x.toFixed(2), q.p.toFixed(2), q.p > 0.5 ? "yes" : "no", "?"];
+          g.box(14, y - rh / 2 + 2, g.W - 28, rh - 4, { fill: "surface", stroke: "grid", r: 4, lw: 1, alpha: u });
+          vals.forEach((v, k) => g.text(12 + (k + 0.5) * cw, y, v, { size: 12, mono: k !== 4, alpha: u, color: k === 5 ? "ink2" : k === 3 ? "s3" : "ink" })); });
+      } },
+    { how: 1, title: "Estimate the score from the confidences", dur: 4.5,
+      text: `Without labels, average the confidence $\\max(p,1-p)$. Eight evenly spread cases of week 1 give ${pc(e1)}, eight of week 20 (harder cases, closer to the border) ${pc(e20)}. Over all ${n.toLocaleString("en-US")} cases the estimate drops from ${pc(wk[0].est)} to ${pc(wk[19].est)}.`,
+      draw(g, p) {
+        const half = (g.W - 36) / 2, h = g.H - 110;
+        [[C1, e1, "week 1"], [C20, e20, "week 20"]].forEach(([C, e, t], k) => { const x0 = 12 + k * (half + 12), bw = half / 8, u = g.seg(p, 0.05 + 0.4 * k, 0.4 + 0.4 * k), Y = (v) => 40 + h - ((v - 0.5) / 0.5) * h;
+          g.text(x0, 16, t, { size: 13, bold: true, align: "left" });
+          C.forEach((q, j) => { const bh = (Y(0.5) - Y(q.c)) * u; g.box(x0 + j * bw + 3, Y(0.5) - bh, bw - 6, bh, { tone: "s3", r: 3, lw: 1 }); g.text(x0 + (j + 0.5) * bw, Y(0.5) + 12, q.c.toFixed(2), { size: 10.5, mono: true, alpha: u }); });
+          g.line([[x0, Y(0.5)], [x0 + half, Y(0.5)]], { color: "axis", lw: 1 });
+          const v = g.seg(p, 0.3 + 0.4 * k, 0.45 + 0.4 * k); g.line([[x0, Y(e)], [x0 + half * v, Y(e)]], { color: "ink", lw: 1.6, dash: [4, 3] }); g.chip(x0 + half / 2, g.H - 22, `mean = ${pc(e)}`, { tone: "s3", alpha: v }); });
+      } },
+    { how: 2, title: "Audit a random sample by hand", dur: 4.5,
+      text: `In week ${aw}, ${m} random cases are labelled by experts: ${right} right = ${pc(aud)}. A healthy week scores ${pc(V.A0)}, and with only ${m} cases the alarm limit is $a_0-2.33\\sqrt{a_0(1-a_0)/m}$ = ${pc(V.lim(m))}.`,
+      draw(g, p) {
+        const cols = 20, rows = Math.ceil(m / cols), s = Math.min(26, (g.W * 0.6) / cols, (g.H - 60) / rows), x0 = 14, y0 = 30, k = Math.floor(g.seg(p, 0.05, 0.7) * m);
+        g.text(x0, 14, `${m} audited cases of week ${aw}`, { size: 12, bold: true, align: "left" });
+        for (let i = 0; i < m; i++) { const x = x0 + (i % cols) * s, y = y0 + Math.floor(i / cols) * s, done = i < k;
+          g.box(x + 1, y + 1, s - 2, s - 2, { fill: done ? (wrongSet.has(i) ? "s8" : "s4") : "grid", stroke: done ? (wrongSet.has(i) ? "s8" : "s4") : "grid", r: 2, lw: 0.5, alpha: done ? 0.9 : 0.6 }); }
+        const xr = x0 + cols * s + 30, cnt = L.range(k).filter((i) => !wrongSet.has(i)).length, v = g.seg(p, 0.75, 1);
+        g.text(xr, 50, `right: ${cnt} of ${k}`, { size: 14, bold: true, align: "left" });
+        g.text(xr, 84, `limit: ${pc(V.lim(m))}`, { size: 13, align: "left", color: "s4", alpha: v }); g.text(xr, 108, `healthy: ${pc(V.A0)}`, { size: 13, align: "left", color: "ink2", alpha: v });
+        g.chip(xr, 140, aud < V.lim(m) ? "below the limit" : "inside", { tone: aud < V.lim(m) ? "bad" : "good", align: "left", alpha: v });
+      } },
+    { how: 3, title: "Join the true answers when they arrive", dur: 4.5,
+      text: `The true answers come ${lag} weeks late. Week ${jw}'s ${n.toLocaleString("en-US")} predictions are joined with their answers in week ${jw + lag}: overall ${pc(J.late)}, large group ${pc(J.big)}, small group ${pc(J.small)} (${V.ns} cases).`,
+      draw(g, p) {
+        const x0 = 70, w = g.W - x0 - 14, cw = w / WEEKS, X = (t) => x0 + (t - 1) * cw, y1 = 34, y2 = 120, u = g.seg(p, 0.1, 0.6);
+        g.text(10, y1 + 8, "predicted", { size: 11.5, align: "left", color: "ink2" }); g.text(10, y2 + 8, "answered", { size: 11.5, align: "left", color: "ink2" });
+        for (let t = 1; t <= WEEKS; t++) { g.box(X(t) + 0.5, y1, cw - 1, 16, { fill: t === jw ? "s3" : "grid", stroke: t === jw ? "s3" : "grid", r: 1, lw: 0.5 });
+          const ok = t - lag >= 1 && t - lag <= 1 + u * (WEEKS - 1); g.box(X(t) + 0.5, y2, cw - 1, 16, { fill: t === jw + lag ? "s1" : ok ? "s1" : "grid", stroke: "grid", r: 1, lw: 0.5, alpha: t === jw + lag ? 1 : ok ? 0.35 : 1 }); }
+        g.arrow(X(jw) + cw / 2, y1 + 18, X(jw + lag) + cw / 2, y2 - 2, { p: g.seg(p, 0.3, 0.6), color: "s1", lw: 2 }); g.text((X(jw) + X(jw + lag)) / 2 + 20, (y1 + y2) / 2 + 8, `${lag} weeks later`, { size: 11.5, color: "s1", align: "left" });
+        [[1, 18], [jw, 0], [jw + lag, 0], [WEEKS, 0]].forEach(([t]) => g.text(X(t) + cw / 2, y2 + 28, "w" + t, { size: 10.5, color: "ink2" }));
+        const v = g.seg(p, 0.65, 1), rows = [["overall", J.late, "s1"], ["large group", J.big, "s7"], ["small group", J.small, "s2"]];
+        rows.forEach(([t, a, c], k) => { const y = y2 + 60 + k * 28, bw = (g.W - 220) * a; g.text(10, y, t, { size: 12, align: "left", alpha: v }); g.box(120, y - 9, bw * v, 18, { fill: c, stroke: c, r: 3, lw: 0.5 }); g.text(126 + bw * v, y, pc(a), { size: 11.5, align: "left", mono: true, alpha: v }); });
+      } },
+    { how: 4, title: "Alarm when a score falls below chance", dur: 5,
+      text: `All three signals over 52 weeks with their alarm limits (alarm = two weeks in a row below). Confidence rings in week ${V.al.est}, the audit in week ${V.al.audit}, the late answers in week ${V.al.late}. Each alarm leads to an action: look, roll back, retrain, or a simple rule.`,
+      draw(g, p) { chart(g, 14, 14, g.W - 28, g.H - 66, { upto: 1 + g.seg(p, 0, 0.5) * (WEEKS - 1), lim: g.seg(p, 0.45, 0.6), marks: g.seg(p, 0.6, 1) });
+        ["look", "roll back", "retrain", "simple rule"].forEach((t, k) => g.chip(g.W / 2 + (k - 1.5) * 96, g.H - 16, t, { tone: "ink2", size: 10.5, alpha: g.seg(p, 0.9, 1) })); } },
+    { how: 5, title: "Watch the service too", dur: 4,
+      text: "Toy numbers for the same 52 weeks: the model can be accurate and still fail the business if answers are slow, requests fail or cost runs away. Each tile gets its own normal range (green, mean ± 3 SD of weeks 1–20); red dots leave it.",
+      draw(g, p) {
+        const cw = (g.W - 36) / 2, ch = (g.H - 36) / 2;
+        tiles.forEach(([nm, v], k) => { const x = 12 + (k % 2) * (cw + 12), y = 12 + Math.floor(k / 2) * (ch + 12), u = g.seg(p, 0.1 + 0.2 * k, 0.4 + 0.2 * k), lo2 = Math.min(...v), hi2 = Math.max(...v);
+          g.box(x, y, cw, ch, { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.text(x + 10, y + 14, nm, { size: 12, bold: true, align: "left", max: cw - 20 });
+          const ref = v.slice(0, 20), mu = L.mean(ref), sd = L.std(ref), a = Math.min(lo2, mu - 3 * sd), b = Math.max(hi2, mu + 3 * sd), X = (t) => x + 10 + (t / (WEEKS - 1)) * (cw - 20), Y = (q) => y + ch - 12 - ((q - a) / (b - a)) * (ch - 40);
+          g.ctx.save(); g.ctx.fillStyle = g.a("s3", 0.14); g.ctx.fillRect(x + 10, Y(mu + 3 * sd), cw - 20, Y(mu - 3 * sd) - Y(mu + 3 * sd)); g.ctx.restore();
+          const shown = v.slice(0, Math.max(2, Math.round(u * WEEKS))); g.line(shown.map((q, t) => [X(t), Y(q)]), { color: "s5", lw: 1.4 });
+          shown.forEach((q, t) => { if (Math.abs(q - mu) > 3 * sd) g.dot(X(t), Y(q), 3.5, { tone: "s8" }); }); });
+      } },
+  ];
+  L.flow({ title: "Watch a deployed model being monitored, week by week", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

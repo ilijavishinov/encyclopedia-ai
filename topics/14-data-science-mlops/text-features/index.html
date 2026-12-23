@@ -89,5 +89,82 @@ function draw() {
   const all = new Set(); data.tr.forEach((d) => feats(d.t, ui.v.kind).forEach((f) => all.add(f))); L.readout("#ro", { "accuracy on new reviews": L.pct(m.acc, 1), "distinct features in training": all.size, "columns in the model": m.size, "features in your review": `${c.length} (${c.length - known.length} unknown)`, "example training review": `<span style="font-size:12px;font-weight:400">${data.tr[0].t}</span>` });
 }
 init(); draw();
+// ---- mechanism flow: one review through cleaning, features, columns, sparse row and linear score (reuses feats, hash and the lab's trained models at load) ----
+(() => {
+  const RAW = "The plot was NOT awful!", TXT = "the plot was not awful", TOK = TXT.split(" "), W1 = feats(TXT, "w1"), W2 = feats(TXT, "w2"), CH = feats(TXT, "ch"), PAD = "_" + TOK.join("_") + "_";
+  const trainSet = (k) => { const s = new Set(); data.tr.forEach((d) => feats(d.t, k).forEach((f) => s.add(f))); return s; }, S1 = trainSet("w1"), S2 = trainSet("w2"), SC = trainSet("ch");
+  const B = 256, HC = W2.map((f) => { const h = hash(f); return { f, col: h % B, sign: h >>> 31 ? -1 : 1, known: S2.has(f) }; });
+  const M1 = models.w114, M2 = models.w214, MC = models.ch14, c1 = M1.contrib(W1), c2 = M2.contrib(W2), s1 = M1.score(W1), s2 = M2.score(W2);
+  const TY = "the plot was not awfull", cT2 = M2.contrib(feats(TY, "w2")), sT2 = M2.score(feats(TY, "w2")), cTC = MC.contrib(feats(TY, "ch")).filter((q) => q[1] !== null).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])), sTC = MC.score(feats(TY, "ch"));
+  const sg = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2), verdict = (s) => (s > 0 ? "good" : "bad");
+  function bars(g, x, y, w, rows, b, s, title, { alpha = 1, max = 8 } = {}) {
+    const rh = Math.min(22, (g.H - y - 70) / Math.min(max, rows.length)), top = Math.max(0.4, ...rows.map((q) => Math.abs(q[1] || 0))), lw = w * 0.45, z = x + lw + (w - lw) / 2, sc = ((w - lw) / 2 - 34) / top;
+    g.text(x, y - 12, title, { size: 12.5, bold: true, align: "left" });
+    rows.slice(0, max).forEach(([f, v], i) => { const yy = y + i * rh, a = g.seg(alpha, i / (max + 2), (i + 2) / (max + 2)); g.text(x, yy + rh / 2, f, { size: 12, align: "left", mono: true, alpha: a, max: lw - 6, color: v === null ? "ink2" : "ink" });
+      if (v === null) { g.text(z, yy + rh / 2, "? unknown, ignored", { size: 11, color: "ink2", alpha: a }); return; }
+      g.box(Math.min(z, z + v * sc * a), yy + 3, Math.max(1, Math.abs(v * sc * a)), rh - 6, { fill: v > 0 ? "s1" : "s8", stroke: v > 0 ? "s1" : "s8", r: 3, lw: 0.5 });
+      g.text(v > 0 ? z + v * sc + 4 : z + v * sc - 4, yy + rh / 2, sg(v), { size: 11, mono: true, align: v > 0 ? "left" : "right", alpha: a }); });
+    const yy = y + Math.min(max, rows.length) * rh + 8, u = g.seg(alpha, 0.85, 1); g.line([[z, y - 2], [z, yy - 4]], { color: "axis", lw: 1 });
+    g.text(x, yy + 10, `offset ${sg(b)} → score ${sg(s)}`, { size: 12, align: "left", mono: true, alpha: u }); g.chip(x + w - 4, yy + 10, `${verdict(s)} (${L.pct(L.sigmoid(s), 0)})`, { tone: s > 0 ? "s1" : "s8", align: "right", alpha: u });
+  }
+  const steps = [
+    { how: 0, title: "Clean and split into tokens", dur: 3.5,
+      text: `The raw review is lowercased, punctuation becomes a space, and the text is cut at spaces: ${TOK.length} tokens. Here nothing else is removed; "not" must stay, it carries the meaning.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.4), v = g.seg(p, 0.45, 0.9), cx = g.W / 2;
+        g.text(cx, 50, RAW, { size: 20, mono: true, alpha: 1 - 0.6 * u }); g.arrow(cx, 72, cx, 102, { p: u });
+        g.text(cx, 124, TXT, { size: 20, mono: true, alpha: u }); g.arrow(cx, 146, cx, 176, { p: v });
+        const cw = Math.min(110, (g.W - 40) / TOK.length); TOK.forEach((t, i) => g.chip(cx + (i - (TOK.length - 1) / 2) * cw, 206, t, { tone: "s4", size: 13, alpha: g.seg(p, 0.5 + 0.08 * i, 0.6 + 0.08 * i), mono: true }));
+        g.text(cx, 250, `${TOK.length} tokens`, { size: 12.5, color: "ink2", alpha: v });
+      } },
+    { how: 1, title: "List the features", dur: 5,
+      text: `Single words give ${W1.length} features. Adding neighbouring pairs gives ${W2.length}, among them <i>not awful</i>. Letter groups slide a window of 3, 4 and 5 characters over "${PAD}" ("_" is a space): ${CH.length} features.`,
+      draw(g, p) {
+        const u1 = g.seg(p, 0.02, 0.2), u2 = g.seg(p, 0.2, 0.45), u3 = g.seg(p, 0.45, 1);
+        g.text(12, 22, "words", { size: 12.5, bold: true, align: "left", alpha: u1 }); let x = 110; W1.forEach((f) => { x += g.chip(x, 22, f, { tone: "s4", align: "left", alpha: u1, mono: true }) + 6; });
+        g.text(12, 62, "word pairs", { size: 12.5, bold: true, align: "left", alpha: u2 }); x = 110; W2.filter((f) => f.includes(" ")).forEach((f) => { x += g.chip(x, 62, f, { tone: f === "not awful" ? "s1" : "s4", align: "left", alpha: u2, mono: true }) + 6; });
+        g.text(12, 104, "letter groups", { size: 12.5, bold: true, align: "left", alpha: u3 });
+        const cw = Math.min(24, (g.W - 130) / PAD.length), x0 = 110, k = Math.min(PAD.length - 3, Math.floor(u3 * (PAD.length - 2)));
+        PAD.split("").forEach((ch, i) => { g.box(x0 + i * cw, 92, cw - 2, 24, { fill: i >= k && i < k + 3 ? "s7" : "surface", stroke: "axis", r: 3, lw: 1, alpha: u3 }); g.text(x0 + i * cw + cw / 2 - 1, 104, ch, { size: 13, mono: true, alpha: u3 }); });
+        const grams = []; for (let i = 0; i <= k; i++) grams.push(PAD.slice(i, i + 3)); const per = Math.floor((g.W - 120) / 52);
+        grams.forEach((q, i) => g.chip(x0 + (i % per) * 52, 140 + Math.floor(i / per) * 24, q, { tone: "s7", align: "left", mono: true, size: 11 }));
+        g.text(x0, g.H - 18, `3-letter groups so far: ${grams.length}; with 4 and 5 letters: ${CH.length} in all`, { size: 12, align: "left", color: "ink2", alpha: u3 });
+      } },
+    { how: 2, title: "Vocabulary from training, or hash to B columns", dur: 5,
+      text: `The 400 training reviews contain ${S1.size} distinct words, ${S2.size} words + pairs, ${SC.size} letter groups: one column each. Or skip the dictionary: hash each feature to one of $B$ = ${B} columns, with a sign bit $\\xi$.`,
+      draw(g, p) {
+        const cols = [14, g.W * 0.38, g.W * 0.62, g.W * 0.82], rh = Math.min(25, (g.H - 60) / (HC.length + 1));
+        ["feature", "in training?", "column h mod 256", "sign ξ"].forEach((t, k) => g.text(cols[k], 18, t, { size: 12, bold: true, align: "left", color: "ink2" }));
+        HC.forEach((q, i) => { const u = g.seg(p, 0.05 + 0.09 * i, 0.15 + 0.09 * i), y = 44 + i * rh;
+          g.text(cols[0], y, q.f, { size: 12.5, mono: true, align: "left", alpha: u, color: q.f === "not awful" ? "s1" : "ink" }); g.chip(cols[1], y, q.known ? "yes" : "no", { tone: q.known ? "good" : "bad", align: "left", size: 10.5, alpha: u });
+          g.text(cols[2], y, String(q.col), { size: 12.5, mono: true, align: "left", alpha: u }); g.text(cols[3], y, q.sign > 0 ? "+1" : "−1", { size: 12.5, mono: true, align: "left", alpha: u }); });
+      } },
+    { how: 3, title: "Fill the row: mostly zeros", dur: 4.5,
+      text: `With words + pairs and ${B} hashed columns the review becomes a row of ${B} numbers, of which only ${new Set(HC.map((q) => q.col)).size} are not zero (±1, scaled so the row has length 1). Only those are stored.`,
+      draw(g, p) {
+        const per = 32, cw = Math.min(20, (g.W - 28) / per), x0 = (g.W - per * cw) / 2, ch = Math.min(26, (g.H - 90) / (B / per)), y0 = 26;
+        const on = new Map(); HC.forEach((q, i) => { if (g.seg(p, 0.1 + 0.08 * i, 0.18 + 0.08 * i) > 0.5) on.set(q.col, (on.get(q.col) || 0) + q.sign); });
+        for (let c = 0; c < B; c++) { const x = x0 + (c % per) * cw, y = y0 + Math.floor(c / per) * ch, v = on.get(c);
+          g.box(x + 1, y + 1, cw - 2, ch - 2, { fill: v ? (v > 0 ? "s1" : "s8") : "grid", stroke: v ? "ink" : "grid", r: 2, lw: v ? 1.2 : 0.5, alpha: v ? 0.9 : 0.6 }); }
+        HC.forEach((q, i) => { const a = g.seg(p, 0.1 + 0.08 * i, 0.18 + 0.08 * i); if (a > 0.5 && q.f === "not awful") { const x = x0 + (q.col % per) * cw + cw / 2, y = y0 + Math.floor(q.col / per) * ch; g.text(x, y - 6, q.f, { size: 11, bold: true }); } });
+        g.text(g.W / 2, g.H - 18, `${on.size} of ${B} columns non-zero · blue +1, red −1`, { size: 12, color: "ink2" });
+      } },
+    { how: 4, title: "Score with a linear model: add one weight per feature", dur: 5,
+      text: `The trained weights (dictionary columns) are added up. Single words: <i>awful</i> outweighs <i>not</i>, score ${sg(s1)}, <b>${verdict(s1)}</b>. With pairs the feature <i>not awful</i> has its own weight and the sum flips to ${sg(s2)}, <b>${verdict(s2)}</b>.`,
+      draw(g, p) {
+        const w = (g.W - 40) / 2, sort = (c) => c.slice().sort((a, b) => Math.abs(b[1] || 0) - Math.abs(a[1] || 0));
+        bars(g, 12, 34, w, sort(c1), M1.b, s1, "single words", { alpha: g.seg(p, 0, 0.5), max: 9 });
+        bars(g, 28 + w, 34, w, sort(c2), M2.b, s2, "words + pairs", { alpha: g.seg(p, 0.5, 1), max: 9 });
+      } },
+    { how: 4, title: "A typo: letter groups still recognise the word", dur: 5,
+      text: `"the plot was not awfull": words + pairs know neither <i>awfull</i> nor <i>not awfull</i> (score ${sg(sT2)}, <b>${verdict(sT2)}</b>). Letter groups still find pieces like <i>t_aw</i> and <i>ot_aw</i>: score ${sg(sTC)}, <b>${verdict(sTC)}</b> (9 strongest of ${cTC.length} known groups shown).`,
+      draw(g, p) {
+        const w = (g.W - 40) / 2, sort = (c) => c.slice().sort((a, b) => (a[1] === null) - (b[1] === null) || Math.abs(b[1] || 0) - Math.abs(a[1] || 0));
+        bars(g, 12, 34, w, sort(cT2), M2.b, sT2, "words + pairs", { alpha: g.seg(p, 0, 0.5), max: 9 });
+        bars(g, 28 + w, 34, w, cTC, MC.b, sTC, "letter groups", { alpha: g.seg(p, 0.5, 1), max: 9 });
+      } },
+  ];
+  L.flow({ title: "Watch a review become a feature row and a score", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

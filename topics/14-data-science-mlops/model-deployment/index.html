@@ -104,5 +104,88 @@ function draw() {
   L.readout("#ro", { "wrong decisions": L.pct(me.err, 1), "cost per request": L.fmt(me.cost, 2), "average age of a prediction": me.age ? hrs(me.age) : "fresh", "predictions nobody uses": L.pct(me.waste, 0), "canary: time until it is stopped": hrs(n / (s * Q) + LAG), "canary: bad answers": Math.round(harm(s)).toLocaleString("en-US") });
 }
 draw();
+// ---- mechanism flow: package, choose a mode, contract, shadow, canary, roll back (reuses user(), quality() and the canary formulas) ----
+(() => {
+  const T = 24, r = 2 / 24, tau = 10 ** 1.7, MODES = ["batch", "cache", "online"], U = MODES.map((m) => user(T, r, tau, m)), QQ = MODES.map((m) => quality(m, T, r, tau));
+  const hiU = Math.max(2.6, ...U[0].x.map(Math.abs)) * 1.05;
+  const D = 0.02, n = (Z * Z * P0 * (1 - P0)) / D ** 2, run = (s) => ({ s, tn: n / (s * Q), stop: n / (s * Q) + LAG, harm: D * (n + s * Q * LAG) }), C10 = run(0.1), C100 = run(1);
+  const R = L.Random(7), SH = L.range(8).map(() => { const a = R.u(); const b = L.clamp(a + R.n(0, 0.12), 0, 1); return [a, b]; }), agree = SH.filter(([a, b]) => a > 0.5 === b > 0.5).length;
+  const pc = (v) => L.pct(v, 1);
+  const steps = [
+    { how: 0, title: "Package the model with everything it needs", dur: 4,
+      text: "Weights, the preprocessing code and the exact library versions go into one container image with a version tag. The same image then runs on a laptop, in the test system and on the servers, so it behaves the same everywhere.",
+      draw(g, p) {
+        const items = [["model weights", "s1"], ["preprocessing code", "s4"], ["pinned libraries", "s5"], ["start command", "s6"]], cx = g.W * 0.3, bw = Math.min(200, g.W * 0.34), by = 70, bh = g.H - 130;
+        g.box(cx - bw / 2, by, bw, bh, { fill: "surface", stroke: "ink2", dash: [6, 4], r: 10 }); g.text(cx, by - 14, "container image  model:v2", { size: 12.5, bold: true, mono: true });
+        items.forEach(([t, c], k) => { const u = g.seg(p, 0.05 + 0.13 * k, 0.2 + 0.13 * k), y0 = 18 + k * 8, y1 = by + 14 + k * ((bh - 24) / 4);
+          g.box(cx - bw / 2 + 12, g.lerp(y0 - 40, y1, u), bw - 24, (bh - 24) / 4 - 8, { tone: c, text: t, size: 12.5, alpha: u }); });
+        const v = g.seg(p, 0.65, 0.95), tg = ["laptop", "test system", "server 1", "server 2"], x2 = g.W * 0.66, w2 = g.W * 0.3, h2 = (g.H - 60) / 4 - 10;
+        tg.forEach((t, k) => { const y = 30 + k * (h2 + 10) + 10; g.arrow(cx + bw / 2 + 6, by + bh / 2, x2 - 6, y + h2 / 2, { p: v, color: "axis" });
+          g.box(x2, y, w2, h2, { tone: "s1", text: t, sub: "model:v2, same result", alpha: v, size: 12.5 }); });
+      } },
+    { how: 1, title: "Choose the mode: batch, cache or online", dur: 5,
+      text: `The lab's default user (visits twice a day, state remembered ~2 days), four days. Batch serves a nightly prediction (arriving 2 h late), the cache keeps an answer 24 h, online computes at each visit. Long-run: ${pc(QQ[0].err)} / ${pc(QQ[1].err)} / 0% wrong at cost ${QQ[0].cost.toFixed(2)} / ${QQ[1].cost.toFixed(2)} / 4.`,
+      draw(g, p) {
+        const x0 = 104, w = g.W - x0 - 14, rh = (g.H - 34) / 3, X = (t) => x0 + (t / HOURS) * w, tc = p * HOURS;
+        MODES.forEach((m, k) => { const u = U[k], y0 = 8 + k * rh, h = rh - 12, Y = (v) => y0 + h / 2 - (v / hiU) * (h / 2), col = CM[m];
+          g.text(10, y0 + h / 2 - 8, m, { size: 13, bold: true, align: "left", color: col }); g.text(10, y0 + h / 2 + 10, `${u.visits.filter((v) => v.t <= tc && !v.ok).length} of ${u.visits.filter((v) => v.t <= tc).length} wrong`, { size: 11, align: "left", color: "ink2" });
+          g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis", lw: 1, dash: [4, 3] });
+          const pts = []; for (let i = 0; i < u.ts.length && u.ts[i] <= tc; i += 3) pts.push([X(u.ts[i]), Y(u.x[i])]); g.line(pts, { color: "ink2", lw: 1.1, alpha: 0.7 });
+          u.served.forEach(([a, b, v]) => { if (a > tc) return; g.line([[X(a), Y(v)], [X(Math.min(b, tc)), Y(v)]], { color: col, lw: 3 }); });
+          u.visits.forEach((v) => { if (v.t > tc) return; g.dot(X(v.t), Y(v.val), 4.5, { tone: v.ok ? col : "s8" }); }); });
+        [0, 24, 48, 72, 96].forEach((t) => g.text(X(t), g.H - 12, t + " h", { size: 10.5, color: "ink2" }));
+      } },
+    { how: 2, title: "Define the contract", dur: 5,
+      text: "Toy requests. The contract fixes the input types, the output, a time limit of 100 ms and a default answer. A wrong input is refused at the door; a model that does not answer in time is replaced by the default, so the app never hangs.",
+      draw(g, p) {
+        const ax = 12, aw = 64, cx = g.W * 0.42, cw = g.W * 0.3, mx = g.W - 96, mw = 84, top = 24;
+        g.box(ax, top, aw, g.H - 48, { tone: "s1", text: "app" }); g.box(mx, top, mw, g.H - 48, { tone: "s3", text: "model:v2" });
+        g.box(cx, top, cw, g.H - 48, { fill: "surface", stroke: "ink2", r: 8 });
+        ["CONTRACT", "in:  user_id int,", "     basket list", "out: score 0–1", "limit: 100 ms", "default: 0.5"].forEach((t, k) => g.text(cx + 10, top + 18 + k * 18, t, { size: k ? 11.5 : 12, bold: !k, align: "left", mono: k > 0, max: cw - 16 }));
+        const reqs = [["{user_id: 81, basket: [3]}", "score 0.82 · 38 ms", "good", 1], ["{user_id: \"abc\"}", "refused: user_id must be int", "bad", 0], ["{user_id: 7, basket: []}", "no answer in 100 ms → 0.5", "s6", 2]];
+        reqs.forEach(([q, a, t, kind], k) => { const a0 = 0.05 + 0.31 * k, u = g.seg(p, a0, a0 + 0.14), v = g.seg(p, a0 + 0.14, a0 + 0.28), y = top + 136 + k * ((g.H - top - 160) / 3 + 4);
+          const xa = ax + aw, xb = kind === 0 ? cx : mx; if (y > g.H - 30) return;
+          g.arrow(xa + 4, y, g.lerp(xa + 4, xb - 4, u), y, { p: u > 0 ? 1 : 0, color: "ink2" }); g.text(xa + 8, y - 11, q, { size: 10.5, align: "left", mono: true, alpha: u, max: cx - xa - 12 });
+          if (kind === 2 && u >= 1) { const tm = Math.round(100 * L.clamp(v * 1.2, 0, 1)); g.text(cx + cw / 2, y - 11, `timer ${tm} ms`, { size: 10.5, mono: true, color: tm >= 100 ? "bad" : "ink2" }); }
+          if (v > 0) { g.arrow(xb - 4, y + 12, g.lerp(xb - 4, xa + 4, v), y + 12, { color: t, p: 1, alpha: v }); g.chip(cx + cw / 2, y + 26, a, { tone: t, alpha: v, size: 10.5 }); } });
+      } },
+    { how: 3, title: "Shadow test: answers are only recorded", dur: 4.5,
+      text: `Toy scores. Every real request goes to both versions; users only ever see v1's answer, v2's is written to a log. Here v2 makes the same yes/no decision in ${agree} of 8 requests; the mismatches are checked before any user sees v2.`,
+      draw(g, p) {
+        const cols = [g.W * 0.12, g.W * 0.32, g.W * 0.52, g.W * 0.76], rh = Math.min(28, (g.H - 50) / 9);
+        ["request", "v1 → user", "v2 → log only", "same decision?"].forEach((t, k) => g.text(cols[k], 16, t, { size: 12, bold: true, color: k === 2 ? "s3" : k === 1 ? "s1" : "ink2" }));
+        SH.forEach(([a, b], k) => { const u = g.seg(p, 0.05 + 0.1 * k, 0.15 + 0.1 * k), y = 42 + k * rh, same = a > 0.5 === b > 0.5;
+          g.text(cols[0], y, `#${k + 1}`, { size: 12, mono: true, alpha: u }); g.text(cols[1], y, a.toFixed(2), { size: 12.5, mono: true, alpha: u, color: "s1" });
+          g.text(cols[2], y, b.toFixed(2), { size: 12.5, mono: true, alpha: u, color: "s3" }); if (u > 0.8) g.chip(cols[3], y, same ? "yes" : "no", { tone: same ? "good" : "bad", size: 10.5 }); });
+        g.text(g.W / 2, g.H - 14, `agreement ${agree}/8 · users saw only v1`, { size: 12.5, bold: true, alpha: g.seg(p, 0.88, 1) });
+      } },
+    { how: 4, title: "Canary: a small share first, then wider", dur: 5.5,
+      text: `v2 makes 2 points more errors. With 10% of 10,000 requests per hour, ${Math.round(n).toLocaleString("en-US")} requests are needed to be sure (${C10.tn.toFixed(1)} h), results arrive 3 h late: stopped after ${C10.stop.toFixed(1)} h with ${Math.round(C10.harm)} bad answers. With 100% at once: ${C100.stop.toFixed(1)} h but ${Math.round(C100.harm)}.`,
+      draw(g, p) {
+        const x0 = 110, w = g.W - x0 - 20, tmax = 6, X = (t) => x0 + (t / tmax) * w, t = p * tmax, rows = [[C10, "10% of traffic", "s2"], [C100, "100% at once", "s8"]], rh = (g.H - 60) / 2;
+        rows.forEach(([c, lb, col], k) => { const y = 34 + k * rh, h = 30, tt = Math.min(t, c.stop);
+          g.text(10, y + h / 2, lb, { size: 12.5, bold: true, align: "left" });
+          g.box(X(0), y, X(Math.min(tt, c.tn)) - X(0), h, { tone: "s1", r: 4, lw: 1 }); if (tt > c.tn) g.box(X(c.tn), y, X(tt) - X(c.tn), h, { tone: "s6", r: 4, lw: 1, dash: [4, 3] });
+          if (tt >= c.tn && X(c.stop) - X(c.tn) > 90) g.text((X(c.tn) + X(Math.min(tt, c.stop))) / 2, y + h / 2, "waiting for results", { size: 10.5, color: "ink2", max: X(tt) - X(c.tn) - 6 });
+          if (X(c.tn) - X(0) > 70) g.text((X(0) + X(Math.min(tt, c.tn))) / 2, y + h / 2, "collecting", { size: 10.5, color: "ink2", max: X(Math.min(tt, c.tn)) - X(0) - 6 });
+          const bad = D * c.s * Q * tt; g.text(x0, y + h + 20, `bad answers so far: ${Math.round(bad)}`, { size: 12, align: "left", mono: true });
+          if (t >= c.stop) g.chip(X(c.stop), y - 14, `stopped at ${c.stop.toFixed(1)} h`, { tone: "bad", size: 10.5, align: c.stop > 4 ? "right" : "center" }); });
+        g.line([[X(t), 12], [X(t), g.H - 34]], { color: "accent", lw: 1.5 });
+        [0, 1, 2, 3, 4, 5, 6].forEach((h) => g.text(X(h), g.H - 20, h + " h", { size: 10.5, color: "ink2" }));
+      } },
+    { how: 5, title: "Keep the old version: roll back with one switch", dur: 4,
+      text: "The router only points at a version tag. v1 was never deleted and is still warm, so when the canary is stopped the pointer flips back and every request is served by v1 again within seconds.",
+      draw(g, p) {
+        const u = g.seg(p, 0.35, 0.6), cx = g.W * 0.42, cy = g.H / 2, vx = g.W - 190;
+        g.box(14, cy - 30, 110, 60, { tone: "s1", text: "users" }); g.box(cx - 60, cy - 30, 120, 60, { fill: "surface", stroke: "ink2", text: "router", sub: u < 0.5 ? "→ model:v2" : "→ model:v1" });
+        g.arrow(128, cy, cx - 64, cy, { color: "ink2" });
+        const y1 = cy - 80, y2 = cy + 30; g.box(vx, y1, 170, 50, { tone: "s3", text: "model:v1", sub: "kept, still running" }); g.box(vx, y2, 170, 50, { tone: "bad", text: "model:v2", sub: u > 0.5 ? "stopped" : "canary, broken", alpha: 1 - 0.5 * u });
+        g.arrow(cx + 64, cy, vx - 4, y2 + 25, { color: "bad", alpha: 1 - u, lw: 2 }); g.arrow(cx + 64, cy, vx - 4, y1 + 25, { color: "s3", alpha: u, lw: 2.2 });
+        const k = g.seg(p, 0.6, 1); for (let i = 0; i < 4; i++) { const q = (k * 1.6 + i / 4) % 1; if (k > 0) { const [x, y] = g.along([[128, cy], [cx + 64, cy], [vx - 4, y1 + 25]], q); if (x < cx - 66 || x > cx + 66) g.dot(x, y, 4, { tone: "s1" }); } }
+        g.chip(cx, cy + 70, "one switch", { tone: "accent", alpha: u });
+      } },
+  ];
+  L.flow({ title: "Watch a model go live: package, serve, guard, shadow, canary, roll back", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

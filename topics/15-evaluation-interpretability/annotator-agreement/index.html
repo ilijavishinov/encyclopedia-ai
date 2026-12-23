@@ -104,5 +104,77 @@ function draw() {
   L.readout("#ro", { "pairwise agreement P̄": L.fmt(a.Pbar, 3), "Fleiss' κ": L.fmt(a.kappa, 3), "Krippendorff's α": L.fmt(a.alpha, 3), "single annotator accuracy": L.pct(a.single, 1), "majority vote accuracy": L.pct(a.mv, 1), "Dawid–Skene accuracy": L.pct(a.ds, 1), "DS estimate of annotator 1": L.fmt(a.est[0], 2) + " (true " + L.fmt(accs[0], 2) + ")" });
 }
 init(); draw();
+// ---- mechanism flow: the lab's default labels (400 items, 5 annotators, 3 categories) counted, voted and weighted; then the same with annotator 1 as a spammer ----
+(() => {
+  const K = ui.v.K, Rr = 5, NS = 16, A = byR[Rr - 1], TR = truth.slice(), LB = lab.map((l) => l.slice()), AC = accs.slice();
+  function gen(spam) { // the lab's init() with the spammer box ticked, same seed and draw order
+    const R = L.Random(seed), m = Math.max(ui.v.maj, 1 / K), prior = L.range(K).map((k) => (k ? (1 - m) / (K - 1) : m)), OFF = [0.04, -0.03, 0.02, -0.05, 0.03, -0.01, 0.05, -0.04, 0.01, -0.02];
+    const ac = L.range(RMAX).map((a) => (spam && a === 0 ? 1 / K : L.clamp(ui.v.acc + OFF[a], 0.3, 0.995))), tr = L.range(N).map(() => R.categorical(prior));
+    const lb = ac.map((a, j) => tr.map((t) => { if (spam && j === 0) return R.int(K); if (R.u() < a) return t; const o = R.int(K - 1); return o >= t ? o + 1 : o; })); return { ac, tr, lb };
+  }
+  function em(tr, lb) { // majority vote and Dawid–Skene as in agg(), keeping every iteration's estimates
+    const T = L.Random(7), cnt = tr.map((_, i) => { const c = new Array(K).fill(0); for (let a = 0; a < Rr; a++) c[lb[a][i]]++; return c; });
+    const mv = cnt.map((c) => { const mx = Math.max(...c), ties = L.range(K).filter((k) => c[k] === mx); return ties[T.int(ties.length)]; });
+    let post = cnt.map((c) => c.map((v) => (v + 0.01) / (Rr + 0.01 * K))); const hist = [];
+    for (let it = 0; it < 25; it++) { const est = L.range(Rr).map((a) => { let s = 0; for (let i = 0; i < N; i++) s += post[i][lb[a][i]]; return L.clamp(s / N, 0.02, 0.98); });
+      const pri = L.range(K).map((k) => L.mean(post.map((p) => p[k])) + 1e-6), la = est.map((e) => Math.log(e)), lbb = est.map((e) => Math.log((1 - e) / (K - 1)));
+      post = tr.map((_, i) => { const lg = new Array(K); for (let k = 0; k < K; k++) { let s = Math.log(pri[k]); for (let a = 0; a < Rr; a++) s += lb[a][i] === k ? la[a] : lbb[a]; lg[k] = s; } return L.softmax(lg); });
+      hist.push({ est, acc: L.mean(post.map((p, i) => (L.argmax(p) === tr[i] ? 1 : 0))) }); }
+    return { cnt, mv, mvAcc: L.mean(mv.map((v, i) => (v === tr[i] ? 1 : 0))), hist };
+  }
+  const D = em(TR, LB), Sg = gen(true), S = em(Sg.tr, Sg.lb), pk = L.range(K).map((k) => L.mean(D.cnt.map((c) => c[k] / Rr))), Pe = L.sum(pk.map((v) => v * v));
+  const itemAgree = D.cnt.map((c) => (L.sum(c.map((v) => v * v)) - Rr) / (Rr * (Rr - 1))), f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3), pc = (v) => L.pct(v, 1);
+  function grid(g, { rows = Rr, mv = 0, agree = 0, crosses = 0, lb = LB, tr = TR, mvl = D.mv } = {}) {
+    const x0 = 96, cw = Math.min(34, (g.W - x0 - 12) / NS), ch = Math.min(24, (g.H - 110) / (Rr + 2)), y0 = 16;
+    const cell = (r, i, v, al = 1, cross = false) => { const x = x0 + i * cw, y = y0 + r * ch; g.box(x + 1.5, y + 1.5, cw - 3, ch - 3, { fill: CC[v], stroke: CC[v], r: 3, lw: 0.5, alpha: 0.85 * al }); if (cross) g.text(x + cw / 2, y + ch / 2, "×", { size: 13, bold: true, color: "ink", alpha: al }); };
+    g.text(x0 - 8, y0 + ch / 2, "truth", { size: 11, color: "ink2", align: "right" }); for (let i = 0; i < NS; i++) cell(0, i, tr[i]);
+    for (let a = 0; a < rows; a++) { g.text(x0 - 8, y0 + (a + 1) * ch + ch / 2, lb === LB ? "annotator " + (a + 1) : a ? "annotator " + (a + 1) : "1 (spammer)", { size: 11, color: "ink2", align: "right" }); for (let i = 0; i < NS; i++) cell(a + 1, i, lb[a][i], 1, crosses > 0.5 && lb[a][i] !== tr[i]); }
+    if (mv > 0) { g.text(x0 - 8, y0 + (Rr + 1) * ch + ch / 2 + 6, "majority", { size: 11, bold: true, align: "right", alpha: mv }); for (let i = 0; i < NS; i++) if (i / NS < mv) { const x = x0 + i * cw, y = y0 + (Rr + 1) * ch + 6; g.box(x + 1.5, y + 1.5, cw - 3, ch - 3, { fill: CC[mvl[i]], stroke: "ink", r: 3, lw: 1.2 }); if (mvl[i] !== tr[i]) g.text(x + cw / 2, y + ch / 2, "×", { size: 13, bold: true }); } }
+    if (agree > 0) D.cnt.slice(0, NS).forEach((c, i) => { if (i / NS >= agree) return; const x = x0 + i * cw + cw / 2, y = y0 + (Rr + 1) * ch + 14; g.text(x, y, c.join(""), { size: 10.5, mono: true, color: "ink2" }); g.text(x, y + 16, f2(itemAgree[i]), { size: 10.5, mono: true, bold: true }); });
+    return { x0, cw, ch, y0 };
+  }
+  const steps = [
+    { how: 0, title: "Several annotators label the same items", dur: 3.5,
+      text: `The lab's default world: 400 items, 3 categories, 5 annotators who are each right about 75% of the time. The first ${NS} items are shown; × marks a label that disagrees with the (normally unknown) truth.`,
+      draw(g, p) { grid(g, { crosses: g.seg(p, 0.5, 0.7) }); } },
+    { how: 1, title: "Count the votes and the agreeing pairs per item", dur: 4.5,
+      text: `For each item count the votes per category ($n_{ik}$, shown as A B C) and the share of the 10 annotator pairs that agree: $\\sum_k n_{ik}(n_{ik}-1)/(R(R-1))$. Votes 3-1-1: 3 of the 10 pairs agree = 0.30; 5-0-0: all 10 = 1.`,
+      draw(g, p) { const G = grid(g, { agree: g.seg(p, 0.05, 0.9) }); g.text(G.x0 - 8, G.y0 + (Rr + 1) * G.ch + 14, "votes A B C", { size: 11, color: "ink2", align: "right" }); g.text(G.x0 - 8, G.y0 + (Rr + 1) * G.ch + 30, "agreement", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 2, title: "Subtract chance: Fleiss' kappa", dur: 5,
+      text: `Average item agreement over all 400 items: $\\bar P$ = ${f3(A.Pbar)}. Overall category shares ${pk.map(f2).join(", ")} give chance agreement $\\bar P_e=\\sum_k p_k^2$ = ${f3(Pe)}. Kappa $=(\\bar P-\\bar P_e)/(1-\\bar P_e)$ = ${f3(A.kappa)}, although each annotator is right 75% of the time.`,
+      draw(g, p) {
+        const x0 = 40, w = g.W - 80, Y0 = g.H - 60, h = g.H - 120, X = (v) => x0 + v * w, u = g.seg(p, 0.05, 0.3), v = g.seg(p, 0.35, 0.6), z = g.seg(p, 0.65, 0.95);
+        g.text(x0, 24, "category shares p_k", { size: 12, bold: true, align: "left" }); let cx = x0; pk.forEach((q, k) => { g.box(cx, 36, w * q * u, 26, { fill: CC[k], stroke: CC[k], r: 3, lw: 0.5 }); if (u > 0.9) g.text(cx + (w * q) / 2, 49, `${"ABC"[k]} ${f2(q)}`, { size: 11.5, bold: true, color: "#ffffff" }); cx += w * q; });
+        const by = 110; g.line([[x0, by + 40], [x0 + w, by + 40]], { color: "axis", lw: 1 }); [0, 0.25, 0.5, 0.75, 1].forEach((t) => g.text(X(t), by + 54, String(t), { size: 10.5, color: "ink2" }));
+        g.box(x0, by, X(Pe) - x0, 34, { fill: "ink2", stroke: "ink2", r: 3, lw: 0.5, alpha: v * 0.6 }); g.text(X(Pe) / 2 + x0 / 2, by + 17, `chance ${f3(Pe)}`, { size: 11.5, bold: true, alpha: v, color: "#ffffff" });
+        g.box(X(Pe), by, (X(A.Pbar) - X(Pe)) * v, 34, { fill: "s3", stroke: "s3", r: 3, lw: 0.5 }); g.text(X(A.Pbar) + 6, by + 17, `P̄ = ${f3(A.Pbar)}`, { size: 11.5, bold: true, align: "left", alpha: v });
+        g.ctx.save(); g.ctx.setLineDash([4, 3]); g.ctx.strokeStyle = g.c("ink"); g.ctx.globalAlpha = z; g.ctx.strokeRect(X(Pe), by - 6, X(1) - X(Pe), 46); g.ctx.restore();
+        g.text(x0, by + 90, `κ = (${f3(A.Pbar)} − ${f3(Pe)}) / (1 − ${f3(Pe)}) = ${f3(A.kappa)}`, { size: 14, mono: true, align: "left", alpha: z });
+        g.text(x0, by + 116, `the green part of the dashed box: share of the possible improvement over chance · Krippendorff's α = ${f3(A.alpha)}`, { size: 11.5, color: "ink2", align: "left", alpha: z, max: w });
+      } },
+    { how: 3, title: "Aggregate: majority vote", dur: 4,
+      text: `Each item takes the category with the most votes (ties broken at random). Over all 400 items the majority is right ${pc(D.mvAcc)} of the time, against about 75% for one annotator: independent errors cancel.`,
+      draw(g, p) { grid(g, { mv: g.seg(p, 0.1, 0.9) }); } },
+    { how: 3, title: "Dawid–Skene: estimate who is reliable (EM)", dur: 5.5,
+      text: `Now tick the lab's spammer box: annotator 1 answers at random. EM alternates: guess each item's label from weighted votes, then re-estimate each annotator's accuracy from those guesses. Annotator 1 sinks to ${f2(S.hist[24].est[0])} and loses its weight: ${pc(S.hist[24].acc)} right, majority vote ${pc(S.mvAcc)}.`,
+      draw(g, p) {
+        const it = Math.min(24, Math.floor(g.seg(p, 0.05, 0.85) * 25)), H = S.hist[it], x0 = 140, w = g.W - x0 - 90, rh = (g.H - 70) / Rr, X = (v) => x0 + ((v - 0.2) / 0.8) * w;
+        g.text(12, 18, `EM iteration ${it + 1} of 25`, { size: 13, bold: true, align: "left" }); g.text(g.W - 12, 18, `items right: ${pc(H.acc)}`, { size: 12.5, bold: true, align: "right", color: "s3" });
+        for (let a = 0; a < Rr; a++) { const y = 40 + a * rh, e = H.est[a], t = Sg.ac[a]; g.text(x0 - 10, y + rh / 2 - 4, a ? `annotator ${a + 1}` : "1 (spammer)", { size: 12, align: "right", bold: !a });
+          g.box(x0, y + 4, X(e) - x0, rh - 16, { fill: a ? "s3" : "s8", stroke: a ? "s3" : "s8", r: 3, lw: 0.5 }); g.line([[X(t), y], [X(t), y + rh - 8]], { color: "ink", lw: 2 }); g.text(Math.max(X(e), X(t)) + 6, y + rh / 2 - 4, f2(e), { size: 11.5, mono: true, align: "left" }); }
+        [0.2, 1 / 3, 0.6, 1].forEach((v) => g.text(X(v), g.H - 14, v === 1 / 3 ? "chance" : String(v), { size: 10.5, color: "ink2" })); g.text(g.W - 12, g.H - 14, "bar: estimate · line: true", { size: 10.5, color: "ink2", align: "right" });
+      } },
+    { how: 4, title: "Remaining label noise lowers and squeezes scores", dur: 4.5,
+      text: `Toy arithmetic: test labels from the majority vote are right $q$ = ${pc(D.mvAcc)}. If label errors are random, a model with true accuracy 90% measures about ${pc(0.9 * D.mvAcc + (0.1 * (1 - D.mvAcc)) / (K - 1))} and one with 95% about ${pc(0.95 * D.mvAcc + (0.05 * (1 - D.mvAcc)) / (K - 1))}: both drop, the gap shrinks. Errors that are not random can even swap them.`,
+      draw(g, p) {
+        const q = D.mvAcc, meas = (a) => a * q + ((1 - a) * (1 - q)) / (K - 1), rows = [["model A", 0.9], ["model B", 0.95]], x0 = 120, w = g.W - x0 - 90, X = (v) => x0 + ((v - 0.7) / 0.3) * w, u = g.seg(p, 0.1, 0.4), v = g.seg(p, 0.5, 0.9);
+        rows.forEach(([nm, a], k) => { const y = 50 + k * 90; g.text(x0 - 12, y + 14, nm, { size: 13, bold: true, align: "right" });
+          g.box(x0, y, (X(a) - x0) * u, 22, { fill: "s1", stroke: "s1", r: 3, lw: 0.5 }); g.text(X(a) * 1 + 6, y + 11, `true ${pc(a)}`, { size: 11.5, align: "left", alpha: u });
+          g.box(x0, y + 30, (X(meas(a)) - x0) * v, 22, { fill: "s2", stroke: "s2", r: 3, lw: 0.5 }); g.text(X(meas(a)) + 6, y + 41, `measured ${pc(meas(a))}`, { size: 11.5, align: "left", alpha: v }); });
+        [0.7, 0.8, 0.9, 1].forEach((t) => g.text(X(t), g.H - 14, L.pct(t, 0), { size: 10.5, color: "ink2" }));
+      } },
+  ];
+  L.flow({ title: "Watch labels being checked and combined: agreement, kappa, majority, Dawid–Skene", steps, height: (w) => Math.max(320, Math.min(370, w * 0.53)) });
+})();
 </script>
 </body></html>
