@@ -102,5 +102,57 @@ function draw() {
   L.readout("#ro", { "recall": L.pct(V.recall, 0), "precision": L.pct(V.precision, 0), "ROC AUC (original → now)": `${L.fmt(base.auc, 3)} → ${L.fmt(V.auc, 3)}`, "average predicted risk": `${L.pct(V.risk, 1)} (true ${L.pct(ui.v.pi, 0)})`, "odds factor w": L.fmt(cur.w, 1), "equivalent threshold on the original model": L.pct(1 / (1 + cur.w), 1) });
 }
 init(); draw();
+
+// ---- mechanism flow: the lab's start training set (800 rows, 5% rare, seed 3) resampled three ways, then trained and corrected ----
+(() => {
+  const RAW = raw.map((d) => d.slice()), A = RAW.filter((d) => !d[2]), B = RAW.filter((d) => d[2]), t = 0.5, K5 = ui.v.k, pc = (v) => L.pct(v, 0);
+  const R1 = L.Random(seed + 11), keep = R1.shuffle(A.slice()).slice(0, Math.round(B.length * (1 - t) / t)), keepS = new Set(keep);
+  const need = Math.round(A.length * t / (1 - t)) - B.length, R2 = L.Random(seed + 11), copies = new Map(); for (let q = 0; q < need; q++) { const b = B[R2.int(B.length)]; copies.set(b, (copies.get(b) || 0) + 1); }
+  const R3 = L.Random(seed + 11), nb = new Map(B.map((b) => [b, B.filter((o) => o !== b).sort((p, o) => L.dist2(p, b) - L.dist2(o, b)).slice(0, K5)])), syn = [];
+  for (let q = 0; q < need; q++) { const b = B[R3.int(B.length)], c = nb.get(b)[R3.int(K5)], u = R3.u(); syn.push({ b, c, u, x: b[0] + u * (c[0] - b[0]), y: b[1] + u * (c[1] - b[1]) }); }
+  const top3 = [...copies].sort((p, q) => q[1] - p[1]).filter((e, i, arr) => i < 3 || false).map((e) => e[0]), OV = [...RAW, ...[...copies].flatMap(([b, k]) => L.range(k).map(() => [b[0], b[1], 1, 1]))], m0 = fit(RAW), m1 = fit(OV), a0 = assess(m0), a1 = assess(m1);
+  const s1 = 0.5, r = B.length / RAW.length, w = (s1 / (1 - s1)) / (r / (1 - r)), m1c = (x, y) => undo(m1(x, y), w), a1c = assess(m1c);
+  const GN = 40, grid = (m) => L.range(GN * GN).map((q) => m(-3.9 + 7.8 * ((q % GN) + 0.5) / GN, 3.6 - 6.8 * (Math.floor(q / GN) + 0.5) / GN)), F0 = grid(m0), F1 = grid(m1), F1c = grid(m1c);
+  const ex = syn[0], probe = [B[0][0], B[0][1]], pP = m1(...probe), pC = m1c(...probe);
+  function plane(g, x0, y0, w, h, { pts = RAW, alpha = (d) => 1, F = null, title } = {}) {
+    const X = (v) => x0 + ((v + 3.9) / 7.8) * w, Y = (v) => y0 + ((3.6 - v) / 6.8) * h;
+    if (F) { const cw = w / GN, ch = h / GN; F.forEach((p, q) => { if (p > 0.5) { g.ctx.fillStyle = g.a("s2", 0.22); g.ctx.fillRect(x0 + (q % GN) * cw, y0 + Math.floor(q / GN) * ch, cw + 0.5, ch + 0.5); } }); }
+    g.line([[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]], { color: "axis", lw: 1, close: true }); if (title) g.text(x0, y0 - 10, title, { size: 11.5, bold: true, align: "left", max: w });
+    pts.forEach((d) => { const a = alpha(d); if (a > 0.01 && !d[2]) g.dot(X(d[0]), Y(d[1]), 2.2, { tone: "s1", alpha: 0.5 * a }); }); pts.forEach((d) => { const a = alpha(d); if (a > 0.01 && d[2]) g.dot(X(d[0]), Y(d[1]), 3.6, { tone: "s2", alpha: a }); });
+    return { X, Y };
+  }
+  const box = (g) => { const h = g.H - 40, w = Math.min(g.W * 0.58, h * 7.8 / 6.8); return [14, 26, w, h]; };
+  const side = (g, lines) => { const [x0, , w] = box(g), sx = x0 + w + 20, sw = g.W - sx - 10; lines.forEach(([s, o], i) => g.wrap(sx, 30 + i * 52, s, sw, { size: 12.5, bold: !!(o && o.bold), color: (o && o.color) || "ink", alpha: o && o.alpha != null ? o.alpha : 1 })); };
+  const steps = [
+    { how: 0, title: "Split first, resample only the training part", dur: 3.5,
+      text: `The lab's training set: ${RAW.length} payments, ${B.length} of them rare (${pc(r)}). Test scores are computed under the real mix of ${pc(ui.v.pi)}, which is never touched.`,
+      draw(g, p) { const [x0, y0, w, h] = box(g); plane(g, x0, y0, w, h, { title: "training rows" });
+        side(g, [[`${A.length} common`, { color: "s1", bold: true }], [`${B.length} rare`, { color: "s2", bold: true }], ["test: real mix, untouched", { alpha: g.seg(p, 0.5, 0.8) }]]); } },
+    { how: 1, title: "Undersample: drop most common rows", dur: 4,
+      text: `Keep all ${B.length} rare cases and a random ${keep.length} of the ${A.length} common ones, so the mix is 50:50. Fast and tiny, but ${A.length - keep.length} real rows are thrown away.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.8), [x0, y0, w, h] = box(g); plane(g, x0, y0, w, h, { alpha: (d) => (d[2] || keepS.has(d) ? 1 : 1 - u), title: "after undersampling" });
+        side(g, [[`common: ${Math.round(g.lerp(A.length, keep.length, u))}`, { color: "s1", bold: true }], [`rare: ${B.length}`, { color: "s2", bold: true }], [`${RAW.length} → ${B.length + keep.length} rows`, { alpha: g.seg(p, 0.8, 1) }]]); } },
+    { how: 2, title: "Oversample: copy rare rows at random", dur: 4,
+      text: `Draw ${need} rare rows with replacement and add the copies, until rare and common are equal (${A.length} each). The ring size shows how many copies a point got (the three most copied are labelled). No new information: each copy sits exactly on its original.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8), [x0, y0, w, h] = box(g), P = plane(g, x0, y0, w, h, { title: "after oversampling" });
+        [...copies].forEach(([b, k], i) => { if (i / copies.size > u) return; g.ring(P.X(b[0]), P.Y(b[1]), 3 + Math.sqrt(k) * 1.6, { tone: "s2", alpha: 0.6, lw: 1.5 }); if (top3.includes(b)) g.text(P.X(b[0]) + 12, P.Y(b[1]) - 9, `×${k}`, { size: 10.5, bold: true, align: "left" }); });
+        side(g, [[`common: ${A.length}`, { color: "s1", bold: true }], [`rare: ${B.length} + ${Math.round(need * u)} copies`, { color: "s2", bold: true }]]); } },
+    { how: 3, title: "SMOTE: new points between rare neighbours", dur: 5,
+      text: `Take a rare case, find its ${K5} nearest rare neighbours, pick one, and place a new point at a random fraction $u$ of the way: here $u=${ex.u.toFixed(2)}$. Repeated ${need} times, the synthetic points (yellow) fill the space between rare cases, also where common ones live.`,
+      draw(g, p) { const [x0, y0, w, h] = box(g), P = plane(g, x0, y0, w, h, { title: "SMOTE" }), u1 = g.seg(p, 0, 0.25), u2 = g.seg(p, 0.25, 0.45), u3 = g.seg(p, 0.45, 0.6), u4 = g.seg(p, 0.65, 1);
+        const bx = P.X(ex.b[0]), by = P.Y(ex.b[1]); g.ring(bx, by, 9, { tone: "ink", alpha: u1 }); nb.get(ex.b).forEach((c) => g.line([[bx, by], [P.X(c[0]), P.Y(c[1])]], { color: "ink2", lw: 1, dash: [3, 3], alpha: u1 }));
+        g.line([[bx, by], [P.X(ex.c[0]), P.Y(ex.c[1])]], { color: "ink", lw: 2, alpha: u2 }); const nx = g.lerp(bx, P.X(ex.c[0]), ex.u * u3), ny = g.lerp(by, P.Y(ex.c[1]), ex.u * u3); g.dot(nx, ny, 5, { tone: "s4", alpha: u3 > 0 ? 1 : 0, stroke: "ink" });
+        syn.slice(1, 1 + Math.round(u4 * (syn.length - 1))).forEach((s) => g.dot(P.X(s.x), P.Y(s.y), 2.2, { tone: "s4", alpha: 0.7 }));
+        side(g, [["1. a rare case", { alpha: u1 }], [`2. one of its ${K5} rare neighbours`, { alpha: u2 }], [`3. new point at u = ${ex.u.toFixed(2)} of the way`, { alpha: u3, color: "s4", bold: true }], [`4. repeat: ${Math.round(u4 * need)} synthetic`, { alpha: u4 }]]); } },
+    { how: 4, title: "Train: the alarm region grows", dur: 4.5,
+      text: `The same logistic model, trained on the original rows and on the oversampled rows. At the default threshold of 50% the alarm region (shaded) grows: recall ${pc(a0.recall)} → ${pc(a1.recall)}, precision ${pc(a0.precision)} → ${pc(a1.precision)}. The ranking barely changes: AUC ${a0.auc.toFixed(2)} and ${a1.auc.toFixed(2)}.`,
+      draw(g, p) { const h = g.H - 60, w = Math.min((g.W - 40) / 2, h * 7.8 / 6.8); plane(g, 14, 30, w, h, { F: F0, title: `original: recall ${pc(a0.recall)}` }); plane(g, 34 + w, 30, w, h, { F: g.seg(p, 0.3, 0.6) > 0.5 ? F1 : null, pts: RAW, title: `oversampled: recall ${pc(a1.recall)}` }); } },
+    { how: 4, title: "Correct the probabilities for the fake mix", dur: 4.5,
+      text: `The balanced model believes half of all payments are rare, so its odds are ${w.toFixed(1)} times too high. Dividing the odds by $w=${w.toFixed(1)}$: $p'=p/(p+(1-p)w)$. For one rare training case $p=${pP.toFixed(2)}$ becomes $p'=${pC.toFixed(2)}$. The average risk falls from ${L.pct(a1.risk, 1)} to ${L.pct(a1c.risk, 1)} (true ${pc(ui.v.pi)}), and the alarm region shrinks back.`,
+      draw(g, p) { const h = g.H - 60, w2 = Math.min((g.W - 40) / 2, h * 7.8 / 6.8), u = g.seg(p, 0.3, 0.6); plane(g, 14, 30, w2, h, { F: F1, title: "oversampled, raw p" }); const P = plane(g, 34 + w2, 30, w2, h, { F: u > 0.5 ? F1c : F1, title: "after dividing the odds by w" });
+        g.ring(P.X(probe[0]), P.Y(probe[1]), 9, { tone: "ink" }); g.chip(P.X(probe[0]) + 12, P.Y(probe[1]) - 16, `p = ${(u > 0.5 ? pC : pP).toFixed(2)}`, { tone: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch resampling run: undersample, oversample, SMOTE, train, correct", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

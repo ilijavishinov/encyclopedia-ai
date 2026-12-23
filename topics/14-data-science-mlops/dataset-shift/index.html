@@ -93,5 +93,86 @@ function draw() {
   L.readout("#ro", { "accuracy in training": L.pct(R.base, 1), "old model now": L.pct(R.acc.none, 1), "best repair without new labels": (() => { const k = R.acc.wx >= R.acc.pr ? "wx" : "pr"; return R.acc[k] < R.acc.none + 0.002 ? "none helps" : `${k === "wx" ? "reweighting" : "class share"}: ${L.pct(R.acc[k], 1)}`; })(), "retrained on new labels": L.pct(R.acc.new, 1), "effective rows after reweighting (of 1,000)": L.fmt(R.neff, R.neff < 10 ? 1 : 0), "share of y = 1: true / estimated": `${L.pct(R.piNew, 0)} / ${L.pct(R.ph, 0)}`, "PSI": R.psi.toFixed(2) });
 }
 draw();
+
+// ---- mechanism flow: diagnose, then each repair run on the lab's own exact worlds (shift sizes as in "Try this") ----
+(() => {
+  const C = study("cov", 0.6), Cmax = study("cov", 1), Lb = study("lab", 1), K = study("con", 0.6), pc = (v) => L.pct(v, 0);
+  const old = Lb.f.none, tpr = rate(Lb.A, old, (i) => Lb.A.eta[i]), fpr = rate(Lb.A, old, (i) => 1 - Lb.A.eta[i]), rL = (Lb.ph / (1 - Lb.ph)) / (Lb.pi / (1 - Lb.pi));
+  const xr = [-4.2, 5], XS = X.filter((x, i) => i % 4 === 0 && x <= xr[1] + 1e-9);
+  function panel(g, x0, y0, w, h, { title, curves = [], areas = [], hl = 0.5, xlab = true } = {}) {
+    const PX = (x) => x0 + ((x - xr[0]) / (xr[1] - xr[0])) * w, PY = (v) => y0 + h - v * h;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); if (hl != null) g.line([[x0, PY(hl)], [x0 + w, PY(hl)]], { color: "grid", lw: 1, dash: [2, 4] });
+    if (title) g.text(x0, y0 - 10, title, { size: 11.5, bold: true, align: "left", max: w });
+    areas.forEach(({ a, tone, alpha = 0.25, u = 1 }) => { const top = 0.9 / Math.max(...a), pts = XS.map((x, i) => [PX(x), PY(a[i * 4] * top * u)]); g.line([[PX(xr[0]), y0 + h], ...pts, [PX(XS[XS.length - 1]), y0 + h]], { fill: g.a(tone, alpha), color: tone, lw: 1, close: true }); });
+    curves.forEach(({ f, tone = "ink", lw = 2, dash, alpha = 1 }) => g.line(XS.map((x, i) => [PX(x), PY(typeof f === "function" ? f(x) : f[i * 4])]), { color: tone, lw, dash, alpha }));
+    if (xlab) g.text(x0 + w, y0 + h + 26, "x (age, scaled)", { size: 10.5, align: "right", color: "ink2" });
+    return { PX, PY };
+  }
+  const half = (g) => [16, 40, g.W * 0.56, g.H - 80];
+  const steps = [
+    { how: 0, title: "Ask what moved", dur: 4.5,
+      text: "Three new situations, each compared with training: do the inputs $p(x)$ look different, does the share of $y=1$ differ, did the rule $p(y\\mid x)$ change? Only the top row can be measured without new labels; the lab knows the other two. The concept shift leaves the inputs exactly as they were (PSI 0.00), so it hides.",
+      draw(g, p) {
+        const cw = (g.W - 40) / 3, rows = [["inputs p(x): PSI", (R) => R.psi.toFixed(2), (R) => R.psi > 0.1], ["share of y = 1", (R) => `${pc(R.pi)} → ${pc(R.piNew)}`, (R) => Math.abs(R.piNew - R.pi) > 0.03], ["rule p(y|x)", (R, k) => (k === 2 ? "changed" : "same"), (R, k) => k === 2]];
+        [["covariate, 60%", C], ["label, 100%", Lb], ["concept, 60%", K]].forEach(([n, R], k) => { const x = 20 + k * cw, u = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k);
+          g.box(x + 4, 14, cw - 8, 30, { tone: "ink2", text: n, size: 12.5, alpha: u });
+          rows.forEach(([lab, val, moved], j) => { const y = 60 + j * ((g.H - 80) / 3), m = moved(R, k);
+            g.box(x + 4, y, cw - 8, (g.H - 80) / 3 - 10, { tone: m ? "s8" : "s3", alpha: u }); g.text(x + cw / 2, y + 16, lab, { size: 11, color: "ink2", alpha: u, max: cw - 16 });
+            g.text(x + cw / 2, y + 38, val(R, k), { size: 13, bold: true, mono: true, alpha: u, max: cw - 16 }); g.text(x + cw / 2, y + 58, m ? "moved" : "same", { size: 11, bold: true, color: m ? "s8" : "s3", alpha: u }); }); });
+      } },
+    { how: 1, title: "Covariate shift: weight the training rows", dur: 5,
+      text: `New patients are older (orange). The rule did not change, so the old rows are still right; there are just too few of them out there. Each training row gets the weight $w(x)=p_\\text{new}(x)/p_\\text{train}(x)$ and the model is fitted again. Accuracy on the new cases: ${pc(C.acc.none)} → ${pc(C.acc.wx)}. This rests on ${Math.round(C.neff)} effective rows of 1,000 (at 100% shift: ${Cmax.neff.toFixed(1)}).`,
+      draw(g, p) {
+        const [x0, y0, w, h] = half(g), u = g.seg(p, 0.3, 0.6), v = g.seg(p, 0.65, 0.95);
+        const P = panel(g, x0, y0, w, h, { title: "inputs and risk", areas: [{ a: C.A.px, tone: "s1" }, { a: C.B.px, tone: "s2", alpha: 0.28 }], curves: [{ f: C.A.eta, tone: "s1" }, { f: C.f.none, tone: "ink", dash: [6, 4] }, { f: C.f.wx, tone: "s3", lw: 3, alpha: v }] });
+        [-2.5, -1.2, 0.1, 1.4].forEach((x) => { const i = Math.round((x - X[0]) / DX), wt = C.B.px[i] / C.A.px[i]; g.dot(P.PX(x), y0 + h - 8, g.lerp(4, Math.max(2.5, Math.min(16, 4 * Math.sqrt(wt))), u), { tone: "s1", alpha: 0.8 });
+          if (u > 0.9) g.text(P.PX(x), y0 + h + 12, `×${wt < 1 ? wt.toFixed(2) : wt.toFixed(1)}`, { size: 10.5, mono: true }); });
+        const bx = x0 + w + 24, bw = g.W - bx - 12;
+        g.box(bx, y0, bw, 54, { fill: "surface", text: `old model: ${pc(C.acc.none)}`, sub: "fitted on training mix", size: 13 });
+        g.box(bx, y0 + 70, bw, 54, { tone: "s3", text: `reweighted: ${pc(C.acc.wx)}`, sub: "same rows, new weights", size: 13, alpha: v });
+        g.box(bx, y0 + 140, bw, 54, { tone: "s4", text: `effective rows: ${Math.round(C.neff)}`, sub: "of 1,000", size: 13, alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "Label shift: estimate the new class share", dur: 4.5,
+      text: `Flu season is over: the share of sick patients falls. No labels are needed: in training the old model said "yes" for ${pc(tpr)} of the sick and ${pc(fpr)} of the healthy. On the new inputs it says "yes" ${pc(Lb.pos)} of the time, so $\\hat\\pi=(${Lb.pos.toFixed(3)}-${fpr.toFixed(3)})/(${tpr.toFixed(3)}-${fpr.toFixed(3)})\\approx${Lb.ph.toFixed(3)}$, that is ${pc(Lb.ph)} (truth ${pc(Lb.piNew)}).`,
+      draw(g, p) {
+        const bw = Math.min(150, (g.W - 60) / 4), y = 40, gap = (g.W - 4 * bw) / 5;
+        [["says yes | sick", tpr, "training"], ["says yes | healthy", fpr, "training"], ["says yes now", Lb.pos, "new inputs"], ["estimated share now", Lb.ph, "solved"]].forEach(([n, v, sub], k) => {
+          const x = gap + k * (bw + gap), u = g.seg(p, 0.1 + 0.2 * k, 0.3 + 0.2 * k), hh = g.H - 130;
+          g.text(x + bw / 2, y, n, { size: 11.5, bold: true, alpha: u, max: bw + gap - 4 }); g.text(x + bw / 2, y + 16, sub, { size: 10.5, color: "ink2", alpha: u });
+          g.box(x + bw * 0.2, y + 30, bw * 0.6, hh, { fill: "surface", lw: 1 }); g.box(x + bw * 0.2, y + 30 + hh * (1 - v * u), bw * 0.6, hh * v * u, { tone: k === 3 ? "s7" : "s1", r: 3 });
+          g.text(x + bw / 2, y + 30 + hh + 16, pc(v), { size: 13, bold: true, mono: true, alpha: u }); });
+        g.text(g.W / 2, g.H - 12, `true share now: ${pc(Lb.piNew)}   (training: ${pc(Lb.pi)})`, { size: 12, color: "ink2", alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 2, title: "Label shift: rescale the probabilities", dur: 4.5,
+      text: `Every predicted probability is shifted by the odds ratio $r=${rL.toFixed(3)}$: $p'=pr/(pr+1-p)$. The curve moves right, so fewer people are called sick. Accuracy: ${pc(Lb.acc.none)} → ${pc(Lb.acc.pr)}. Reweighting by $x$ alone gives ${pc(Lb.acc.wx)}.`,
+      draw(g, p) {
+        const [x0, y0, w, h] = half(g), u = g.seg(p, 0.2, 0.8), f = (x) => { const q = old(x), rr = Math.pow(rL, u); return q * rr / (q * rr + 1 - q); };
+        panel(g, x0, y0, w, h, { title: "probability of y = 1", areas: [{ a: Lb.A.px, tone: "s1" }, { a: Lb.B.px, tone: "s2", alpha: 0.28 }], curves: [{ f: Lb.B.eta, tone: "s2" }, { f: old, tone: "ink", dash: [6, 4] }, { f, tone: "s7", lw: 3 }] });
+        const bx = x0 + w + 24, bw = g.W - bx - 12;
+        g.box(bx, y0, bw, 54, { fill: "surface", text: `old model: ${pc(Lb.acc.none)}`, size: 13 });
+        g.box(bx, y0 + 70, bw, 54, { tone: "s7", text: `rescaled: ${pc(Lb.acc.pr)}`, sub: `r = ${rL.toFixed(3)}`, size: 13, alpha: g.seg(p, 0.7, 0.9) });
+        g.text(bx, y0 + 150, "orange line: true risk now", { size: 11, align: "left", color: "s2" });
+      } },
+    { how: 3, title: "Concept shift: only new labels help", dur: 4.5,
+      text: `After the new treatment the same patients have a lower risk: the true curve moves right (orange). The inputs are identical, so PSI is ${K.psi.toFixed(2)} and no input alarm rings. Accuracy falls from ${pc(K.base)} to ${pc(K.acc.none)}; reweighting gives ${pc(K.acc.wx)}, rescaling ${pc(K.acc.pr)}. Retraining on new labelled cases: ${pc(K.acc.new)}.`,
+      draw(g, p) {
+        const [x0, y0, w, h] = half(g), u = g.seg(p, 0.2, 0.55), v = g.seg(p, 0.65, 0.95), eta = K.A.eta.map((a, i) => g.lerp(a, K.B.eta[i], u));
+        panel(g, x0, y0, w, h, { title: "probability of y = 1", areas: [{ a: K.B.px, tone: "s2", alpha: 0.2 }], curves: [{ f: K.A.eta, tone: "s1", alpha: 0.5 }, { f: eta, tone: "s2" }, { f: K.f.none, tone: "ink", dash: [6, 4] }, { f: K.f.new, tone: "s4", lw: 3, alpha: v }] });
+        const bx = x0 + w + 24, bw = g.W - bx - 12;
+        g.box(bx, y0, bw, 54, { fill: "surface", text: `old model: ${pc(K.acc.none)}`, sub: `PSI ${K.psi.toFixed(2)}: no alarm`, size: 13, alpha: u });
+        g.box(bx, y0 + 70, bw, 54, { tone: "s4", text: `retrained: ${pc(K.acc.new)}`, sub: "needs new labels", size: 13, alpha: v });
+      } },
+    { how: 4, title: "In production: three signals", dur: 4,
+      text: "Watch three things side by side. PSI of the inputs catches covariate shift, the share of positive predictions catches label shift (and covariate), and only real outcomes catch a concept shift, once they arrive.",
+      draw(g, p) {
+        const cols = ["PSI of x", "positive predictions", "accuracy on outcomes"], rows = [["covariate 60%", C], ["label 100%", Lb], ["concept 60%", K]], lw = Math.min(150, g.W * 0.24), cw = (g.W - lw - 30) / 3, rh = (g.H - 60) / 3;
+        cols.forEach((c, j) => g.text(lw + 20 + (j + 0.5) * cw, 22, c, { size: 11.5, bold: true, max: cw - 6 }));
+        rows.forEach(([n, R], i) => { const y = 40 + i * rh; g.text(14, y + rh / 2 - 4, n, { size: 12, bold: true, align: "left" });
+          const cells = [[R.psi.toFixed(2), R.psi > 0.25], [`${pc(R.posOld)} → ${pc(R.pos)}`, Math.abs(R.pos - R.posOld) > 0.05], [`${pc(R.base)} → ${pc(R.acc.none)}`, R.base - R.acc.none > 0.03]];
+          cells.forEach(([t, al], j) => { const u = g.seg(p, 0.1 + 0.1 * i + 0.2 * j, 0.3 + 0.1 * i + 0.2 * j); g.box(lw + 20 + j * cw + 4, y, cw - 8, rh - 10, { tone: al ? "s8" : "s3", text: t, sub: al ? "alarm" : "quiet", size: 12.5, alpha: u }); }); });
+      } },
+  ];
+  L.flow({ title: "Watch the three kinds of shift being diagnosed and repaired", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

@@ -108,5 +108,66 @@ function draw() {
   L.readout("#ro", { "kept": r.order.slice(0, m).map((j) => NAMES[j]).join(", "), "useful columns found": `${good.length} of 5`, "accuracy on new data": L.pct(r.acc[m - 1], 1), "with all 12 columns": L.pct(r.acc[D - 1], 1), "best m for this ranking": `${bm + 1} (${L.pct(r.acc[bm], 1)})` });
 }
 init(); draw();
+
+// ---- mechanism flow: each selection method run on the lab's own 360 training rows (data of the start, first rounds shown) ----
+(() => {
+  const tone = (j) => RC[ROLE[j]], Rc = rank("cor"), Rm = rank("mi"), f3 = (v) => v.toFixed(3);
+  const Z = tr.X.map((x) => bins(x)), rel = Z.map((z) => mi(z, tr.y)), mr = []; { const S = []; for (let r = 0; r < 3; r++) { const sc = L.range(D).map((j) => (S.includes(j) ? null : rel[j] - (S.length ? L.mean(S.map((q) => mi(Z[j], Z[q]))) : 0))); const b = L.argmax(sc.map((v) => (v == null ? -1e9 : v))); mr.push({ sc, b, S: S.slice() }); S.push(b); } }
+  const red = (j, S) => (S.length ? L.mean(S.map((q) => mi(Z[j], Z[q]))) : 0), cpR = mr.find((r) => r.S.includes(0)) || mr[1];
+  const fw = []; { let M = new Float32Array(N * N); const S = []; for (let r = 0; r < 3; r++) { const e = L.range(D).map((j) => (S.includes(j) ? null : knnScore(add(M, dist[j]), N, tr.y, true).mse)); const b = L.argmin(e.map((v) => (v == null ? 9 : v))); fw.push({ e, b }); S.push(b); M = add(M, dist[b]); } }
+  const bw = []; { let M = dist.reduce((a, b) => add(a, b)); let S = L.range(D); for (let r = 0; r < 3; r++) { const e = L.range(D).map((j) => (S.includes(j) ? knnScore(add(M, dist[j], -1), N, tr.y, true).mse : null)); const b = L.argmin(e.map((v) => (v == null ? 9 : v))); bw.push({ e, b }); S = S.filter((j) => j !== b); M = add(M, dist[b], -1); } }
+  const path = []; { const Zs = tr.X.map((x) => { const m = L.mean([...x]), s = L.std([...x]); return x.map((v) => (v - m) / s); }), w = new Float64Array(D), eta = new Float64Array(N); let b0 = 0;
+    for (let q = 0; q <= 50; q++) { const lam = 0.3 * 0.9 ** q; for (let it = 0; it < 60; it++) { const gr = new Float64Array(D); let g0 = 0; for (let i = 0; i < N; i++) { const r = (L.sigmoid(eta[i]) - tr.y[i]) / N; g0 += r; for (let j = 0; j < D; j++) gr[j] += r * Zs[j][i]; } b0 -= g0; for (let j = 0; j < D; j++) { const v = w[j] - gr[j]; w[j] = Math.sign(v) * Math.max(0, Math.abs(v) - lam); } for (let i = 0; i < N; i++) { let s = b0; for (let j = 0; j < D; j++) if (w[j]) s += w[j] * Zs[j][i]; eta[i] = s; } } path.push({ lam, w: Array.from(w) }); } }
+  const folds = L.range(5).map((f) => { const rows = L.range(N).filter((i) => i % 5 !== f), y = rows.map((i) => tr.y[i]); const s = tr.X.map((x) => { const a = rows.map((i) => x[i]), ma = L.mean(a), my = L.mean(y); let c = 0, u = 0, v = 0; a.forEach((q, k) => { c += (q - ma) * (y[k] - my); u += (q - ma) ** 2; v += (y[k] - my) ** 2; }); return Math.abs(c / Math.sqrt(u * v)); }); return byScore(s).slice(0, 3); });
+  function bars(g, vals, { title, hl = [], best = -1, fmt = f3, y0 = 40, h, lowGood = false, x0 = 30, w } = {}) {
+    w ??= g.W - 60; h ??= g.H - y0 - 44; const ok = vals.map((v) => (v == null ? 0 : v)), neg = Math.max(0, ...ok.map((v) => -v)), mx = (Math.max(0, ...ok) + neg) * 1.12 || 1, bw = w / D, base = y0 + h - (neg / mx) * h;
+    if (title) g.text(x0, y0 - 18, title, { size: 12, bold: true, align: "left" });
+    ok.forEach((v, j) => { const hh = (v / mx) * h, gone = vals[j] == null; g.box(x0 + j * bw + 3, Math.min(base, base - hh), bw - 6, Math.abs(hh), { tone: tone(j) === "ink2" ? "ink2" : tone(j), r: 3, lw: j === best ? 3 : 1, stroke: j === best ? "ink" : undefined, alpha: gone ? 0.15 : hl.length && !hl.includes(j) ? 0.4 : 1 });
+      g.text(x0 + (j + 0.5) * bw, y0 + h + 12, NAMES[j], { size: 11, bold: j === best, color: gone ? "ink2" : "ink" }); if (!gone && bw > 40) g.text(x0 + (j + 0.5) * bw, v >= 0 ? base - hh - 8 : base - 8, fmt(v), { size: 10.5, mono: true, color: "ink2" }); });
+    g.line([[x0, base], [x0 + w, base]], { color: "axis" });
+  }
+  const entry = L.range(D).filter((j) => path.some((s) => s.w[j])).sort((a, b) => path.findIndex((s) => s.w[a]) - path.findIndex((s) => s.w[b])).slice(0, 6), pick3 = (o) => o.slice(0, 3).map((j) => NAMES[j]).join(", ");
+  const round = (arr, p, k) => arr[Math.min(k - 1, Math.floor(p * k * 0.999))];
+  const steps = [
+    { how: 0, title: "Filter: score each column alone (correlation)", dur: 4,
+      text: `Each of the 12 columns is compared with $y$ on its own: $|\\text{corr}(x_j,y)|$. Keeping the top 3 gives ${pick3(Rc.order)}. U ranks ${Rc.order.indexOf(3) + 1}th: its effect is U-shaped, and a straight line through a U has slope 0.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.7); bars(g, Rc.score.map((v) => v * u), { title: "|correlation| with y", hl: p > 0.8 ? Rc.order.slice(0, 3) : [] }); } },
+    { how: 0, title: "Filter: mutual information", dur: 4,
+      text: `Mutual information cuts each column into 8 bins and asks how much knowing the bin tells about $y$, in any shape. U now ranks ${Rm.order.indexOf(3) + 1}. P and Q still look useless (${f3(Rm.score[4])} and ${f3(Rm.score[5])} bits): each alone says nothing, only their product does.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.7); bars(g, Rm.score.map((v) => v * u), { title: "bits about y", hl: p > 0.8 ? Rm.order.slice(0, 3) : [] }); } },
+    { how: 1, title: "mRMR: relevance minus redundancy", dur: 5,
+      text: `Picks one column per round: score $=$ information about $y$ minus the average information shared with the columns already chosen. Round by round: ${mr.map((r) => NAMES[r.b]).join(", ")}. Once A is in, the copy shares ${f3(red(1, cpR.S))} bits with it, a penalty larger than its relevance, so it falls back.`,
+      draw(g, p) { const k = Math.min(2, Math.floor(p * 3 * 0.999)), r = mr[k]; g.chip(g.W - 20, 18, `round ${k + 1}: chosen so far ${r.S.map((j) => NAMES[j]).join(", ") || "none"}`, { tone: "ink2", align: "right", size: 11 });
+        bars(g, r.sc, { title: "relevance − redundancy", best: r.b }); } },
+    { how: 2, title: "Forward wrapper: add the column that helps most", dur: 5.5,
+      text: `Start with nothing. In each round, try every remaining column with the ones already chosen, score kNN by leave-one-out error, and keep the best. First three rounds: ${fw.map((r) => NAMES[r.b]).join(", ")}. Every round costs a full model fit per candidate.`,
+      draw(g, p) { const k = Math.min(2, Math.floor(p * 3 * 0.999)), r = fw[k], mn = Math.min(...r.e.filter((v) => v != null)) - 0.01;
+        g.chip(g.W - 20, 18, `round ${k + 1}: have ${fw.slice(0, k).map((q) => NAMES[q.b]).join(", ") || "nothing"}`, { tone: "ink2", align: "right", size: 11 });
+        bars(g, r.e.map((v) => (v == null ? null : v - mn)), { title: "CV error with the column added (shorter is better)", best: r.b, fmt: (v) => f3(v + mn) }); } },
+    { how: 3, title: "Backward wrapper: drop the column missed least", dur: 5.5,
+      text: `Start with all 12. In each round, remove each column in turn, and drop the one whose removal lowers the error most. First drops: ${bw.map((r) => NAMES[r.b]).join(", ")}. P and Q stay in together from the start, so their joint value is visible.`,
+      draw(g, p) { const k = Math.min(2, Math.floor(p * 3 * 0.999)), r = bw[k], mn = Math.min(...r.e.filter((v) => v != null)) - 0.01;
+        g.chip(g.W - 20, 18, `round ${k + 1}: dropped ${bw.slice(0, k).map((q) => NAMES[q.b]).join(", ") || "nothing yet"}`, { tone: "ink2", align: "right", size: 11 });
+        bars(g, r.e.map((v) => (v == null ? null : v - mn)), { title: "CV error without the column (shorter: drop it)", best: r.b, fmt: (v) => f3(v + mn) }); } },
+    { how: 4, title: "Embedded: the lasso path", dur: 5,
+      text: `Logistic regression with an L1 penalty $\\lambda\\sum|w_j|$. At $\\lambda=0.3$ every weight is 0; as $\\lambda$ shrinks, columns enter one by one. Order of entry here: ${entry.map((j) => NAMES[j]).join(", ")}. The lasso only weighs straight-line effects, so U (U-shaped) and the pair P, Q are judged by their slopes alone.`,
+      draw(g, p) {
+        const x0 = 46, w = g.W - 120, y0 = 30, h = g.H - 70, k = Math.max(1, Math.round(g.seg(p, 0, 0.9) * 50)), mx = Math.max(...path[50].w.map(Math.abs)) * 1.1, X = (q) => x0 + (q / 50) * w, Y = (v) => y0 + h / 2 - (v / mx) * (h / 2);
+        g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" }); g.text(x0, y0 + h + 12, "λ = 0.3", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w, y0 + h + 12, `λ = ${path[50].lam.toFixed(4)}`, { size: 10.5, color: "ink2", align: "right" }); g.text(x0 + w / 2, y0 + h + 12, "penalty shrinks →", { size: 10.5, color: "ink2" });
+        for (let j = 0; j < D; j++) { g.line(path.slice(0, k + 1).map((s, q) => [X(q), Y(s.w[j])]), { color: tone(j), lw: tone(j) === "ink2" ? 1 : 2.2 }); const v = path[k].w[j]; if (Math.abs(v) > 0.08 * mx) g.text(X(k) + 6, Y(v), NAMES[j], { size: 11, bold: true, align: "left", color: tone(j) }); }
+        g.text(x0, y0 - 12, "weight of each column", { size: 12, bold: true, align: "left" });
+      } },
+    { how: 5, title: "Repeat the selection inside every fold", dur: 4.5,
+      text: "To measure how good the selection is, it must be redone on the training part of each fold, without the held-out rows. Here the correlation filter, top 3, on each of 5 folds: the picks can differ from fold to fold, and that variation is part of the honest score.",
+      draw(g, p) {
+        const rh = Math.min(48, (g.H - 40) / 5 - 8), w = g.W - 40;
+        folds.forEach((s, f) => { const y = 20 + f * (rh + 8), u = g.seg(p, 0.1 + 0.16 * f, 0.3 + 0.16 * f);
+          for (let q = 0; q < 5; q++) g.box(20 + q * (w * 0.5 / 5), y, w * 0.5 / 5 - 4, rh, { tone: q === f ? "s8" : "s3", r: 3, alpha: u, text: q === f ? "test" : "train", size: 10.5, bold: false });
+          g.text(20 + w * 0.5 + 16, y + rh / 2, "→ select on train:", { size: 11.5, align: "left", color: "ink2", alpha: u });
+          s.forEach((j, k) => g.chip(20 + w * 0.5 + 140 + k * 46, y + rh / 2, NAMES[j], { tone: tone(j) === "ink2" ? "ink2" : tone(j), alpha: u })); });
+      } },
+  ];
+  L.flow({ title: "Watch the selection methods run: filters, wrappers, lasso", steps, height: (w) => Math.max(310, Math.min(370, w * 0.55)) });
+})();
 </script>
 </body></html>

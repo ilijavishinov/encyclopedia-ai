@@ -99,5 +99,67 @@ function draw() {
   L.readout("#ro", { "AUC in the test": me.lab.toFixed(3), "AUC in production": me.live.toFixed(3), "skew: examples with different values": L.pct(me.skew, 0), "weight of payments / calls in the model": `${L.fmt(me.w[1], 2)} / ${L.fmt(me.w[2], 2)}`, "best possible here": Math.max(...K.map((k) => R[k].live)).toFixed(3) });
 }
 gen(); who = 0; draw();
+
+// ---- mechanism flow: one fraud victim of the lab's start bank (customer 1), its "calls in 7 days" feature through the store ----
+(() => {
+  const c = D.C[0], t = c.t, H = ui.v.H, dy = (h) => h / 24, d1 = (h) => dy(h).toFixed(1);
+  const vNow = cnt(c.call, END, WC), vAt = cnt(c.call, t, WC), pNow = cnt(c.pay, END, WP), pAt = cnt(c.pay, refill(t), WP);
+  const upd = c.call.flatMap((e) => [e, e + WC]).filter((e) => e < END).sort((a, b) => a - b), hist = [[0, 0], ...upd.map((e) => [e, cnt(c.call, e + 1e-6, WC)])];
+  const SL = study("latest"), SA = study("asof"), skew = (h) => L.mean(D.C.map((q) => { const a = F(q, q.t), b = F(q, h * Math.floor(q.t / h)); return a[0] !== b[0] || a[1] !== b[1] ? 1 : 0; }));
+  const sk1 = skew(Math.max(1, H)), sk12 = skew(12);
+  function timeline(g, x0, y0, w, h, { upto = END, mark = [], future = false, curve = true } = {}) {
+    const X = (e) => x0 + (e / END) * w, top = Math.max(4, ...hist.map((q) => q[1])) + 1, Y = (v) => y0 + h - (v / top) * h;
+    if (future) g.box(X(t), y0, X(END) - X(t), h + 14, { fill: g.a("s4", 0.12), stroke: "surface", r: 0, lw: 0 });
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 10, 20, 30].forEach((d) => g.text(X(d * 24), y0 + h + 22, `day ${d}`, { size: 10.5, color: "ink2" }));
+    c.call.forEach((e) => { if (e <= upto) g.line([[X(e), y0 + h + 3], [X(e), y0 + h + 11]], { color: "ink2", lw: 1.5 }); });
+    if (curve) { const pts = []; let v = 0; hist.forEach(([e, val]) => { if (e > upto) return; pts.push([X(e), Y(v)], [X(e), Y(val)]); v = val; }); pts.push([X(upto), Y(v)]); g.line([[x0, Y(0)], ...pts], { color: "s1", lw: 2 }); }
+    g.line([[X(t), y0], [X(t), y0 + h + 12]], { color: "s8", lw: 2 }); g.text(X(t) + 4, y0 + 6, "fraud", { size: 11, color: "s8", align: "left", bold: true });
+    mark.forEach(([e, tone, lab]) => { g.dot(X(e), Y(cnt(c.call, e, WC)), 7, { tone }); if (lab) g.text(X(e) + (e > END * 0.8 ? -10 : 10), Y(cnt(c.call, e, WC)) - 12, lab, { size: 11, bold: true, align: e > END * 0.8 ? "right" : "left", color: tone }); });
+    return { X, Y };
+  }
+  const steps = [
+    { how: 0, title: "Define the feature once", dur: 3.5,
+      text: "Both features get one definition in the store: what is counted, over which window, for which customer, and who owns it. Training and the live system will both read it from here, so they cannot drift apart by being written twice.",
+      draw(g, p) { const w = Math.min(300, (g.W - 50) / 2);
+        [["calls_7d", "count of calls to the bank", "window: last 168 hours"], ["payments_24h", "count of card payments", "window: last 24 hours"]].forEach(([n, a, b], k) => { const u = g.seg(p, 0.1 + 0.35 * k, 0.45 + 0.35 * k), x = 20 + k * (w + 10), y = 40;
+          g.box(x, y, w, 150, { tone: k ? "s2" : "s1", alpha: u }); g.text(x + 14, y + 22, n, { size: 14, bold: true, mono: true, align: "left", alpha: u });
+          [a, b, "entity: customer", "owner: fraud team"].forEach((s, q) => g.text(x + 14, y + 52 + q * 22, s, { size: 12, align: "left", alpha: u, max: w - 24 })); }); } },
+    { how: 1, title: "Compute it from the events, with time stamps", dur: 4.5,
+      text: `Customer 1 calls the bank now and then (ticks). Each call raises calls_7d by one, and 7 days later it drops out again. Every change is stored with the moment it became known: ${hist.length - 1} values for this customer in 30 days.`,
+      draw(g, p) { g.text(16, 18, "calls_7d of customer 1", { size: 12.5, bold: true, align: "left" }); timeline(g, 30, 40, g.W - 60, g.H - 110, { upto: g.lerp(0, END, g.seg(p, 0, 0.9)) }); } },
+    { how: 2, title: "Offline history and online shelf", dur: 4,
+      text: `The offline store keeps every (time, value) pair for training. The online store keeps only the newest value per customer, refilled every ${H ? H + " hour" + (H > 1 ? "s" : "") : "moment"}, so a live request reads it in milliseconds. Today (day 30) it holds ${vNow} calls.`,
+      draw(g, p) {
+        const w = (g.W - 50) / 2, rows = hist.slice(-9), rh = Math.min(24, (g.H - 80) / 10), u = g.seg(p, 0.1, 0.6);
+        g.box(16, 16, w, g.H - 32, { fill: "surface", stroke: "s7", lw: 2 }); g.text(16 + w / 2, 34, "offline store: full history", { size: 12.5, bold: true, color: "s7" });
+        g.text(30, 58, "time (day)", { size: 11, color: "ink2", align: "left" }); g.text(16 + w - 14, 58, "calls_7d", { size: 11, color: "ink2", align: "right" });
+        rows.forEach(([e, v], i) => { const y = 74 + i * rh, a = L.clamp(u * rows.length - i, 0, 1); g.text(30, y, `customer 1 · ${d1(e)}`, { size: 11.5, mono: true, align: "left", alpha: a }); g.text(16 + w - 14, y, String(v), { size: 12, mono: true, bold: true, align: "right", alpha: a }); });
+        g.text(30, 74 + rows.length * rh, `… ${hist.length - rows.length} older rows`, { size: 11, color: "ink2", align: "left" });
+        const x2 = 34 + w, v = g.seg(p, 0.6, 0.9); g.box(x2, 16, w, 120, { fill: "surface", stroke: "s3", lw: 2, alpha: v }); g.text(x2 + w / 2, 34, "online store: latest only", { size: 12.5, bold: true, color: "s3", alpha: v });
+        g.text(x2 + 16, 72, "customer 1", { size: 12, mono: true, align: "left", alpha: v }); g.text(x2 + w - 16, 72, `calls_7d = ${vNow}`, { size: 13, mono: true, bold: true, align: "right", alpha: v });
+        g.text(x2 + 16, 104, "(and one row per other customer)", { size: 11, color: "ink2", align: "left", alpha: v });
+      } },
+    { how: 3, title: "Point-in-time join for the training table", dur: 5,
+      text: `The training example is the payment at day ${d1(t)}. Joining today's value gives calls_7d $=${vNow}$: it counts the calls made <i>because of</i> the fraud. The point-in-time join looks up the last value known before day ${d1(t)}: ${vAt}. Over the whole bank: test AUC ${SL.lab.toFixed(2)} vs production ${SL.live.toFixed(2)} with today's values, ${SA.lab.toFixed(2)} vs ${SA.live.toFixed(2)} with the point-in-time join.`,
+      draw(g, p) { g.text(16, 18, "which value goes into the training row?", { size: 12.5, bold: true, align: "left" });
+        timeline(g, 30, 46, g.W - 60, g.H - 120, { future: true, mark: [[END, "s8", g.seg(p, 0.2, 0.4) > 0.5 ? `today: ${vNow}` : ""], [t, "s7", g.seg(p, 0.55, 0.75) > 0.5 ? `as of the event: ${vAt}` : ""]].filter((_, k) => g.seg(p, 0.2 + 0.35 * k, 0.4 + 0.35 * k) > 0) });
+        g.text(g.W / 2, g.H - 12, "shaded: the future, seen from the event", { size: 11, color: "ink2" }); } },
+    { how: 4, title: "Serve online, log what was used", dur: 4,
+      text: `When the payment arrives live, the model reads the online shelf: payments_24h $=${pAt}$ and calls_7d $=${cnt(c.call, refill(t), WC)}$, as of the last refill. It scores the payment, and the values it really used are written to a log next to the score.`,
+      draw(g, p) {
+        const bw = Math.min(150, (g.W - 80) / 4), y = g.H / 2 - 30, xs = L.range(4).map((k) => 20 + k * (bw + (g.W - 40 - 4 * bw) / 3)), u = (k) => g.seg(p, 0.05 + 0.22 * k, 0.25 + 0.22 * k);
+        [["payment", `day ${d1(t)}`, "s8"], ["online store", `${pAt} payments · ${cnt(c.call, refill(t), WC)} calls`, "s3"], ["model", "score", "s1"], ["log", "values + score", "ink2"]].forEach(([a, b, tn], k) => { g.box(xs[k], y, bw, 60, { tone: tn, text: a, sub: b, size: 12.5, alpha: u(k) }); if (k) g.arrow(xs[k - 1] + bw + 3, y + 30, xs[k] - 3, y + 30, { p: u(k) }); });
+      } },
+    { how: 5, title: "Compare logged and recomputed values", dur: 4.5,
+      text: `Later, the offline store recomputes each feature for the moment of each payment and compares it with the log. With a refill every ${Math.max(1, H)} hour${Math.max(1, H) > 1 ? "s" : ""}, ${L.pct(sk1, 0)} of the 3,000 examples differ; with a refill every 12 hours, ${L.pct(sk12, 0)}. That gap is training–serving skew.`,
+      draw(g, p) {
+        const w = g.W - 60, h = 44;
+        [[`refill every ${Math.max(1, H)} h`, sk1], ["refill every 12 h", sk12]].forEach(([lab, v], k) => { const y = 60 + k * 100, u = g.seg(p, 0.1 + 0.4 * k, 0.45 + 0.4 * k);
+          g.text(30, y - 14, lab, { size: 12.5, bold: true, align: "left" }); g.box(30, y, w, h, { fill: "surface", lw: 1 }); g.box(30, y, w * (1 - v) * u + 0.01, h, { tone: "s3", r: 4 }); g.box(30 + w * (1 - v), y, w * v * u + 0.01, h, { tone: "s8", r: 4, alpha: u });
+          g.text(30 + w * (1 - v) / 2, y + h / 2, `same: ${L.pct(1 - v, 0)}`, { size: 12, bold: true, alpha: u }); if (v > 0.06) g.text(30 + w * (1 - v / 2), y + h / 2, `differ: ${L.pct(v, 0)}`, { size: 12, bold: true, alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch a feature store run: define, compute, store, join, serve, compare", steps, height: (w) => Math.max(300, Math.min(360, w * 0.53)) });
+})();
 </script>
 </body></html>
