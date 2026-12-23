@@ -3656,5 +3656,19 @@
   G("data freshness", "How recently the data arrived or were updated, compared with when they were due.", "data-monitoring");
   G("model monitoring", "Watching a model in use: its score, its confidence, results by group, speed and errors.", "model-monitoring");
 
+  G("Cox proportional hazards model|Cox model|Cox regression|Cox proportional hazards", "A survival regression in which covariates multiply an unspecified baseline hazard by e^(β·x); fitted by the partial likelihood without ever estimating the baseline.", "cox-proportional-hazards");
+  G("proportional hazards|proportional-hazards assumption|PH assumption", "The assumption that the hazard ratio between any two subjects stays the same over time, so their hazards are parallel on a log scale.", "cox-proportional-hazards");
+  G("partial likelihood|log partial likelihood", "The product, over event times, of the failing subject's share of the total risk score of everyone at risk. The baseline hazard cancels from it.", "cox-proportional-hazards");
+  G("risk set", "The subjects still under observation just before an event time: not yet failed and not yet censored.", "cox-proportional-hazards");
+  G("Breslow estimator|Breslow estimate|baseline cumulative hazard", "Estimates the baseline cumulative hazard of a Cox model by summing, over event times, the events divided by the total risk score of those at risk.", "cox-proportional-hazards");
+  G("baseline hazard", "The hazard of a subject whose covariates are all zero; in a Cox model everyone's hazard is a multiple of it.", "cox-proportional-hazards");
+  G("Efron approximation|Efron method", "A rule for tied event times in the Cox partial likelihood that removes the tied subjects from the denominator gradually; more accurate than the Breslow rule.", "cox-proportional-hazards");
+  G("scaled Schoenfeld residuals|Schoenfeld residuals|Schoenfeld residual", "For each event, the failing subject's covariates minus the risk-weighted average of the risk set; scaled, they estimate the effect at that time and reveal non-proportional hazards.", "cox-proportional-hazards");
+  G("Grambsch–Therneau test", "Tests proportional hazards by checking whether the scaled Schoenfeld residuals trend with (a function of) time; R's cox.zph.", "cox-proportional-hazards");
+  G("time-varying effect|time-varying coefficient", "A covariate effect that changes over follow-up, such as a treatment benefit that wears off; it breaks proportional hazards.", "cox-proportional-hazards");
+  G("informative censoring", "Censoring that is related to the risk of the event, such as the sickest patients dropping out; it biases survival estimates.", "cox-proportional-hazards");
+  G("Coxnet|penalised Cox|penalized Cox", "A Cox model fitted with a lasso, ridge or elastic-net penalty on the coefficients, usually along a whole path of penalty strengths.", "cox-proportional-hazards");
+  G("log-minus-log plot|log(−log S) plot", "log(−log S(t)) of two survival curves against log time; parallel curves suggest proportional hazards.", "cox-proportional-hazards");
+  G("Wald interval", "A confidence interval of estimate ± 1.96 standard errors; for hazard ratios it is built on the log scale and then exponentiated.", "lr-wald-score");
   window.GLOSSARY = out;
 })();

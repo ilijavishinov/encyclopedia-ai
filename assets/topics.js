@@ -2500,6 +2500,9 @@ window.TOPICS = [
   { slug: "llm-history", cat: "llmeval", year: 2018, title: "History of LLMs: model cards from the Transformer to today",
     who: "<r-n n='Vaswani et al.'>Researchers</r-n> (2017); <r-n n='Radford et al.'>researchers</r-n> (2018); <r-n n='Brown et al.'>researchers</r-n> (2020); <r-n n='Hoffmann et al.'>researchers</r-n> (2022); <r-n n='Ouyang et al.'>researchers</r-n> (2022)", paper: "Attention is all you need (2017)",
     blurb: "A clickable timeline of the large language models that changed the field, with a model card for each." },
+  { slug: "cox-proportional-hazards", cat: "statmodel", year: 1972, title: "Cox proportional hazards",
+    who: "<r-n n='D. R. Cox'>A researcher</r-n> (1972); <r-n n='N. Breslow'>a researcher</r-n> (1974); <r-n n='B. Efron'>a researcher</r-n> (1977); <r-n n='Grambsch & Therneau'>researchers</r-n> (1994); <r-n n='Simon, Friedman, Hastie & Tibshirani'>researchers</r-n> (2011)", paper: "<r-n n='D. R. Cox'>A researcher</r-n>, Regression Models and Life-Tables (JRSS B 1972)",
+    blurb: "Covariates multiply an unknown baseline hazard, and the partial likelihood finds their effects without ever estimating it. Fit, check and penalise it on a simulated trial." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

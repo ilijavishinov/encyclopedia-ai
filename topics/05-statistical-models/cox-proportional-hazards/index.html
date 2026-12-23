@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cox proportional hazards</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.grp { font-weight: 650; font-size: 13.5px; margin: 18px 2px 6px; padding-top: 12px; border-top: 1px solid var(--border); } #sk code { font-size: 12px; }</style>
+</head>
+<body data-topic="cox-proportional-hazards" data-noterms="moment, dropout">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Think of every event time as a lottery draw among the patients who are still under observation. Exactly one of them "wins" (has the event) at that moment. A patient with twice the hazard holds twice as many tickets. The Cox model only asks: <i>given that someone failed now, how likely was it the one who did?</i> Each patient's tickets are their baseline hazard times a risk score $e^{\beta^\top x}$. Everyone at risk shares the same baseline hazard at that moment, so it cancels from every draw. What remains depends on $\beta$ alone. You learn how strongly treatment, age or a biomarker change the risk without ever saying what the baseline hazard looks like.</p>
+    <p>The price is one assumption: the effects are <b>proportional</b>. A treatment that halves the hazard must halve it in year one and in year eight alike. That can be checked, and the last steps below do so.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>At each event time, collect the <b>risk set</b>: everyone still under observation just before it.</li>
+      <li>Give each of them a risk score $e^{\beta^\top x}$. The failing patient's share of the total score is that event's contribution.</li>
+      <li>Multiply the shares over all event times. This is the <b>partial likelihood</b>. Censored patients appear only in the denominators.</li>
+      <li>Climb its logarithm with Newton–Raphson. Report $e^{\hat\beta}$ as hazard ratios, with Wald intervals from the curvature.</li>
+      <li>Estimate the baseline cumulative hazard with the Breslow estimator. A patient's curve is the baseline survival raised to their risk score.</li>
+      <li>Check proportional hazards with scaled Schoenfeld residuals. With many covariates and few events, add a ridge or lasso penalty.</li>
+    </ol>
+  </div>
+  <h2>Partial likelihood (1972) → ties and baselines (1974–77) → residual checks (1982–94) → penalised paths (2011)</h2>
+  <p><r-n n="David Cox">A researcher</r-n> read "Regression models and life-tables" to the Royal Statistical Society in 1972. The paper has since become one of the most cited in all of statistics. It proposed the model and a "conditional likelihood" without any baseline hazard. In 1975 he justified it more carefully as a <b>partial likelihood</b>. <r-n n="Norman Breslow">A researcher</r-n> gave the estimator of the baseline hazard and the simple rule for tied event times in 1974. <r-n n="Bradley Efron">A researcher</r-n> showed in 1977 that almost no information is lost by ignoring the baseline, and proposed a more accurate approximation for ties. <r-n n="David Schoenfeld">A researcher</r-n> introduced the residuals that carry his name in 1982. <r-n n="Patricia Grambsch and Terry Therneau">Researchers</r-n> turned them into a plot and a test of proportional hazards in 1994; that test is R's <code>cox.zph</code>. <r-n n="Noah Simon, Jerome Friedman, Trevor Hastie and Robert Tibshirani">Researchers</r-n> brought fast coordinate descent for whole lasso and elastic-net paths to the Cox model in 2011. scikit-survival's <code>CoxnetSurvivalAnalysis</code> implements the same algorithm.</p>
+  <h3>The model</h3>
+  $$h(t\mid x)=h_0(t)\,e^{\beta^\top x}=h_0(t)\,e^{\beta_1x_1+\dots+\beta_px_p}$$
+  <span class="fx"><b>In words:</b> Everyone's hazard has the same shape over time, $h_0(t)$, scaled by a constant factor that depends on their covariates. One unit more of $x_j$ multiplies the hazard by $e^{\beta_j}$, the hazard ratio, at every time. Nothing is assumed about $h_0$: it can rise, fall or wiggle.<span class="sym">$h(t\mid x)$ — hazard at time $t$ of a patient with covariates $x$; $h_0(t)$ — baseline hazard (a patient with $x=0$)</span><span class="sym">in the lab: $x$ = (treated 0/1, (age − 60)/10, biomarker in SD, extra markers)</span></span>
+  <h3>The partial likelihood: why the baseline cancels</h3>
+  $$L(\beta)=\prod_{i:\,\delta_i=1}\frac{h_0(t_i)\,e^{\beta^\top x_i}}{\sum_{j\in R(t_i)}h_0(t_i)\,e^{\beta^\top x_j}}=\prod_{i:\,\delta_i=1}\frac{e^{\beta^\top x_i}}{\sum_{j\in R(t_i)}e^{\beta^\top x_j}}$$
+  <span class="fx"><b>In words:</b> For each event, take the chance that it was this patient who failed, given that someone in the risk set failed at that moment. $h_0(t_i)$ is the same for everyone in the risk set, so it cancels. Only the order of the event times enters, not their values. Relabel time in days, years or on a log scale and $\hat\beta$ is unchanged.<span class="sym">$\delta_i$ — 1 if patient $i$ had the event, 0 if censored; $R(t_i)$ — risk set: patients with time $\ge t_i$</span><span class="sym">censored patients contribute no factor of their own, but sit in the denominators until they leave</span></span>
+  <p>It is not a full likelihood: it ignores the information in the gaps between event times, which would need $h_0$. <r-n n="Bradley Efron">A researcher</r-n> showed this information is small in practice. Maximising $L$ works just like maximum likelihood: the estimates are consistent and approximately normal, with standard errors from the curvature.</p>
+  <h3>Newton–Raphson, hazard ratios and Wald intervals</h3>
+  $$\begin{gathered}U(\beta)=\sum_{i:\,\delta_i=1}\big(x_i-\bar x(t_i)\big),\qquad \bar x(t)=\frac{\sum_{j\in R(t)}x_j\,e^{\beta^\top x_j}}{\sum_{j\in R(t)}e^{\beta^\top x_j}}\\ I(\beta)=\sum_{i:\,\delta_i=1}\operatorname{Var}_\beta\big(x\mid R(t_i)\big)\end{gathered}$$
+  <span class="fx"><b>In words:</b> The slope (score) of $\log L$ compares each failing patient with the risk-weighted average of those at risk. If patients who fail are more often untreated than the weighted average predicts, $\beta_{\text{treat}}$ must go down. The curvature (information) adds up how spread out the covariates of each risk set are, weighted by risk score.<span class="sym">$U$ — score vector; $\bar x(t)$ — risk-score-weighted mean of $x$ over the risk set; $I$ — observed information matrix</span></span>
+  $$\begin{gathered}\beta^{(k+1)}=\beta^{(k)}+I\big(\beta^{(k)}\big)^{-1}U\big(\beta^{(k)}\big),\qquad \widehat{\mathrm{HR}}_j=e^{\hat\beta_j}\\ \text{95\% CI: } e^{\hat\beta_j\pm1.96\,\mathrm{SE}_j},\qquad \mathrm{SE}_j=\sqrt{\big(I(\hat\beta)^{-1}\big)_{jj}}\end{gathered}$$
+  <span class="fx"><b>In words:</b> Newton–Raphson replaces $\log L$ near the current point by the parabola with the same slope and curvature, then jumps to its top. $\log L$ is concave, so from $\beta=0$ this usually converges in four or five steps (the lab halves a step if it ever goes downhill). The Wald interval is built on the log scale and then exponentiated, so it is not symmetric around the hazard ratio.<span class="sym">$k$ — iteration; $\widehat{\mathrm{HR}}_j$ — estimated hazard ratio for one unit of $x_j$, all other covariates held fixed</span></span>
+  <p>With one 0/1 covariate and no ties, the score test of $\beta=0$ is the <a href="../../05-statistical-models/survival-analysis/index.html">log-rank test</a>. The Cox model extends it to several covariates. More on Wald, score and likelihood-ratio tests: <a href="../../02-statistical-inference/lr-wald-score/index.html">LR, Wald and score tests</a>.</p>
+  <h3>Tied event times: Breslow and Efron</h3>
+  $$L_j(\beta)=\frac{\prod_{i\in D_j}e^{\beta^\top x_i}}{\prod_{r=0}^{d_j-1}\Big(\sum_{k\in R_j}e^{\beta^\top x_k}-\frac{r}{d_j}\sum_{i\in D_j}e^{\beta^\top x_i}\Big)}$$
+  <span class="fx"><b>In words:</b> When $d_j$ patients fail at the same recorded time, we do not know in which order they failed. The Efron approximation removes the tied patients from the denominator gradually, a fraction $r/d_j$ at a time, as if averaging over the orders. Breslow's rule drops the $\tfrac{r}{d_j}$ term and keeps every tied patient in every denominator. This makes the denominators too large and pulls the hazard ratios toward 1 when ties are many.<span class="sym">$D_j$ — patients failing at the $j$-th distinct time; $d_j$ — their number; $R_j$ — risk set at that time</span><span class="sym">without ties ($d_j=1$) both are the exact partial likelihood</span></span>
+  <p>R's <code>coxph</code> and Python's lifelines use Efron by default. scikit-survival's <code>CoxPHSurvivalAnalysis</code> defaults to <code>ties="breslow"</code>, so pass <code>ties="efron"</code> when times are coarse (days, months). <code>CoxnetSurvivalAnalysis</code> always uses Breslow's rule. Every scikit-survival model, fitted to the same data and compared: <a href="../../05-statistical-models/scikit-survival-models/index.html">scikit-survival: every model side by side</a>.</p>
+  <h3>The Breslow baseline and one patient's curve</h3>
+  $$\hat H_0(t)=\sum_{t_j\le t}\frac{d_j}{\sum_{k\in R(t_j)}e^{\hat\beta^\top x_k}},\qquad \hat S(t\mid x)=\exp\!\big(-\hat H_0(t)\,e^{\hat\beta^\top x}\big)=\hat S_0(t)^{\,e^{\hat\beta^\top x}}$$
+  <span class="fx"><b>In words:</b> With $\hat\beta$ fixed, every event time raises the baseline cumulative hazard by (events) ÷ (total risk score of those at risk). This is the Nelson–Aalen estimator with each patient counted in proportion to their risk score. A patient's predicted survival curve is the baseline curve raised to the power of their risk score: a score of 2 squares the survival probabilities.<span class="sym">$\hat H_0$ — baseline cumulative hazard, a step function; $\hat S_0=e^{-\hat H_0}$ — baseline survival (patient with $x=0$)</span><span class="sym">scikit-survival: <code>predict_survival_function</code> of a fitted <code>CoxPHSurvivalAnalysis</code></span></span>
+  <h3>Checking proportional hazards</h3>
+  <p>The quickest look: plot $\log(-\log\hat S(t))$ of the Kaplan–Meier curves of two groups against $\log t$. Under proportional hazards the two curves are parallel, a vertical distance $\beta$ apart. Converging or crossing curves mean the effect changes over time. This plot is coarse: averaging over the other covariates already makes the gap a little smaller than $\beta$. Residuals do better.</p>
+  $$s^*_i=\hat\beta+D\,I(\hat\beta)^{-1}\big(x_i-\bar x(t_i)\big),\qquad \mathbb E\big[s^*_{ij}\big]\approx\beta_j(t_i)$$
+  <span class="fx"><b>In words:</b> Each event's Schoenfeld residual $x_i-\bar x(t_i)$ is the failing patient minus the weighted average of the risk set. Scaled by the inverse information and shifted by $\hat\beta$, it estimates the coefficient <i>at that event time</i>. Plot them against time and draw a smoother: a flat line at $\hat\beta$ means proportional hazards, a trend shows how the effect changes.<span class="sym">$D$ — number of events; $\beta_j(t)$ — the effect of covariate $j$ at time $t$ if it were allowed to vary</span></span>
+  $$T_j=\frac{\Big(\sum_i (g_i-\bar g)\big(s^*_{ij}-\hat\beta_j\big)\Big)^2}{D\,\big(I(\hat\beta)^{-1}\big)_{jj}\sum_i(g_i-\bar g)^2}\ \approx\ \chi^2_1\ \text{ under proportional hazards}$$
+  <span class="fx"><b>In words:</b> The Grambsch–Therneau test asks whether the scaled residuals trend with a function of time $g$, through the slope of a straight-line fit. The lab, like <code>cox.zph</code>, uses the Kaplan–Meier time scale $g(t)=1-\hat S_{\text{KM}}(t^-)$, which spreads the events evenly and keeps a few late events from dominating. A small p-value means the effect is not constant.<span class="sym">$g_i$ — transformed time of event $i$; $\bar g$ — their mean</span><span class="sym">this is the simple form from the 1994 paper; recent versions of <code>cox.zph</code> use the full information matrix</span></span>
+  <p>If hazards are not proportional, the single hazard ratio is a weighted average of an effect that changes over time. Remedies: fit the effect separately in time windows, add an interaction of the covariate with a function of time, stratify by the offending covariate (each stratum gets its own baseline), or report restricted mean survival instead.</p>
+  <h3>Penalised Cox: ridge, lasso and elastic net</h3>
+  $$\hat\beta_\alpha=\arg\max_\beta\ \frac1n\log L(\beta)-\alpha\Big(r\,\lVert\beta\rVert_1+\frac{1-r}{2}\,\lVert\beta\rVert_2^2\Big)$$
+  <span class="fx"><b>In words:</b> With many covariates and few events the unpenalised estimates are noisy. A penalty pulls them toward zero. Ridge ($r=0$) shrinks all coefficients smoothly. Lasso ($r=1$) sets some exactly to zero, which selects covariates. Elastic net mixes both. The penalty treats all coefficients alike, so standardise the covariates first (the lab's are already on similar scales).<span class="sym">$n$ — patients; $\alpha$ — penalty strength per patient; $r$ — L1 ratio</span><span class="sym">scikit-survival: <code>CoxnetSurvivalAnalysis(l1_ratio=r, alphas=[α])</code>; pure ridge is <code>CoxPHSurvivalAnalysis(alpha=n·α)</code>, whose penalty is on the summed scale</span></span>
+  <p>The lab fits ridge by Newton–Raphson on the penalised objective. Lasso and elastic net are not smooth at zero, so it uses the method of <code>glmnet</code> and Coxnet: build the Newton parabola of $\log L$, minimise it plus the penalty by <a href="../../04-numerical-methods-optimization/coordinate-descent/index.html">coordinate descent</a> with soft-thresholding, then do a line search. The whole path runs from the strongest penalty down, each fit starting from the previous one. In practice $\alpha$ is chosen by <a href="../../15-evaluation-interpretability/cross-validation/index.html">cross-validation</a> on the partial likelihood or the concordance index.</p>
+  <h2>Pitfalls</h2>
+  <ul>
+    <li><b>A hazard ratio is not a risk ratio.</b> In the lab's world the reference patient (age 60, average biomarker) dies within 5 years with probability $1-e^{-1}=63\%$ untreated and $1-e^{-0.6}=45\%$ treated. The hazard ratio is 0.6, but the 5-year risk ratio is $45/63=0.71$. The gap grows as more patients have the event.</li>
+    <li><b>Time-varying effects.</b> The hazard ratio is a weighted average over the follow-up. If the effect fades, a long study reports a weaker one than a short study of the same treatment. Look at the Schoenfeld residuals before quoting one number.</li>
+    <li><b>Survivor selection.</b> Hazard ratios at later times compare survivors, who are no longer randomised. Adding a covariate that predicts the outcome changes the other hazard ratios, even if it is independent of them. Cox models are not collapsible, like <a href="../../05-statistical-models/logistic-regression/index.html">logistic regression</a>, so hazard ratios from models with different covariates cannot be compared directly.</li>
+    <li><b>Informative censoring.</b> The partial likelihood assumes that patients who leave are not about to fail (given their covariates). If the sickest drop out, the risk sets look healthier than they are. Competing events such as death from another cause need <a href="../../05-statistical-models/competing-risks/index.html">competing-risks</a> methods, not censoring.</li>
+    <li><b>Ties under Breslow's rule</b> bias the hazard ratios toward 1 when many events share their time. Prefer Efron, which costs nothing extra.</li>
+  </ul>
+  <h2>About the data</h2>
+  <p>The lab simulates a randomised trial. Each patient is treated with probability ½. Age is normal around 60 with SD 10 (clipped to 30–90), and the biomarker is standard normal. The baseline hazard is Weibull with shape 1.5 and scale 5 years, so the reference patient survives 5 years with probability $e^{-1}=37\%$. Study ends at year 8, dropout is exponential at the chosen rate, and the extra markers are independent standard normals with no effect. A fading treatment effect means that its log hazard ratio shrinks linearly to 0 by the chosen year. "Rounded up to whole years" records an event in year 3.2 at time 4, creating ties. All patients' random draws are fixed for a cohort, so moving a slider changes the world, not the luck.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Drag the start point to any corner of the map. Newton–Raphson reaches the top in 4 or 5 steps every time (the readout counts them). The first step (labelled 1) already lands close to the top.</li>
+      <li>Set "times rounded up to whole" to years: every event now shares its time with dozens of others (only 8 distinct event times). Switch ties from Efron to Breslow. All three hazard ratios move toward 1, the treatment ratio from 0.59 to 0.62. In each of 40 cohorts we simulated, all three moved toward 1, the treatment ratio by 0.01 to 0.04.</li>
+      <li>Press ↺ to start fresh. Set the treatment hazard ratio to 0.4, let it wear off by year 4, and use 1500 patients. In "PH check: Schoenfeld residuals, treatment", the smoother climbs from the strong early effect toward 0 and the test gives p = 0.0007 (below 0.05 in 38 of 40 cohorts we simulated). The log(−log S) curves draw together. The single hazard ratio, 0.77, overstates the late effect and understates the early one: the treated patient's Cox curve sits below the true curve in the first years (79% versus 84% at 1.5 years).</li>
+      <li>Press ↺ again. Use 100 patients, 10 extra markers with no effect and the lasso penalty, and view the penalty path. Without a penalty the error ‖β̂ − β‖ is 0.46. Raise α: coefficients hit exactly zero one after another, and the error first falls (to about 0.40 near α = 0.02), then rises to 0.73 once every coefficient is zero. Over 40 cohorts, the best α always beat no penalty (average error 0.66 versus 0.44). In real data the truth is unknown, so cross-validation picks α.</li>
+      <li>Press ↺ and raise dropout to 0.6 per year. Only about 65 events are seen instead of about 260, and the treatment interval roughly doubles in width. Over 40 cohorts the estimates still average close to the truth (hazard ratios 0.62, 1.53 and 1.35 against 0.6, 1.5 and 1.4): random dropout is non-informative censoring.</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="D. R. Cox">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x" target="_blank" rel="noopener">Regression models and life-tables</a>", <i>JRSS B</i> (1972); <r-n n="D. R. Cox">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1093/biomet/62.2.269" target="_blank" rel="noopener">Partial likelihood</a>", <i>Biometrika</i> (1975); <r-n n="N. Breslow">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.2307/2529620" target="_blank" rel="noopener">Covariance analysis of censored survival data</a>", <i>Biometrics</i> (1974); <r-n n="B. Efron">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1080/01621459.1977.10480613" target="_blank" rel="noopener">The efficiency of Cox's likelihood function for censored data</a>", <i>JASA</i> (1977); <r-n n="D. Schoenfeld">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1093/biomet/69.1.239" target="_blank" rel="noopener">Partial residuals for the proportional hazards regression model</a>", <i>Biometrika</i> (1982); <r-n n="P. Grambsch & T. Therneau">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1093/biomet/81.3.515" target="_blank" rel="noopener">Proportional hazards tests and diagnostics based on weighted residuals</a>", <i>Biometrika</i> (1994); <r-n n="N. Simon, J. Friedman, T. Hastie & R. Tibshirani">researchers</r-n>, "<a class="paper" href="https://doi.org/10.18637/jss.v039.i05" target="_blank" rel="noopener">Regularization paths for Cox's proportional hazards model via coordinate descent</a>", <i>Journal of Statistical Software</i> (2011); <r-n n="M. Hernán">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1097/EDE.0b013e3181c1ea43" target="_blank" rel="noopener">The hazards of hazard ratios</a>", <i>Epidemiology</i> (2010).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctlf"></div>
+  <div class="note" id="sk"></div>
+  <div id="ro"></div>
+  <div class="grp">One patient's predicted survival</div>
+  <div class="viz"><canvas id="pt"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctlp"></div>
+  <div id="ro2"></div>
+  <div class="grp">The simulated trial (the truth)</div>
+  <div class="controls" id="ctl"></div>
+</aside>
+</div>
+<script>
+// ===== the simulated trial =====
+const KW = 1.5, SCALE = 5, END = 8, NMAX = 1500, MMAX = 10, NG = 800;   // Weibull baseline (shape; scale in years), end of study, max patients, max extra markers, table steps
+const ROUND = { exact: 0, month: 1 / 12, quarter: 0.25, half: 0.5, year: 1 };
+const AL = L.range(40).map((k) => Math.pow(10, -3 + (3 * k) / 39));      // penalty strengths α on the slider (per patient)
+const ARM = ["s2", "s1"], CCOL = ["s1", "s4", "s7"];                    // untreated orange, treated blue; coefficient colours
+let seed = 30, base = [], D = [], S = null, F = null, TT = null, start = [0, 0], grid = null, path = null;
+const ui = L.controls("#ctl", {
+  n: { label: "patients", min: 50, max: 1500, step: 50, value: 400 },
+  hrT: { label: "true hazard ratio: treatment", min: 0.25, max: 2, step: 0.05, value: 0.6 },
+  hrA: { label: "true hazard ratio per 10 years of age", min: 0.5, max: 3, step: 0.05, value: 1.5 },
+  hrB: { label: "true hazard ratio per SD of biomarker", min: 0.5, max: 3, step: 0.05, value: 1.4 },
+  wear: { label: "treatment effect wears off by year", min: 1, max: 10, step: 0.5, value: 10, fmt: (v) => (v >= 10 ? "never" : (+v).toFixed(1)) },
+  drop: { label: "dropout per year (censoring)", min: 0, max: 0.6, step: 0.01, value: 0.05 },
+  round: { type: "select", label: "times rounded up to whole", options: { exact: "exact times (no ties)", month: "months", quarter: "quarters", half: "half-years", year: "years" }, value: "exact" },
+  noise: { label: "extra markers with no effect", min: 0, max: 10, step: 1, value: 0 },
+  btns: { type: "buttons", items: [{ label: "New cohort", primary: true, onClick: () => { seed++; newDraws(); makeAll(); draw(); } }] },
+}, () => { makeAll(); draw(); });
+const uf = L.controls("#ctlf", {
+  view: { type: "select", label: "top panel shows", options: { ll: "partial likelihood and Newton steps", sch: "PH check: Schoenfeld residuals, treatment", schB: "PH check: Schoenfeld residuals, biomarker", lml: "PH check: log(−log S) of the two arms", path: "penalty path" }, value: "ll" },
+  ties: { type: "select", label: "tied event times", options: { efron: "Efron", breslow: "Breslow" }, value: "efron" },
+  pen: { type: "select", label: "penalty", options: { ridge: "ridge (L2)", enet: "elastic net (L1 ratio 0.5)", lasso: "lasso (L1)" }, value: "ridge" },
+  lam: { label: "penalty strength α per patient", min: 0, max: 40, step: 1, value: 0, fmt: (k) => (+k ? L.fmt(AL[k - 1], 3) : "off") },
+}, (k) => { if (k !== "view") refit(k === "ties" ? "all" : k === "pen" ? "type" : "strength"); draw(); });
+const pu = L.controls("#ctlp", {
+  age: { label: "patient's age", min: 30, max: 90, step: 1, value: 70 },
+  bio: { label: "patient's biomarker (SD from average)", min: -2.5, max: 2.5, step: 0.1, value: 1 },
+}, () => drawPatient());
+
+const H0true = (t) => Math.pow(t / SCALE, KW);                                               // baseline cumulative hazard: age 60, untreated, biomarker 0
+const betaTrt = (t, v = ui.v) => Math.log(v.hrT) * (v.wear >= 10 ? 1 : Math.max(0, 1 - t / v.wear));   // true treatment log hazard ratio at time t
+function trtTable(v) {          // cumulative hazard of a treated reference patient on a grid over [0, END]
+  const C = new Float64Array(NG + 1);
+  for (let j = 1; j <= NG; j++) { const a = ((j - 1) * END) / NG, b = (j * END) / NG; C[j] = C[j - 1] + (H0true(b) - H0true(a)) * Math.exp(betaTrt((a + b) / 2, v)); }
+  return C;
+}
+const tabAt = (C, t) => { const u = (Math.min(t, END) / END) * NG, j = Math.min(NG - 1, Math.floor(u)); return C[j] + (u - j) * (C[j + 1] - C[j]); };
+function invert(C, y) {         // time at which the tabulated cumulative hazard reaches y; Infinity if after the study ends
+  if (y >= C[NG]) return Infinity;
+  let lo = 0, hi = NG; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (C[m] < y) lo = m; else hi = m; }
+  return ((lo + (y - C[lo]) / (C[hi] - C[lo])) * END) / NG;
+}
+function newDraws() {           // the random part of every patient; the sliders only reshape it
+  const R = L.Random(seed); base = [];
+  for (let i = 0; i < NMAX; i++) base.push({ zA: R.n(), uT: R.u(), zB: R.n(), E: R.exp(1), uD: R.u(), zN: L.range(MMAX).map(() => R.n()) });
+}
+function simulate(v, C) {       // one row per patient: observed time t, event e, covariates x = [treated, (age − 60)/10, biomarker, markers…]
+  const del = ROUND[v.round], bA = Math.log(v.hrA), bB = Math.log(v.hrB), rows = [];
+  for (let i = 0; i < v.n; i++) {
+    const q = base[i], age = L.clamp(60 + 10 * q.zA, 30, 90), a = (age - 60) / 10, trt = q.uT < 0.5 ? 1 : 0, y = q.E / Math.exp(bA * a + bB * q.zB);
+    const T = trt ? invert(C, y) : SCALE * Math.pow(y, 1 / KW), cens = v.drop > 0 ? -Math.log(q.uD) / v.drop : Infinity;
+    let t = Math.min(T, cens, END); const e = T <= Math.min(cens, END);
+    if (del) t = Math.min(END, del * Math.ceil(t / del - 1e-9));
+    rows.push({ t, e, x: [trt, a, q.zB, ...q.zN.slice(0, v.noise)] });
+  }
+  return rows;
+}
+function prep(rows) {           // sort by time, latest first; equal times form one group (they share a risk set)
+  const n = rows.length, o = L.range(n).sort((i, j) => rows[j].t - rows[i].t), X = o.map((i) => Float64Array.from(rows[i].x)), t = o.map((i) => rows[i].t), e = o.map((i) => rows[i].e), groups = [];
+  for (let k = 0; k < n;) { let j = k; const ev = []; while (j < n && t[j] === t[k]) { if (e[j]) ev.push(j); j++; } groups.push({ a: k, b: j, t: t[k], ev }); k = j; }
+  return { n, p: X[0].length, X, t, e, groups, D: e.filter(Boolean).length, w: new Float64Array(n) };
+}
+// log partial likelihood ℓ, score U = ∇ℓ and information I = −∇²ℓ (Breslow or Efron ties); resid: Schoenfeld residuals
+function terms(S, b, ties, resid = false) {
+  const { n, p, X, groups, w } = S, U = new Float64Array(p), I = L.zeros(p, p), S1 = new Float64Array(p), S2 = L.zeros(p, p), res = [], efron = ties === "efron";
+  let ll = 0, S0 = 0;
+  for (let k = 0; k < n; k++) { let s = 0; const x = X[k]; for (let j = 0; j < p; j++) s += b[j] * x[j]; w[k] = Math.exp(s); }
+  for (const gr of groups) {
+    for (let k = gr.a; k < gr.b; k++) { const x = X[k], wk = w[k]; S0 += wk; for (let j = 0; j < p; j++) { const wx = wk * x[j], r = S2[j]; S1[j] += wx; for (let l = 0; l <= j; l++) r[l] += wx * x[l]; } }
+    const d = gr.ev.length; if (!d) continue;
+    let A0 = 0; const A1 = new Float64Array(p), A2 = efron && d > 1 ? L.zeros(p, p) : null, xbar = new Float64Array(p), m = new Float64Array(p);
+    for (const k of gr.ev) { const x = X[k], wk = w[k]; A0 += wk; ll += Math.log(wk); for (let j = 0; j < p; j++) { const wx = wk * x[j]; A1[j] += wx; U[j] += x[j]; if (A2) for (let l = 0; l <= j; l++) A2[j][l] += wx * x[l]; } }
+    for (let r = 0; r < d; r++) {   // Efron: remove the tied failures' share r/d at a time; Breslow: keep them all (f = 0)
+      const f = efron ? r / d : 0, s0 = S0 - f * A0; ll -= Math.log(s0);
+      for (let j = 0; j < p; j++) { m[j] = (S1[j] - f * A1[j]) / s0; U[j] -= m[j]; xbar[j] += m[j] / d; }
+      for (let j = 0; j < p; j++) for (let l = 0; l <= j; l++) I[j][l] += (S2[j][l] - (f && A2 ? f * A2[j][l] : 0)) / s0 - m[j] * m[l];
+    }
+    if (resid) for (const k of gr.ev) res.push({ t: gr.t, r: Array.from(X[k], (v, j) => v - xbar[j]) });
+  }
+  for (let j = 0; j < p; j++) for (let l = 0; l < j; l++) I[l][j] = I[j][l];
+  return { ll, U, I, res };
+}
+function llEta(S, eta, ties) {  // ℓ from a given linear predictor (fast: no gradient), for the contour map
+  let ll = 0, S0 = 0; const efron = ties === "efron";
+  for (const gr of S.groups) {
+    for (let k = gr.a; k < gr.b; k++) S0 += Math.exp(eta[k]);
+    const d = gr.ev.length; if (!d) continue;
+    let A0 = 0; for (const k of gr.ev) { A0 += Math.exp(eta[k]); ll += eta[k]; }
+    for (let r = 0; r < d; r++) ll -= Math.log(S0 - (efron ? r / d : 0) * A0);
+  }
+  return ll;
+}
+const zeros = (p) => new Array(p).fill(0), dot = (a, b) => { let s = 0; for (let j = 0; j < a.length; j++) s += a[j] * b[j]; return s; };
+const inverse = (A) => { const n = A.length, cols = L.range(n).map((j) => L.solve(A, L.range(n).map((i) => +(i === j)))); return L.range(n).map((i) => cols.map((c) => c[i])); };
+// Newton–Raphson on ℓ(β) − ridge/2·|β|² from b0, with step-halving; returns every iterate
+function newton(S, ties, ridge, b0) {
+  let b = b0.slice(), q = terms(S, b, ties), obj = q.ll - (ridge / 2) * dot(b, b); const it = [b.slice()];
+  for (let k = 0; k < 60; k++) {
+    const H = q.I.map((r, j) => r.map((v, l) => v + (j === l ? ridge : 0))), step = L.solve(H, Array.from(q.U, (u, j) => u - ridge * b[j]));
+    let h = 1, nb, nq, nobj;
+    for (let s = 0; s < 40; s++) { nb = b.map((v, j) => v + h * step[j]); nq = terms(S, nb, ties); nobj = nq.ll - (ridge / 2) * dot(nb, nb); if (nobj >= obj - 1e-9 * Math.abs(obj)) break; h /= 2; }
+    const size = h * Math.max(...step.map(Math.abs));
+    b = nb; q = nq; obj = nobj; it.push(b.slice());
+    if (size < 1e-9) break;
+  }
+  return { b, q, obj, path: it };
+}
+// elastic net: −ℓ(β) + nα(r|β|₁ + (1−r)/2·|β|²), proximal Newton: coordinate descent on the quadratic model of ℓ, then a line search
+function enetFit(S, alpha, r, ties, warm) {
+  const l1 = S.n * alpha * r, l2 = S.n * alpha * (1 - r), pen = (b) => l1 * b.reduce((s, v) => s + Math.abs(v), 0) + (l2 / 2) * dot(b, b);
+  let b = warm.slice(), q = terms(S, b, ties), Fv = -q.ll + pen(b);
+  for (let it = 0; it < 100; it++) {
+    const c = b.slice(), I = q.I;
+    for (let sw = 0; sw < 400; sw++) {
+      let mx = 0;
+      for (let j = 0; j < S.p; j++) {
+        let z = q.U[j] + I[j][j] * b[j]; for (let k = 0; k < S.p; k++) if (k !== j) z -= I[j][k] * (c[k] - b[k]);
+        const v = (Math.sign(z) * Math.max(0, Math.abs(z) - l1)) / (I[j][j] + l2); mx = Math.max(mx, Math.abs(v - c[j])); c[j] = v;   // soft-thresholding
+      }
+      if (mx < 1e-12) break;
+    }
+    let h = 1, nb, nq, nF;
+    for (let s = 0; s < 40; s++) { nb = b.map((v, j) => v + h * (c[j] - v)); nq = terms(S, nb, ties); nF = -nq.ll + pen(nb); if (nF <= Fv + 1e-12 * Math.abs(Fv)) break; h /= 2; }
+    const ch = Math.max(...nb.map((v, j) => Math.abs(v - b[j])));
+    b = nb; q = nq; Fv = nF; if (ch < 1e-10) break;
+  }
+  return { b, q, obj: -Fv, path: null };
+}
+function breslow(S, b) {        // baseline cumulative hazard (x = 0) after each distinct event time, in time order
+  let S0 = 0; const out = [];
+  for (const gr of S.groups) { for (let k = gr.a; k < gr.b; k++) S0 += Math.exp(dot(b, S.X[k])); if (gr.ev.length) out.push([gr.t, gr.ev.length / S0]); }
+  out.reverse(); let H = 0; return out.map(([t, inc]) => [t, (H += inc)]);
+}
+function kmFit(rows) {          // Kaplan–Meier: [time, S just after it] at each event time
+  const s = rows.slice().sort((a, b) => a.t - b.t), out = []; let n = s.length, Sv = 1;
+  for (let i = 0; i < s.length;) { const t = s[i].t; let d = 0, c = 0; while (i < s.length && s[i].t === t) { s[i].e ? d++ : c++; i++; } if (d) { Sv *= 1 - d / n; out.push([t, Sv]); } n -= d + c; }
+  return out;
+}
+function loess(xs, ys, at, span = 0.5) {   // local straight-line fit with tricube weights over the nearest span·n points
+  const n = xs.length, k = Math.max(8, Math.floor(span * n));
+  return at.map((x0) => {
+    const d = xs.map((x) => Math.abs(x - x0)), h = Math.max(0.3, d.slice().sort((a, b) => a - b)[Math.min(n, k) - 1]) * 1.0001;
+    let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let i = 0; i < n; i++) { const u = d[i] / h; if (u >= 1) continue; const wt = (1 - u * u * u) ** 3; sw += wt; sx += wt * xs[i]; sy += wt * ys[i]; sxx += wt * xs[i] * xs[i]; sxy += wt * xs[i] * ys[i]; }
+    const det = sw * sxx - sx * sx; if (det < 1e-9 * sw * sw) return [x0, sy / sw]; const b1 = (sw * sxy - sx * sy) / det; return [x0, (sy - b1 * sx) / sw + b1 * x0];
+  });
+}
+// scaled Schoenfeld residuals s* = β̂ + D·I⁻¹(x − x̄) and the Grambsch–Therneau test (time on the Kaplan–Meier scale)
+function phCheck(S, b, V, ties, rows) {
+  const res = terms(S, b, ties, true).res, Dn = res.length, km = kmFit(rows);
+  const before = (t) => { let s = 1; for (const [u, v] of km) { if (u >= t) break; s = v; } return s; };
+  const sc = res.map(({ t, r }) => ({ t, s: b.map((bj, j) => bj + Dn * dot(V[j], r)) })), g = sc.map(({ t }) => 1 - before(t)), gm = L.mean(g);
+  const p = b.map((bj, j) => { let num = 0, den = 0; sc.forEach((o, k) => { num += (g[k] - gm) * (o.s[j] - bj); den += (g[k] - gm) ** 2; }); const z = (num * num) / (Dn * V[j][j] * den); return den > 0 ? 2 * L.normSf(Math.sqrt(z)) : 1; });
+  const xs = sc.map((o) => o.t), lo = Math.min(...xs), hi = Math.max(...xs), at = L.linspace(lo, hi, 48);
+  return { sc, p, smooth: [0, 2].map((j) => loess(xs, sc.map((o) => o.s[j]), at)) };
+}
+const trueBeta = (v = ui.v) => [Math.log(v.hrT), Math.log(v.hrA), Math.log(v.hrB), ...zeros(v.noise)];
+const penType = () => (uf.v.pen === "lasso" ? 1 : uf.v.pen === "enet" ? 0.5 : 0);
+function penalty() {            // the penalty of the current setting as a function of β
+  const k = uf.v.lam; if (!k) return () => 0;
+  const a = S.n * AL[k - 1], r = penType(); return (b) => a * (r * b.reduce((s, v) => s + Math.abs(v), 0) + ((1 - r) / 2) * dot(b, b));
+}
+function makeAll() { TT = trtTable(ui.v); D = simulate(ui.v, TT); S = prep(D); refit("all"); }
+function refit(what) {
+  const ties = uf.v.ties, k = uf.v.lam, r = penType();
+  if (what === "all") {
+    const mle = newton(S, ties, 0, zeros(S.p)), V = inverse(mle.q.I);
+    F = { mle, V, ph: phCheck(S, mle.b, V, ties, D), km: [0, 1].map((a) => kmFit(D.filter((row) => row.x[0] === a))) };
+  }
+  if (what !== "strength") path = null;
+  F.cur = !k ? F.mle : r ? enetFit(S, AL[k - 1], r, ties, F.mle.b) : newton(S, ties, S.n * AL[k - 1], zeros(S.p));
+  F.H0 = breslow(S, F.cur.b);
+  grid = null; newtonShown();
+}
+function newtonShown() {        // Newton iterates from the draggable start (none for lasso and elastic net: not smooth)
+  const k = uf.v.lam; if (k && penType()) { F.show = null; return; }
+  const b0 = zeros(S.p); b0[0] = start[0]; b0[2] = start[1];
+  F.show = newton(S, uf.v.ties, k ? S.n * AL[k - 1] : 0, b0);
+}
+function computePath() {        // warm starts from the strongest penalty down, as Coxnet does
+  const r = penType(), ties = uf.v.ties, out = new Array(AL.length); let w = zeros(S.p);
+  for (let k = AL.length - 1; k >= 0; k--) { const f = r ? enetFit(S, AL[k], r, ties, w) : newton(S, ties, S.n * AL[k], w); out[k] = f.b; w = f.b; }
+  return out;
+}
+newDraws(); makeAll();
+
+// ===== drawing =====
+const P = new L.Plot("#c", { height: 330, pad: { l: 56, b: 34, r: 14, t: 14 } });
+const Q = new L.Plot("#pt", { height: 230, xlim: [0, END], ylim: [0, 1.02], pad: { l: 46, b: 30 } });
+P.ondraw = Q.ondraw = draw;
+const fmtP = (p) => (p < 1e-4 ? "< 0.0001" : p.toFixed(p < 0.01 ? 4 : 3));
+function llRange() {            // what the contour map must show: start 0, estimates, truth, the 95% region
+  const b = F.mle.b, c = F.cur.b, tb = trueBeta(), s0 = 2.6 * Math.sqrt(F.V[0][0]), s2 = 2.6 * Math.sqrt(F.V[2][2]);
+  const box = (a) => { const lo = Math.min(...a), hi = Math.max(...a), pad = 0.1 * (hi - lo) + 0.05; return [lo - pad, hi + pad]; };
+  return [box([0, b[0] - s0, b[0] + s0, c[0], tb[0], ui.v.wear < 10 ? 0 : tb[0]]), box([0, b[2] - s2, b[2] + s2, c[2], tb[2]])];
+}
+function sliceGrid() {          // the objective on a grid of (β treatment, β biomarker), the other coefficients at the current estimate
+  const [xr, yr] = llRange(), b = F.cur.b, nx = 44, ny = 34, ties = uf.v.ties, pen = penalty(), { n, X } = S, G = new Float64Array(nx * ny), eta = new Float64Array(n);
+  const rest = X.map((x) => { let s = 0; for (let j = 1; j < x.length; j++) if (j !== 2) s += b[j] * x[j]; return s; });
+  for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
+    const u = xr[0] + ((xr[1] - xr[0]) * ix) / (nx - 1), v = yr[0] + ((yr[1] - yr[0]) * iy) / (ny - 1), bb = b.slice(); bb[0] = u; bb[2] = v;
+    for (let k = 0; k < n; k++) eta[k] = rest[k] + u * X[k][0] + v * X[k][2];
+    G[iy * nx + ix] = llEta(S, eta, ties) - pen(bb);
+  }
+  const at = (x, y) => { const fx = L.clamp(((x - xr[0]) / (xr[1] - xr[0])) * (nx - 1), 0, nx - 1.001), fy = L.clamp(((y - yr[0]) / (yr[1] - yr[0])) * (ny - 1), 0, ny - 1.001), i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+    return (1 - v) * ((1 - u) * G[j * nx + i] + u * G[j * nx + i + 1]) + v * ((1 - u) * G[(j + 1) * nx + i] + u * G[(j + 1) * nx + i + 1]); };
+  return { xr, yr, at, best: F.cur.q.ll - pen(F.cur.b) };
+}
+function drawLL() {
+  if (!grid) grid = sliceGrid();
+  const { xr, yr, at, best } = grid, b = F.mle.b, c = F.cur.b, tb = trueBeta(), k = uf.v.lam, pen = k > 0;
+  P.setLimits(xr, yr); P.clear();
+  P.field((x, y) => [...L.seq(0.06 + 0.6 * L.clamp((at(x, y) - best + 50) / 50, 0, 1) ** 2), 0.55], { res: 4 });
+  P.contour(at, [0.5, 2, 4.5, 8, 12.5, 18, 24.5, 32, 40.5, 50].map((d) => best - d), { color: L.col("ink2"), width: 1, alpha: 0.75, step: 5 });
+  P.axes({ xlabel: "β treatment (log hazard ratio)", ylabel: "β biomarker", grid: false });
+  P.line([0, 0], yr, { color: L.col("axis"), width: 1 }); P.line(xr, [0, 0], { color: L.col("axis"), width: 1 });
+  if (!pen) P.ellipse([b[0], b[2]], [[F.V[0][0], F.V[0][2]], [F.V[2][0], F.V[2][2]]], Math.sqrt(L.chi2Inv(0.95, 2)), { color: L.col("s8"), width: 1.5, dash: [5, 4] });
+  if (ui.v.wear < 10) P.line([tb[0], betaTrt(END)], [tb[2], tb[2]], { color: L.col("ink"), width: 2, dash: [2, 3] });
+  P.cross(tb[0], tb[2], { color: L.col("ink"), size: 6 });
+  if (pen) P.marker(b[0], b[2], { color: L.col("s8"), r: 6, width: 1.6 });
+  if (F.show) {
+    const pts = F.show.path.map((v) => [v[0], v[2]]);
+    P.polyline(pts, { color: L.col("s8"), width: 1.8 });
+    pts.forEach(([x, y], i) => { if (i) P.dot(x, y, { color: L.col("s8"), r: i === pts.length - 1 ? 5 : 3.5 }); });
+    pts.slice(1, 3).forEach(([x, y], i) => { if (i && Math.hypot(P.X(x) - P.X(pts[1][0]), P.Y(y) - P.Y(pts[1][1])) < 22) return; P.text(String(i + 1), x, y, { dx: 8, dy: -9, size: 12, weight: 650, color: L.col("s8") }); });
+  } else P.dot(c[0], c[2], { color: L.col("s8"), r: 5 });
+  P.marker(start[0], start[1], { color: L.col("ink"), r: 8, width: 2 }); const rt = P.X(start[0]) > P.pl + 0.7 * (P.pr - P.pl); P.text("start (drag)", start[0], start[1], { dx: rt ? -12 : 12, dy: 14, align: rt ? "right" : "left", size: 11.5, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "contours of ℓ (other coefficients fixed)", color: L.col("ink2"), kind: "line" }, { label: F.show ? "Newton steps" + (pen ? " (ridge)" : "") : "coordinate-descent solution", color: L.col("s8"), kind: F.show ? "line" : "dot" },
+    ...(pen ? [{ label: "unpenalised estimate", color: L.col("s8"), kind: "box" }] : [{ label: "95% Wald region", color: L.col("s8"), kind: "dash" }]), { label: ui.v.wear < 10 ? "true β (treatment effect drifts along the dotted line)" : "true β", color: L.col("ink"), kind: "dot" }]);
+}
+function drawSch(j) {           // scaled Schoenfeld residuals of covariate j against time, with a smoother
+  const sc = F.ph.sc, b = F.mle.b[j], ys = sc.map((o) => o.s[j]).sort((x, y) => x - y), half = 1.08 * Math.max(1.2, b - L.quantile(ys, 0.005), L.quantile(ys, 0.995) - b);
+  P.setLimits([0, END], [b - half, b + half]); P.clear().axes({ xlabel: "time of the event (years)", ylabel: "scaled residual ≈ β(t)" });
+  P.clip(true);
+  P.points(sc.map((o) => [o.t, o.s[j]]), { r: 2.2, color: L.col("ink2"), alpha: 0.28, ring: false });
+  if (j === 0) P.fn((t) => betaTrt(t), { color: L.col("ink"), width: 1.8, dash: [6, 4], from: 0, to: END }); else P.hline(Math.log(ui.v.hrB), { color: L.col("ink"), width: 1.8, dash: [6, 4] });
+  P.hline(b, { color: L.col("s8"), width: 1.4, dash: [2, 3] });
+  P.polyline(F.ph.smooth[j ? 1 : 0], { color: L.col(CCOL[j]), width: 3 });
+  P.clip(false);
+  P.text(`test of a constant effect: p = ${fmtP(F.ph.p[j])}`, P.pr - 6, P.pt + 12, { px: true, align: "right", size: 12, weight: 600 });
+  L.legend("#leg", [{ label: "scaled Schoenfeld residual (one per event)", color: L.col("ink2"), kind: "dot" }, { label: "smoother (LOESS)", color: L.col(CCOL[j]), kind: "line" }, { label: "Cox estimate β̂ (constant)", color: L.col("s8"), kind: "dash" }, { label: "true β(t)", color: L.col("ink"), kind: "dash" }]);
+}
+function drawLml() {            // log(−log S) of the Kaplan–Meier curves of the arms against log time
+  const cur = F.km.map((km) => km.filter(([t, s]) => s > 0 && s < 1).map(([t, s]) => [Math.log(t), Math.log(-Math.log(s))]));
+  const ys = cur.flat().map((q) => q[1]), lo = Math.max(-6, Math.min(...ys) - 0.3), hi = Math.min(2, Math.max(...ys) + 0.3);
+  P.setLimits([Math.log(0.08), Math.log(END * 1.05)], [lo, hi]);
+  P.clear().axes({ xlabel: "time (years, log scale)", ylabel: "log(−log S(t))", xticks: [0.1, 0.25, 0.5, 1, 2, 4, 8].map(Math.log), xfmt: (v) => L.fmt(Math.exp(v), 2) });
+  cur.forEach((pts, a) => { const st = []; pts.forEach(([x, y], i) => { if (i) st.push([x, pts[i - 1][1]]); st.push([x, y]); }); P.polyline(st, { color: L.col(ARM[a]), width: 2.4 }); });
+  L.legend("#leg", [{ label: "untreated (Kaplan–Meier)", color: L.col("s2"), kind: "line" }, { label: "treated", color: L.col("s1"), kind: "line" }]);
+  P.text("parallel curves = proportional hazards", P.pl + 8, P.pt + 12, { px: true, size: 12, color: L.col("ink2") });
+}
+function drawPath() {           // every coefficient along the penalty strengths of the slider; α = 0 at the far left
+  if (!path) path = computePath();
+  const xs = AL.map(Math.log10), lo = Math.min(...path.flat(), ...F.mle.b, 0), hi = Math.max(...path.flat(), ...F.mle.b, 0), pad = 0.08 * (hi - lo) + 0.02, tb = trueBeta();
+  P.setLimits([-3.42, 0.05], [lo - pad, hi + pad]);
+  P.clear().axes({ xlabel: "α per patient", ylabel: "coefficient β", xticks: [-3.3, -3, -2, -1, 0], xfmt: (v) => (v < -3.1 ? "0" : L.fmt(Math.pow(10, v), 3)) });
+  P.hline(0, { color: L.col("axis"), width: 1 });
+  for (let j = S.p - 1; j >= 0; j--) { const col = L.col(j < 3 ? CCOL[j] : "ink2"), w = j < 3 ? 2.6 : 1.3, a = j < 3 ? 1 : 0.7;
+    P.line([-3.3, ...xs], [F.mle.b[j], ...path.map((b) => b[j])], { color: col, width: w, alpha: a }); P.dot(-3.3, F.mle.b[j], { color: col, r: j < 3 ? 4 : 2.5 });
+    if (j < 3) P.cross(-3.3, tb[j], { color: col, size: 4, width: 2 }); }
+  if (uf.v.lam) P.vline(xs[uf.v.lam - 1], { color: L.col("ink"), width: 1.4, dash: [4, 3] });
+  L.legend("#leg", [{ label: "treatment", color: L.col("s1"), kind: "line" }, { label: "age", color: L.col("s4"), kind: "line" }, { label: "biomarker", color: L.col("s7"), kind: "line" }, ...(S.p > 3 ? [{ label: "markers with no effect", color: L.col("ink2"), kind: "line" }] : []), { label: "× true value", color: "transparent", kind: "box" }, { label: "current α", color: L.col("ink"), kind: "dash" }]);
+}
+const patientX = (arm) => { const x = zeros(S.p); x[0] = arm; x[1] = (pu.v.age - 60) / 10; x[2] = pu.v.bio; return x; };
+const predS = (arm, t) => { const r = Math.exp(dot(F.cur.b, patientX(arm))); let H = 0; for (const [u, h] of F.H0) { if (u > t) break; H = h; } return Math.exp(-H * r); };
+const trueS = (arm, t) => Math.exp(-Math.exp(Math.log(ui.v.hrA) * (pu.v.age - 60) / 10 + Math.log(ui.v.hrB) * pu.v.bio) * (arm ? tabAt(TT, t) : H0true(t)));
+function drawPatient() {
+  Q.clear().axes({ xlabel: "years", ylabel: "survival S(t)" });
+  [0, 1].forEach((arm) => {
+    const r = Math.exp(dot(F.cur.b, patientX(arm))), st = [[0, 1]]; let prev = 1;
+    for (const [t, H] of F.H0) { const s = Math.exp(-H * r); st.push([t, prev], [t, s]); prev = s; } st.push([END, prev]);
+    Q.fn((t) => trueS(arm, t), { color: L.col(ARM[arm]), width: 1.6, dash: [6, 4], from: 0, to: END });
+    Q.polyline(st, { color: L.col(ARM[arm]), width: 2.6 });
+  });
+  Q.text(`age ${pu.v.age}, biomarker ${pu.v.bio > 0 ? "+" : ""}${(+pu.v.bio).toFixed(1)} SD`, Q.pr - 6, Q.pt + 10, { px: true, align: "right", size: 12, weight: 600 });
+  L.legend("#leg2", [{ label: "Cox prediction, untreated", color: L.col("s2"), kind: "line" }, { label: "treated", color: L.col("s1"), kind: "line" }, { label: "true curves", color: L.col("ink2"), kind: "dash" }]);
+  const pc = (arm) => `${L.pct(predS(arm, 5), 0)} (true ${L.pct(trueS(arm, 5), 0)})`;
+  L.readout("#ro2", { "5-year survival, untreated": pc(0), "5-year survival, treated": pc(1), "risk score e^(β̂·x), untreated": L.fmt(Math.exp(dot(F.cur.b, patientX(0))), 2) });
+}
+function draw() {
+  const v = uf.v.view;
+  if (v === "ll") drawLL(); else if (v === "sch") drawSch(0); else if (v === "schB") drawSch(2); else if (v === "lml") drawLml(); else drawPath();
+  drawPatient();
+  const k = uf.v.lam, pen = k > 0, r = penType(), tb = trueBeta();
+  const hr = (j) => { const b = F.cur.b[j]; if (pen) return `${L.fmt(Math.exp(b), 2)} (penalised)`; const se = Math.sqrt(F.V[j][j]); return `${L.fmt(Math.exp(b), 2)} (${L.fmt(Math.exp(b - 1.96 * se), 2)}–${L.fmt(Math.exp(b + 1.96 * se), 2)})`; };
+  const tied = S.groups.reduce((s, g) => s + (g.ev.length > 1 ? g.ev.length : 0), 0) / Math.max(1, S.D);
+  const err = Math.sqrt(F.cur.b.reduce((s, b, j) => s + (b - tb[j]) ** 2, 0));
+  L.readout("#ro", { "events / patients": `${S.D} / ${S.n}`, "events that share their time": L.pct(tied, 0),
+    [`treatment HR (true ${ui.v.wear < 10 ? L.fmt(ui.v.hrT, 2) + " → 1" : L.fmt(ui.v.hrT, 2)})`]: hr(0), [`HR per 10 y of age (true ${L.fmt(ui.v.hrA, 2)})`]: hr(1), [`HR per SD of biomarker (true ${L.fmt(ui.v.hrB, 2)})`]: hr(2),
+    "Newton steps from the start": F.show ? F.show.path.length - 1 : "–", "PH test, treatment": `p = ${fmtP(F.ph.p[0])}`, "error ‖β̂ − β‖ of all coefficients": ui.v.wear < 10 ? "–" : L.fmt(err, 3) });
+  const tiesTxt = `ties="${uf.v.ties}"`;
+  document.querySelector("#sk").innerHTML = "Same fit in scikit-survival: <code>" + (!pen ? `CoxPHSurvivalAnalysis(alpha=0, ${tiesTxt})` : r === 0 ? `CoxPHSurvivalAnalysis(alpha=${L.fmt(S.n * AL[k - 1], 3)}, ${tiesTxt})` : `CoxnetSurvivalAnalysis(l1_ratio=${r}, alphas=[${L.fmt(AL[k - 1], 3)}])`) + "</code>" + (pen && r && uf.v.ties === "efron" ? " (Coxnet always uses the Breslow rule for ties)" : "");
+}
+P.interact({
+  down(x, y) { if (uf.v.view !== "ll" || !F.show) return false; start = [x, y]; newtonShown(); draw(); return true; },
+  drag(x, y) { start = [L.clamp(x, P.xlim[0], P.xlim[1]), L.clamp(y, P.ylim[0], P.ylim[1])]; newtonShown(); draw(); },
+});
+draw();
+
+// ---- mechanism flow: the partial likelihood by hand on ten patients of the lab's cohort, then Newton–Raphson,
+//      the Breslow baseline, one patient's curve and the check of proportional hazards (all computed at page load) ----
+(() => {
+  const S0 = S, F0 = F, D0 = D, b = F0.mle.b, V0 = F0.V, ties0 = uf.v.ties, TT0 = TT, v0 = { ...ui.v }, p0 = { ...pu.v };
+  // ten patients: the first seven of the cohort with an event and the first three censored before the study ended
+  const sub = D0.filter((r) => r.e).slice(0, 7).concat(D0.filter((r) => !r.e && r.t < END).slice(0, 3)).sort((a, c) => a.t - c.t), N = sub.length;
+  const score = sub.map((r) => Math.exp(dot(b, r.x)));
+  const share = L.range(N).filter((i) => sub[i].e).map((i) => { const R = L.range(N).filter((j) => sub[j].t >= sub[i].t), sum = L.sum(R.map((j) => score[j])); return { i, R, sum, s: score[i] / sum }; });
+  const E3 = share[2], tE = sub[E3.i].t, prod = share.reduce((s, o) => s * o.s, 1), tmax = Math.min(END, sub[N - 1].t + 0.25);
+  const lastAlone = share[share.length - 1].R.length === 1;
+  const who = (i) => `${sub[i].x[0] ? "treated" : "untreated"}, ${Math.round(60 + 10 * sub[i].x[1])} y, biomarker ${sub[i].x[2] >= 0 ? "+" : "−"}${Math.abs(sub[i].x[2]).toFixed(1)}`;
+  // Newton–Raphson along the treatment coefficient, the other coefficients held at their fitted values
+  const rest = S0.X.map((x) => dot(b, x) - b[0] * x[0]), eta = new Float64Array(S0.n);
+  const ll1 = (u) => { for (let k = 0; k < S0.n; k++) eta[k] = rest[k] + u * S0.X[k][0]; return llEta(S0, eta, ties0); };
+  const sl = (u) => { const bb = b.slice(); bb[0] = u; const q = terms(S0, bb, ties0); return { ll: q.ll, U: q.U[0], I: q.I[0][0] }; };
+  const NB = [0]; for (let k = 0; k < 8; k++) { const q = sl(NB[k]), nu = NB[k] + q.U / q.I; NB.push(nu); if (Math.abs(nu - NB[k]) < 1e-6) break; }
+  const NQ = NB.map(sl), lo1 = Math.min(-0.25, b[0] - 0.8), hi1 = Math.max(0.35, b[0] + 0.8), us = L.linspace(lo1, hi1, 90), lls = us.map(ll1);
+  const llTop = NQ[NQ.length - 1].ll, llBot = Math.max(Math.min(...lls), llTop - 30), se0 = Math.sqrt(V0[0][0]), ci0 = [-1.96, 1.96].map((z) => Math.exp(b[0] + z * se0));
+  const nStep = Math.min(3, NB.length - 1), conv = NB.findIndex((u, i) => i > 0 && Math.abs(u - NB[i - 1]) < 5e-4);
+  // Breslow baseline on the whole cohort, and the increment at one event time
+  const H0 = F0.H0, Hend = H0[H0.length - 1], pick = H0[Math.floor(H0.length * 0.3)], atRisk = D0.filter((r) => r.t >= pick[0]).length;
+  const scoreSum = D0.filter((r) => r.t >= pick[0]).reduce((s, r) => s + Math.exp(dot(b, r.x)), 0), dPick = D0.filter((r) => r.e && r.t === pick[0]).length;
+  const Hmax = Math.max(Hend[1], H0true(END)) * 1.08;
+  // one patient: the lab's default profile
+  const px = (arm) => { const x = zeros(S0.p); x[0] = arm; x[1] = (p0.age - 60) / 10; x[2] = p0.bio; return x; }, rs = [0, 1].map((a) => Math.exp(dot(b, px(a))));
+  const S0at = (t) => { let H = 0; for (const [u, h] of H0) { if (u > t) break; H = h; } return Math.exp(-H); };
+  const trueP = (arm, t) => Math.exp(-Math.exp(Math.log(v0.hrA) * (p0.age - 60) / 10 + Math.log(v0.hrB) * p0.bio) * (arm ? tabAt(TT0, t) : H0true(t)));
+  const tg = L.linspace(0, END, 161), S0g = tg.map(S0at);
+  // proportional hazards: this cohort, and 1500 patients whose treatment effect (HR 0.4 at the start) wears off by year 4
+  const altV = { ...v0, n: 1500, wear: 4, hrT: 0.4 }, altD = simulate(altV, trtTable(altV)), altS = prep(altD), altM = newton(altS, ties0, 0, zeros(altS.p)), altVv = inverse(altM.q.I);
+  const PH = [{ ph: F0.ph, b: b[0], v: v0, n: S0.n, label: `this cohort (${S0.n} patients)` }, { ph: phCheck(altS, altM.b, altVv, ties0, altD), b: altM.b[0], v: altV, n: 1500, label: "HR 0.4 fading to 1 by year 4 (1500 patients)" }];
+  const fmt3 = (v) => (v < -5e-4 ? "−" : "") + Math.abs(v).toFixed(3), sup = (k) => String(k).replace(/[-0-9]/g, (c) => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"["-0123456789".indexOf(c)]);
+  const sciTxt = (v) => { const e = Math.floor(Math.log10(v)); return `${(v / 10 ** e).toFixed(2)}×10${sup(e)}`; };
+  PH.forEach((o) => { const ys = o.ph.sc.map((r) => r.s[0]).sort((x, y) => x - y); o.half = 1.08 * Math.max(1.2, o.b - L.quantile(ys, 0.005), L.quantile(ys, 0.995) - o.b); });
+  function swim(g, { cur = null, risk = null, chips = 0 } = {}) {   // the ten patients as bars of follow-up
+    const x0 = 12, w = g.W * 0.5, h = g.H - 24, rh = (h - 44) / N, X = (t) => x0 + 30 + (t / tmax) * (w - 46);
+    g.box(x0, 12, w, h, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(x0 + 6, 23, "10 patients: bar = time under observation", { size: 11.5, align: "left", bold: true, max: w - 12 });
+    sub.forEach((r, i) => { const y = 36 + i * rh + rh / 2, on = !risk || risk.includes(i);
+      g.line([[X(0), y], [X(r.t), y]], { color: ARM[r.x[0]], lw: Math.min(7, rh * 0.45), alpha: on ? 0.85 : 0.18 });
+      g.text(x0 + 22, y, String(i + 1), { size: 10.5, align: "right", color: "ink2" });
+      if (r.e) g.dot(X(r.t), y, 4.5, { tone: "ink", alpha: on ? 1 : 0.3 }); else g.line([[X(r.t), y - 6], [X(r.t), y + 6]], { color: "ink", lw: 2.2, alpha: on ? 1 : 0.3 }); });
+    const yb = 36 + N * rh + 4; L.range(Math.floor(tmax) + 1).forEach((t) => g.text(X(t), yb + 8, String(t), { size: 10.5, color: "ink2" }));
+    g.text(x0 + w - 6, yb + 8, "years", { size: 10.5, color: "ink2", align: "right" });
+    if (cur != null) g.line([[X(cur), 30], [X(cur), yb]], { color: "accent", lw: 1.6 });
+    share.slice(0, chips).forEach((o) => g.chip(X(sub[o.i].t) + 8, 36 + o.i * rh + rh / 2, o.s.toFixed(2), { tone: "accent", align: "left", size: 10.5 }));
+  }
+  function frame(g, x, y, w, h, xr, yr) { g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" });
+    return { X: (u) => x + ((u - xr[0]) / (xr[1] - xr[0])) * w, Y: (u) => y + h - ((L.clamp(u, yr[0], yr[1]) - yr[0]) / (yr[1] - yr[0])) * h }; }
+  const steps = [
+    { how: 0, title: "The risk set at one event time", dur: 4,
+      text: `Ten patients of the lab's cohort, sorted by time (blue bar = treated, orange = untreated; dot = event, tick = censored). At $t=${tE.toFixed(2)}$ years patient ${E3.i + 1} has the event. The risk set is everyone still under observation just before that moment: ${E3.R.length} of the 10. The ${N - E3.R.length} who already had their event or were censored are out.`,
+      draw(g, p) {
+        const cur = g.seg(p, 0, 0.7) * tE, done = p > 0.72, now = L.range(N).filter((j) => sub[j].t >= cur); swim(g, { cur, risk: done ? E3.R : now });
+        const x0 = g.W * 0.5 + 28, w = g.W - x0 - 12;
+        g.text(x0, 40, `time ${cur.toFixed(2)} years`, { size: 13, bold: true, align: "left" });
+        g.text(x0, 64, `still at risk: ${now.length} of ${N}`, { size: 12.5, align: "left" });
+        g.text(x0, 98, `patient ${E3.i + 1} has the event`, { size: 13, bold: true, align: "left", color: "accent", alpha: done ? 1 : 0 });
+        g.wrap(x0, 116, `${who(E3.i)}`, w, { size: 12, color: "ink2", alpha: done ? 1 : 0 });
+        g.wrap(x0, 150, "Only the patients in the risk set could have had an event at this moment, so only they are compared.", w, { size: 12, color: "ink2", alpha: done ? 1 : 0 });
+      } },
+    { how: 1, title: "Its contribution: the failing patient's share", dur: 5,
+      text: `Each patient at risk gets a risk score $e^{\\hat\\beta^\\top x}$ (with the lab's fitted $\\hat\\beta$: ${fmt3(b[0])} for treatment, ${fmt3(b[1])} per 10 years of age, ${fmt3(b[2])} per SD of biomarker). Given that one of them failed now, the chance that it was patient ${E3.i + 1} is its share of the total: $${score[E3.i].toFixed(2)}/${E3.sum.toFixed(2)}=${E3.s.toFixed(3)}$. The baseline hazard would multiply every score, so it cancels.`,
+      draw(g, p) {
+        swim(g, { cur: tE, risk: E3.R });
+        const x0 = g.W * 0.5 + 24, w = g.W - x0 - 12, R = E3.R, rh = Math.min(24, (g.H - 120) / R.length), mx = Math.max(...R.map((j) => score[j])), bw = w - 74;
+        g.text(x0, 22, "risk score of each patient at risk", { size: 11.5, bold: true, align: "left", max: w });
+        R.forEach((j, q) => { const y = 34 + q * rh, u = g.seg(p, 0.04 * q, 0.04 * q + 0.35), hl = j === E3.i, len = Math.max(2, bw * (score[j] / mx) * u);
+          g.text(x0 + 12, y + rh / 2, String(j + 1), { size: 11, align: "right", bold: hl, color: hl ? "accent" : "ink2" });
+          g.box(x0 + 18, y + 3, len, rh - 6, { tone: ARM[sub[j].x[0]], r: 3, lw: hl ? 2.5 : 1, stroke: hl ? "accent" : null });
+          g.text(x0 + 24 + len, y + rh / 2, score[j].toFixed(2), { size: 10.5, align: "left", mono: true, alpha: u }); });
+        const v = g.seg(p, 0.6, 0.85), yy = 46 + R.length * rh;
+        g.text(x0, yy, `share of patient ${E3.i + 1}:`, { size: 12, align: "left", alpha: v });
+        g.text(x0, yy + 22, `${score[E3.i].toFixed(2)} / ${E3.sum.toFixed(2)} = ${E3.s.toFixed(3)}`, { size: 13, bold: true, mono: true, align: "left", color: "accent", alpha: v, max: w });
+      } },
+    { how: 2, title: "Multiply the shares: the partial likelihood", dur: 5,
+      text: `Every event time contributes its share (chips). Their product is the partial likelihood of these ten patients, $L(\\hat\\beta)=${prod.toExponential(2).replace("e", "\\times10^{") + "}"}$, or $\\log L=${Math.log(prod).toFixed(2)}$. Censored patients only ever appear in denominators.${lastAlone ? " The last event, with nobody else left at risk, contributes 1 whatever β is." : ""} Only the order of the times matters, not their values.`,
+      draw(g, p) {
+        const k = Math.min(share.length, Math.floor(g.seg(p, 0, 0.8) * share.length) + 1); swim(g, { chips: k });
+        const x0 = g.W * 0.5 + 24, w = g.W - x0 - 12, rh = Math.min(22, (g.H - 130) / share.length);
+        g.text(x0, 22, "one factor per event time", { size: 11.5, bold: true, align: "left", max: w });
+        share.slice(0, k).forEach((o, q) => g.text(x0, 44 + q * rh, `t = ${sub[o.i].t.toFixed(2)}   ${o.s.toFixed(3)}   (1 of ${o.R.length} at risk)`, { size: 11.5, mono: true, align: "left", max: w, color: q === k - 1 ? "accent" : "ink" }));
+        const v = g.seg(p, 0.82, 1), yy = 58 + share.length * rh;
+        g.text(x0, yy, "product of all factors:", { size: 12, align: "left", alpha: v });
+        g.text(x0, yy + 22, `L = ${sciTxt(prod)},  log L = −${Math.abs(Math.log(prod)).toFixed(2)}`, { size: 12.5, bold: true, mono: true, align: "left", alpha: v, max: w });
+      } },
+    { how: 3, title: "Newton–Raphson climbs to the top", dur: 6,
+      text: `For the whole cohort (${S0.n} patients, ${S0.D} events) the log partial likelihood is a smooth hill, drawn here along the treatment coefficient with the other two held at their fitted values. Newton–Raphson fits the parabola with the same slope (score) and curvature (information), jumps to its top and repeats: ${NB.slice(0, conv > 0 ? conv : NB.length).map(fmt3).join(" → ")} (converged). This hill is so close to a parabola that the first jump already lands within ${Math.abs(NB[1] - NB[NB.length - 1]).toFixed(3)} of the top. From the curvature of all three coefficients, the standard error is ${se0.toFixed(3)}: hazard ratio $e^{\\hat\\beta}=${Math.exp(b[0]).toFixed(2)}$, 95% interval ${ci0[0].toFixed(2)}–${ci0[1].toFixed(2)} (true ${v0.hrT}).`,
+      draw(g, p) {
+        const fx = 58, fy = 40, fw = g.W * 0.62 - 70, fh = g.H - 96, Fr = frame(g, fx, fy, fw, fh, [lo1, hi1], [llBot, llTop + 0.04 * (llTop - llBot)]);
+        g.text(fx - 8, fy - 14, "ℓ along β treatment", { size: 11.5, bold: true, align: "left" });
+        g.line(us.map((u, k) => [Fr.X(u), Fr.Y(lls[k])]), { color: "ink2", lw: 2 });
+        [lo1, 0, hi1].forEach((u) => g.text(Fr.X(u), fy + fh + 12, (u < -0.05 ? "−" : "") + Math.abs(u).toFixed(1), { size: 10.5, color: "ink2" }));
+        g.text(fx + fw, fy + fh + 28, "β treatment (log hazard ratio)", { size: 10.5, color: "ink2", align: "right" });
+        [llTop, llBot].forEach((v) => g.text(fx - 6, Fr.Y(v), (v < 0 ? "−" : "") + Math.abs(v).toFixed(1), { size: 10.5, color: "ink2", align: "right" }));
+        const u = g.seg(p, 0.05, 0.75) * nStep, k = Math.min(nStep - 1, Math.floor(u)), f = u - k;
+        if (u < nStep) { const q = NQ[k], par = (x) => q.ll + q.U * (x - NB[k]) - 0.5 * q.I * (x - NB[k]) ** 2;
+          g.line(us.map((x) => [Fr.X(x), Fr.Y(par(x))]), { color: "accent", lw: 2.2, dash: [6, 4], alpha: Math.max(0.05, g.seg(f, 0, 0.45)) });
+          const a2 = g.seg(f, 0.5, 0.9); if (a2 > 0) g.line([[Fr.X(NB[k + 1]), Fr.Y(par(NB[k + 1]))], [Fr.X(NB[k + 1]), g.lerp(Fr.Y(par(NB[k + 1])), Fr.Y(NQ[k + 1].ll), a2)]], { color: "accent", lw: 1.6 }); }
+        NB.slice(0, Math.min(NB.length, Math.floor(u) + 1)).forEach((x, i) => g.dot(Fr.X(x), Fr.Y(NQ[i].ll), i === Math.floor(u) ? 5.5 : 4, { tone: i ? "s8" : "ink2", alpha: i === Math.floor(u) ? 1 : 0.65 }));
+        const x0 = g.W * 0.62 + 6, w = g.W - x0 - 10; g.text(x0, 40, "iterates", { size: 12, bold: true, align: "left" });
+        NB.slice(0, Math.min(nStep, Math.floor(u)) + 1).forEach((x, i) => g.text(x0, 64 + i * 22, `step ${i}: β = ${fmt3(x)}`, { size: 12, mono: true, align: "left", color: i ? "s8" : "ink2" }));
+        const v = g.seg(p, 0.78, 0.95);
+        g.chip(x0, 170, `HR = ${Math.exp(b[0]).toFixed(2)}`, { tone: "s8", align: "left", alpha: v });
+        g.wrap(x0, 190, `95% Wald interval ${ci0[0].toFixed(2)}–${ci0[1].toFixed(2)}`, w, { size: 11.5, alpha: v });
+      } },
+    { how: 4, title: "The Breslow baseline", dur: 5,
+      text: `With $\\hat\\beta$ fixed, each event time adds (events) ÷ (sum of the risk scores of everyone at risk) to the baseline cumulative hazard of a reference patient (age 60, untreated, average biomarker). At $t=${pick[0].toFixed(2)}$: $${dPick}/${scoreSum.toFixed(1)}=${(dPick / scoreSum).toFixed(4)}$, with ${atRisk} at risk. By year 8, $\\hat H_0=${Hend[1].toFixed(2)}$, so $\\hat S_0(8)=e^{-${Hend[1].toFixed(2)}}=${Math.exp(-Hend[1]).toFixed(2)}$ (true ${Math.exp(-H0true(END)).toFixed(2)}).`,
+      draw(g, p) {
+        const fx = 52, fy = 36, fw = g.W * 0.62 - 62, fh = g.H - 90, Fr = frame(g, fx, fy, fw, fh, [0, END], [0, Hmax]), cur = g.seg(p, 0, 0.8) * END;
+        g.text(fx - 8, fy - 14, "baseline cumulative hazard Ĥ₀(t)", { size: 11.5, bold: true, align: "left" });
+        g.line(tg.map((t) => [Fr.X(t), Fr.Y(H0true(t))]), { color: "ink", lw: 1.5, dash: [6, 4] });
+        const st = [[Fr.X(0), Fr.Y(0)]]; let prev = 0; for (const [t, H] of H0) { if (t > cur) break; st.push([Fr.X(t), Fr.Y(prev)], [Fr.X(t), Fr.Y(H)]); prev = H; } st.push([Fr.X(cur), Fr.Y(prev)]);
+        g.line(st, { color: "s8", lw: 2.4 }); g.line([[Fr.X(cur), fy], [Fr.X(cur), fy + fh]], { color: "accent", lw: 1.2, alpha: p < 0.8 ? 1 : 0 });
+        [0, 2, 4, 6, 8].forEach((t) => g.text(Fr.X(t), fy + fh + 12, String(t), { size: 10.5, color: "ink2" })); g.text(fx + fw, fy + fh + 28, "years", { size: 10.5, color: "ink2", align: "right" });
+        [0, Hmax / 2, Hmax].forEach((h) => g.text(fx - 6, Fr.Y(h), h.toFixed(1), { size: 10.5, color: "ink2", align: "right" }));
+        if (cur >= pick[0]) g.ring(Fr.X(pick[0]), Fr.Y(pick[1]), 7, { tone: "accent" });
+        const x0 = g.W * 0.62 + 6, w = g.W - x0 - 10, v = cur >= pick[0] ? 1 : 0;
+        g.text(x0, 40, `at t = ${pick[0].toFixed(2)}:`, { size: 12, bold: true, align: "left", alpha: v });
+        g.wrap(x0, 56, `${dPick} event ÷ ${scoreSum.toFixed(1)} (scores of the ${atRisk} at risk)`, w, { size: 11.5, alpha: v });
+        g.text(x0, 112, `step + ${(dPick / scoreSum).toFixed(4)}`, { size: 12, mono: true, align: "left", color: "accent", alpha: v });
+        const v2 = g.seg(p, 0.82, 1); g.text(x0, 150, `Ĥ₀(8) = ${Hend[1].toFixed(2)}`, { size: 12, mono: true, align: "left", alpha: v2 }); g.text(x0, 172, `Ŝ₀(8) = ${Math.exp(-Hend[1]).toFixed(2)}`, { size: 12, mono: true, align: "left", alpha: v2 });
+        g.chip(x0, 204, "dashed: true", { tone: "ink2", align: "left", alpha: v2 });
+      } },
+    { how: 4, title: "One patient's survival curve", dur: 5,
+      text: `For the lab's patient (age ${p0.age}, biomarker +${(+p0.bio).toFixed(1)} SD) the risk score is $e^{\\hat\\beta^\\top x}=${rs[0].toFixed(2)}$ untreated and $${rs[1].toFixed(2)}$ treated. The survival curve is the baseline curve raised to that power: $\\hat S(5)=${S0at(5).toFixed(3)}^{${rs[0].toFixed(2)}}=${Math.pow(S0at(5), rs[0]).toFixed(2)}$ untreated and $${Math.pow(S0at(5), rs[1]).toFixed(2)}$ treated (true ${trueP(0, 5).toFixed(2)} and ${trueP(1, 5).toFixed(2)}).`,
+      draw(g, p) {
+        const fx = 46, fy = 36, fw = g.W * 0.62 - 56, fh = g.H - 90, Fr = frame(g, fx, fy, fw, fh, [0, END], [0, 1]), a = g.seg(p, 0.15, 0.7);
+        g.text(fx - 8, fy - 14, "survival S(t)", { size: 11.5, bold: true, align: "left" });
+        g.line(tg.map((t, k) => [Fr.X(t), Fr.Y(S0g[k])]), { color: "ink2", lw: 2 });
+        [0, 1].forEach((arm) => { g.line(tg.map((t) => [Fr.X(t), Fr.Y(trueP(arm, t))]), { color: ARM[arm], lw: 1.4, dash: [6, 4], alpha: g.seg(p, 0.7, 0.9) });
+          g.line(tg.map((t, k) => [Fr.X(t), Fr.Y(Math.pow(S0g[k], g.lerp(1, rs[arm], a)))]), { color: ARM[arm], lw: 2.6 }); });
+        [0, 2, 4, 6, 8].forEach((t) => g.text(Fr.X(t), fy + fh + 12, String(t), { size: 10.5, color: "ink2" })); g.text(fx + fw, fy + fh + 28, "years", { size: 10.5, color: "ink2", align: "right" });
+        [0, 0.5, 1].forEach((s) => g.text(fx - 6, Fr.Y(s), s.toFixed(1), { size: 10.5, color: "ink2", align: "right" }));
+        g.line([[Fr.X(5), fy], [Fr.X(5), fy + fh]], { color: "grid", lw: 1 });
+        const x0 = g.W * 0.62 + 6, w = g.W - x0 - 10;
+        g.chip(x0, 44, "baseline Ŝ₀(t)", { tone: "ink2", align: "left" });
+        g.chip(x0, 74, `untreated: power ${rs[0].toFixed(2)}`, { tone: "s2", align: "left", alpha: a });
+        g.chip(x0, 104, `treated: power ${rs[1].toFixed(2)}`, { tone: "s1", align: "left", alpha: a });
+        g.wrap(x0, 128, "dashed: the true curves of this patient", w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.7, 0.9) });
+      } },
+    { how: 5, title: "Is the hazard ratio really constant?", dur: 5.5,
+      text: `Each event's scaled Schoenfeld residual estimates the treatment effect at that moment; a smoother through them should stay flat at $\\hat\\beta$ if hazards are proportional. Left, this cohort: flat, test p ${PH[0].ph.p[0] < 1e-4 ? "" : "= "}${fmtP(PH[0].ph.p[0])}. Right, 1500 patients whose treatment starts strong (hazard ratio 0.4) but wears off by year 4: the smoother climbs toward 0 with the true effect (dashed), p ${PH[1].ph.p[0] < 1e-4 ? "" : "= "}${fmtP(PH[1].ph.p[0])}, and one hazard ratio, ${Math.exp(PH[1].b).toFixed(2)}, averages a strong early benefit with none later.`,
+      draw(g, p) {
+        const pw = (g.W - 36) / 2;
+        PH.forEach((o, q) => {
+          const fx = 12 + q * (pw + 12) + 34, fy = 40, fw = pw - 44, fh = g.H - 96, Fr = frame(g, fx, fy, fw, fh, [0, END], [o.b - o.half, o.b + o.half]), sc = o.ph.sc, u = g.seg(p, 0.05 + 0.3 * q, 0.35 + 0.3 * q);
+          g.text(fx - 30, fy - 18, o.label, { size: 11.5, bold: true, align: "left", max: pw - 6 });
+          sc.forEach((r, k) => { if (k / sc.length <= u) g.dot(Fr.X(r.t), Fr.Y(r.s[0]), 1.8, { tone: "ink2", alpha: 0.35 }); });
+          g.line([[Fr.X(0), Fr.Y(o.b)], [Fr.X(END), Fr.Y(o.b)]], { color: "s8", lw: 1.4, dash: [2, 3] });
+          g.line(tg.map((t) => [Fr.X(t), Fr.Y(betaTrt(t, o.v))]), { color: "ink", lw: 1.6, dash: [6, 4], alpha: u });
+          const sm = o.ph.smooth[0], m = Math.max(2, Math.ceil(g.seg(p, 0.65, 0.95) * sm.length)); if (p > 0.65) g.line(sm.slice(0, m).map(([t, s]) => [Fr.X(t), Fr.Y(s)]), { color: "s1", lw: 3 });
+          [0, 4, 8].forEach((t) => g.text(Fr.X(t), fy + fh + 12, String(t), { size: 10.5, color: "ink2" }));
+          L.range(7).map((k) => k - 3).filter((s) => Math.abs(s - o.b) < o.half * 0.95).forEach((s) => g.text(fx - 6, Fr.Y(s), (s < 0 ? "−" : "") + Math.abs(s), { size: 10.5, color: "ink2", align: "right" }));
+          g.text(fx + fw, fy + fh + 28, `p = ${fmtP(o.ph.p[0])}`, { size: 11.5, bold: true, align: "right", alpha: g.seg(p, 0.9, 1) });
+        });
+      } },
+  ];
+  L.flow({ title: "Watch the Cox model run: risk sets, partial likelihood, Newton, baseline, checks", steps, height: (w) => Math.max(320, Math.min(400, w * 0.62)) });
+})();
+</script>
+</body></html>
