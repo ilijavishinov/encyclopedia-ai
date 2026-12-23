@@ -108,5 +108,159 @@ function draw() {
   L.readout("#ro", { "training RMSE": L.fmt(m.train, 3), "leave-one-out RMSE": L.fmt(m.loo, 3), "RMSE on new data": L.fmt(m.test, 3), "noise floor": L.fmt(ui.v.sd, 2), "effective df": `${L.fmt(m.df, 1)} of ${E.n}`, "largest |αᵢ|": L.fmt(Math.max(...m.alpha.map(Math.abs)), 2), "best λ by LOO": (10 ** b.ll).toPrecision(2) });
 }
 init(); draw();
+
+// ---- mechanism flow: kernel ridge by hand on 8 noisy points (RBF hills, ℓ = 0.1 and λ = 0.32, the lab's default knobs) ----
+(() => {
+  const R0 = L.Random(20), D = L.range(8).map(() => { const x = R0.u(), e = R0.n(); return [x, truth(x) + 0.3 * e]; }).sort((a, b) => a[0] - b[0]);
+  const XS = D.map((d) => d[0]), YS = D.map((d) => d[1]), n = XS.length, ls = 0.1, kr = (a, b) => Math.exp(-((a - b) ** 2) / (2 * ls * ls));
+  const K = XS.map((a) => XS.map((b) => kr(a, b))), GX = L.linspace(0, 1, 121), LG = L.range(13).map((k) => -4 + 0.5 * k), L0 = 7;
+  function fitAt(lm) {
+    const M = K.map((r, i) => r.map((v, j) => v + (i === j ? lm : 0))), al = L.solve(M, YS);
+    const inv = L.range(n).map((j) => L.solve(M, L.range(n).map((i) => (i === j ? 1 : 0))));          // column j of (K + λI)⁻¹
+    const hd = L.range(n).map((i) => L.sum(L.range(n).map((j) => K[i][j] * inv[i][j])));             // diagonal of H = K (K + λI)⁻¹
+    const fit = XS.map((x) => L.sum(al.map((a, i) => a * kr(XS[i], x)))), r = YS.map((y, i) => y - fit[i]), loo = r.map((v, i) => v / (1 - hd[i]));
+    return { al, hd, fit, r, loo, rmse: Math.sqrt(L.mean(loo.map((v) => v * v))), curve: GX.map((x) => L.sum(al.map((a, i) => a * kr(XS[i], x)))) };
+  }
+  const FT = LG.map((l) => fitAt(10 ** l)), F0 = FT[L0], al = F0.al, lam = 10 ** LG[L0], BEST = L.argmin(FT.map((q) => q.rmse));
+  const XQ = 0.38, vQ = al.map((a, i) => a * kr(XS[i], XQ)), fQ = L.sum(vQ);
+  const KD = L.argmax(F0.loo.map(Math.abs)), keep = L.range(n).filter((i) => i !== KD);
+  const alD = L.solve(keep.map((i) => keep.map((j) => K[i][j] + (i === j ? lam : 0))), keep.map((i) => YS[i]));
+  const fD = (x) => L.sum(alD.map((a, m) => a * kr(XS[keep[m]], x))), predD = fD(XS[KD]), curveD = GX.map(fD);
+  let PR = [1, 0]; L.range(n).forEach((i) => L.range(i).forEach((j) => { if (K[i][j] > K[PR[0]][PR[1]]) PR = [i, j]; }));
+  let OP = 0; L.range(n - 1).forEach((i) => { const s = (k) => (al[k] * al[k + 1] < 0 ? Math.min(Math.abs(al[k]), Math.abs(al[k + 1])) : -1); if (s(i) > s(OP)) OP = i; });
+  const fm = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d).replace("-", "−"), sgn = (v, d = 2) => (v >= 0 ? "+" : "") + fm(v, d);
+  const sup = (v) => String(v).replace(/./g, (c) => "⁻⁰¹²³⁴⁵⁶⁷⁸⁹·"["-0123456789.".indexOf(c)] || c), SUB = "₁₂₃₄₅₆₇₈";
+  const big = L.range(n).filter((i) => Math.abs(vQ[i]) >= 0.05).map((i) => `${sgn(vQ[i])} (point ${i + 1})`).join(", ");
+  const YL = [-1.7, 1.5];
+  const lay = (g) => { const x0 = 34, x1 = Math.round(g.W * 0.5), y0 = 12, y1 = g.H - 24;
+    return { x0, x1, y0, y1, X: (v) => x0 + v * (x1 - x0), Y: (v) => y1 - ((v - YL[0]) / (YL[1] - YL[0])) * (y1 - y0), px: x1 + 24, pw: g.W - x1 - 30 }; };
+  function frame(g, P, ticks = [-1, 0, 1], Yf = P.Y) {
+    g.box(P.x0, P.y0, P.x1 - P.x0, P.y1 - P.y0, { fill: "surface", stroke: "axis", r: 3, lw: 1 });
+    ticks.forEach((v) => { g.line([[P.x0, Yf(v)], [P.x1, Yf(v)]], { color: "grid", lw: 1 }); g.text(P.x0 - 5, Yf(v), String(v).replace("-", "−"), { size: 10.5, color: "ink2", align: "right" }); });
+    [0, 0.5, 1].forEach((v) => g.text(P.X(v), P.y1 + 11, String(v), { size: 10.5, color: "ink2" }));
+  }
+  function curve(g, P, ys, o) { const c = g.ctx; c.save(); c.beginPath(); c.rect(P.x0, P.y0, P.x1 - P.x0, P.y1 - P.y0); c.clip(); g.line(GX.map((x, k) => [P.X(x), P.Y(ys[k])]), o); c.restore(); }
+  function pts(g, P, { alpha = 1, Yf = null } = {}) {
+    const put = [];
+    XS.forEach((x, i) => { const px = P.X(x), py = Yf ? Yf(i) : P.Y(YS[i]); g.dot(px, py, 4.5, { tone: "s1", alpha }); let lx = px + 5, ly = py - 10;
+      while (put.some(([a, e]) => Math.abs(a - lx) < 9 && Math.abs(e - ly) < 11)) lx += 9; put.push([lx, ly]); g.text(lx, ly, String(i + 1), { size: 10.5, color: "ink2", align: "left", alpha }); });
+  }
+  const head = (g, P, s, o = {}) => g.text(P.px, 20, s, { size: 12.5, bold: true, align: "left", max: P.pw, ...o });
+  const steps = [
+    { how: 0, title: "Compare every pair of points: the table K", dur: 4.5,
+      text: `Only the x positions matter here. Each row of $K$ is one hill $k(x_i,x)=e^{-(x-x_i)^2/2\\ell^2}$ of width $\\ell=0.1$, read off at all 8 points. Points ${PR[1] + 1} and ${PR[0] + 1} almost coincide and score ${fm(K[PR[0]][PR[1]])}; points more than about 0.3 apart score 0.`,
+      draw(g, p) {
+        const P = lay(g), i = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.92) * n)), base = P.y1 - 18, top = P.y0 + 44, Yk = (v) => base - v * (base - top);
+        g.box(P.x0, P.y0, P.x1 - P.x0, P.y1 - P.y0, { fill: "surface", stroke: "axis", r: 3, lw: 1 });
+        [0, 0.5, 1].forEach((v) => { g.line([[P.x0, Yk(v)], [P.x1, Yk(v)]], { color: "grid", lw: 1 }); g.text(P.x0 - 5, Yk(v), String(v), { size: 10.5, color: "ink2", align: "right" }); g.text(P.X(v), P.y1 + 11, String(v), { size: 10.5, color: "ink2" }); });
+        g.text(P.x0 + 8, P.y0 + 16, `hill of point ${i + 1}: k(x${SUB[i]}, x)`, { size: 12, bold: true, align: "left", color: "ink", max: P.x1 - P.x0 - 14 });
+        g.line(GX.map((x) => [P.X(x), Yk(kr(XS[i], x))]), { color: "s3", lw: 2.4 });
+        XS.forEach((x, j) => { if (K[i][j] > 0.004) { g.line([[P.X(x), base], [P.X(x), Yk(K[i][j])]], { color: "s3", lw: 1, dash: [3, 3] }); g.dot(P.X(x), Yk(K[i][j]), 3.5, { tone: "s3" }); } });
+        pts(g, P, { Yf: () => base });
+        const m = Math.min(P.pw - 20, g.H - 76), mx = P.px + 18, my = 50, cw = m / n, c = g.ctx;
+        head(g, P, "Kᵢⱼ = exp(−(xᵢ − xⱼ)² / 2ℓ²),  ℓ = 0.1");
+        g.matrix(mx, my, m, m, K, { lo: 0, hi: 1, tone: "s3", labels: true, digits: 2 });
+        for (let r = i + 1; r < n; r++) for (let q = 0; q < n; q++) { c.fillStyle = g.c("surface"); c.fillRect(mx + q * cw + 0.5, my + r * cw + 0.5, cw - 1, cw - 1); c.strokeStyle = g.c("grid"); c.lineWidth = 1; c.strokeRect(mx + q * cw + 1, my + r * cw + 1, cw - 2, cw - 2); }
+        c.save(); c.strokeStyle = g.c("ink"); c.lineWidth = 2; c.strokeRect(mx + 1, my + i * cw + 1, m - 2, cw - 2); c.restore();
+        L.range(n).forEach((k) => { g.text(mx - 7, my + (k + 0.5) * cw, String(k + 1), { size: 10.5, bold: k === i, color: k === i ? "ink" : "ink2", align: "right" }); g.text(mx + (k + 0.5) * cw, my - 8, String(k + 1), { size: 10.5, color: "ink2" }); });
+      } },
+    { how: 1, title: "Add λ to the diagonal and solve once", dur: 4.5,
+      text: `Add $\\lambda=${fm(lam)}$ to the diagonal and solve $(K+\\lambda I)\\,\\boldsymbol\\alpha=\\mathbf y$: one linear system, no iterations, no local minimum. Each weight equals the error the fit leaves at its point divided by λ, so badly fitted points get the biggest weights, here from ${fm(Math.min(...al))} to ${fm(Math.max(...al))}. The stems show them on the plot.`,
+      draw(g, p) {
+        const P = lay(g), u = g.seg(p, 0, 0.3); frame(g, P);
+        XS.forEach((x, i) => { const v = g.seg(p, 0.35 + 0.05 * i, 0.6 + 0.05 * i); if (v > 0) { g.line([[P.X(x), P.Y(0)], [P.X(x), P.Y(al[i] * v)]], { color: "s3", lw: 2.4 }); g.dot(P.X(x), P.Y(al[i] * v), 3.5, { tone: "s3" }); } });
+        pts(g, P);
+        head(g, P, `(K + λI) α = y,   λ = ${fm(lam)}`);
+        const cell = Math.min(22, (P.pw - 132) / n, (g.H - 112) / n), m = cell * n, mx = P.px, my = 58, cw2 = 46, ax = mx + m + 18, yx = ax + cw2 + 22;
+        g.matrix(mx, my, m, m, K.map((r, i) => r.map((v, j) => v + (i === j ? u * lam : 0))), { lo: 0, hi: 1 + lam, tone: "s3", hl: u > 0 && u < 1 ? L.range(n).map((k) => [k, k]) : [] });
+        g.text(mx + m / 2, my - 10, "K + λI", { size: 11.5, bold: true });
+        g.chip(mx + m / 2, my + m + 16, `+${fm(lam)} on the diagonal`, { tone: "s3", size: 10.5, alpha: u });
+        g.text(mx + m + 9, my + m / 2, "·", { size: 16, bold: true }); g.text(ax + cw2 + 11, my + m / 2, "=", { size: 14, bold: true });
+        g.text(ax + cw2 / 2, my - 10, "α", { size: 12, bold: true }); g.text(yx + cw2 / 2, my - 10, "y", { size: 12, bold: true });
+        L.range(n).forEach((i) => { const y = my + i * cell, v = g.seg(p, 0.35 + 0.05 * i, 0.6 + 0.05 * i);
+          g.box(ax, y + 1, cw2, cell - 2, { tone: v > 0.5 ? "s3" : null, r: 3, lw: 1 }); g.text(ax + cw2 / 2, y + cell / 2, fm(al[i]), { size: 10.5, mono: true, alpha: v });
+          g.box(yx, y + 1, cw2, cell - 2, { tone: "s1", r: 3, lw: 1 }); g.text(yx + cw2 / 2, y + cell / 2, fm(YS[i]), { size: 10.5, mono: true }); });
+        g.text(P.px, my + m + 42, "α = (K + λI)⁻¹ y", { size: 12, mono: true, align: "left", alpha: g.seg(p, 0.85, 1), max: P.pw });
+      } },
+    { how: 2, title: "Put a hill of height αᵢ on every point", dur: 4.5,
+      text: `Every point gets a copy of the hill, stretched by its weight: $\\alpha_i\\,k(x_i,x)$. Points ${OP + 1} and ${OP + 2} lie close together but have different y values, so their hills point in opposite directions (${sgn(al[OP])} and ${sgn(al[OP + 1])}).`,
+      draw(g, p) {
+        const P = lay(g); frame(g, P);
+        XS.forEach((x, i) => { const v = g.seg(p, 0.04 + 0.1 * i, 0.22 + 0.1 * i); if (v > 0) curve(g, P, GX.map((z) => v * al[i] * kr(x, z)), { color: "s3", lw: v < 1 ? 2.6 : 1.5, alpha: 0.9 }); });
+        pts(g, P);
+        head(g, P, "hill i = αᵢ · k(xᵢ, x)");
+        const rh = Math.min(30, (g.H - 96) / n), c1 = P.px + 0.36 * P.pw, c2 = P.px + 0.58 * P.pw, z = P.px + 0.8 * P.pw, sc = (0.17 * P.pw) / Math.max(...al.map(Math.abs));
+        g.text(c1, 46, "xᵢ", { size: 11, color: "ink2", align: "right" }); g.text(c2, 46, "αᵢ", { size: 11, color: "ink2", align: "right" }); g.text(z, 46, "height", { size: 11, color: "ink2" });
+        g.line([[z, 56], [z, 60 + n * rh]], { color: "axis" });
+        XS.forEach((x, i) => { const y = 68 + i * rh, v = g.seg(p, 0.04 + 0.1 * i, 0.22 + 0.1 * i), on = OP === i || OP + 1 === i;
+          g.dot(P.px + 5, y, 4.5, { tone: "s1" }); g.text(P.px + 14, y, String(i + 1), { size: 11, color: "ink2", align: "left" });
+          g.text(c1, y, fm(x), { size: 11.5, mono: true, align: "right" }); g.text(c2, y, fm(al[i]), { size: 11.5, mono: true, bold: on && p > 0.9, align: "right", alpha: v });
+          const w = Math.abs(al[i]) * sc * v; if (v > 0) g.box(al[i] < 0 ? z - w : z, y - 6, Math.max(0.5, w), 12, { tone: "s3", r: 3, lw: 1 }); });
+        g.text(P.px, 76 + n * rh, `points ${OP + 1} and ${OP + 2}: close, but opposite hills`, { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.88, 1), max: P.pw });
+      } },
+    { how: 2, title: "Add the hills up: that is the prediction", dur: 4.5,
+      text: `The prediction is the sum of all hills: the orange curve grows as each one is added (dashed: the true function). At $x^*=${XQ}$ the votes are ${big}; together $f(x^*)=${fm(fQ)}$.`,
+      draw(g, p) {
+        const P = lay(g), u = g.seg(p, 0, 0.55) * n, k = Math.min(n - 1, Math.floor(u)), fr = Math.min(1, u - k); frame(g, P);
+        curve(g, P, GX.map(truth), { color: "ink2", lw: 1.6, dash: [6, 4], alpha: g.seg(p, 0.55, 0.75) });
+        XS.forEach((x, i) => curve(g, P, GX.map((zz) => al[i] * kr(x, zz)), { color: "s3", lw: 1.2, alpha: i <= k ? 0.45 : 0.15 }));
+        curve(g, P, GX.map((zz) => L.sum(L.range(k).map((i) => al[i] * kr(XS[i], zz))) + fr * al[k] * kr(XS[k], zz)), { color: "s2", lw: 2.8 });
+        const q = g.seg(p, 0.55, 0.65);
+        if (q > 0) { g.line([[P.X(XQ), P.y0], [P.X(XQ), P.y1]], { color: "ink", lw: 1, dash: [3, 3], alpha: q }); g.dot(P.X(XQ), P.Y(fQ), 5.5, { tone: "s2", alpha: q }); g.ring(P.X(XQ), P.Y(fQ), 9, { tone: "ink", alpha: q }); g.text(P.X(XQ) + 5, P.y1 - 10, "x*", { size: 11.5, bold: true, align: "left", alpha: q }); }
+        pts(g, P);
+        head(g, P, `f(x*) = Σᵢ αᵢ k(xᵢ, x*),  x* = ${XQ}`);
+        const rh = Math.min(28, (g.H - 128) / n), c1 = P.px + 0.32 * P.pw, c2 = P.px + 0.49 * P.pw, c3 = P.px + 0.68 * P.pw, z = P.px + 0.86 * P.pw, sc = (0.13 * P.pw) / Math.max(...vQ.map(Math.abs));
+        g.text(c1, 46, "k(xᵢ, x*)", { size: 11, color: "ink2", align: "right" }); g.text(c2, 46, "αᵢ", { size: 11, color: "ink2", align: "right" }); g.text(c3, 46, "vote", { size: 11, color: "ink2", align: "right" });
+        g.line([[z, 56], [z, 60 + n * rh]], { color: "axis" });
+        vQ.forEach((v, i) => { const y = 68 + i * rh, a = g.seg(p, 0.6 + 0.03 * i, 0.72 + 0.03 * i);
+          g.dot(P.px + 5, y, 4.5, { tone: "s1" }); g.text(P.px + 14, y, String(i + 1), { size: 11, color: "ink2", align: "left" });
+          g.text(c1, y, fm(kr(XS[i], XQ)), { size: 11.5, mono: true, align: "right", alpha: a }); g.text(c2, y, fm(al[i]), { size: 11.5, mono: true, align: "right", alpha: a });
+          g.text(c3, y, fm(v), { size: 11.5, mono: true, bold: true, align: "right", alpha: a });
+          const w = Math.abs(v) * sc * a; if (a > 0) g.box(v < 0 ? z - w : z, y - 6, Math.max(0.5, w), 12, { tone: "s2", r: 3, lw: 1 }); });
+        g.chip(P.px, 84 + n * rh, `f(x*) = sum of votes = ${fm(fQ)}`, { tone: "s2", align: "left", alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 3, title: "Leave-one-out errors from the same solve", dur: 5,
+      text: `How well does the fit predict a point it has not seen? With $H=K(K+\\lambda I)^{-1}$ from the same solve, the leave-one-out error is $r_i/(1-H_{ii})$: the residual, blown up by how strongly the point pulled the curve to itself (rings: predictions without the point). Check for point ${KD + 1}: refitting without it predicts ${fm(predD)} instead of ${fm(YS[KD])}, an error of ${fm(YS[KD] - predD)}, the same as the formula.`,
+      draw(g, p) {
+        const P = lay(g); frame(g, P);
+        curve(g, P, F0.curve, { color: "s2", lw: 2.4 });
+        curve(g, P, curveD, { color: "s4", lw: 2, dash: [6, 4], alpha: g.seg(p, 0.6, 0.85) });
+        XS.forEach((x, i) => { const v = g.seg(p, 0.06 + 0.05 * i, 0.3 + 0.05 * i), y2 = YS[i] - F0.loo[i];
+          if (v > 0) { g.line([[P.X(x), P.Y(YS[i])], [P.X(x), P.Y(YS[i] - v * F0.loo[i])]], { color: "s4", lw: 1.6, dash: [3, 2] }); g.ring(P.X(x), P.Y(YS[i] - v * F0.loo[i]), 4.5, { tone: "s4", lw: 1.8, alpha: v }); }
+          if (i === KD && g.seg(p, 0.6, 0.85) > 0) g.ring(P.X(x), P.Y(y2), 9, { tone: "ink", alpha: g.seg(p, 0.6, 0.85) }); });
+        pts(g, P);
+        head(g, P, "leave-one-out error: rᵢ / (1 − Hᵢᵢ)");
+        const rh = Math.min(26, (g.H - 136) / n), c1 = P.px + 0.36 * P.pw, c2 = P.px + 0.6 * P.pw, c3 = P.px + 0.92 * P.pw;
+        g.text(c1, 46, "residual rᵢ", { size: 11, color: "ink2", align: "right" }); g.text(c2, 46, "Hᵢᵢ", { size: 11, color: "ink2", align: "right" }); g.text(c3, 46, "LOO error", { size: 11, color: "ink2", align: "right" });
+        XS.forEach((x, i) => { const y = 68 + i * rh, v = g.seg(p, 0.06 + 0.05 * i, 0.3 + 0.05 * i);
+          g.dot(P.px + 5, y, 4.5, { tone: "s1" }); g.text(P.px + 14, y, String(i + 1), { size: 11, color: "ink2", align: "left" });
+          g.text(c1, y, fm(F0.r[i]), { size: 11.5, mono: true, align: "right" }); g.text(c2, y, fm(F0.hd[i]), { size: 11.5, mono: true, align: "right", alpha: v });
+          g.text(c3, y, fm(F0.loo[i]), { size: 11.5, mono: true, bold: true, align: "right", alpha: v }); });
+        const yb = 76 + n * rh;
+        g.text(P.px, yb, `LOO error, root mean square: ${fm(F0.rmse)}`, { size: 12, align: "left", alpha: g.seg(p, 0.5, 0.6), max: P.pw });
+        g.chip(P.px, yb + 26, `refit without point ${KD + 1}: ${fm(YS[KD] - predD)} ✓`, { tone: "s4", align: "left", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 3, title: "Repeat for every λ and keep the lowest", dur: 5,
+      text: `To choose λ, the same score is computed for each λ on a grid, here 13 values from $10^{-4}$ to $10^{2}$, and the lowest wins: λ = ${fm(10 ** LG[BEST])} with a leave-one-out error of ${fm(FT[BEST].rmse)}. A tiny λ chases the noise, a large one flattens the curve. The hill width ℓ is chosen by the same loop.`,
+      draw(g, p) {
+        const P = lay(g), u = g.seg(p, 0, 0.82), k = Math.min(12, Math.floor(u * 13)), fin = p > 0.86, cur = fin ? BEST : k; frame(g, P);
+        curve(g, P, GX.map(truth), { color: "ink2", lw: 1.4, dash: [6, 4], alpha: 0.6 });
+        curve(g, P, FT[cur].curve, { color: "s2", lw: 2.6 });
+        pts(g, P);
+        g.chip(P.x0 + 8, P.y0 + 16, `λ = 10${sup(LG[cur])}`, { tone: fin ? "s4" : "ink2", align: "left", size: 11.5 });
+        head(g, P, "leave-one-out error for each λ");
+        const cx0 = P.px + 34, cx1 = P.px + P.pw - 6, cy0 = 42, cy1 = g.H - 44, top = Math.ceil(Math.max(...FT.map((q) => q.rmse)) * 4) / 4;
+        const CX = (l) => cx0 + ((l + 4) / 6) * (cx1 - cx0), CY = (v) => cy1 - (v / top) * (cy1 - cy0);
+        g.line([[cx0, cy0], [cx0, cy1], [cx1, cy1]], { color: "axis" });
+        [0, 0.5, 1, 1.5, 2].filter((v) => v <= top + 1e-9).forEach((v) => { g.line([[cx0, CY(v)], [cx1, CY(v)]], { color: "grid", lw: 1 }); g.text(cx0 - 5, CY(v), fm(v, 1), { size: 10.5, color: "ink2", align: "right" }); });
+        [-4, -2, 0, 2].forEach((l) => g.text(CX(l), cy1 + 11, `10${sup(l)}`, { size: 10.5, color: "ink2" }));
+        g.text((cx0 + cx1) / 2, cy1 + 28, "λ (log scale)", { size: 10.5, color: "ink2" });
+        g.line(FT.slice(0, k + 1).map((q, j) => [CX(LG[j]), CY(q.rmse)]), { color: "s4", lw: 2 });
+        FT.slice(0, k + 1).forEach((q, j) => g.dot(CX(LG[j]), CY(q.rmse), j === cur ? 5.5 : 3.5, { tone: "s4" }));
+        if (fin) { g.ring(CX(LG[BEST]), CY(FT[BEST].rmse), 10, { tone: "ink" }); g.chip(CX(LG[BEST]), CY(FT[BEST].rmse) - 24, `best: λ = ${fm(10 ** LG[BEST])}`, { tone: "s4", size: 11 }); }
+      } },
+  ];
+  L.flow({ title: "Watch kernel ridge regression run on 8 points", steps, height: (w) => Math.max(330, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

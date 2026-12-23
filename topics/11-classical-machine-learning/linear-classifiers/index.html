@@ -124,5 +124,118 @@ function draw() {
   L.readout("#ro", ro); document.getElementById("note").textContent = "Accuracy on fresh data from the two clouds (without the extra group), and the angle between the line and the ideal one.";
 }
 init(); draw();
+// ---- mechanism flow: score, margin, loss, pull and balance on 25 points ----
+(() => {
+  const RF = L.Random(1), XF = [], YF = [], NN = 10, NF = 5, SEP = 1.6, mf = (s) => U.map((u) => (s * u * SEP) / 2);
+  for (let i = 0; i < 2 * NN; i++) { const s = i % 2 ? 1 : -1, m = mf(s); XF.push([m[0] + SD * RF.n(), m[1] + SD * RF.n()]); YF.push(s); }
+  { const m = mf(1); for (let i = 0; i < NF; i++) { XF.push([m[0] + 4 * FAR[0] + 0.25 * RF.n(), m[1] + 4 * FAR[1] + 0.25 * RF.n()]); YF.push(1); } }
+  const n = XF.length, isF = (i) => i >= 2 * NN, W0 = [0.6, -0.6, 0], LAM = 0.01, ETA = 0.15, TG = 4000, KS = ["perc", "svm", "log", "sq"];
+  const NM = { perc: "perceptron", svm: "SVM (hinge)", log: "logistic", sq: "least squares" };
+  const fx = (w, x) => w[0] * x[0] + w[1] * x[1] + w[2], mg = (w) => XF.map((x, i) => YF[i] * fx(w, x));
+  const PATH = {}; KS.forEach((k) => { let w = W0.slice(); const P = [w.slice()];
+    for (let t = 0; t < TG; t++) { // full-batch gradient descent on the mean loss + λ/2 |w|² (the perceptron has no λ and stops when nothing is wrong)
+      const pl = mg(w).map(M[k].p); if (k === "perc" && pl.every((v) => v === 0)) break;
+      const gr = [0, 1, 2].map((r) => -L.mean(XF.map((x, i) => YF[i] * pl[i] * (r < 2 ? x[r] : 1))));
+      if (k !== "perc") { gr[0] += LAM * w[0]; gr[1] += LAM * w[1]; }
+      const e = k === "svm" ? ETA / (1 + t / 200) : ETA; w = w.map((v, r) => v - e * gr[r]); P.push(w.slice()); }
+    PATH[k] = P; });
+  const WE = Object.fromEntries(KS.map((k) => [k, PATH[k][PATH[k].length - 1]])), m0 = mg(W0), err0 = m0.filter((m) => m < 0).length;
+  const accF = (w) => { const nw = SD * Math.hypot(w[0], w[1]); return 0.5 * (L.normCdf(fx(w, mf(1)) / nw, 0, 1) + L.normCdf(-fx(w, mf(-1)) / nw, 0, 1)); };
+  const bal = (k) => { const m = mg(WE[k]), p = m.map(M[k].p); return [L.sum(p.filter((_, i) => YF[i] > 0)), L.sum(p.filter((_, i) => YF[i] < 0))]; };
+  const BL = Object.fromEntries(KS.map((k) => [k, bal(k)])), onM = mg(WE.svm).filter((m) => Math.abs(m - 1) < 0.01).length, pStop = PATH.perc.length - 1;
+  const fm = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d).replace("-", "−"), pt = (x) => `(${fm(x[0])}, ${fm(x[1])})`, deg = (k) => Math.round(tilt(WE[k])) + "°", pc = (v) => (100 * v).toFixed(1) + "%";
+  const FI = L.range(n).filter(isF), rng = (f) => { const v = FI.map(f), lo = Math.min(...v), hi = Math.max(...v), d = Math.max(Math.abs(lo), Math.abs(hi)) < 0.1 ? 2 : 1; return fm(lo, d) === fm(hi, d) ? fm(lo, d) : `${fm(lo, d)} to ${fm(hi, d)}`; };
+  const EXI = [2, 12, 13, 20], VX = [-2.6, 4.6], VY = [-3.0, 1.4], tone = (i) => (YF[i] > 0 ? "s2" : "s1"), sg = (v) => (v > 0 ? "+1" : "−1");
+  const lay = (g) => { const s = Math.min((g.W * 0.6) / 7.2, (g.H - 24) / 4.4), x0 = 10, y0 = (g.H - 4.4 * s) / 2, S = { s, x0, y0, w: 7.2 * s, h: 4.4 * s };
+    S.X = (v) => x0 + (v - VX[0]) * s; S.Y = (v) => y0 + (VY[1] - v) * s; S.px = x0 + S.w + 22; S.pw = g.W - S.px - 10; return S; };
+  const head = (g, S, s) => g.text(S.px, 20, s, { size: 12.5, bold: true, align: "left", max: S.pw });
+  function plane(g, { ln = [], tint = 0, ap = 1, lab = [], far = 0, halo = null, pos = null } = {}) {
+    const S = lay(g), c = g.ctx;
+    g.box(S.x0, S.y0, S.w, S.h, { fill: "surface", stroke: "axis", r: 4, lw: 1 });
+    c.save(); c.beginPath(); c.rect(S.x0, S.y0, S.w, S.h); c.clip();
+    if (tint > 0) { const cs = 8; for (let x = S.x0; x < S.x0 + S.w; x += cs) for (let y = S.y0; y < S.y0 + S.h; y += cs) { c.fillStyle = g.a(fx(W0, [VX[0] + (x + cs / 2 - S.x0) / S.s, VY[1] - (y + cs / 2 - S.y0) / S.s]) > 0 ? "s2" : "s1", 0.12 * tint); c.fillRect(x, y, cs, cs); } }
+    if (far > 0) { const cx = L.mean(FI.map((i) => XF[i][0])), cy = L.mean(FI.map((i) => XF[i][1])); g.ring(S.X(cx), S.Y(cy), 0.62 * S.s, { tone: "ink2", lw: 1.3, dash: [4, 3], alpha: far }); g.text(S.X(cx), S.Y(cy) - 0.62 * S.s - 10, "far group, class +1", { size: 11, color: "ink2", alpha: far }); }
+    ln.forEach(({ w, color = "ink", lw = 2, alpha = 1, dash }) => { const a = Math.abs(w[1]) > Math.abs(w[0]) ? VX.map((x) => [x, -(w[0] * x + w[2]) / w[1]]) : VY.map((y) => [-(w[1] * y + w[2]) / w[0], y]); g.line(a.map(([x, y]) => [S.X(x), S.Y(y)]), { color, lw, alpha, dash }); });
+    if (halo) XF.forEach((x, i) => { if (halo[i] > 0.005) g.dot(S.X(x[0]), S.Y(x[1]), 4 + 60 * halo[i], { tone: "s3", alpha: 0.3 }); });
+    XF.forEach((x, i) => { if (pos && pos(i)) return; g.dot(S.X(x[0]), S.Y(x[1]), 4.2, { tone: tone(i), alpha: ap }); });
+    lab.forEach(([i, a]) => { const x = S.X(XF[i][0]), y = S.Y(XF[i][1]); g.ring(x, y, 7.5, { tone: "ink", lw: 1.6, alpha: a }); g.text(x + (XF[i][0] > 3 ? -10 : 10), y - 11, `#${i + 1}`, { size: 11.5, bold: true, align: XF[i][0] > 3 ? "right" : "left", alpha: a }); });
+    c.restore(); return S;
+  }
+  function cols(g, p, pull) { // the four methods side by side: loss (or pull) as a function of the margin, with the 25 points on it
+    const cw = (g.W - 20) / 4, top = 64, bot = g.H - 46, ylo = pull ? -6.5 : 0, yhi = pull ? 2.5 : 4.2;
+    KS.forEach((k, j) => { const x0 = 10 + j * cw + 26, x1 = 10 + (j + 1) * cw - 8, MX = (m) => x0 + ((L.clamp(m, -1.5, 4.5) + 1.5) / 6) * (x1 - x0), MY = (v) => bot - ((L.clamp(v, ylo, yhi) - ylo) / (yhi - ylo)) * (bot - top);
+      const f = pull ? M[k].p : M[k].l, a = g.seg(p, 0.1 + 0.12 * j, 0.3 + 0.12 * j), vals = m0.map(f);
+      g.text((x0 + x1) / 2, 16, NM[k], { size: 12.5, bold: true, color: M[k].c, max: x1 - x0 + 20 });
+      g.text((x0 + x1) / 2, 34, pull ? `far group: ${rng((i) => vals[i])}` : `mean loss ${fm(L.mean(vals))}`, { size: 11.5, alpha: a, max: x1 - x0 + 20 });
+      if (!pull) g.text((x0 + x1) / 2, 50, `far group: ${rng((i) => vals[i])}`, { size: 11, color: "ink2", alpha: a, max: x1 - x0 + 20 });
+      (pull ? [-6, -4, -2, 0, 2] : [0, 1, 2, 3, 4]).forEach((v) => { g.line([[x0, MY(v)], [x1, MY(v)]], { color: v === 0 && pull ? "axis" : "grid", lw: 1 }); g.text(x0 - 4, MY(v), String(v).replace("-", "−"), { size: 10.5, color: "ink2", align: "right" }); });
+      [-1, 0, 1, 2, 3, 4].forEach((v) => g.text(MX(v), bot + 11, String(v).replace("-", "−"), { size: 10.5, color: "ink2" }));
+      g.line([[MX(0), top], [MX(0), bot]], { color: "ink2", lw: 1, dash: [3, 3] });
+      const cv = L.linspace(-1.5, 4.5, 241).map((m) => [MX(m), MY(f(m))]); g.line(cv, { color: M[k].c, lw: 2.2, alpha: 0.5 + 0.5 * a });
+      m0.forEach((m, i) => { const v = f(m), x = MX(m), y = MY(v); g.dot(x, y, 3.8, { tone: tone(i), alpha: a }); if (isF(i)) g.ring(x, y, 6, { tone: "ink", lw: 1.2, alpha: a });
+ }); });
+    g.text(g.W / 2, g.H - 14, pull ? "horizontal: margin m · vertical: pull −ℓ′(m); below 0 the point pushes back · ringed: far group" : "horizontal: margin m · vertical: loss ℓ(m) · ringed: far group, drawn at the edge when off the chart", { size: 11, color: "ink2", max: g.W - 20 });
+  }
+  const iterAt = (q) => Math.max(0, Math.round(Math.exp(Math.log(TG + 1) * q) - 1));
+  const steps = [
+    { how: 0, title: "Score every point with a line: f(x) = w·x + b", dur: 4.5,
+      text: `Start from an arbitrary line, w = (0.6, −0.6) and b = 0. Every point gets the score f = w·x + b, and its sign is the prediction (shaded side). ${err0} of the ${n} points are on the wrong side. The ${NF} far points at the lower right are class +1 and easy, with scores from ${rng((i) => fx(W0, XF[i]))}.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), S = plane(g, { ln: [{ w: W0, lw: 2.2, alpha: s(0, 0.12) }], tint: s(0.05, 0.25), far: s(0.75, 0.9), lab: EXI.map((i, r) => [i, s(0.25 + 0.12 * r, 0.33 + 0.12 * r)]) });
+        head(g, S, "f = 0.6·x₁ − 0.6·x₂ + 0");
+        EXI.forEach((i, r) => { const y = 50 + r * 40, a = s(0.25 + 0.12 * r, 0.33 + 0.12 * r), f = fx(W0, XF[i]), ok = Math.sign(f) === YF[i];
+          g.text(S.px, y, `#${i + 1}  x = ${pt(XF[i])}`, { size: 11.5, mono: true, align: "left", alpha: a, max: S.pw });
+          g.text(S.px + 12, y + 17, `f = ${fm(f)} → predict ${sg(f)}`, { size: 11.5, mono: true, align: "left", alpha: a, max: S.pw - 70 });
+          g.text(S.px + S.pw, y + 17, `y = ${sg(YF[i])} ${ok ? "✓" : "✗"}`, { size: 11.5, bold: true, color: ok ? tone(i) : "bad", align: "right", alpha: a }); });
+        g.chip(S.px, 50 + 4 * 40 + 6, `${err0} of ${n} on the wrong side`, { tone: "bad", align: "left", alpha: s(0.8, 0.95) });
+      } },
+    { how: 1, title: "Turn scores into margins: m = y·f", dur: 4.5,
+      text: `Multiplying the score by the label (+1 or −1) gives the margin m. Positive means correct, larger means more confident. #13 is class −1 with f = ${fm(fx(W0, XF[12]))}, so m = ${fm(m0[12])}: slightly wrong. The far points land far to the right, at m = ${rng((i) => m0[i])}.`,
+      draw(g, p) {
+        const S = lay(g), u = g.ease(g.seg(p, 0.15, 0.6)), ax0 = S.px + 14, ax1 = S.px + S.pw - 6, MX = (m) => ax0 + ((m + 1.5) / 6) * (ax1 - ax0), ay = Math.round(g.H * 0.58), used = [];
+        const tgt = m0.map((m, i) => { const x = MX(m), side = YF[i] > 0 ? -1 : 1; let k = 0; while (used.some(([ux, us, uk]) => us === side && uk === k && Math.abs(ux - x) < 8.5)) k++; used.push([x, side, k]); return [x, ay + side * (10 + 9 * k)]; });
+        plane(g, { ln: [{ w: W0, lw: 2.2 }], tint: 1, ap: 0.35, far: 1 });
+        head(g, S, "margin m = y · f");
+        g.box(MX(-1.5), ay - 70, MX(0) - MX(-1.5), 140, { fill: g.a("bad", 0.1), stroke: g.a("bad", 0.1), r: 3, lw: 1, alpha: g.seg(p, 0.5, 0.7) });
+        g.line([[ax0, ay], [ax1, ay]], { color: "axis", lw: 1.4 }); [-1, 0, 1, 2, 3, 4].forEach((v) => { g.line([[MX(v), ay - 3], [MX(v), ay + 3]], { color: "axis", lw: 1 }); g.text(MX(v), ay + 80, String(v).replace("-", "−"), { size: 10.5, color: "ink2" }); });
+        g.text(MX(-0.75), ay - 80, "wrong", { size: 11, bold: true, color: "bad", alpha: g.seg(p, 0.5, 0.7) }); g.text(MX(1.9), ay - 80, "right, and more sure →", { size: 11, color: "ink2", alpha: g.seg(p, 0.5, 0.7), max: MX(4.5) - MX(0.3) });
+        g.text(ax0, ay - 46, "+1", { size: 10.5, color: "s2", bold: true, align: "left", alpha: u }); g.text(ax0, ay + 46, "−1", { size: 10.5, color: "s1", bold: true, align: "left", alpha: u });
+        XF.forEach((x, i) => { const X0 = S.X(x[0]), Y0 = S.Y(x[1]), [tx, ty] = tgt[i]; g.dot(g.lerp(X0, tx, u), g.lerp(Y0, ty, u), 4, { tone: tone(i) }); if (isF(i) && u > 0.99) g.ring(tx, ty, 6, { tone: "ink", lw: 1.1 }); });
+        [[12, 0.65], [20, 0.78]].forEach(([i, t0], r) => g.text(S.px, 44 + r * 20, `#${i + 1}: y = ${sg(YF[i])}, f = ${fm(fx(W0, XF[i]))} → m = ${fm(m0[i])}`, { size: 11.5, mono: true, align: "left", alpha: g.seg(p, t0, t0 + 0.1), max: S.pw }));
+      } },
+    { how: 2, title: "A loss turns each margin into a penalty", dur: 5,
+      text: `The four methods differ only in this curve. The perceptron charges only the ${err0} wrong points, the hinge charges until m = 1, the logistic loss always charges a little. Least squares charges any m that is not exactly 1, so the 5 easy far points cost ${rng((i) => M.sq.l(m0[i]))} each: ${Math.round((100 * L.sum(FI.map((i) => M.sq.l(m0[i])))) / L.sum(m0.map(M.sq.l)))}% of its total.`,
+      draw(g, p) { cols(g, p, false); } },
+    { how: 3, title: "Each point pulls with the slope of its loss", dur: 5,
+      text: `The pull −ℓ′(m) says how hard a point tugs on the line. For the first three it stays between 0 and 1. For least squares it is 2(1 − m): a wrong point pulls up to ${fm(Math.max(...m0.map(M.sq.p)))}, and the far points, being "too right", pull backwards with ${rng((i) => M.sq.p(m0[i]))}.`,
+      draw(g, p) { cols(g, p, true); } },
+    { how: 3, title: "Move the line downhill, all four losses at once", dur: 5.5,
+      text: `Gradient descent repeats w ← w + η·(mean of yᵢ·pullᵢ·xᵢ − λw), with b updated the same way but without λ, here η = ${ETA} and λ = ${LAM}. The perceptron stops after ${pStop} steps, as soon as no point is wrong, still ${deg("perc")} off the ideal direction. After ${TG.toLocaleString("en-US")} steps logistic is ${deg("log")} off, the SVM ${deg("svm")}, and least squares ${deg("sq")}, turned by the far group.`,
+      draw(g, p) {
+        const t = iterAt(Math.min(1, p / 0.9)), wt = (k) => PATH[k][Math.min(t, PATH[k].length - 1)];
+        const S = plane(g, { ln: [{ w: W0, color: "ink2", lw: 1, dash: [4, 4], alpha: 0.6 }].concat(KS.map((k) => ({ w: wt(k), color: M[k].c, lw: 2.6 }))), ap: 0.8, far: 1 });
+        head(g, S, `gradient step ${t.toLocaleString("en-US")} of ${TG.toLocaleString("en-US")}`);
+        g.text(S.px, 44, "angle off the ideal direction", { size: 11.5, color: "ink2", align: "left", max: S.pw });
+        KS.forEach((k, r) => { const y = 72 + r * 34, w = wt(k);
+          g.line([[S.px, y], [S.px + 22, y]], { color: M[k].c, lw: 3 }); g.text(S.px + 30, y, NM[k], { size: 12, bold: true, align: "left", max: S.pw - 80 });
+          g.text(S.px + S.pw, y, `${Math.round(tilt(w))}°`, { size: 12, mono: true, bold: true, align: "right" });
+          if (k === "perc" && t >= pStop) g.text(S.px + 30, y + 16, `stopped at step ${pStop}: no mistakes`, { size: 11, color: "ink2", align: "left", max: S.pw - 30 }); });
+        g.text(S.px, 72 + 4 * 34 + 4, "dashed: the starting line", { size: 11, color: "ink2", align: "left", max: S.pw });
+      } },
+    { how: 4, title: "Stop when the pulls balance", dur: 5.5,
+      text: `At the end each line sits where the pulls cancel. Since b carries no penalty, the +1 points pull exactly as hard as the −1 points: logistic ${fm(BL.log[0])} = ${fm(BL.log[1])}, least squares ${fm(BL.sq[0])} = ${fm(BL.sq[1])}. The perceptron is silent (no point is wrong) and in the SVM only the ${onM} points sitting on m = 1 still pull. The leftover pull on w equals the small pull λw toward zero. Circles: logistic pulls; on the right, accuracy on new data.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), hl = mg(WE.log).map((m) => M.log.p(m) * s(0.1, 0.35));
+        const S = plane(g, { ln: KS.map((k) => ({ w: WE[k], color: M[k].c, lw: k === "log" ? 3 : 1.8, alpha: k === "log" ? 1 : 0.7 })), halo: hl, far: 1 });
+        head(g, S, "pull of the +1 side vs the −1 side");
+        KS.forEach((k, r) => { const y = 50 + r * 40, a = s(0.3 + 0.1 * r, 0.42 + 0.1 * r), b = BL[k];
+          g.line([[S.px, y], [S.px + 18, y]], { color: M[k].c, lw: 3, alpha: a }); g.text(S.px + 26, y, NM[k], { size: 12, bold: true, align: "left", alpha: a, max: S.pw - 90 });
+          g.text(S.px + S.pw, y, `${pc(accF(WE[k]))}`, { size: 11.5, mono: true, align: "right", alpha: a });
+          g.text(S.px + 26, y + 17, k === "perc" ? "0 = 0, nothing pulls" : k === "svm" ? `only ${onM} points on m = 1 pull` : `${fm(b[0])} = ${fm(b[1])}`, { size: 11.5, mono: k !== "svm" && k !== "perc", color: "ink2", align: "left", alpha: a, max: S.pw - 26 }); });
+        g.text(S.px + S.pw, 34, "accuracy", { size: 10.5, color: "ink2", align: "right", alpha: s(0.3, 0.42) });
+      } },
+  ];
+  L.flow({ title: "Watch four linear classifiers place their line", steps, height: (w) => Math.max(320, Math.min(380, w * 0.46)) });
+})();
 </script>
 </body></html>

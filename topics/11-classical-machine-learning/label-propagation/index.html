@@ -87,5 +87,112 @@ function draw() {
   L.readout("#ro", { iterations: it, "label propagation accuracy": L.pct(accLP, 1), "nearest-labeled-point accuracy": L.pct(accNN, 1), "still undecided": L.pct(undecided, 0) });
 }
 gen(); pick(); graph(); reset(); for (let i = 0; i < 6; i++) step(); draw();
+
+// ---- mechanism flow: label propagation on 40 moons points with 2 labels (k = 5, σ = 0.15), sweep by sweep ----
+(() => {
+  const D0 = L.data.moons(40, L.Random(6), 0.1), XS = D0.X, YS = D0.y, n = XS.length, K = 5, SIG = 0.15, s2 = 2 * SIG * SIG;
+  const Wm = L.range(n).map(() => new Map());
+  XS.forEach((a, i) => L.range(n).map((j) => [j, L.dist2(a, XS[j])]).sort((u, v) => u[1] - v[1]).slice(1, K + 1).forEach(([j, dd]) => { const w = Math.exp(-dd / s2); Wm[i].set(j, w); Wm[j].set(i, w); }));
+  const NB = Wm.map((m) => [...m.entries()].sort((u, v) => v[1] - u[1])), E = [];
+  NB.forEach((ns, i) => ns.forEach(([j, w]) => { if (j > i) E.push([i, j, w]); }));
+  const near = (c, q) => L.range(n).filter((i) => YS[i] === c).sort((u, v) => L.dist2(XS[u], q) - L.dist2(XS[v], q))[0];
+  const LA = near(0, [-0.425, 0.64]), LB = near(1, [0.425, -0.64]), isLab = (i) => i === LA || i === LB, U = L.range(n).filter((i) => !isLab(i));
+  const EX = NB[LA].map(([j]) => j).filter((j) => !isLab(j)).sort((u, v) => NB[v].filter(([m]) => YS[m] !== YS[v]).length - NB[u].filter(([m]) => YS[m] !== YS[u]).length || NB[v].length - NB[u].length)[0];
+  const H = [L.range(n).map((i) => (i === LA ? 0 : i === LB ? 1 : 0.5))];          // score for class B; the score for A is 1 − that
+  for (let t = 1; t <= 4000; t++) { const f = H[t - 1], g2 = f.map((v, i) => { if (isLab(i)) return v; let a = 0, s = 0; NB[i].forEach(([j, w]) => { a += w * f[j]; s += w; }); return s > 1e-300 ? a / s : v; });
+    H.push(g2); if (t > 60 && Math.max(...g2.map((v, i) => Math.abs(v - f[i]))) < 1e-4) break; }
+  const FIN = H[H.length - 1], clear = (t) => U.filter((i) => Math.abs(H[Math.min(t, H.length - 1)][i] - 0.5) > 0.05).length;   // leaning clearly: score B < 0.45 or > 0.55
+  const TALL = L.range(H.length).find((t) => clear(t) === U.length) ?? H.length - 1, TMAX = Math.min(80, TALL + 5);
+  const lpRight = U.filter((i) => (FIN[i] > 0.5 ? 1 : 0) === YS[i]).length, nnPred = (i) => (L.dist2(XS[i], XS[LA]) < L.dist2(XS[i], XS[LB]) ? 0 : 1), nnWrong = U.filter((i) => nnPred(i) !== YS[i]);
+  const exN = NB[EX], exS = L.sum(exN.map(([, w]) => w)), exA = L.sum(exN.map(([j, w]) => w * H[0][j])), exCross = exN.filter(([j]) => YS[j] !== YS[EX]);
+  const fm = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d).replace("-", "−"), tone = (c) => (c ? "s2" : "s1");
+  const xs = XS.map((p) => p[0]), ys = XS.map((p) => p[1]), bx = [Math.min(...xs) - 0.1, Math.max(...xs) + 0.1], by = [Math.min(...ys) - 0.1, Math.max(...ys) + 0.1];
+  const lay = (g) => { const w = g.W * 0.6, h = g.H - 44, sc = Math.min(w / (bx[1] - bx[0]), h / (by[1] - by[0])), pw0 = sc * (bx[1] - bx[0]), ph = sc * (by[1] - by[0]), x0 = 10, y0 = Math.max(10, (g.H - ph - 26) / 2);
+    return { x0, y0, pw0, ph, X: (v) => x0 + (v - bx[0]) * sc, Y: (v) => y0 + (by[1] - v) * sc, px: x0 + w + 18, pw: g.W - x0 - w - 26 }; };
+  const colOf = (f) => { const conf = Math.abs(f - 0.5) * 2; return L.rgbStr(L.mix(L.hex2rgb(L.col("neutral")), L.hex2rgb(L.col(f > 0.5 ? "s2" : "s1")), Math.min(1, conf * 1.6))); };
+  function plot(g, { edges = 1, F = null, hard = false, ex = false, exP = 0, bad = 0, lab = 1, nums = false, legend = "colour strength = score;  big ringed dots = labeled" } = {}) {
+    const P = lay(g);
+    g.text(P.x0 + 2, P.y0 + P.ph + 14, legend, { size: 11, color: "ink2", align: "left", max: P.pw0 });
+    g.box(P.x0, P.y0, P.pw0, P.ph, { fill: "surface", stroke: "axis", r: 4, lw: 1 });
+    E.forEach(([i, j, w]) => { const v = typeof edges === "function" ? edges(i, j) : edges; if (v <= 0) return; const a = [P.X(XS[i][0]), P.Y(XS[i][1])], b = [P.X(XS[j][0]), P.Y(XS[j][1])];
+      g.line([a, [g.lerp(a[0], b[0], v), g.lerp(a[1], b[1], v)]], { color: "ink2", lw: 0.5 + 2.6 * w, alpha: 0.2 + 0.55 * w }); });
+    if (ex) exN.forEach(([j]) => g.line([[P.X(XS[EX][0]), P.Y(XS[EX][1])], [P.X(XS[j][0]), P.Y(XS[j][1])]], { color: "accent", lw: 2.2, alpha: 0.85 }));
+    XS.forEach((p, i) => { if (isLab(i)) return; const f = F ? F[i] : 0.5, x = P.X(p[0]), y = P.Y(p[1]);
+      g.dot(x, y, 4.8, { fill: hard ? g.c(tone(f > 0.5 ? 1 : 0)) : colOf(f), stroke: "axis", lw: 1 }); });
+    if (exP > 0) exN.forEach(([j], q) => { const u = g.seg(exP, 0.1 * q, 0.1 * q + 0.45); if (u > 0 && u < 1) { const t = g.along([[P.X(XS[j][0]), P.Y(XS[j][1])], [P.X(XS[EX][0]), P.Y(XS[EX][1])]], u); g.dot(t[0], t[1], 4, { fill: colOf(H[0][j]), stroke: "ink", lw: 1.2 }); } });
+    [LA, LB].forEach((i) => { const x = P.X(XS[i][0]), y = P.Y(XS[i][1]); g.dot(x, y, 8, { tone: tone(YS[i]), stroke: "ink", lw: 2, alpha: lab }); g.text(x + 11, y - 11, `#${i + 1}`, { size: 11, bold: true, align: "left", alpha: lab }); });
+    if (ex) { const x = P.X(XS[EX][0]), y = P.Y(XS[EX][1]); g.ring(x, y, 9, { tone: "ink", lw: 2 }); g.text(x - 11, y + 13, `#${EX + 1}`, { size: 11, bold: true, align: "right" });
+      if (nums) exN.forEach(([j]) => { if (!isLab(j)) g.text(P.X(XS[j][0]) + 6, P.Y(XS[j][1]) - 9, `${j + 1}`, { size: 10.5, color: "ink2", align: "left" }); }); }
+    if (bad > 0) nnWrong.forEach((i) => g.ring(P.X(XS[i][0]), P.Y(XS[i][1]), 9, { tone: "bad", lw: 2, alpha: bad }));
+  }
+  const head = (g, P, s) => g.text(P.px, 20, s, { size: 12.5, bold: true, align: "left", max: P.pw });
+  const sweep = L.range(n).sort((u, v) => XS[u][0] - XS[v][0]), sr = []; sweep.forEach((i, r) => (sr[i] = r));
+  const steps = [
+    { how: 0, title: "Connect each point to its 5 nearest neighbours", dur: 4.5,
+      text: `Forty points from two moons, almost all unlabeled. Each point is linked to its 5 nearest neighbours, and a link weighs $w=e^{-d^2/2\\sigma^2}$ with $\\sigma=0.15$: thick for close points, nearly 0 for long links. Point #${EX + 1} ends up with ${exN.length} links, since links count both ways${exCross.length ? `; its link across the gap to the other moon weighs only ${fm(Math.max(...exCross.map(([, w]) => w)), 3)}` : ""}.`,
+      draw(g, p) {
+        plot(g, { edges: (i, j) => g.seg(p, 0.6 * (Math.min(sr[i], sr[j]) / n), 0.6 * (Math.min(sr[i], sr[j]) / n) + 0.15), lab: 0, ex: p > 0.75, nums: p > 0.75, legend: "thicker, darker link = larger weight w" });
+        const P = lay(g), a = g.seg(p, 0.75, 0.9); head(g, P, "w = exp(−d² / 2σ²),  σ = 0.15");
+        g.text(P.px, 46, `links of point #${EX + 1}:`, { size: 12, color: "ink2", align: "left", alpha: a, max: P.pw });
+        const c1 = P.px + 0.3 * P.pw, c2 = P.px + 0.5 * P.pw, c3 = P.px + 0.58 * P.pw, rh = Math.min(26, (g.H - 110) / exN.length);
+        g.text(P.px, 68, "to", { size: 11, color: "ink2", align: "left", alpha: a }); g.text(c1, 68, "d", { size: 11, color: "ink2", align: "right", alpha: a }); g.text(c2, 68, "w", { size: 11, color: "ink2", align: "right", alpha: a });
+        exN.forEach(([j, w], q) => { const y = 90 + q * rh;
+          g.dot(P.px + 5, y, 4.5, { tone: tone(YS[j]), alpha: a }); g.text(P.px + 14, y, `#${j + 1}`, { size: 11.5, align: "left", alpha: a });
+          g.text(c1, y, fm(Math.sqrt(L.dist2(XS[EX], XS[j]))), { size: 11.5, mono: true, align: "right", alpha: a }); g.text(c2, y, fm(w, 3), { size: 11.5, mono: true, bold: true, align: "right", alpha: a });
+          g.box(c3, y - 6, Math.max(1, (P.pw * 0.4) * w), 12, { fill: "ink2", stroke: "ink2", r: 2, lw: 1, alpha: a * 0.7 });
+          if (YS[j] !== YS[EX]) g.text(c3 + 8, y, "other moon", { size: 10.5, color: "ink2", align: "left", alpha: a }); });
+      } },
+    { how: 1, title: "Seed the two labels; everything else starts neutral", dur: 3.5,
+      text: `Only two points carry labels: #${LA + 1} is A, scores (1, 0), and #${LB + 1} is B, scores (0, 1). The other ${U.length} points start neutral at (0.5, 0.5), shown grey.`,
+      draw(g, p) {
+        plot(g, { F: H[0], lab: g.seg(p, 0.1, 0.4) });
+        const P = lay(g), bw = P.pw - 84; head(g, P, "scores (A, B) per point");
+        [[`#${LA + 1}`, 1, "labeled A"], [`#${LB + 1}`, 0, "labeled B"], [`other ${U.length}`, 0.5, "unlabeled"]].forEach(([nm, a, lab], q) => { const y = 64 + q * 52, u = g.seg(p, 0.15 + 0.15 * q, 0.4 + 0.15 * q);
+          g.text(P.px, y - 14, `${nm}: ${lab}`, { size: 11.5, align: "left", alpha: u, max: P.pw });
+          g.box(P.px, y - 4, bw * a, 18, { tone: "s1", r: 3, lw: 1, alpha: u }); g.box(P.px + bw * a, y - 4, bw * (1 - a), 18, { tone: "s2", r: 3, lw: 1, alpha: u });
+          g.text(P.px + bw + 8, y + 5, `(${fm(a, 1)}, ${fm(1 - a, 1)})`, { size: 11, mono: true, align: "left", alpha: u, max: 80 }); });
+      } },
+    { how: 2, title: "One sweep: average the neighbours' scores", dur: 5,
+      text: `Every unlabeled point replaces its scores by the weighted average of its neighbours'. For #${EX + 1}, the labeled neighbour #${LA + 1} pulls towards A with weight ${fm(Wm[EX].get(LA))}, the others still say 0.5: new score for B $=${fm(exA, 3)}/${fm(exS, 3)}=${fm(H[1][EX], 3)}$. All points update at once from the old values.`,
+      draw(g, p) {
+        const fin = g.seg(p, 0.75, 0.95);
+        plot(g, { F: fin > 0.5 ? H[1] : H[0], ex: true, exP: g.seg(p, 0.05, 0.6), nums: true });
+        const P = lay(g); head(g, P, `new score of #${EX + 1} for B`);
+        const c1 = P.px + 0.36 * P.pw, c2 = P.px + 0.62 * P.pw, c3 = P.px + 0.92 * P.pw, rh = Math.min(24, (g.H - 150) / exN.length);
+        g.text(c1, 46, "w", { size: 11, color: "ink2", align: "right" }); g.text(c2, 46, "score B", { size: 11, color: "ink2", align: "right" }); g.text(c3, 46, "w × score", { size: 11, color: "ink2", align: "right" });
+        exN.forEach(([j, w], q) => { const y = 66 + q * rh, u = g.seg(p, 0.05 + 0.1 * q, 0.3 + 0.1 * q);
+          g.dot(P.px + 5, y, 4.5, { fill: colOf(H[0][j]), stroke: "axis", lw: 1 }); g.text(P.px + 14, y, `#${j + 1}`, { size: 11.5, align: "left" });
+          g.text(c1, y, fm(w, 3), { size: 11.5, mono: true, align: "right" }); g.text(c2, y, fm(H[0][j], 1), { size: 11.5, mono: true, align: "right", alpha: u });
+          g.text(c3, y, fm(w * H[0][j], 3), { size: 11.5, mono: true, align: "right", alpha: u }); });
+        const yb = 74 + exN.length * rh, a = g.seg(p, 0.6, 0.72);
+        g.line([[P.px, yb - 8], [P.px + P.pw, yb - 8]], { color: "axis", alpha: a });
+        g.text(c1, yb + 6, fm(exS, 3), { size: 11.5, mono: true, bold: true, align: "right", alpha: a }); g.text(c3, yb + 6, fm(exA, 3), { size: 11.5, mono: true, bold: true, align: "right", alpha: a });
+        g.chip(P.px, yb + 36, `${fm(exA, 3)} / ${fm(exS, 3)} = ${fm(H[1][EX], 3)}`, { tone: "accent", align: "left", alpha: g.seg(p, 0.68, 0.8) });
+      } },
+    { how: 2, title: "Clamp the two labels and repeat", dur: 5,
+      text: `After every sweep the two labeled points are reset to their true scores (clamped), so they keep feeding colour in. Each sweep carries it a little further along the moons; after ${TALL} sweeps every point leans clearly to one side (score for B below 0.45 or above 0.55). Links across the gap weigh almost nothing, so hardly any colour leaks over.`,
+      draw(g, p) {
+        const t = Math.max(1, Math.round(g.seg(p, 0, 0.9) * TMAX)); plot(g, { F: H[t] });
+        const P = lay(g); head(g, P, `sweep ${t}`);
+        g.text(P.px, 46, `clearly on one side: ${clear(t)} of ${U.length}`, { size: 12, align: "left", max: P.pw });
+        const cx0 = P.px + 26, cx1 = P.px + P.pw - 4, cy0 = 70, cy1 = g.H - 60, CX = (s) => cx0 + (s / TMAX) * (cx1 - cx0), CY = (v) => cy1 - (v / U.length) * (cy1 - cy0);
+        g.line([[cx0, cy0], [cx0, cy1], [cx1, cy1]], { color: "axis" }); [0, U.length].forEach((v) => g.text(cx0 - 5, CY(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        [0, TMAX].forEach((s) => g.text(CX(s), cy1 + 11, String(s), { size: 10.5, color: "ink2" })); g.text((cx0 + cx1) / 2, cy1 + 26, "sweep", { size: 10.5, color: "ink2" });
+        g.line(L.range(t + 1).map((s) => [CX(s), CY(clear(s))]), { color: "accent", lw: 2.2 }); g.dot(CX(t), CY(clear(t)), 4, { tone: "accent" });
+        g.text(P.px, g.H - 14, "labeled points stay fixed every sweep", { size: 11, color: "ink2", align: "left", max: P.pw });
+      } },
+    { how: 3, title: "Converged: each point takes its larger score", dur: 4.5,
+      text: `When the scores stop changing (here after ${H.length - 1} sweeps), each point takes the class with the higher score: ${lpRight} of ${U.length} unlabeled points are right. Labelling every point by its nearest labeled point instead gets ${nnWrong.length} wrong (red rings): the moon tips lie closer to the other moon's label.`,
+      draw(g, p) {
+        const cmp = g.seg(p, 0.5, 0.7); plot(g, { F: FIN, hard: g.seg(p, 0.05, 0.3) > 0.5, bad: cmp });
+        const P = lay(g), s = (a, e) => g.seg(p, a, e); head(g, P, "prediction = larger score");
+        g.chip(P.px, 52, `label propagation: ${lpRight} of ${U.length} right`, { tone: "good", align: "left", alpha: s(0.2, 0.35) });
+        g.text(P.px, 92, "for comparison, nearest labeled point:", { size: 11.5, color: "ink2", align: "left", alpha: cmp, max: P.pw });
+        g.chip(P.px, 118, `${U.length - nnWrong.length} of ${U.length} right, ${nnWrong.length} wrong`, { tone: "bad", align: "left", alpha: cmp });
+        g.wrap(P.px, 146, "Following the dense chain of links, not the straight-line distance to a label, is what helps.", P.pw, { size: 11.5, color: "ink2", alpha: s(0.75, 0.9), maxLines: 4 });
+      } },
+  ];
+  L.flow({ title: "Watch labels spread through a neighbour graph", steps, height: (w) => Math.max(300, Math.min(340, w * 0.48)) });
+})();
 </script>
 </body></html>

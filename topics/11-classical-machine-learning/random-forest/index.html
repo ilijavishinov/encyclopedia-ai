@@ -108,5 +108,111 @@ function draw() {
   L.readout("#ro", { "test acc: 1 tree": L.pct(single), [`test acc: ${B} trees`]: L.pct(curve[B - 1]), "OOB accuracy": cnt ? L.pct(ok / cnt) : "– (no bootstrap)", "train acc (forest)": L.pct(accOf((x) => forest(x, B), D)) });
 }
 gen(); fit(); draw();
+// ---- mechanism flow: bootstrap, random-feature tree, many trees, vote, out-of-bag (own small data set) ----
+(() => {
+  const DF = L.data.moons(60, L.Random(11), 0.2), DT = L.data.moons(400, L.Random(12), 0.2), n = DF.X.length, NB = 100, BV = 30, RF = L.Random(7), TR = [], BAG = [];
+  for (let b = 0; b < NB; b++) { const idx = L.range(n).map(() => RF.int(n)); TR.push(Tree.build(idx.map((i) => DF.X[i]), idx.map((i) => DF.y[i]), { maxDepth: 10, minLeaf: 1, K: 2, maxFeatures: 1, rng: RF.u })); BAG.push(idx); }
+  const CNT = L.range(n).map((i) => BAG[0].filter((j) => j === i).length), OOB0 = CNT.filter((c) => c === 0).length, MULTI = CNT.filter((c) => c > 1).length;
+  const vote = (x, B) => { const p = [0, 0]; for (let b = 0; b < B; b++) { const v = Tree.predict(TR[b], x); p[0] += v[0]; p[1] += v[1]; } return [p[0] / B, p[1] / B]; };
+  const accT = (f) => L.mean(DT.X.map((x, i) => (L.argmax(f(x)) === DT.y[i] ? 1 : 0)));
+  const SUM = DT.X.map(() => [0, 0]), CURVE = []; for (let b = 0; b < NB; b++) { DT.X.forEach((x, i) => { const v = Tree.predict(TR[b], x); SUM[i][0] += v[0]; SUM[i][1] += v[1]; }); CURVE.push(L.mean(SUM.map((s, i) => (L.argmax(s) === DT.y[i] ? 1 : 0)))); }
+  const ONE = L.range(6).map((b) => accT((x) => Tree.predict(TR[b], x))), VX = [-1.4, 1.4], VY = [-1.1, 1.1], GX = 70, GY = 55;
+  const cell = (c) => [VX[0] + (((c % GX) + 0.5) * 2.8) / GX, VY[1] - ((Math.floor(c / GX) + 0.5) * 2.2) / GY];
+  const TMAP = L.range(6).map((b) => L.range(GX * GY).map((c) => Tree.predict(TR[b], cell(c)))), FMAP = L.range(GX * GY).map((c) => vote(cell(c), BV));
+  const R0 = TR[0], gi = (nd) => nd.impurity, S0 = Tree.splits(R0, [VX[0], VY[0], VX[1], VY[1]]).sort((a, b) => a[2] - b[2]);
+  const XQ = (() => { let best = null; FMAP.forEach((p, c) => { const x = cell(c), d = Math.hypot(x[0] - 0.1, x[1] - 0.2); if (p[1] >= 0.6 && p[1] <= 0.75 && (!best || d < best[1])) best = [x, d]; }); return best ? best[0] : [0.1, 0.2]; })();
+  const VQ = L.range(BV).map((b) => L.argmax(Tree.predict(TR[b], XQ))), NQ = [VQ.filter((v) => v === 0).length, VQ.filter((v) => v === 1).length];
+  const oobPred = (i, B) => { const p = [0, 0]; let m = 0; for (let b = 0; b < B; b++) if (!BAG[b].includes(i)) { const v = Tree.predict(TR[b], DF.X[i]); p[0] += v[0]; p[1] += v[1]; m++; } return m ? L.argmax(p) : -1; };
+  const OI = L.range(n).filter((i) => oobPred(i, BV) >= 0), OOBACC = L.mean(OI.map((i) => (oobPred(i, BV) === DF.y[i] ? 1 : 0)));
+  const votesOf = (i) => [0, 1].map((k) => L.range(BV).filter((b) => !BAG[b].includes(i) && L.argmax(Tree.predict(TR[b], DF.X[i])) === k).length), byC = L.range(n).sort((a, b) => Math.hypot(DF.X[a][0], DF.X[a][1] - 0.2) - Math.hypot(DF.X[b][0], DF.X[b][1] - 0.2));
+  const okP = (i) => oobPred(i, BV) === DF.y[i], PI = byC.find((i) => okP(i) && Math.min(...votesOf(i)) >= 1) ?? byC.find(okP) ?? byC[0], AVM = L.mean(L.range(n).map((i) => L.range(BV).filter((b) => !BAG[b].includes(i)).length)), PV = L.range(BV).map((b) => (BAG[b].includes(PI) ? -1 : L.argmax(Tree.predict(TR[b], DF.X[PI])))), PN = [0, 1].map((k) => PV.filter((v) => v === k).length);
+  const pc = (v) => Math.round(100 * v) + "%", AB = "AB", tn = (k) => (k ? "s2" : "s1"), tints = {}, tint = (pr, g) => (tints[pr.map((v) => Math.round(v * 50)).join() + g.c("surface")] ||= L.rgbStr(L.classTint(pr, 0.6)));
+  const lay = (g) => { const s = Math.min((g.W * 0.55) / 2.8, (g.H - 20) / 2.2), x0 = 10, P = { s, x0, w: 2.8 * s, h: 2.2 * s }; P.y0 = (g.H - P.h) / 2; P.X = (v) => x0 + (v - VX[0]) * s; P.Y = (v) => P.y0 + (VY[1] - v) * s; P.px = x0 + P.w + 22; P.pw = g.W - P.px - 10; return P; };
+  const head = (g, P, s) => g.text(P.px, 18, s, { size: 12.5, bold: true, align: "left", max: P.pw });
+  function mapAt(g, M, x0, y0, w, h, a) { const c = g.ctx, cw = w / GX, ch = h / GY; c.save(); c.globalAlpha = a; M.forEach((pr, i) => { c.fillStyle = tint(pr, g); c.fillRect(x0 + (i % GX) * cw, y0 + Math.floor(i / GX) * ch, cw + 0.5, ch + 0.5); }); c.restore(); }
+  function plot(g, { map = null, ma = 1, pt = () => [3.4, 1], splits = 0, q = 0, hl = -1 } = {}) {
+    const P = lay(g), c = g.ctx; g.box(P.x0, P.y0, P.w, P.h, { fill: "surface", stroke: "axis", r: 4, lw: 1 });
+    c.save(); c.beginPath(); c.rect(P.x0, P.y0, P.w, P.h); c.clip();
+    if (map && ma > 0) mapAt(g, map, P.x0, P.y0, P.w, P.h, ma);
+    if (splits > 0) { const k = Math.floor(splits * S0.length); S0.slice(0, k).forEach(([a, b, d]) => g.line([[P.X(a[0]), P.Y(a[1])], [P.X(b[0]), P.Y(b[1])]], { color: "ink", lw: d === 0 ? 2.4 : 1.2, alpha: 0.75 })); }
+    DF.X.forEach((x, i) => { const [r, a] = pt(i); if (r > 0) g.dot(P.X(x[0]), P.Y(x[1]), r, { tone: tn(DF.y[i]), alpha: a }); else g.ring(P.X(x[0]), P.Y(x[1]), 3.4, { tone: tn(DF.y[i]), lw: 1.4, alpha: a }); });
+    if (hl >= 0) { const x = DF.X[hl]; g.ring(P.X(x[0]), P.Y(x[1]), 8, { tone: "ink", lw: 2.2 }); g.text(P.X(x[0]) + 10, P.Y(x[1]) - 11, `#${hl + 1}`, { size: 12, bold: true, align: "left" }); }
+    if (q > 0) { const x = P.X(XQ[0]), y = P.Y(XQ[1]); g.ring(x, y, 9, { tone: "surface", lw: 5, alpha: q }); g.ring(x, y, 9, { tone: "ink", lw: 2.2, alpha: q }); g.text(x + 12, y - 12, "x*", { size: 13, bold: true, align: "left", alpha: q }); }
+    c.restore(); return P;
+  }
+  const steps = [
+    { how: 0, title: "Draw a bootstrap sample: n draws with replacement", dur: 5,
+      text: `Our ${n} training points (two moons, classes A and B). Tree 1 gets ${n} draws with replacement: ${n - OOB0} different points are drawn, ${MULTI} of them more than once (bigger dots), and ${OOB0} are never drawn (${pc(OOB0 / n)}, hollow). Those out-of-bag points will be useful later. About 37% is typical.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), k = Math.floor(n * s(0.05, 0.75)), cn = L.range(n).map(() => 0); BAG[0].slice(0, k).forEach((i) => cn[i]++);
+        const P = plot(g, { pt: (i) => (cn[i] ? [3 + 1.6 * cn[i], 1] : p > 0.78 ? [0, 1] : [3.2, 0.35]), hl: k > 0 && k < n ? BAG[0][k - 1] : -1 });
+        head(g, P, `draws for tree 1: ${k} of ${n}`);
+        const cols = 10, cw = P.pw / cols, ch = Math.min(22, (g.H - 120) / Math.ceil(n / cols));
+        BAG[0].slice(0, k).forEach((i, j) => { const x = P.px + (j % cols) * cw, y = 34 + Math.floor(j / cols) * ch, rep = BAG[0].slice(0, j).includes(i);
+          g.box(x + 1, y, cw - 2, ch - 3, { fill: rep ? g.a(tn(DF.y[i]), 0.55) : g.a(tn(DF.y[i]), 0.18), stroke: tn(DF.y[i]), r: 3, lw: 1, text: String(i + 1), size: 10.5, bold: rep }); });
+        const y = 34 + Math.ceil(n / cols) * ch + 18, a = s(0.8, 0.92);
+        g.text(P.px, y, `different points: ${n - OOB0}`, { size: 12, align: "left", alpha: a, max: P.pw });
+        g.text(P.px, y + 20, `drawn twice or more: ${MULTI} (bold)`, { size: 12, align: "left", alpha: a, max: P.pw });
+        g.text(P.px, y + 40, `never drawn, out-of-bag: ${OOB0} (${pc(OOB0 / n)})`, { size: 12, bold: true, align: "left", alpha: a, max: P.pw });
+      } },
+    { how: 1, title: "Grow a deep tree, one random feature per split", dur: 5,
+      text: `Tree 1 is grown on its bootstrap sample until every leaf is pure (depth ${Tree.depth(R0)}, ${Tree.leaves(R0)} leaves). At each split only one of the two features, drawn at random, may be used. The root drew x${R0.feat ? "₂" : "₁"} and cut it at ${R0.thr.toFixed(2).replace("-", "−")}, lowering the Gini impurity from ${gi(R0).toFixed(2)} to ${((R0.left.n * gi(R0.left) + R0.right.n * gi(R0.right)) / R0.n).toFixed(2)}. Alone, this tree gets ${pc(ONE[0])} of 400 new points right.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), P = plot(g, { map: TMAP[0], ma: s(0.75, 0.92), splits: s(0.05, 0.7), pt: (i) => (CNT[i] ? [3 + 1.6 * CNT[i], 1] : [0, 0.6]) });
+        head(g, P, "tree 1, split by split");
+        const r = [`root: feature drawn = x${R0.feat ? "₂" : "₁"}`, `best cut: x${R0.feat ? "₂" : "₁"} ≤ ${R0.thr.toFixed(2).replace("-", "−")}, Gini ${gi(R0).toFixed(2)}`, `left part: ${R0.left.n} points, Gini ${gi(R0.left).toFixed(2)}`, `right part: ${R0.right.n} points, Gini ${gi(R0.right).toFixed(2)}`];
+        r.forEach((t, k) => g.text(P.px, 46 + k * 21, t, { size: 11.5, align: "left", alpha: s(0.05 + 0.08 * k, 0.15 + 0.08 * k), max: P.pw }));
+        g.text(P.px, 140, "then the same inside each part, until pure", { size: 11.5, color: "ink2", align: "left", alpha: s(0.35, 0.45), max: P.pw });
+        [[`depth ${Tree.depth(R0)}, ${Tree.leaves(R0)} leaves`, 0.72], ["fits its own sample 100%", 0.78], [`new points right: ${pc(ONE[0])}`, 0.84]].forEach(([t, t0], k) => g.text(P.px, 170 + k * 22, t, { size: 12, bold: k === 2, align: "left", alpha: s(t0, t0 + 0.08), max: P.pw }));
+      } },
+    { how: 2, title: `Repeat for many trees: each one different`, dur: 4.5,
+      text: `Every tree gets its own bootstrap sample and its own random feature draws, so each draws a different jagged boundary. Trees 1 to 6 score ${ONE.map(pc).join(", ")} on new points. Each tree overfits its sample, but in different places.`,
+      draw(g, p) {
+        const w = Math.min((g.W - 40) / 3, ((g.H - 70) / 2) * (2.8 / 2.2)), h = (w * 2.2) / 2.8, ox = (g.W - 3 * w - 20) / 2;
+        L.range(6).forEach((b) => { const x0 = ox + (b % 3) * (w + 10), y0 = 26 + Math.floor(b / 3) * (h + 30), a = g.seg(p, 0.1 * b, 0.1 * b + 0.25);
+          g.text(x0, y0 - 9, `tree ${b + 1}`, { size: 12, bold: true, align: "left", alpha: a }); g.text(x0 + w, y0 - 9, `${pc(ONE[b])} right`, { size: 11.5, color: "ink2", align: "right", alpha: a });
+          mapAt(g, TMAP[b], x0, y0, w, h, a); g.line([[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h]], { color: "axis", lw: 1, close: true, alpha: a });
+          const cnt = L.range(n).map((i) => BAG[b].filter((j) => j === i).length); DF.X.forEach((x, i) => { if (cnt[i] && Math.abs(x[0]) < 1.36 && Math.abs(x[1]) < 1.06) g.dot(x0 + ((x[0] - VX[0]) / 2.8) * w, y0 + ((VY[1] - x[1]) / 2.2) * h, 1.6 + 0.9 * cnt[i], { tone: tn(DF.y[i]), alpha: a }); }); });
+        g.text(g.W / 2, g.H - 10, "dots: each tree's bootstrap sample (bigger = drawn more often)", { size: 10.5, color: "ink2", max: g.W - 20 });
+      } },
+    { how: 3, title: "Predict by majority vote", dur: 5,
+      text: `For a new point x* each of the ${BV} trees votes: ${NQ[0]} say A and ${NQ[1]} say B, so the forest predicts ${NQ[1] > NQ[0] ? "B" : "A"} with ${pc(Math.max(...NQ) / BV)} of the votes. Doing this everywhere gives a smoother boundary; pale bands are where the trees disagree. The ${BV}-tree forest gets ${pc(CURVE[BV - 1])} of new points right, against ${pc(ONE[0])} for tree 1.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), P = plot(g, { map: FMAP, ma: s(0.72, 0.9), pt: () => [3, 0.75], q: 1 });
+        head(g, P, `${BV} trees vote at x*`);
+        const bw = P.pw / 2, base = g.H - 70, rows = Math.ceil(BV / 3), th = Math.min(14, (base - 50) / Math.ceil(Math.max(...NQ) / 3)), st = [0, 0];
+        [0, 1].forEach((c) => { const cx = P.px + (c + 0.5) * bw; g.line([[cx - bw * 0.4, base], [cx + bw * 0.4, base]], { color: "axis", lw: 1.5 }); g.text(cx, base + 14, `class ${AB[c]}`, { size: 12, bold: true, color: tn(c) }); });
+        VQ.forEach((v, b) => { const u = s(0.05 + 0.018 * b, 0.1 + 0.018 * b); if (u <= 0) return; const k = st[v]++, cx = P.px + (v + 0.5) * bw + ((k % 3) - 1) * 18, y = base - 9 - Math.floor(k / 3) * th; g.box(cx - 8, y - th / 2 + 1, 16, th - 2, { fill: tn(v), stroke: tn(v), r: 2, lw: 1, alpha: u }); });
+        [0, 1].forEach((c) => g.text(P.px + (c + 0.5) * bw, base + 32, `${NQ[c]} vote${NQ[c] === 1 ? "" : "s"}`, { size: 12, bold: true, alpha: s(0.62, 0.72) }));
+        void rows;
+      } },
+    { how: 2, title: "More trees: accuracy climbs, then levels off", dur: 4.5,
+      text: `Adding trees one at a time: on 400 new points the forest scores ${pc(CURVE[0])} with 1 tree, ${pc(CURVE[4])} with 5, ${pc(CURVE[BV - 1])} with ${BV} and ${pc(CURVE[NB - 1])} with ${NB}. Once the trees' mistakes have averaged out, more trees no longer help, but they never hurt either.`,
+      draw(g, p) {
+        const x0 = 56, x1 = g.W - 20, y0 = 30, y1 = g.H - 44, lo = Math.floor((Math.min(...CURVE, ...ONE) - 0.02) * 50) / 50, hi = Math.min(1, Math.ceil((Math.max(...CURVE) + 0.01) * 50) / 50), X = (b) => x0 + ((b - 1) / (NB - 1)) * (x1 - x0), Y = (v) => y1 - ((v - lo) / (hi - lo)) * (y1 - y0), t = Math.max(1, Math.round(NB * g.seg(p, 0.05, 0.85)));
+        for (let v = Math.ceil(lo * 50) / 50; v <= hi + 1e-9; v += 0.02) { g.line([[x0, Y(v)], [x1, Y(v)]], { color: "grid", lw: 1 }); g.text(x0 - 6, Y(v), pc(v), { size: 10.5, color: "ink2", align: "right" }); }
+        [1, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].forEach((b) => g.text(X(b), y1 + 14, String(b), { size: 10.5, color: "ink2" })); g.text((x0 + x1) / 2, y1 + 32, "number of trees B", { size: 11, color: "ink2" });
+        g.line([[x0, Y(ONE[0])], [x1, Y(ONE[0])]], { color: "ink2", lw: 1.2, dash: [4, 3] }); g.text(x1, Y(ONE[0]) + 12, `tree 1 alone: ${pc(ONE[0])}`, { size: 11, color: "ink2", align: "right" });
+        g.line(L.range(t).map((b) => [X(b + 1), Y(CURVE[b])]), { color: "s3", lw: 2.2 }); g.dot(X(t), Y(CURVE[t - 1]), 5, { tone: "s3" });
+        g.text(Math.min(X(t) + 8, x1 - 120), Math.max(y0 + 8, Y(CURVE[t - 1]) - 14), `B = ${t}: ${pc(CURVE[t - 1])}`, { size: 12, bold: true, align: "left" });
+        g.text(x0, y0 - 14, "accuracy on 400 new points", { size: 11, color: "ink2", align: "left" });
+      } },
+    { how: 3, title: "Out-of-bag: a free validation estimate", dur: 5,
+      text: `Point #${PI + 1} (class ${AB[DF.y[PI]]}) was left out of the bootstrap sample of ${PV.filter((v) => v >= 0).length} of the ${BV} trees. Only those trees vote on it, as if it were new: ${PN[0]} for A, ${PN[1]} for B, so it is called ${PN[1] > PN[0] ? "B" : "A"}${(PN[1] > PN[0] ? 1 : 0) === DF.y[PI] ? ", correctly" : ", wrongly"}. Repeating this for every training point gives the out-of-bag accuracy, ${pc(OOBACC)}, without setting any data aside. The 400 separate test points give ${pc(CURVE[BV - 1])}${OOBACC < CURVE[BV - 1] - 0.03 ? `: with only about ${Math.round(AVM)} voting trees per point and ${n} points, the estimate is rough and here a bit pessimistic` : ""}.`,
+      draw(g, p) {
+        const s = (a, e) => g.seg(p, a, e), P = plot(g, { map: FMAP, ma: 0.5, pt: () => [3, 0.6], hl: PI });
+        head(g, P, `the ${BV} trees and point #${PI + 1}`);
+        const cols = 6, cw = P.pw / cols, ch = 26;
+        PV.forEach((v, b) => { const x = P.px + (b % cols) * cw, y = 36 + Math.floor(b / cols) * ch, a = s(0.05 + 0.015 * b, 0.12 + 0.015 * b), oob = v >= 0;
+          g.box(x + 2, y, cw - 4, ch - 5, { fill: oob ? tn(v) : "surface", stroke: oob ? tn(v) : "grid", r: 4, lw: 1, alpha: a, text: oob ? AB[v] : "in", size: 11, color: oob ? "surface" : "ink2" }); });
+        const y = 36 + Math.ceil(BV / cols) * ch + 16, a = s(0.6, 0.72);
+        g.text(P.px, y, `“in” = trained on #${PI + 1}, may not vote`, { size: 11, color: "ink2", align: "left", alpha: a, max: P.pw });
+        g.text(P.px, y + 22, `out-of-bag vote: A ${PN[0]} · B ${PN[1]} → ${PN[1] > PN[0] ? "B" : "A"} ${(PN[1] > PN[0] ? 1 : 0) === DF.y[PI] ? "✓" : "✗"}`, { size: 12, bold: true, align: "left", alpha: a, max: P.pw });
+        g.text(P.px, y + 50, `OOB accuracy, all ${OI.length} points: ${pc(OOBACC)}`, { size: 12, bold: true, align: "left", alpha: s(0.8, 0.9), max: P.pw });
+        g.text(P.px, y + 70, `test accuracy, 400 new points: ${pc(CURVE[BV - 1])}`, { size: 12, align: "left", alpha: s(0.85, 0.95), max: P.pw });
+      } },
+  ];
+  L.flow({ title: "Watch a random forest grow, vote and check itself", steps, height: (w) => Math.max(330, Math.min(380, w * 0.52)) });
+})();
 </script>
 </body></html>

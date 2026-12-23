@@ -86,5 +86,114 @@ function draw() {
   L.readout("#ro", { "LDA train / test acc.": `${L.pct(acc(F.lda, tr), 1)} / ${L.pct(acc(F.lda, te), 1)}`, "RDA(λ) train / test acc.": `${L.pct(acc(F.rda, tr), 1)} / ${L.pct(acc(F.rda, te), 1)}`, "covariance params: LDA vs QDA": `3 vs ${3 * ui.v.K}` });
 }
 gen(); draw();
+
+// ---- mechanism flow: QDA and LDA fitted by hand on 36 points (3 classes, the lab's "different shapes"), then one new point scored both ways ----
+(() => {
+  const CV = [[[1.4, 0.0], [0.0, 0.08]], [[0.25, -0.2], [-0.2, 0.45]], [[0.12, 0], [0, 0.9]]], NS = [16, 12, 8], R0 = L.Random(35), PT = [];
+  NS.forEach((m, k) => { for (let i = 0; i < m; i++) PT.push([...R0.mvn2(MU[k], CV[k]), k]); });
+  const KC = 3, N = PT.length, cls = L.range(KC).map((k) => PT.filter((p) => p[2] === k)), AB = "ABC", tone = (k) => ["s1", "s2", "s3"][k];
+  const mu = cls.map((c) => [L.mean(c.map((p) => p[0])), L.mean(c.map((p) => p[1]))]), pri = cls.map((c) => c.length / N);
+  const cov = cls.map((c, k) => { const m = mu[k], d = c.length - 1; let a = 0, b = 0, e = 0; c.forEach((p) => { const x = p[0] - m[0], y = p[1] - m[1]; a += x * x; b += x * y; e += y * y; }); return [[a / d + 1e-4, b / d], [b / d, e / d + 1e-4]]; });
+  const wts = cls.map((c) => (c.length - 1) / (N - KC)), pooled = [[0, 0], [0, 0]];
+  cov.forEach((S, k) => { for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) pooled[i][j] += wts[k] * S[i][j]; });
+  const det = (S) => S[0][0] * S[1][1] - S[0][1] * S[1][0], inv = (S) => { const d = det(S); return [[S[1][1] / d, -S[0][1] / d], [-S[1][0] / d, S[0][0] / d]]; };
+  const maha = (x, m, S) => { const Q = inv(S), dx = x[0] - m[0], dy = x[1] - m[1]; return dx * (Q[0][0] * dx + Q[0][1] * dy) + dy * (Q[1][0] * dx + Q[1][1] * dy); };
+  const terms = (x, covs) => L.range(KC).map((k) => [Math.log(pri[k]), -0.5 * Math.log(det(covs[k])), -0.5 * maha(x, mu[k], covs[k])]), score = (x, covs) => terms(x, covs).map((t) => L.sum(t));
+  const QC = cov, LC = cov.map(() => pooled), XQ = [0.4, -0.6], TQ = terms(XQ, QC), TL = terms(XQ, LC), wq = L.argmax(TQ.map(L.sum)), wl = L.argmax(TL.map(L.sum));
+  const accQ = PT.filter((p) => L.argmax(score(p, QC)) === p[2]).length, accL = PT.filter((p) => L.argmax(score(p, LC)) === p[2]).length;
+  const xs = PT.map((p) => p[0]), ys = PT.map((p) => p[1]), BX = [Math.min(...xs) - 0.4, Math.max(...xs) + 0.4], BY = [Math.min(...ys) - 0.4, Math.max(...ys) + 0.4];
+  const GX = 64, GY = Math.round((GX * (BY[1] - BY[0])) / (BX[1] - BX[0]));
+  const grid = (covs) => L.range(GY).map((r) => L.range(GX).map((c) => L.argmax(score([BX[0] + ((c + 0.5) / GX) * (BX[1] - BX[0]), BY[1] - ((r + 0.5) / GY) * (BY[1] - BY[0])], covs))));
+  const MQ = grid(QC), ML = grid(LC);
+  const fm = (v, d = 2) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d).replace("-", "−"), blend = (S, T, u) => S.map((r, i) => r.map((v, j) => (1 - u) * v + u * T[i][j]));
+  const ell = (m, S, r) => { const a = Math.sqrt(S[0][0]), b = S[0][1] / a, c = Math.sqrt(Math.max(1e-12, S[1][1] - b * b)); return L.range(73).map((k) => { const t = (2 * Math.PI * k) / 72; return [m[0] + r * a * Math.cos(t), m[1] + r * (b * Math.cos(t) + c * Math.sin(t))]; }); };
+  const lay = (g) => { const w = g.W * 0.56, h = g.H - 20, sc = Math.min(w / (BX[1] - BX[0]), h / (BY[1] - BY[0])), pw0 = sc * (BX[1] - BX[0]), ph = sc * (BY[1] - BY[0]), x0 = 10, y0 = (g.H - ph) / 2;
+    return { x0, y0, pw0, ph, X: (v) => x0 + (v - BX[0]) * sc, Y: (v) => y0 + (BY[1] - v) * sc, px: x0 + pw0 + 22, pw: g.W - x0 - pw0 - 30 }; };
+  function plot(g, { pts = 1, spokes = 0, means = 1, ells = null, er = [2, 2, 2], map = null, mapP = 0, q = 0, qcol = null, mah = 0, mahCov = QC } = {}) {
+    const P = lay(g), c = g.ctx, at = (v) => [P.X(v[0]), P.Y(v[1])];
+    g.box(P.x0, P.y0, P.pw0, P.ph, { fill: "surface", stroke: "axis", r: 4, lw: 1 });
+    c.save(); c.beginPath(); c.rect(P.x0, P.y0, P.pw0, P.ph); c.clip();
+    if (map && mapP > 0) { const cw = P.pw0 / GX, ch = P.ph / GY, rows = mapP * GY;
+      for (let r = 0; r < Math.min(GY, Math.ceil(rows)); r++) { const m = r < Math.floor(rows) ? GX : Math.round((rows - r) * GX); for (let cc = 0; cc < m; cc++) { c.fillStyle = g.a(tone(map[r][cc]), 0.24); c.fillRect(P.x0 + cc * cw, P.y0 + r * ch, cw + 0.6, ch + 0.6); } } }
+    if (spokes > 0) PT.forEach((p) => { const a = at(p), b = at(mu[p[2]]); g.line([a, [g.lerp(a[0], b[0], spokes), g.lerp(a[1], b[1], spokes)]], { color: tone(p[2]), lw: 1, alpha: 0.45 }); });
+    if (ells) ells.forEach((S, k) => { if (er[k] > 0) g.line(ell(mu[k], S, er[k]).map(at), { color: tone(k), lw: 2.2 }); });
+    if (q > 0 && mah > 0) L.range(KC).forEach((k) => { const m = Math.sqrt(maha(XQ, mu[k], mahCov[k])); g.line(ell(mu[k], mahCov[k], m).map(at), { color: tone(k), lw: 1.4, dash: [5, 4], alpha: mah });
+      g.line([at(XQ), at(mu[k])], { color: tone(k), lw: 1.2, dash: [2, 3], alpha: mah }); });
+    c.restore();
+    PT.forEach((p) => g.dot(P.X(p[0]), P.Y(p[1]), 4, { tone: tone(p[2]), alpha: pts }));
+    if (means > 0) mu.forEach((m, k) => { const [x, y] = at(m); g.line([[x - 6, y - 6], [x + 6, y + 6]], { color: "ink", lw: 2.4, alpha: means }); g.line([[x - 6, y + 6], [x + 6, y - 6]], { color: "ink", lw: 2.4, alpha: means }); g.text(x + 9, y - 10, `μ${"ABC"[k]}`, { size: 11, bold: true, align: "left", alpha: means }); });
+    if (q > 0) { const [x, y] = at(XQ); g.dot(x, y, 6, { tone: qcol || "ink", alpha: q, stroke: "ink", lw: 1.5 }); g.ring(x, y, 10, { tone: "ink", lw: 2, alpha: q }); g.text(x + 12, y + 12, "x*", { size: 12.5, bold: true, align: "left", alpha: q }); }
+  }
+  const head = (g, P, s) => g.text(P.px, 20, s, { size: 12.5, bold: true, align: "left", max: P.pw });
+  const mat = (g, x, y, S, o = {}) => { g.text(x, y, `[ ${fm(S[0][0])}  ${fm(S[0][1])} ]`, { size: 11.5, mono: true, align: "left", ...o }); g.text(x, y + 17, `[ ${fm(S[1][0])}  ${fm(S[1][1])} ]`, { size: 11.5, mono: true, align: "left", ...o }); };
+  function table(g, P, T, p, y0, win) {
+    const c = [0.12, 0.42, 0.66, 0.84, 1].map((f) => P.px + f * P.pw);
+    ["log π", "−½ log|Σ|", "−½ m²", "δ"].forEach((h, k) => g.text(c[k + 1], y0, h, { size: 11, color: "ink2", align: "right" }));
+    T.forEach((t, k) => { const y = y0 + 26 + k * 28, u = g.seg(p, 0.15 + 0.15 * k, 0.4 + 0.15 * k), s = L.sum(t), on = k === win && p > 0.85;
+      g.text(P.px, y, AB[k], { size: 12.5, bold: true, color: tone(k), align: "left" });
+      t.forEach((v, j) => g.text(c[j + 1], y, fm(v), { size: 11.5, mono: true, align: "right", alpha: u }));
+      if (on) g.box(c[3] + 6, y - 11, c[4] - c[3] - 2, 22, { fill: "surface", stroke: tone(k), lw: 2, r: 4 });
+      g.text(c[4], y, fm(s), { size: 11.5, mono: true, bold: true, align: "right", alpha: u }); });
+  }
+  const steps = [
+    { how: 0, title: "Count each class and average it", dur: 4,
+      text: `${N} training points in three classes. The prior of a class is its share of the data, $\\pi_k=n_k/N$: ${L.range(KC).map((k) => `${NS[k]}/${N} = ${fm(pri[k])}`).join(", ")}. Its mean $\\mu_k$ is the average of its points; the lines pull into the crosses.`,
+      draw(g, p) {
+        plot(g, { spokes: g.seg(p, 0.12, 0.5), means: g.seg(p, 0.42, 0.58) });
+        const P = lay(g), c = [0.14, 0.3, 0.55, 1].map((f) => P.px + f * P.pw); head(g, P, "priors and means");
+        ["n", "π = n/N", "mean μ"].forEach((h, k) => g.text(c[k + 1], 50, h, { size: 11, color: "ink2", align: "right" }));
+        L.range(KC).forEach((k) => { const y = 78 + k * 30, u = g.seg(p, 0.5 + 0.1 * k, 0.7 + 0.1 * k);
+          g.text(P.px, y, `class ${AB[k]}`, { size: 12, bold: true, color: tone(k), align: "left" });
+          g.text(c[1], y, String(NS[k]), { size: 11.5, mono: true, align: "right" }); g.text(c[2], y, fm(pri[k]), { size: 11.5, mono: true, align: "right", alpha: u });
+          g.text(c[3], y, `(${fm(mu[k][0])}, ${fm(mu[k][1])})`, { size: 11.5, mono: true, align: "right", alpha: u }); });
+        g.text(P.px, 182, `N = ${N} points`, { size: 11.5, color: "ink2", align: "left" });
+      } },
+    { how: 1, title: "QDA: one covariance per class", dur: 4.5,
+      text: `QDA estimates a separate covariance $\\Sigma_k$ for each class from the spread of its points around its mean, drawn as 2-standard-deviation ellipses: A comes out wide and flat, B tilted, C tall and narrow. That is 3 numbers per class.`,
+      draw(g, p) {
+        const u = L.range(KC).map((k) => g.seg(p, 0.08 + 0.22 * k, 0.4 + 0.22 * k));
+        plot(g, { ells: cov, er: u.map((v) => 2 * v) });
+        const P = lay(g); head(g, P, "QDA: one Σₖ per class");
+        L.range(KC).forEach((k) => { const y = 54 + k * 62;
+          g.text(P.px, y + 8, `Σ${AB[k]} =`, { size: 12.5, bold: true, color: tone(k), align: "left", alpha: u[k] }); mat(g, P.px + 44, y, cov[k], { alpha: u[k] });
+          g.text(P.px + 44, y + 36, `det |Σ${AB[k]}| = ${fm(det(cov[k]), 3)}`, { size: 11, color: "ink2", align: "left", alpha: u[k], max: P.pw - 44 }); });
+      } },
+    { how: 1, title: "LDA: one pooled covariance for all classes", dur: 4.5,
+      text: `LDA pools the three into one covariance, a weighted average with weights $(n_k-1)/(N-K)$: ${L.range(KC).map((k) => `${NS[k] - 1}/${N - KC}`).join(", ")}. Every class then gets the same ellipse and only the centres differ. Blends between the two are RDA, the λ slider of the lab.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.15, 0.7); plot(g, { ells: cov.map((S) => blend(S, pooled, u)) });
+        const P = lay(g); head(g, P, "LDA: one shared Σ");
+        g.text(P.px, 52, `Σ = (${NS.map((m, k) => `${m - 1}·Σ${AB[k]}`).join(" + ")}) / ${N - KC}`, { size: 11.5, mono: true, align: "left", max: P.pw });
+        g.text(P.px, 86, "Σ =", { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0.5, 0.7) }); mat(g, P.px + 36, 78, pooled, { alpha: g.seg(p, 0.5, 0.7) });
+        g.text(P.px + 36, 114, `det |Σ| = ${fm(det(pooled), 3)}`, { size: 11, color: "ink2", align: "left", alpha: g.seg(p, 0.5, 0.7), max: P.pw - 36 });
+        g.wrap(P.px, 140, "Same shape for every class: the ellipses differ only in their centres.", P.pw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.75, 0.9), maxLines: 3 });
+      } },
+    { how: 2, title: "Score a new point under each class", dur: 5,
+      text: `A new point $x^*=(0.4,\\,-0.6)$ is scored by every class: $\\delta_k=\\log\\pi_k-\\tfrac12\\log|\\Sigma_k|-\\tfrac12 m_k^2$, with $m_k$ the Mahalanobis distance (dashed: each class's ellipse through $x^*$; the constant $-\\log 2\\pi$ is dropped). Under QDA, A wins: $x^*$ lies along A's long axis.`,
+      draw(g, p) {
+        plot(g, { pts: 0.45, ells: cov, q: 1, mah: g.seg(p, 0.08, 0.45) });
+        const P = lay(g); head(g, P, "QDA scores for x*"); table(g, P, TQ, p, 52, wq);
+        L.range(KC).forEach((k) => g.text(P.px, 160 + k * 22, `m${AB[k]} = ${fm(Math.sqrt(maha(XQ, mu[k], QC[k])))} standard deviations`, { size: 11.5, color: tone(k), align: "left", alpha: g.seg(p, 0.55 + 0.08 * k, 0.7 + 0.08 * k), max: P.pw }));
+      } },
+    { how: 3, title: "Highest score wins: the QDA regions", dur: 4.5,
+      text: `Bayes' rule: predict the class with the highest score, so QDA calls $x^*$ ${AB[wq]} ($\\delta=${fm(L.sum(TQ[wq]))}$). Doing this at every spot paints the regions; with a shape per class the borders curve. ${accQ} of ${N} training points land in their own region.`,
+      draw(g, p) {
+        plot(g, { map: MQ, mapP: g.seg(p, 0.25, 0.95), ells: cov, q: 1, qcol: p > 0.12 ? tone(wq) : null });
+        const P = lay(g); head(g, P, "predict argmax δ");
+        g.chip(P.px, 52, `QDA: x* → class ${AB[wq]}`, { tone: tone(wq), align: "left", alpha: g.seg(p, 0.05, 0.2) });
+        g.wrap(P.px, 80, "Repeated at every spot of the plane: curved borders, because each class keeps its own shape.", P.pw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.3, 0.45), maxLines: 4 });
+        g.text(P.px, 150, `training points right: ${accQ} of ${N}`, { size: 12, align: "left", alpha: g.seg(p, 0.85, 1), max: P.pw });
+      } },
+    { how: 3, title: "Same recipe with the pooled Σ: LDA", dur: 5,
+      text: `With the shared covariance the quadratic part $-\\tfrac12x^\\top\\Sigma^{-1}x$ is the same for every class and cancels, so the borders are straight lines. Scores for $x^*$: ${L.range(KC).map((k) => `${AB[k]} ${fm(L.sum(TL[k]))}`).join(", ")}. It flips to ${AB[wl]}: the shared ellipse has forgotten that A is wide and flat. ${accL} of ${N} training points land in their own region.`,
+      draw(g, p) {
+        plot(g, { map: ML, mapP: g.seg(p, 0.45, 0.95), ells: LC, q: 1, qcol: p > 0.4 ? tone(wl) : null });
+        const P = lay(g); head(g, P, "LDA scores for x*"); table(g, P, TL, Math.min(1, p / 0.6), 52, wl);
+        g.chip(P.px, 170, `LDA: x* → class ${AB[wl]}`, { tone: tone(wl), align: "left", alpha: g.seg(p, 0.4, 0.55) });
+        g.text(P.px, 202, `training points right: ${accL} of ${N}`, { size: 12, align: "left", alpha: g.seg(p, 0.85, 1), max: P.pw });
+      } },
+  ];
+  L.flow({ title: "Watch QDA and LDA fit three Gaussians and classify a point", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
