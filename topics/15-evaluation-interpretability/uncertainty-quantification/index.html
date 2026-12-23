@@ -96,5 +96,67 @@ function draw() {
   L.readout("#ro", { "probe x": L.fmt(probe, 2), "data within ±0.1": inside, "aleatoric σ": L.fmt(Math.sqrt(ale[i]), 3), "epistemic σ": L.fmt(Math.sqrt(epi[i]), 3), "epistemic share of variance": L.pct(epi[i] / tot[i], 0), "true noise σ": Math.abs(probe) <= 1 ? L.fmt(sd(probe), 3) : "– (no data)" });
 }
 data(); fit(); draw();
+
+// ---- mechanism flow: bootstrap members, their means and noise, the two variance parts, a held-out check (the lab's starting data and ensemble) ----
+(() => {
+  const D0 = D.slice(), R = L.Random(fseed), NM = ui.v.M, sdv = (x) => 0.3 * (0.3 + 0.35 * (x + 1));
+  const E = L.range(NM).map(() => { // the lab's member(), repeated with the same random numbers, keeping the bootstrap counts
+    const W = L.range(J).map(() => R.n(0, 2.5)), B = L.range(J).map(() => R.u() * 2 * Math.PI), phi = (x) => [1, ...W.map((w, j) => Math.cos(w * x + B[j]))];
+    const idx = L.range(D0.length).map(() => R.int(D0.length)), S = idx.map((i) => D0[i]), F = S.map(([x]) => phi(x)), P = J + 1, A = L.zeros(P, P), r = new Array(P).fill(0);
+    F.forEach((fi, i) => { for (let a = 0; a < P; a++) { r[a] += fi[a] * S[i][1]; for (let c = a; c < P; c++) A[a][c] += fi[a] * fi[c]; } });
+    for (let a = 0; a < P; a++) { for (let c = 0; c < a; c++) A[a][c] = A[c][a]; if (a) A[a][a] += 0.5; else A[a][a] += 1e-6; }
+    const w = L.solve(A, r), z = S.map(([x, y], i) => Math.log((y - L.dot(w, F[i])) ** 2 + 1e-8) + 1.27), xm = L.mean(S.map((s) => s[0])), zm = L.mean(z);
+    const b = L.sum(S.map((s, i) => (s[0] - xm) * (z[i] - zm))) / L.sum(S.map((s) => (s[0] - xm) ** 2)), cnt = new Array(D0.length).fill(0); idx.forEach((i) => cnt[i]++);
+    return { mu: GX.map((x) => L.dot(w, phi(x))), v: GX.map((x) => Math.exp(zm + b * (x - xm))), cnt, res: S.map(([x, y], i) => [x, y, L.dot(w, F[i])]) };
+  });
+  const mean = GX.map((_, i) => L.mean(E.map((e) => e.mu[i]))), ale = GX.map((_, i) => L.mean(E.map((e) => e.v[i]))), epi = GX.map((_, i) => L.variance(E.map((e) => e.mu[i]))), tot = ale.map((a, i) => a + epi[i]);
+  const gi = (x) => Math.round(((x - XR[0]) / (XR[1] - XR[0])) * (GX.length - 1)), ip = gi(0.32), iq = gi(-0.5), sh = (i) => epi[i] / tot[i];
+  const RT = L.Random(99), TEST = L.range(300).map(() => { const x = -1 + 2 * RT.u(); return [x, f(x) + sdv(x) * RT.n()]; });
+  const cov = L.mean(TEST.map(([x, y]) => { const i = gi(x); return Math.abs(y - mean[i]) <= 2 * Math.sqrt(tot[i]) ? 1 : 0; }));
+  const P = (v) => L.pct(v, 0), f2 = (v) => L.fmt(v, 2), vtop = Math.max(4 * Math.max(...ale), 0.05);
+  function top(g, h, draw) { const x0 = 40, w = g.W - 56, X = (x) => x0 + ((x - XR[0]) / (XR[1] - XR[0])) * w, Y = (y) => 10 + ((2.2 - y) / 4.4) * h;
+    g.box(X(-1), 10, X(1) - X(-1), h, { fill: g.a("ink2", 0.06), stroke: "rgba(0,0,0,0)", r: 0 }); g.box(X(GAP[0]), 10, X(GAP[1]) - X(GAP[0]), h, { fill: "surface", stroke: "rgba(0,0,0,0)", r: 0 });
+    g.line([[x0, 10], [x0, 10 + h], [x0 + w, 10 + h]], { color: "axis" }); [-1.5, -1, -0.5, 0, 0.5, 1, 1.5].forEach((v) => g.text(X(v), 10 + h + 10, String(v), { size: 10, color: "ink2" }));
+    const band = (arr, c, a) => g.line([...GX.map((x, i) => [X(x), Y(mean[i] + 2 * Math.sqrt(arr[i]))]), ...GX.map((x, i) => [X(x), Y(mean[i] - 2 * Math.sqrt(arr[i]))]).reverse()], { color: "rgba(0,0,0,0)", fill: g.a(c, a), close: true });
+    const curve = (ys, o) => g.line(GX.map((x, i) => [X(x), Y(L.clamp(ys[i], -2.3, 2.3))]), o);
+    draw({ X, Y, band, curve }); }
+  function bottom(g, y0, h, { a = 1, e = 1, probes = [] } = {}) { const x0 = 40, w = g.W - 56, X = (x) => x0 + ((x - XR[0]) / (XR[1] - XR[0])) * w, Y = (v) => y0 + h - (Math.min(v, vtop) / vtop) * h;
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); g.text(x0 + 4, y0 + 2, "variance", { size: 10.5, color: "ink2", align: "left", base: "top" });
+    if (a > 0) g.line([[X(GX[0]), Y(0)], ...GX.map((x, i) => [X(x), Y(ale[i] * a)]), [X(GX[GX.length - 1]), Y(0)]], { color: "s2", fill: g.a("s2", 0.6), close: true, lw: 1 });
+    if (e > 0) g.line([...GX.map((x, i) => [X(x), Y(ale[i] + epi[i] * e)]), ...GX.map((x, i) => [X(x), Y(ale[i])]).reverse()], { color: "s1", fill: g.a("s1", 0.6), close: true, lw: 1 });
+    probes.forEach((i) => g.line([[X(GX[i]), y0], [X(GX[i]), y0 + h]], { color: "s8", lw: 1.5 })); }
+  const pts = (g, X, Y, cnt, a = 1) => D0.forEach(([x, y], i) => { const c = cnt ? cnt[i] : 1; g.dot(X(x), Y(y), c ? 2 + 1.4 * c : 2.5, { tone: c ? "ink2" : "axis", alpha: (c ? 0.8 : 0.3) * a }); });
+  const steps = [
+    { how: 0, title: "Train members on bootstrap resamples", dur: 5,
+      text: `The lab's starting data (n = 40, gap at 0.1–0.55). Each of the ${NM} members draws 40 points with replacement (bigger dots: drawn more often; faint: left out) and fits its own curve.`,
+      draw(g, p) { const k = Math.min(NM - 1, Math.floor(g.seg(p, 0, 0.95) * NM)); top(g, g.H - 40, ({ X, Y, curve }) => {
+        E.slice(0, k).forEach((e) => curve(e.mu, { color: "s1", lw: 1, alpha: 0.4 })); pts(g, X, Y, E[k].cnt); curve(E[k].mu, { color: "s1", lw: 2.4 });
+        g.chip(g.W - 20, 24, `member ${k + 1} of ${NM}`, { tone: "s1", align: "right" }); }); } },
+    { how: 1, title: "Each member predicts a mean and a noise level", dur: 4,
+      text: "One member: its curve is $\\mu_m(x)$. A straight line fitted to the log of its squared residuals gives $\\sigma^2_m(x)$, here growing left to right like the true noise. Shaded: $\\mu_m\\pm2\\sigma_m$.",
+      draw(g, p) { const e = E[0]; top(g, g.H - 40, ({ X, Y, curve }) => { const u = g.seg(p, 0.3, 0.8);
+        g.line([...GX.map((x, i) => [X(x), Y(e.mu[i] + 2 * Math.sqrt(e.v[i]) * u)]), ...GX.map((x, i) => [X(x), Y(e.mu[i] - 2 * Math.sqrt(e.v[i]) * u)]).reverse()], { color: "rgba(0,0,0,0)", fill: g.a("s2", 0.25), close: true });
+        e.res.forEach(([x, y, m]) => g.line([[X(x), Y(y)], [X(x), Y(m)]], { color: "s2", lw: 1.2, alpha: 1 - 0.6 * u })); pts(g, X, Y, e.cnt); curve(e.mu, { color: "s1", lw: 2.4 }); }); } },
+    { how: 2, title: "Aleatoric part: average the members' noise", dur: 3.5,
+      text: `$\\overline{\\sigma^2}(x)$, the mean of the ${NM} noise variances (orange). It follows the noise in the data and is about the same inside the gap: at $x$ = 0.32 it is ${ale[ip].toFixed(3)}, at −0.5 it is ${ale[iq].toFixed(3)}.`,
+      draw(g, p) { const h = (g.H - 40) * 0.6; top(g, h, ({ X, Y, band, curve }) => { band(ale, "s2", 0.25 * g.seg(p, 0, 0.6)); E.forEach((e) => curve(e.mu, { color: "s1", lw: 1, alpha: 0.35 })); pts(g, X, Y, null, 0.7); curve(mean, { color: "ink", lw: 2.2 }); });
+        bottom(g, h + 34, g.H - h - 48, { a: g.seg(p, 0.3, 0.9), e: 0 }); } },
+    { how: 3, title: "Epistemic part: how much the members disagree", dur: 4.5,
+      text: `At the probe $x$ = 0.32, inside the gap, the ${NM} member means are spread out: their variance is ${epi[ip].toFixed(3)}. Inside the data, at −0.5, it is only ${epi[iq].toFixed(3)}. Stacked on top in blue.`,
+      draw(g, p) { const h = (g.H - 40) * 0.6; top(g, h, ({ X, Y, band, curve }) => { band(ale, "s2", 0.25); E.forEach((e) => curve(e.mu, { color: "s1", lw: 1.2, alpha: 0.6 })); pts(g, X, Y, null, 0.5); curve(mean, { color: "ink", lw: 2.2 });
+          [ip, iq].forEach((i, k) => { const u = g.seg(p, 0.1 + 0.3 * k, 0.4 + 0.3 * k); g.line([[X(GX[i]), 10], [X(GX[i]), 10 + h]], { color: "s8", lw: 1.5, alpha: u }); E.forEach((e) => g.dot(X(GX[i]), Y(e.mu[i]), 4, { tone: "s1", alpha: u })); }); });
+        bottom(g, h + 34, g.H - h - 48, { e: g.seg(p, 0.6, 0.95), probes: [ip, iq] }); } },
+    { how: 4, title: "Total = aleatoric + epistemic", dur: 4,
+      text: `The two parts add up to the predictive variance (outer band). In the gap at 0.32, ${P(sh(ip))} of it is epistemic; inside the data at −0.5, ${P(1 - sh(iq))} is aleatoric. Beyond $|x|>1$ epistemic keeps growing.`,
+      draw(g, p) { const h = (g.H - 40) * 0.6; top(g, h, ({ X, Y, band, curve }) => { band(tot, "s1", 0.18 * g.seg(p, 0, 0.6)); band(ale, "s2", 0.25); pts(g, X, Y, null, 0.6); curve(mean, { color: "ink", lw: 2.2 }); });
+        bottom(g, h + 34, g.H - h - 48, { probes: [ip, iq] }); } },
+    { how: 4, title: "Check it on held-out data", dur: 4,
+      text: `300 fresh points from the same process over the whole range $-1\\le x\\le1$ (the gap included). The ±2σ total band should hold about 95% of them; it holds ${P(cov)}.`,
+      draw(g, p) { const k = Math.round(TEST.length * g.seg(p, 0, 0.85)); top(g, g.H - 40, ({ X, Y, band, curve }) => { band(tot, "s1", 0.18); curve(mean, { color: "ink", lw: 2 });
+        TEST.slice(0, k).forEach(([x, y]) => { const i = gi(x), ok = Math.abs(y - mean[i]) <= 2 * Math.sqrt(tot[i]); g.dot(X(x), Y(y), 2.6, { tone: ok ? "good" : "bad", alpha: 0.8 }); });
+        g.chip(g.W - 20, 24, `inside the band: ${P(k ? L.mean(TEST.slice(0, k).map(([x, y]) => { const i = gi(x); return Math.abs(y - mean[i]) <= 2 * Math.sqrt(tot[i]) ? 1 : 0; })) : 0)}`, { tone: "ink", align: "right" }); }); } },
+  ];
+  L.flow({ title: "Watch a deep-ensemble style uncertainty split run: members, noise, disagreement, total, check", steps, height: (w) => Math.max(300, Math.min(370, w * 0.52)) });
+})();
 </script>
 </body></html>

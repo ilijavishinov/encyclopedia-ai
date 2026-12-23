@@ -111,6 +111,65 @@ function draw() {
   L.readout("#ro", Object.assign(Object.fromEntries(M.map(([k, n]) => [n + ": TPR / FPR", fmtOp(sel[k])])), { "validation positives m": val.m, "repeats": reps.length, "missed target": reps.length ? L.pct(rr.filter((v) => v < ui.v.r).length / reps.length, 1) : "–", "mean recall / FPR": reps.length ? `${L.fmt(L.mean(rr), 3)} / ${L.fmt(L.mean(reps.map((q) => q[1])), 3)}` : "–", "SD of recall": reps.length > 1 ? L.fmt(L.std(rr), 3) : "–" }));
 }
 init(); draw();
+
+// ---- mechanism flow: score, sweep, pick by rule, add a safety margin, freeze and check on new data (the lab's first validation set) ----
+(() => {
+  const V = val, SEL = sel, d = ui.v.d, r = ui.v.r, Rv = V.roc.slice(1), m = V.m, n = V.n, pts = Rv.map((q, i) => [q[2], Rv[i][3] - (i ? Rv[i - 1][3] : 0)]);
+  const tprT = (t) => 1 - L.normCdf(t - d), fprT = (t) => 1 - L.normCdf(t), P = (v, k = 0) => L.pct(v, k);
+  const iJ = Rv.reduce((b, q, i) => (q[1] - q[0] > Rv[b][1] - Rv[b][0] ? i : b), 0), iR = Rv.findIndex((q) => q[1] >= r), iC = Rv.findIndex((q) => wilsonLB(q[3], m) >= r);
+  const RE = L.range(40).map((k) => { const v = sample(5000 + k), q = v.roc.slice(1).find((q) => q[1] >= r); return tprT(q[2]); }), miss = RE.filter((v) => v < r).length;
+  const jit = pts.map((_, i) => ((i * 37) % 11) / 10 - 0.5);
+  function strip(g, b, { t = null, a = 1, mark = [] } = {}) {
+    const [x0, y0, w, h] = b, X = (s) => x0 + ((s + 3.2) / 8) * w, yN = y0 + h * 0.3, yP = y0 + h * 0.72;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [-2, 0, 2, 4].forEach((v) => g.text(X(v), y0 + h + 11, String(v), { size: 10.5, color: "ink2" }));
+    g.text(x0 + w / 2, y0 + h + 25, "model score", { size: 10.5, color: "ink2" });
+    g.text(x0 + w - 2, yN - h * 0.2, `negatives (${n - m})`, { size: 11, align: "right", color: "s1", bold: true }); g.text(x0 + w - 2, yP - h * 0.2, `positives (${m})`, { size: 11, align: "right", color: "s2", bold: true });
+    pts.forEach(([s, pos], i) => { const on = t != null && s >= t; g.dot(X(s), (pos ? yP : yN) + jit[i] * h * 0.2, 3, { tone: pos ? "s2" : "s1", alpha: a * (t == null || on ? 0.85 : 0.25) }); });
+    if (t != null) { g.line([[X(t), y0], [X(t), y0 + h]], { color: "ink", lw: 2 }); g.text(X(t) + 4, y0 + 6, `t = ${t.toFixed(2)}`, { size: 11, align: "left", bold: true }); }
+    mark.forEach(([tt, c, lb], k) => { g.line([[X(tt), y0], [X(tt), y0 + h]], { color: c, lw: 2.2 }); g.chip(X(tt), y0 - 2 + 18 * k, lb, { tone: c, size: 10.5 }); });
+  }
+  function roc(g, b, { upto = Rv.length, dots = [], truth = 0 } = {}) {
+    const [x0, y0, s] = b, X = (v) => x0 + v * s, Y = (v) => y0 + s - v * s;
+    g.box(x0, y0, s, s, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 1, lw: 1 }); g.line([[X(0), Y(0)], [X(1), Y(1)]], { color: "axis", dash: [3, 4], lw: 1 });
+    g.text(x0 + s / 2, y0 + s + 12, "FPR", { size: 10.5, color: "ink2" }); g.text(x0 - 10, y0 + s / 2, "TPR", { size: 10.5, color: "ink2", align: "right" });
+    g.line([[X(0), Y(0)], ...Rv.slice(0, upto).map((q) => [X(q[0]), Y(q[1])])], { color: "ink2", lw: 1.6 });
+    if (truth > 0) { const ts = L.linspace(-4, 6, 120); g.line(ts.map((t) => [X(fprT(t)), Y(tprT(t))]), { color: "s1", lw: 2.2, alpha: truth }); }
+    dots.forEach(([f, tp, c, rr]) => g.dot(X(f), Y(tp), rr || 5, { tone: c }));
+    return { X, Y };
+  }
+  const LB = (g) => [20, 30, g.W * 0.56, g.H - 80], RB = (g) => { const s = Math.min(g.H - 70, g.W * 0.34); return [g.W - s - 16, 22, s]; };
+  const steps = [
+    { how: 0, title: "Score a held-out validation set", dur: 3.5,
+      text: `The lab's first validation set: ${n} cases, ${m} of them positive, scored by a model with separation d = ${d}. Each dot is one case placed at its score.`,
+      draw(g, p) { strip(g, LB(g), { a: g.seg(p, 0, 0.7) }); roc(g, RB(g), { upto: 0 }); } },
+    { how: 1, title: "Sweep the threshold: every t is one ROC point", dur: 5,
+      text: "Lower the threshold from the top. Cases at or above $t$ are flagged positive (bright). TPR = flagged positives / 60, FPR = flagged negatives / 140; each $t$ adds one point to the validation ROC.",
+      draw(g, p) { const k = Math.max(1, Math.round(Rv.length * g.seg(p, 0, 0.95))), q = Rv[k - 1];
+        strip(g, LB(g), { t: q[2] }); roc(g, RB(g), { upto: k, dots: [[q[0], q[1], "ink"]] });
+        const [x0, y0, s] = RB(g); g.text(x0 + s - 6, y0 + s - 30, `TPR ${q[3]}/${m} = ${P(q[1])}`, { size: 11.5, align: "right", bold: true }); g.text(x0 + s - 6, y0 + s - 12, `FPR ${Math.round(q[0] * (n - m))}/${n - m} = ${P(q[0])}`, { size: 11.5, align: "right", bold: true }); } },
+    { how: 2, title: "Each rule picks its own point", dur: 4.5,
+      text: `Youden's J takes the largest TPR − FPR: ${P(Rv[iJ][1])} / ${P(Rv[iJ][0])} at $t$ = ${Rv[iJ][2].toFixed(2)}. "Recall ≥ 90%" takes the highest $t$ that still flags 90% of the positives: ${Rv[iR][3]} of ${m} at $t$ = ${Rv[iR][2].toFixed(2)}.`,
+      draw(g, p) { const a = g.seg(p, 0.1, 0.45), b = g.seg(p, 0.5, 0.85);
+        strip(g, LB(g), { mark: [a > 0 ? [Rv[iJ][2], "s2", "Youden"] : null, b > 0 ? [Rv[iR][2], "s3", "recall ≥ 90%"] : null].filter(Boolean) });
+        const { X, Y } = roc(g, RB(g), { dots: [a > 0 ? [Rv[iJ][0], Rv[iJ][1], "s2", 7] : null, b > 0 ? [Rv[iR][0], Rv[iR][1], "s3", 6] : null].filter(Boolean) });
+        if (a > 0) g.line([[X(Rv[iJ][0]), Y(Rv[iJ][0])], [X(Rv[iJ][0]), Y(Rv[iJ][0]) + (Y(Rv[iJ][1]) - Y(Rv[iJ][0])) * a]], { color: "s2", lw: 2.5 });
+        if (b > 0) g.line([[X(0), Y(r)], [X(1), Y(r)]], { color: "s3", dash: [4, 4], lw: 1.2, alpha: b }); } },
+    { how: 3, title: "Validation recall is only an estimate", dur: 4.5,
+      text: `On the true ROC (blue) this threshold gives a recall of ${P(tprT(Rv[iR][2]), 1)}${tprT(Rv[iR][2]) < r ? ", below the target" : ""}. Requiring the Wilson 95% lower bound to clear 90% moves $t$ to ${Rv[iC][2].toFixed(2)}: true recall ${P(tprT(Rv[iC][2]), 1)}, FPR ${P(fprT(Rv[iC][2]))}.`,
+      draw(g, p) { const a = g.seg(p, 0, 0.4), b = g.seg(p, 0.5, 0.9), tR = Rv[iR][2], tC = Rv[iC][2];
+        strip(g, LB(g), { mark: [[tR, "s3", "recall ≥ 90%"], b > 0 ? [tC, "s7", "conservative"] : null].filter(Boolean) });
+        roc(g, RB(g), { truth: a, dots: [[Rv[iR][0], Rv[iR][1], "s3", 5], [fprT(tR), tprT(tR), "s3", 7 * a], b > 0 ? [fprT(tC), tprT(tC), "s7", 7] : null].filter(Boolean) });
+        const [x0, y0, s] = RB(g); g.line([[x0, y0 + s - r * s], [x0 + s, y0 + s - r * s]], { color: "ink", dash: [4, 4], lw: 1 }); } },
+    { how: 4, title: "Freeze it and check on new data", dur: 4.5,
+      text: `The same recall rule run on 40 fresh validation sets, each frozen threshold then measured on the true distributions: ${miss} of 40 fall short of 90%. Report the test result at the frozen $t$, and re-check when the data drift.`,
+      draw(g, p) { const x0 = 50, w = g.W - 100, lo = Math.min(...RE, r - 0.1) - 0.01, hi = Math.max(...RE, r) + 0.01, X = (v) => x0 + ((v - lo) / (hi - lo)) * w, y = g.H * 0.55, k = Math.round(40 * g.seg(p, 0, 0.85));
+        g.line([[x0, y + 40], [x0 + w, y + 40]], { color: "axis" }); [0.8, 0.85, 0.9, 0.95].filter((v) => v > lo && v < hi).forEach((v) => g.text(X(v), y + 52, P(v), { size: 10.5, color: "ink2" }));
+        g.text(x0 + w / 2, y + 68, "true recall at the frozen threshold", { size: 10.5, color: "ink2" }); g.line([[X(r), 30], [X(r), y + 40]], { color: "ink", dash: [4, 3], lw: 1.5 }); g.text(X(r), 22, "target 90%", { size: 11, bold: true });
+        const cnt = {}; RE.slice(0, k).forEach((v) => { const bin = Math.round((X(v) - x0) / 9); cnt[bin] = (cnt[bin] || 0) + 1; g.dot(X(v), y + 34 - (cnt[bin] - 1) * 9, 4, { tone: v >= r ? "s3" : "s8" }); });
+        g.chip(x0 + w, 30, `missed: ${RE.slice(0, k).filter((v) => v < r).length} of ${k}`, { tone: "s8", align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch a threshold being chosen: score, sweep, pick by rule, margin, freeze", steps, height: (w) => Math.max(300, Math.min(360, w * 0.5)) });
+})();
 L.preview(ui.els.play, () => { const c = choose(sample(5000 + reps.length)); reps.push([tpr(c.R), fpr(c.R)]); return reps.length < 400; }, () => { reps = []; }, { draw, text: "The lower chart shows a finished run of 400 repeats. ▶ starts it from the beginning." });
 </script>
 </body></html>

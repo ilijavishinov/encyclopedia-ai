@@ -128,5 +128,85 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { train(25); return step < 6000; }, init, { draw });
+
+// ---- mechanism flow: one activation encoded and decoded, before and after training (own seeded top-k SAE: k = 1, 6 latents, density 0.08) ----
+(() => {
+  const M6 = 6, DENS = 0.08, SNAP = [0, 150, 600, 3000];
+  function run(seed) { // the lab's training rule (Adam, batch 64, unit decoder columns, dead-latent resampling), with its own seeded random numbers
+    const R = L.Random(seed), smp = () => { const s = TRUE.map(() => (R.u() < DENS ? R.u() : 0)); return [L.sum(s.map((v, i) => v * TRUE[i][0])), L.sum(s.map((v, i) => v * TRUE[i][1]))]; };
+    const S = { Wd: L.range(M6).map(() => { const a = R.u() * 2 * Math.PI; return [Math.cos(a), Math.sin(a)]; }), be: new Array(M6).fill(0), bd: [0, 0] }; S.We = S.Wd.map((w) => w.slice());
+    const o = { We: S.We.map(() => [[0, 0], [0, 0]]), Wd: S.Wd.map(() => [[0, 0], [0, 0]]), be: S.be.map(() => [0, 0]), bd: [[0, 0], [0, 0]] }, snaps = [], hs = [];
+    const cp = () => ({ We: S.We.map((w) => w.slice()), Wd: S.Wd.map((w) => w.slice()), be: S.be.slice(), bd: S.bd.slice() });
+    for (let t = 0; t <= SNAP[3]; t++) {
+      if (SNAP.includes(t)) snaps.push(cp()); if (t === SNAP[3]) break;
+      const gWe = S.We.map(() => [0, 0]), gWd = S.Wd.map(() => [0, 0]), gbe = new Array(M6).fill(0), gbd = [0, 0]; let mse = 0;
+      for (let b = 0; b < 64; b++) { const x = smp(), { xc, z, xh } = enc(S, x), e = [xh[0] - x[0], xh[1] - x[1]], dxc = [0, 0]; mse += (e[0] ** 2 + e[1] ** 2) / 64; gbd[0] += e[0] / 32; gbd[1] += e[1] / 32;
+        for (let j = 0; j < M6; j++) { gWd[j][0] += (e[0] * z[j]) / 32; gWd[j][1] += (e[1] * z[j]) / 32; if (z[j] <= 0) continue; const dz = 2 * (e[0] * S.Wd[j][0] + e[1] * S.Wd[j][1]);
+          gWe[j][0] += (dz * xc[0]) / 64; gWe[j][1] += (dz * xc[1]) / 64; gbe[j] += dz / 64; dxc[0] += dz * S.We[j][0]; dxc[1] += dz * S.We[j][1]; }
+        gbd[0] -= dxc[0] / 64; gbd[1] -= dxc[1] / 64; }
+      const st = t + 1; for (let j = 0; j < M6; j++) { for (let k = 0; k < 2; k++) { S.We[j][k] = adam(S.We[j][k], gWe[j][k], o.We[j][k], st); S.Wd[j][k] = adam(S.Wd[j][k], gWd[j][k], o.Wd[j][k], st); } S.be[j] = adam(S.be[j], gbe[j], o.be[j], st); }
+      for (let k = 0; k < 2; k++) S.bd[k] = adam(S.bd[k], gbd[k], o.bd[k], st);
+      S.Wd.forEach((w) => { const n = Math.hypot(w[0], w[1]) || 1; w[0] /= n; w[1] /= n; }); if (t % 10 === 0) hs.push(mse);
+      if (st % 400 === 0) { const B = L.range(512).map(smp), used = new Array(M6).fill(0); B.forEach((x) => enc(S, x).z.forEach((v, j) => v > 0 && used[j]++));
+        const errs = B.map((x) => { const { xh } = enc(S, x); return [(xh[0] - x[0]) ** 2 + (xh[1] - x[1]) ** 2, x]; }).sort((a, b) => b[0] - a[0]); let r = 0;
+        used.forEach((u, j) => { if (u) return; const x = errs[r++ % 32][1], n = Math.hypot(x[0], x[1]) || 1; S.Wd[j] = [x[0] / n, x[1] / n]; S.We[j] = [0.5 * x[0] / n, 0.5 * x[1] / n]; S.be[j] = 0; o.We[j] = [[0, 0], [0, 0]]; o.Wd[j] = [[0, 0], [0, 0]]; o.be[j] = [0, 0]; }); }
+    }
+    const rec = TRUE.filter((t) => snaps[3].Wd.some((w) => w[0] * t[0] + w[1] * t[1] > 0.97)).length;
+    return { snaps, hs, rec, data: L.range(400).map(smp) };
+  }
+  function enc(S, x) { const xc = [x[0] - S.bd[0], x[1] - S.bd[1]], pre = S.We.map((w, j) => w[0] * xc[0] + w[1] * xc[1] + S.be[j]), r = pre.map((v) => Math.max(0, v)), j0 = r.indexOf(Math.max(...r)), z = r.map((v, j) => (j === j0 && v > 0 ? v : 0));
+    return { xc, pre, r, z, j0, xh: [S.bd[0] + L.sum(z.map((v, j) => v * S.Wd[j][0])), S.bd[1] + L.sum(z.map((v, j) => v * S.Wd[j][1]))] }; }
+  const RUN = run(3); // seed 3: a run that recovers all 6 features (seeds 1 and 2 do not)
+  const S0 = RUN.snaps[0], S3 = RUN.snaps[3], X1 = [0.75 * TRUE[2][0], 0.75 * TRUE[2][1]], E0 = enc(S0, X1), E3 = enc(S3, X1), f2 = (v) => L.fmt(v, 2);
+  const err = (E) => Math.hypot(E.xh[0] - X1[0], E.xh[1] - X1[1]), LC = ["s2", "s3", "s4", "s5", "s7", "s6"];
+  const NZ = RUN.data.filter((x) => Math.hypot(x[0], x[1]) > 1e-9).length;
+  const usage = (S) => { const c = new Array(M6).fill(0); RUN.data.forEach((x) => { if (Math.hypot(x[0], x[1]) < 1e-9) return; const e = enc(S, x); if (e.z[e.j0] > 0) c[e.j0]++; }); return c; };
+  function plane(g, cx, cy, sc, { S = null, data = 1, x = null, xh = null, rays = 1, colorBy = null, show = null } = {}) {
+    const P = (v) => [cx + v[0] * sc, cy - v[1] * sc];
+    TRUE.forEach((t, i) => { const [a, b] = P([1.2 * t[0], 1.2 * t[1]]); g.line([[cx, cy], [a, b]], { color: "axis", dash: [5, 4], alpha: rays }); g.text(a + 10 * t[0], b - 10 * t[1], `f${i + 1}`, { size: 10.5, color: "ink2", alpha: rays }); });
+    if (data > 0) RUN.data.forEach((v) => { const [a, b] = P(v); const j = colorBy && Math.hypot(v[0], v[1]) > 1e-9 ? enc(colorBy, v) : null; g.dot(a, b, 2, { tone: j && j.z[j.j0] > 0 ? LC[j.j0] : "s1", alpha: 0.45 * data }); });
+    if (S) S.Wd.forEach((w, j) => { if (show && !show.includes(j)) return; const o = P(S.bd), e = P([S.bd[0] + 1.15 * w[0], S.bd[1] + 1.15 * w[1]]); g.arrow(o[0], o[1], e[0], e[1], { color: LC[j], lw: 2.2 }); g.text(e[0] + 9 * w[0], e[1] - 9 * w[1], `d${j + 1}`, { size: 10.5, bold: true, color: LC[j] }); });
+    if (x) { const [a, b] = P(x); g.dot(a, b, 5.5, { tone: "ink", label: "x", lsize: 11 }); }
+    if (xh) { const [a, b] = P(xh); g.ring(a, b, 7, { tone: "accent", lw: 2.2 }); g.text(a + 12, b, "x̂", { size: 12, bold: true, color: "accent-ink", align: "left" }); }
+    return P;
+  }
+  function codes(g, x0, y0, w, h, E, u, title) {
+    const mx = Math.max(0.3, ...E.pre.map(Math.abs)), bw = w / M6, Y0 = y0 + h / 2;
+    g.text(x0 + w / 2, y0 - 24, title, { size: 11.5, bold: true }); g.line([[x0, Y0], [x0 + w, Y0]], { color: "axis" });
+    E.pre.forEach((v, j) => { const kept = j === E.j0 && v > 0, val = u < 0.5 ? v : kept ? v : Math.max(0, v) * (1 - g.seg(u, 0.5, 1)), hh = (val / mx) * (h / 2 - 6);
+      g.box(x0 + j * bw + 4, Math.min(Y0, Y0 - hh), bw - 8, Math.max(1, Math.abs(hh)), { fill: g.a(LC[j], kept ? 0.9 : 0.4), stroke: LC[j], r: 2, lw: 1 });
+      g.text(x0 + (j + 0.5) * bw, y0 + h + 10, `z${j + 1}`, { size: 10.5, color: "ink2" }); g.text(x0 + (j + 0.5) * bw, val >= 0 ? Y0 - hh - 9 : Y0 - hh + 9, f2(val), { size: 10, mono: true, alpha: Math.abs(val) > 0.005 ? 1 : 0.4 }); });
+  }
+  const sc = (g) => Math.min(g.H * 0.34, g.W * 0.22);
+  const steps = [
+    { how: 0, title: "Activations: sparse sums of 6 hidden directions", dur: 4,
+      text: "Each toy activation is built from 6 feature directions (dashed) in only 2 dimensions; each feature is on with probability 0.08 at a random strength. The example $\\mathbf x$ is feature 3 alone at strength 0.75.",
+      draw(g, p) { const s = sc(g); plane(g, g.W * 0.3, g.H / 2, s, { data: g.seg(p, 0.1, 0.6), x: g.seg(p, 0.6, 1) > 0 ? X1 : null });
+        g.wrap(g.W * 0.58, g.H * 0.3, `400 samples. Most are zero (no feature on) or lie on one ray; points between rays have two features on at once.`, g.W * 0.38, { size: 12.5, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Encoder: score every latent, keep the top one", dur: 4.5,
+      text: `Before training (random dictionary): $W_e(\\mathbf x-\\mathbf b_d)+\\mathbf b_e$ gives 6 scores; ReLU and top-k with k = 1 keep only the largest, here latent ${E0.j0 + 1} with ${f2(E0.z[E0.j0])}.`,
+      draw(g, p) { const s = sc(g); plane(g, g.W * 0.26, g.H / 2, s, { S: S0, data: 0.25, x: X1 }); codes(g, g.W * 0.56, 40, g.W * 0.4, g.H - 90, E0, p, "latent scores → top-1"); } },
+    { how: 2, title: "Decoder: rebuild x from the kept latent", dur: 4,
+      text: `$\\hat{\\mathbf x}=W_d\\mathbf z+\\mathbf b_d$: the kept value times its dictionary direction. The random direction points the wrong way, so the error $\\|\\mathbf x-\\hat{\\mathbf x}\\|$ = ${f2(err(E0))}.`,
+      draw(g, p) { const s = sc(g), P = plane(g, g.W * 0.3, g.H / 2, s, { S: S0, show: [E0.j0], data: 0.2, x: X1, xh: g.seg(p, 0.5, 1) > 0 ? E0.xh : null });
+        const o = P(S0.bd), e = P([S0.bd[0] + E0.z[E0.j0] * S0.Wd[E0.j0][0] * g.seg(p, 0, 0.5), S0.bd[1] + E0.z[E0.j0] * S0.Wd[E0.j0][1] * g.seg(p, 0, 0.5)]); g.arrow(o[0], o[1], e[0], e[1], { color: "accent", lw: 3.2 });
+        g.wrap(g.W * 0.6, g.H * 0.35, `x̂ = ${f2(E0.z[E0.j0])} · d${E0.j0 + 1} + b_d`, g.W * 0.36, { size: 13, mono: true, alpha: g.seg(p, 0.3, 0.6) });
+        g.wrap(g.W * 0.6, g.H * 0.35 + 30, `error ${f2(err(E0))}`, g.W * 0.36, { size: 13, bold: true, color: "bad", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 3, title: "Training rotates the dictionary onto the features", dur: 5,
+      text: `Gradient steps on the reconstruction error (batches of 64, Adam) turn each decoder direction toward a ray; dead latents are re-aimed every 400 steps. Shown: steps 0, 150, 600 and 3,000.`,
+      draw(g, p) { const k = Math.min(3, Math.floor(g.seg(p, 0, 0.95) * 4)), s = sc(g) * 0.92; plane(g, g.W * 0.3, g.H / 2, s, { S: RUN.snaps[k], data: 0.3 });
+        const hs = RUN.hs.map((v, i, a) => L.mean(a.slice(Math.max(0, i - 9), i + 1))), x0 = g.W * 0.6, w = g.W * 0.36, y0 = 50, h = g.H - 110, mx = Math.max(...hs.slice(0, 5)), n = Math.round(hs.length * (SNAP[k] / SNAP[3]));
+        g.text(x0 + w / 2, y0 - 16, `step ${SNAP[k].toLocaleString("en")}`, { size: 13, bold: true }); g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+        g.line(hs.slice(0, Math.max(2, n)).map((v, i) => [x0 + (i / hs.length) * w, y0 + h - Math.min(1, v / mx) * h]), { color: "s1", lw: 1.6 }); g.text(x0 + w / 2, y0 + h + 12, "reconstruction MSE (moving average)", { size: 10.5, color: "ink2" }); } },
+    { how: 3, title: "The same x after training", dur: 4,
+      text: `Now the top latent is ${E3.j0 + 1}, whose direction lies on feature 3's ray; $\\hat{\\mathbf x}$ lands on $\\mathbf x$ (error ${f2(err(E3))}). This seeded run found all 6 features; in the lab only about 4 runs in 10 do.`,
+      draw(g, p) { const s = sc(g); plane(g, g.W * 0.26, g.H / 2, s, { S: S3, data: 0.2, x: X1, xh: g.seg(p, 0.6, 1) > 0 ? E3.xh : null }); codes(g, g.W * 0.56, 40, g.W * 0.4, g.H - 90, E3, g.seg(p, 0, 0.6) * 1, "latent scores → top-1"); } },
+    { how: 3, title: "Inspect: which inputs fire each latent", dur: 4,
+      text: `Colour every non-zero sample (${NZ} of 400) by the latent that fires for it. Each latent collects the points on one ray, so each latent reads as one feature.`,
+      draw(g, p) { const s = sc(g), u = usage(S3); plane(g, g.W * 0.3, g.H / 2, s, { S: S3, colorBy: g.seg(p, 0.2, 0.5) > 0 ? S3 : null, data: 1 });
+        u.forEach((c, j) => g.text(g.W * 0.62, 50 + j * 24, `latent ${j + 1}: fires on ${c} of ${NZ}`, { size: 12, color: LC[j], bold: true, align: "left", alpha: g.seg(p, 0.4 + 0.08 * j, 0.55 + 0.08 * j) })); } },
+  ];
+  L.flow({ title: "Watch a sparse autoencoder run: encode, keep top-k, decode, train, inspect", steps, height: (w) => Math.max(300, Math.min(360, w * 0.5)) });
+})();
 </script>
 </body></html>

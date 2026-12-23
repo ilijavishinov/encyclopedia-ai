@@ -95,5 +95,104 @@ function draw() {
   L.readout("#ro", { "overall MAE": L.fmt(mae, 3), "worst slice": `${S.label(worst.k)}: ${L.fmt(worst.m, 3)}`, "best slice": `${S.label(best.k)}: ${L.fmt(best.m, 3)}`, "worst ÷ overall": L.fmt(worst.m / mae, 2) + "×", "slices": nr });
 }
 gen(); draw();
+
+// ---- mechanism flow: slice, measure, bootstrap, sort, read residuals, fix and re-slice (the lab's houses at load) ----
+(() => {
+  const D0 = D.slice(), n = D0.length, one = () => 1, xx = (d) => d.x, ind = (r) => (d) => (d.r === r ? 1 : 0), slope = (r) => (d) => (d.r === r ? d.x : 0);
+  const f1 = ols(D0, [one, xx]), f3 = ols(D0, [ind("A"), ind("B"), ind("C"), slope("A"), slope("B"), slope("C")]);
+  const e1 = D0.map((d) => Math.abs(d.y - f1(d))), e3 = D0.map((d) => Math.abs(d.y - f3(d))), res1 = D0.map((d) => d.y - f1(d));
+  const R = L.Random(5), boot = (e) => L.range(300).map(() => { let s = 0; for (let j = 0; j < e.length; j++) s += e[R.int(e.length)]; return s / e.length; }).sort((a, b) => a - b);
+  const stats = (e, key, order) => order.map((k) => { const v = e.filter((_, i) => key(D0[i]) === k), b = boot(v); return { k, n: v.length, m: L.mean(v), lo: L.quantile(b, 0.025), hi: L.quantile(b, 0.975), b }; });
+  const S1 = stats(e1, (d) => d.r, REG), S3 = stats(e3, (d) => d.r, REG), m1 = L.mean(e1), m3 = L.mean(e3);
+  const xs = D0.map((d) => d.x).sort((a, b) => a - b), qs = [0.2, 0.4, 0.6, 0.8].map((p) => L.quantile(xs, p)), qk = (d) => qs.filter((v) => d.x > v).length;
+  const SQ = stats(e3, qk, [0, 1, 2, 3, 4]), C = S1[2], Ci = D0.map((d, i) => i).filter((i) => D0[i].r === "C");
+  const RB = L.Random(9), res3 = L.range(3).map(() => { const v = Ci.map(() => e1[Ci[RB.int(Ci.length)]]); return { v, m: L.mean(v) }; });
+  const ymax = Math.max(...D0.map((d) => d.y)) * 1.03, f0 = (v) => L.fmt(v, 0);
+  const sorted = S1.slice().sort((a, b) => b.m - a.m), share = (s) => s.n / n;
+  function scatter(g, b, { col = () => 1, fit = null, sticks = 0, alpha = 1, yfn = (d) => d.y, ylim = [0, ymax], zero = false } = {}) {
+    const [x0, y0, w, h] = b, X = (x) => x0 + ((x - 40) / 160) * w, Y = (y) => y0 + h - ((y - ylim[0]) / (ylim[1] - ylim[0])) * h;
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+    g.text(x0 + w / 2, y0 + h + 12, zero ? "size (m²) → residual of the size-only line" : "size (m²) → price", { size: 10.5, color: "ink2" });
+    if (zero) g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "ink2", dash: [4, 3], lw: 1 });
+    const c = g.ctx; D0.forEach((d, i) => { const a = alpha * col(d, i); if (a <= 0.01) return; if (sticks && fit && d.r === "C") g.line([[X(d.x), Y(d.y)], [X(d.x), Y(d.y + (fit(d) - d.y) * sticks)]], { color: RC[d.r], lw: 0.8, alpha: 0.5 * a });
+      c.globalAlpha = a * (d.r === "C" ? 0.9 : 0.45); c.fillStyle = g.c(RC[d.r]); c.beginPath(); c.arc(X(d.x), Y(yfn(d)), d.r === "C" ? 2.2 : 1.6, 0, 6.3); c.fill(); }); c.globalAlpha = 1;
+    if (fit) REG.forEach((r) => g.line([[X(40), Y(fit({ r, x: 40 }))], [X(200), Y(fit({ r, x: 200 }))]], { color: RC[r], lw: 2.2, alpha }));
+    return { X, Y };
+  }
+  function hbars(g, b, rows, { max, overall, lbl = (r) => `region ${r.k}`, tone = (r) => RC[r.k], ci = 1, u = 1, ov = 1 } = {}) {
+    const [x0, y0, w, h] = b, rh = h / rows.length, X = (v) => x0 + (v / max) * w;
+    rows.forEach((r, i) => { const y = y0 + i * rh + rh / 2;
+      g.text(x0 - 8, y, lbl(r), { size: 11.5, bold: true, align: "right" });
+      g.box(x0, y - rh * 0.3, Math.max(1, X(r.m * u) - x0), rh * 0.6, { fill: g.a(tone(r), 0.75), stroke: tone(r), r: 3, lw: 1 });
+      if (ci > 0) { g.line([[X(r.lo), y], [X(r.hi), y]], { color: "ink", lw: 2, alpha: ci }); g.line([[X(r.lo), y - 5], [X(r.lo), y + 5]], { color: "ink", lw: 2, alpha: ci }); g.line([[X(r.hi), y - 5], [X(r.hi), y + 5]], { color: "ink", lw: 2, alpha: ci }); }
+      g.text(x0 + w + 10, y, `${f0(r.m * u)}  (n=${r.n})`, { size: 10.5, align: "left", color: "ink2", alpha: u > 0.05 ? 1 : 0 }); });
+    if (overall != null) { g.line([[X(overall), y0 - 4], [X(overall), y0 + h]], { color: "ink", dash: [5, 4], lw: 1.4, alpha: ov }); g.text(X(overall), y0 - 12, `overall ${f0(overall)}`, { size: 11, alpha: ov }); }
+  }
+  const LB = (g) => [44, 16, g.W * 0.42, g.H - 44], RBx = (g) => [g.W * 0.58 + 30, 40, g.W * 0.42 - 150, g.H - 80];
+  const steps = [
+    { how: 0, title: "Choose a slicing variable", dur: 3.5,
+      text: `The lab's 1,200 test houses (minority share 10%, noise growing with size). Slicing by region puts each house into one of three groups; region C holds only ${L.pct(share(S1[2]), 0)} of them.`,
+      draw(g, p) {
+        scatter(g, LB(g), { col: () => 0.3 + 0.7 * g.seg(p, 0, 0.5) });
+        S1.forEach((s, k) => { const v = g.seg(p, 0.5 + 0.12 * k, 0.7 + 0.12 * k), y = 60 + k * 70;
+          g.box(g.W * 0.58, y, g.W * 0.36, 50, { tone: RC[s.k], text: `region ${s.k}`, sub: `n = ${s.n} · ${L.pct(share(s), 0)} of houses`, alpha: v }); });
+      } },
+    { how: 1, title: "Error per slice: MAE of each group", dur: 4.5,
+      text: `The model "size only" draws one line for all. Each house's error $|y-\\hat y|$ is averaged inside its slice. Weighted by slice size the three MAEs give back the overall ${f0(m1)}: C's ${f0(C.m)} barely moves it.`,
+      draw(g, p) {
+        scatter(g, LB(g), { fit: f1, sticks: g.seg(p, 0, 0.4) });
+        hbars(g, RBx(g), S1, { max: Math.max(...S1.map((s) => s.hi)) * 1.1, overall: m1, ci: 0, u: g.seg(p, 0.35, 0.8), ov: g.seg(p, 0.8, 1) });
+      } },
+    { how: 1, title: "Bootstrap interval for one slice", dur: 4.5,
+      text: `Resample region C's ${C.n} errors with replacement and take the MAE again, 300 times. The middle 95% of these means, ${f0(C.lo)} to ${f0(C.hi)}, is the interval; a smaller slice gives a wider one.`,
+      draw(g, p) {
+        const x0 = 30, w = g.W - 60, lo = C.b[0], hi = C.b[C.b.length - 1], X = (v) => x0 + ((v - lo) / (hi - lo)) * w * 0.9 + w * 0.05;
+        res3.forEach((r, k) => { const v = g.seg(p, 0.1 * k, 0.1 * k + 0.2); g.chip(x0 + k * (w / 3), 24, `resample ${k + 1}: MAE ${f0(r.m)}`, { tone: "s2", align: "left", alpha: v }); });
+        const nb = Math.round(300 * g.seg(p, 0.3, 0.8)), bins = new Array(30).fill(0), bw = (hi - lo) / 30;
+        const shuf = C.b.map((v, i) => [v, (i * 7919) % 300]).sort((a, b) => a[1] - b[1]).map((a) => a[0]);
+        shuf.slice(0, nb).forEach((v) => bins[Math.min(29, Math.floor((v - lo) / bw))]++);
+        const top = 76, bh = g.H - 134, bmax = Math.max(...C.b.reduce((a, v) => (a[Math.min(29, Math.floor((v - lo) / bw))]++, a), new Array(30).fill(0)));
+        bins.forEach((c, k) => { const h = (c / bmax) * bh, xa = X(lo + k * bw), xb = X(lo + (k + 1) * bw); const inside = lo + (k + 0.5) * bw >= C.lo && lo + (k + 0.5) * bw <= C.hi;
+          g.box(xa + 0.5, top + bh - h, xb - xa - 1, h, { fill: g.a("s2", inside ? 0.7 : 0.3), stroke: "s2", r: 1, lw: 0.6 }); });
+        g.line([[x0, top + bh], [x0 + w, top + bh]], { color: "axis" });
+        [lo, C.m, hi].forEach((v) => g.text(X(v), top + bh + 12, f0(v), { size: 10.5, color: "ink2" }));
+        g.text(x0 + w / 2, top + bh + 28, `MAE of region C in ${nb} bootstrap resamples`, { size: 11, color: "ink2" });
+        const v = g.seg(p, 0.8, 1); [C.lo, C.hi].forEach((q) => g.line([[X(q), top - 6], [X(q), top + bh]], { color: "ink", lw: 2, alpha: v }));
+        g.chip((X(C.lo) + X(C.hi)) / 2, top - 8, `95%: ${f0(C.lo)} – ${f0(C.hi)}`, { tone: "ink", alpha: v });
+      } },
+    { how: 2, title: "Sort and compare with the overall error", dur: 3.5,
+      text: `Sorted, region C is ${L.fmt(C.m / m1, 2)}× the overall MAE and its interval lies far from the others. With $k=3$ slices the chance of one false alarm at 5% is $1-0.95^3\\approx$ 14%; this gap is far beyond that.`,
+      draw(g, p) {
+        const u = g.seg(p, 0, 0.6), b = [110, 40, g.W - 300, g.H - 80], rh = b[3] / 3;
+        const ord = S1.map((s) => sorted.indexOf(s)), mx = Math.max(...S1.map((s) => s.hi)) * 1.1;
+        S1.forEach((s, i) => { const y = b[1] + g.lerp(i, ord[i], u) * rh; hbars(g, [b[0], y, b[2], rh], [s], { max: mx, overall: null }); });
+        hbars(g, [b[0], b[1], b[2], b[3]], [], { max: mx, overall: m1, ov: g.seg(p, 0.6, 0.9) });
+      } },
+    { how: 3, title: "Read the residuals of the bad slice", dur: 4,
+      text: "Plot each house's residual $y-\\hat y$ against size. Region C sits above zero, and further above the bigger the house: a systematic offset and slope, so a missing region feature and interaction, not just noise.",
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.6), rl = [Math.min(...res1), Math.max(...res1)];
+        const { X, Y } = scatter(g, [44, 16, g.W - 70, g.H - 44], { col: (d) => (d.r === "C" ? 1 : 1 - 0.7 * u), yfn: (d) => d.y - f1(d), ylim: rl, zero: true });
+        const cs = ols(D0.filter((d) => d.r === "C").map((d) => ({ x: d.x, y: d.y - f1(d) })), [one, xx]), v = g.seg(p, 0.6, 0.9);
+        g.line([[X(40), Y(cs({ x: 40 }))], [X(40) + (X(200) - X(40)) * v, Y(cs({ x: 40 + 160 * v }))]], { color: "s2", lw: 3 });
+        g.chip(X(60), Y(rl[1]) + 14, `region C: trend of residuals from ${f0(cs({ x: 40 }))} to ${f0(cs({ x: 200 }))}`, { tone: "s2", align: "left", alpha: v });
+      } },
+    { how: 4, title: "Fix: one line per region, then re-slice", dur: 4.5,
+      text: `Refit with a separate line per region and slice again. Region C falls from ${f0(C.m)} to ${f0(S3[2].m)}, level with A and B. The overall MAE moves much less (${f0(m1)} → ${f0(m3)}), because C is small.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.2, 0.8), mx = Math.max(...S1.map((s) => s.hi)) * 1.1;
+        scatter(g, LB(g), { fit: (d) => g.lerp(f1(d), f3(d), u) });
+        const rows = S1.map((s, k) => { const t = S3[k]; return { k: s.k, n: s.n, m: g.lerp(s.m, t.m, u), lo: g.lerp(s.lo, t.lo, u), hi: g.lerp(s.hi, t.hi, u) }; });
+        hbars(g, RBx(g), rows, { max: mx, overall: g.lerp(m1, m3, u) });
+      } },
+    { how: 4, title: "Re-slice by another variable", dur: 4,
+      text: `Same fixed model, sliced by size quintile: MAE still grows from ${f0(SQ[0].m)} to ${f0(SQ[4].m)}. The lines are right now, so this is noise that grows with size: report it, do not chase it with features.`,
+      draw(g, p) {
+        scatter(g, LB(g), { fit: f3, col: (d) => 0.35 + 0.65 * g.seg(p, 0, 0.3) });
+        hbars(g, RBx(g), SQ, { max: Math.max(...SQ.map((s) => s.hi)) * 1.1, overall: m3, lbl: (r) => `size Q${r.k + 1}`, tone: () => "s1", u: g.seg(p, 0.3, 0.85) });
+      } },
+  ];
+  L.flow({ title: "Watch error analysis by segment run: slice, measure, compare, diagnose, fix", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

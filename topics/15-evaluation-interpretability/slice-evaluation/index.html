@@ -98,5 +98,71 @@ function draw() {
   L.readout("#ro", { "overall accuracy": L.pct(all.acc, 1), "slice D accuracy": `${L.pct(sl[3].acc, 1)} (n=${sl[3].n})`, "slice D 95% interval": `${L.pct(sl[3].ci[0], 0)} – ${L.pct(sl[3].ci[1], 0)}`, "worst-slice accuracy": L.pct(Math.min(...sl.map((q) => q.acc)), 1), "random slices flagged": ui.v.rnd ? `${flagged} of ${NRAND}` : "–", "v1 now → v2 next month": `${L.pct(v1now, 1)} → ${L.pct(v2next, 1)}` });
 }
 init(); draw();
+
+// ---- mechanism flow: per-slice accuracy with intervals, worst slice, random-slice false alarms, mix shift (the lab's first test set) ----
+(() => {
+  const T = test.slice(), N = T.length, st = (f) => { const s = T.filter(f), k = L.sum(s.map((c) => c.ok)); return { n: s.length, k, acc: s.length ? k / s.length : NaN, ci: wilson(k, s.length) }; };
+  const all = st(() => true), SL = NAMES.map((_, s) => st((c) => c.s === s)), RS = L.range(NRAND).map((r) => st((c) => c.r === r));
+  const flag = RS.map((q) => q.ci[0] > all.acc || q.ci[1] < all.acc), nf = flag.filter(Boolean).length;
+  const ord = L.range(N).sort((a, b) => T[a].s - T[b].s || T[b].ok - T[a].ok), tone = (s) => (s === 3 ? "s8" : "s1"), P = (v, d = 1) => L.pct(v, d);
+  const w0 = shares(0.05), w1 = shares(0.3), A0 = accs(), A2 = A0.map((a) => Math.min(1, a + GAIN));
+  const ov = (w, a) => L.sum(w.map((x, s) => x * a[s])), v1 = ov(w0, A0), v2n = ov(w1, A2), v2s = ov(w0, A2);
+  function waffle(g, x0, y0, w, h, u, { group = 0 } = {}) {
+    const cols = 50, rows = Math.ceil(N / cols), cs = Math.min(w / cols, h / rows), c = g.ctx, n = Math.round(N * u);
+    for (let k = 0; k < n; k++) { const i = ord[k], t = T[i], col = k % cols, row = Math.floor(k / cols), gap = group * 4 * t.s;
+      c.fillStyle = t.ok ? g.a(tone(t.s), 0.85) : g.a("ink2", 0.18); c.fillRect(x0 + col * cs, y0 + row * cs + gap, cs - 1, cs - 1); }
+    return cs;
+  }
+  function forest(g, rows, { x0 = 160, u = 1, lo = 0.4 } = {}) {
+    const w = g.W - x0 - 140, rh = Math.min(34, (g.H - 60) / rows.length), X = (v) => x0 + ((v - lo) / (1 - lo)) * w, yb = 24 + rows.length * rh;
+    g.line([[x0, yb], [x0 + w, yb]], { color: "axis" }); [lo, 0.6, 0.8, 0.9, 1].filter((v, i) => !i || v > lo + 0.03).forEach((v) => g.text(X(v), yb + 12, P(v, 0), { size: 10.5, color: "ink2" }));
+    g.line([[X(all.acc), 16], [X(all.acc), yb]], { color: "ink", dash: [4, 4], lw: 1.2 });
+    rows.forEach((q, i) => { const a = g.seg(u, i / rows.length, (i + 0.8) / rows.length), y = 24 + (i + 0.5) * rh;
+      g.text(x0 - 8, y, q.name, { size: q.small ? 10.5 : 11.5, align: "right", bold: !q.small, alpha: Math.max(0.3, a), color: q.small ? "ink2" : "ink" });
+      if (a <= 0) return; g.line([[X(q.st.ci[0]), y], [X(q.st.ci[1]), y]], { color: q.col, lw: q.small ? 2 : 3, alpha: a }); g.dot(X(q.st.acc), y, q.small ? 3.5 : 5, { tone: q.col, alpha: a });
+      g.text(x0 + w + 10, y, q.note || `${q.st.k}/${q.st.n} = ${P(q.st.acc)}`, { size: 10.5, align: "left", mono: true, alpha: a, color: q.col === "s8" ? "s8" : "ink" }); });
+    return { X, yb };
+  }
+  const main = [{ name: "overall", st: all, col: "ink" }, ...SL.map((s, k) => ({ name: `slice ${NAMES[k]}`, st: s, col: tone(k) }))];
+  const steps = [
+    { how: 0, title: "Split the test cases into slices", dur: 4,
+      text: `The lab's first test set: ${N.toLocaleString("en")} cases, each tagged with its slice. Filled squares are correct predictions, pale ones errors. Slice D (red) holds only ${SL[3].n} cases, ${P(SL[3].n / N, 0)} of the data.`,
+      draw(g, p) {
+        const cs = waffle(g, 14, 20, g.W * 0.62, g.H - 40, g.seg(p, 0, 0.6), { group: g.seg(p, 0.6, 0.85) });
+        SL.forEach((s, k) => { const a = g.seg(p, 0.65 + 0.07 * k, 0.8 + 0.07 * k); g.box(g.W * 0.66 + 10, 30 + k * 56, g.W * 0.3, 44, { tone: tone(k), text: `slice ${NAMES[k]}`, sub: `n = ${s.n} · ${P(s.n / N, 0)}`, alpha: a }); });
+      } },
+    { how: 1, title: "Accuracy and an interval per slice", dur: 4.5,
+      text: `Count the correct cases in each slice and divide by its size. The 95% Wilson interval shows how far the estimate can be off: D's ${SL[3].k}/${SL[3].n} gives ${P(SL[3].ci[0], 0)}–${P(SL[3].ci[1], 0)}, much wider than A's.`,
+      draw(g, p) { forest(g, main, { u: g.seg(p, 0, 0.95) }); } },
+    { how: 2, title: "Worst slice next to the average", dur: 4,
+      text: `The overall accuracy is the size-weighted mean, $\\sum_s w_s\\,\\text{acc}_s$ = ${P(all.acc)}. D's shortfall of about 22 points costs the total only about 1 point, so report the worst-slice accuracy (${P(Math.min(...SL.map((s) => s.acc)))}) beside it.`,
+      draw(g, p) {
+        const x0 = 30, w = g.W - 60, y = 60, h = 40, u = g.seg(p, 0, 0.6); let x = x0;
+        g.text(x0, 30, "overall = Σ share × slice accuracy", { size: 12, bold: true, align: "left" });
+        SL.forEach((s, k) => { const ww = (s.n / N) * w; g.box(x, y, ww - 2, h, { fill: g.a(tone(k), 0.15), stroke: tone(k), r: 2, lw: 1 }); g.box(x, y + h * (1 - s.acc * u), ww - 2, h * s.acc * u, { fill: g.a(tone(k), 0.8), stroke: tone(k), r: 2, lw: 1, alpha: u > 0 ? 1 : 0 });
+          if (ww > 50) g.text(x + ww / 2, y + h + 14, `${NAMES[k]}: ${P(s.n / N, 0)} × ${P(s.acc, 0)}`, { size: 10.5, alpha: u }); else g.text(x + ww / 2, y + h + 14, NAMES[k], { size: 10.5, color: "s8", bold: true, alpha: u }); x += ww; });
+        const v = g.seg(p, 0.55, 0.9), bw = g.W * 0.36, yy = y + h + 60;
+        g.box(x0, yy, bw, 56, { tone: "ink2", text: `overall ${P(all.acc)}`, sub: "looks fine", alpha: v, size: 14 });
+        g.box(g.W - x0 - bw, yy, bw, 56, { tone: "s8", text: `worst slice (D) ${P(SL[3].acc)}`, sub: `true accuracy of D: ${P(A0[3], 0)}`, alpha: g.seg(p, 0.75, 1), size: 14 });
+      } },
+    { how: 3, title: "Many slices: some look bad by chance", dur: 4.5,
+      text: `Twelve random slices of the same test set, with no real difference. ${nf ? `Here ${nf} of them miss the overall line` : "In this draw none misses the overall line"}; in general with $m=12$ checks at 5% the chance of at least one false alarm is $1-0.95^{12}\\approx$ 46%. Bonferroni tests each at 0.05/12.`,
+      draw(g, p) { forest(g, RS.map((s, r) => ({ name: `random ${r + 1}`, st: s, col: flag[r] ? "s8" : "axis", small: true })), { u: g.seg(p, 0, 0.9), lo: 0.84 }); } },
+    { how: 4, title: "Compare models slice by slice, at the same mix", dur: 5,
+      text: `Model v2 is 3 points better on every slice (expected accuracies). Next month D grows from 5% to 30% of traffic and v2 totals ${P(v2n)}, below v1's ${P(v1)} now. At the same mix v2 scores ${P(v2s)}.`,
+      draw(g, p) {
+        const x0 = 80, w = (g.W - x0 - 30) / 4, bh = g.H * 0.42, yb = 30 + bh, lo = 0.6, Y = (a) => yb - ((a - lo) / (1 - lo)) * bh, u = g.seg(p, 0, 0.35);
+        g.line([[x0 - 6, yb], [g.W - 20, yb]], { color: "axis" }); [0.6, 0.8, 1].forEach((v) => g.text(x0 - 12, Y(v), P(v, 0), { size: 10.5, color: "ink2", align: "right" }));
+        NAMES.forEach((nm, s) => { const cx = x0 + (s + 0.5) * w;
+          g.box(cx - 26, Y(A0[s]), 24, yb - Y(A0[s]), { fill: g.a("s1", 0.8), stroke: "s1", r: 2, lw: 1 }); g.box(cx + 2, Y(g.lerp(A0[s], A2[s], u)), 24, yb - Y(g.lerp(A0[s], A2[s], u)), { fill: g.a("s3", 0.8), stroke: "s3", r: 2, lw: 1 });
+          g.text(cx, yb + 12, `slice ${nm}`, { size: 11, bold: true }); });
+        g.chip(x0, 14, "v1", { tone: "s1", align: "left" }); g.chip(x0 + 36, 14, "v2 (+3 points)", { tone: "s3", align: "left" });
+        const y2 = yb + 46, rows = [[`v1, this month (D 5%)`, v1, "s1", 0.35], [`v2, next month (D 30%)`, v2n, "s3", 0.55], [`v2 at this month's mix`, v2s, "s3", 0.8]];
+        rows.forEach(([t, v, c, a0], k) => { const a = g.seg(p, a0, a0 + 0.15), yy = y2 + k * 24; g.text(x0 + 150, yy, t, { size: 12, align: "right", alpha: a }); g.text(x0 + 162, yy, P(v), { size: 12, bold: true, align: "left", color: c, alpha: a, mono: true });
+          if (k === 1) g.chip(x0 + 230, yy, "lower, although better everywhere", { tone: "s8", align: "left", alpha: a }); if (k === 2) g.chip(x0 + 230, yy, "the real gain", { tone: "good", align: "left", alpha: a }); });
+      } },
+  ];
+  L.flow({ title: "Watch slice evaluation run: split, measure per slice, worst slice, false alarms, mix", steps, height: (w) => Math.max(300, Math.min(360, w * 0.5)) });
+})();
 </script>
 </body></html>
