@@ -135,5 +135,70 @@ function drawBars() {
   ks.forEach((k, i) => { const y = 4 - i; Pb.text(short[k], 82, Pb.Y(y + 0.5), { px: true, align: "right", baseline: "middle", size: 11, weight: k === ui.v.method ? 700 : 400 }); if (vals[i] === null) { Pb.text("…", 0.01 * mx, y + 0.5, { baseline: "middle", size: 12 }); return; } Pb.rect(0, y + 0.18, vals[i], y + 0.82, { color: L.col(k === ui.v.method ? "s8" : "s1"), alpha: k === ui.v.method ? 1 : 0.55 }); Pb.text(vals[i].toFixed(2), vals[i], y + 0.5, { dx: 4, baseline: "middle", size: 11.5 }); });
 }
 init(); draw();
+
+// ---- mechanism flow: the five tasks in order, naive fine-tuning, EWC importance and springs, replay, the error matrix (the lab's own runs at its default settings) ----
+(() => {
+  const SEED = seed, NAIVE = run, data = NAIVE.data;
+  let EWC = null, REP = null, F = null, started = false;
+  function importance() { // replays the lab's training of task 1 (identical for every method) and measures each weight's reaction, as EWC does
+    const R = L.Random(SEED); makeTasks(R); const th = new Float64Array(NP), g = new Float64Array(NP), m = new Float64Array(NP), v = new Float64Array(NP);
+    for (let i = 0; i < H; i++) { th[i] = R.n(0, 1.5); th[H + i] = R.n(0, 1); th[O3 + i] = R.n(0, 1.5 / Math.sqrt(H)); } for (let i = O2; i < OB; i++) th[i] = R.n(0, 1.5 / Math.sqrt(H));
+    for (let t = 1; t <= SNAP * EVERY; t++) { g.fill(0); const batch = L.range(BATCH).map(() => R.choice(data[0])); for (const [x, y] of batch) backward(th, x, (2 * (forward(th, x) - y)) / batch.length, g);
+      const c1 = 1 - 0.9 ** t, c2 = 1 - 0.999 ** t; for (let i = 0; i < NP; i++) { m[i] += 0.1 * (g[i] - m[i]); v[i] += 0.001 * (g[i] * g[i] - v[i]); th[i] -= (0.01 * (m[i] / c1)) / (Math.sqrt(v[i] / c2) + 1e-8); } }
+    const f = new Float64Array(NP); for (const [x] of data[0]) { g.fill(0); forward(th, x); backward(th, x, 1, g); for (let i = 0; i < NP; i++) f[i] += (g[i] * g[i]) / data[0].length; }
+    return Array.from(f).sort((a, b) => b - a);
+  }
+  const lazy = () => { if (started) return; started = true; setTimeout(() => {          // about 0.2 s of training: only once the flow is used
+    const keep = seed; seed = SEED; EWC = cache["ewc,0,"] && keep === SEED ? cache["ewc,0,"] : trainAll("ewc", 1, 3); REP = cache["replay,,3"] && keep === SEED ? cache["replay,,3"] : trainAll("replay", 1, 3); seed = keep;
+    F = importance(); api.redraw(); }, 20); };
+  const fr = (g, w = g.W - 20) => ({ x: 40, y: 26, w: w - 30, h: g.H - 70 });
+  function plot(g, R, curve, now, { alphaOld = 0.22, mem = null, all = false } = {}) {
+    const X = (x) => R.x + ((x + 1) / 2) * R.w, Y = (y) => R.y + ((1.8 - y) / 3.6) * R.h;
+    g.box(R.x, R.y, R.w, R.h, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+    for (let k = 0; k < K; k++) { const a = X(-1 + (2 * k) / K), b = X(-1 + (2 * (k + 1)) / K); if (k === now) g.box(a, R.y, b - a, R.h, { fill: g.a(TC[k], 0.13), stroke: g.a(TC[k], 0.13), r: 0, lw: 0 });
+      g.text((a + b) / 2, R.y - 9, `task ${k + 1}`, { size: 11.5, bold: k === now, color: k <= now ? "ink" : "ink2" }); }
+    g.line(GRID.map((x) => [X(x), Y(truth(x))]), { color: "ink2", lw: 1.2, dash: [4, 4] });
+    data.forEach((T, k) => { if (k > now && !all) return; T.forEach(([x, y]) => g.dot(X(x), Y(y), 2.6, { tone: TC[k], alpha: k === now || all ? 1 : alphaOld })); });
+    if (mem) mem.forEach(([x, y, k]) => g.dot(X(x), Y(y), 5, { tone: TC[k], stroke: "ink", lw: 1.2 }));
+    if (curve) { g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(R.x, R.y, R.w, R.h); g.ctx.clip(); g.line(GRID.map((x, i) => [X(x), Y(curve[i])]), { color: "ink", lw: 2.4 }); g.ctx.restore(); }
+  }
+  const row = (g, R, E, r, y, label) => { g.text(R.x, y, label, { size: 12, align: "left", bold: true }); let x = R.x + 120; for (let k = 0; k <= r; k++) { const w = g.chip(x, y, `${k + 1}: ${E[r][k].toFixed(2)}`, { tone: E[r][k] > 0.15 ? "bad" : "ink2", align: "left", size: 11 }); x += w + 6; } };
+  const wait = (g) => g.text(g.W / 2, g.H / 2, "training the other methods…", { size: 13, color: "ink2" });
+  const through = (g, p, Rn, label, mem) => { const k = Math.min(K - 1, Math.floor(g.seg(p, 0, 0.9) * K)), R = fr(g); plot(g, R, Rn.curves[(k + 1) * SNAP - 1], k, { mem: mem ? Rn.memory.filter((q) => q[2] < k) : null }); row(g, R, Rn.E, k, g.H - 18, `${label}, after task ${k + 1}:`); if (k === K - 1) g.text(R.x + R.w, g.H - 18, `average ${Rn.final.toFixed(2)}`, { size: 12.5, bold: true, align: "right", alpha: g.seg(p, 0.9, 1) }); };
+  const steps = [
+    { how: 0, title: "Tasks arrive one at a time", dur: 4,
+      text: "The lab's five tasks: each is one stretch of the curve with 20 noisy points. While task $k$ is trained only its own points are available (bright); the earlier ones are gone (faded). Every flow step uses the lab's own runs at its default settings.",
+      draw(g, p) { const k = Math.min(K - 1, Math.floor(g.seg(p, 0, 0.9) * K)); plot(g, fr(g), null, k, { alphaOld: 0.18 }); g.text(fr(g).x, g.H - 18, `now training task ${k + 1}: ${data[k].length} points available, ${k * 20} earlier points gone`, { size: 12.5, align: "left" }); } },
+    { how: 1, title: "Naive fine-tuning: keep descending on the new data", dur: 5,
+      text: `Gradient descent simply continues on each new task. All weights are shared, so fitting the shaded piece bends the curve away from the earlier pieces. The chips are the errors on every task seen so far: right after training they are small, later they grow (final average ${NAIVE.final.toFixed(2)}).`,
+      draw(g, p) { through(g, p, NAIVE, "naive"); } },
+    { how: 2, title: "EWC, part 1: how much does each weight matter?", dur: 4,
+      text: "After task 1, EWC measures for each of the 697 weights how strongly the output reacts to it: the average squared gradient over the task's points (the Fisher information). A few weights matter a lot, most hardly at all.",
+      draw(g, p) { if (!F) return wait(g); const x0 = 50, y0 = 24, w = g.W - 70, h = g.H - 84, n = F.length, u = g.seg(p, 0, 0.7), top = F[0], tot = L.sum(F), cut = Math.round(n * 0.1), share = L.sum(F.slice(0, cut)) / tot;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); g.text(x0, 12, "importance Fᵢ of each weight, sorted (log scale)", { size: 12, bold: true, align: "left" });
+        const lo = Math.log10(top) - 6, Y = (v) => y0 + h - L.clamp((Math.log10(v + 1e-30) - lo) / 6, 0, 1) * h;
+        for (let i = 0; i < n * u; i++) { const x = x0 + (i / n) * w, col = i < cut ? "s8" : "s1"; g.line([[x, y0 + h], [x, Y(F[i])]], { color: col, lw: Math.max(1, w / n), alpha: 0.85 }); }
+        [0, -2, -4, -6].forEach((e) => g.text(x0 - 6, Y(top * 10 ** e), e ? `10${["", "", "⁻²", "", "⁻⁴", "", "⁻⁶"][-e]}` : "max", { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w / 2, g.H - 40, "weights, most important first", { size: 11.5, color: "ink2" });
+        g.text(x0, g.H - 16, `the top 10% of weights (${cut}) hold ${(100 * share).toFixed(0)}% of the total importance`, { size: 12.5, align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 2, title: "EWC, part 2: springs on the important weights", dur: 5,
+      text: `From task 2 on, the loss gets a spring term $\\lambda\\sum_i F_i(\\theta_i-\\theta_i^{*})^2$ ($\\lambda = 1$): important weights are held near their old values, the rest are free to learn. The earlier pieces now bend away less.`,
+      draw(g, p) { if (!EWC) return wait(g); through(g, p, EWC, "EWC"); } },
+    { how: 3, title: "Replay: mix stored examples into every batch", dur: 5,
+      text: `Replay keeps 3 points of every finished task (circled). Each batch of 10 new points gets 10 points drawn from that memory, so the old pieces keep pulling on the curve. Red chips: error above 0.15.`,
+      draw(g, p) { if (!REP) return wait(g); through(g, p, REP, "replay", true); } },
+    { how: 4, title: "Test on all tasks after every task: the error matrix", dur: 4.5,
+      text: "Row $r$ holds the errors on every task after training task $r$. The diagonal shows learning, the entries to its left show forgetting. Naive fine-tuning turns the lower-left red; EWC and replay keep it light.",
+      draw(g, p) { if (!EWC || !REP) return wait(g); const runs3 = [[NAIVE, "naive"], [EWC, "EWC, λ = 1"], [REP, "replay, 3 per task"]], cw = (g.W - 20) / 3, s = Math.min(cw - 30, g.H - 80) / K, rr = Math.min(K, Math.floor(g.seg(p, 0, 0.8) * (K + 0.99)));
+        runs3.forEach(([Rn, lab], j) => { const x0 = 10 + j * cw + (cw - s * K) / 2, y0 = 30; g.text(x0 + (s * K) / 2, 14, lab, { size: 12.5, bold: true });
+          for (let r = 0; r < K; r++) for (let k = 0; k <= r; k++) { const e = Rn.E[r][k], on = r < rr;
+            g.box(x0 + k * s + 1, y0 + r * s + 1, s - 2, s - 2, { fill: on ? g.a("s8", 0.08 + 0.85 * L.clamp(e, 0, 1)) : "neutral", stroke: "grid", r: 2, lw: 0.5 }); if (on && s > 26) g.text(x0 + (k + 0.5) * s, y0 + (r + 0.5) * s, e.toFixed(2), { size: 10.5, mono: true }); }
+          g.text(x0 + (s * K) / 2, y0 + s * K + 16, `final average ${Rn.final.toFixed(2)}`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1) }); });
+        g.text(10, g.H - 10, "rows: after task 1…5, columns: task 1…5", { size: 11, color: "ink2", align: "left" }); } },
+  ];
+  const api = L.flow({ title: "Watch continual learning run: five tasks in a row, three ways to remember", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+  ["flowstep", "click", "keydown"].forEach((e) => api.section.addEventListener(e, lazy));
+  if (/flow=/.test(location.hash)) lazy();
+})();
 </script>
 </body></html>

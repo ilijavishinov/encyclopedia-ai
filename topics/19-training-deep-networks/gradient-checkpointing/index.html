@@ -120,5 +120,53 @@ function draw() {
 const loop = L.loop(() => { if (now >= run.T) now = 0; now += Math.max(0.5, run.T / 500); draw(); if (now >= run.T) { now = Infinity; draw(); return false; } });
 L.playButton(ui.els.play, loop, ["▶ Play the schedule", "⏸ Pause"]);
 init(); draw();
+
+// ---- mechanism flow: the lab's own schedule for 9 layers in segments of 3, played on a chain of layers with its memory slots ----
+(() => {
+  const NL = 9, KS = 3, SC = schedule("seg", NL, KS, 1), ALL = schedule("all", NL, NL, NL), ops = SC.ops, dur = (o) => (o.kind === "bwd" ? 2 : 1);
+  const iB = ops.findIndex((o) => o.kind === "bwd"), iR1 = ops.findIndex((o) => o.kind === "re"), iB2 = ops.findIndex((o, k) => k > iR1 && o.kind === "bwd"), iR2 = ops.findIndex((o, k) => k > iB2 && o.kind === "re");
+  const T = [0, ops[iB - 1].t + 1, ops[iR1].t, ops[iB2].t, ops[iR2].t, SC.T];   // phase boundaries in time
+  const alive = (i, t) => SC.bars.some(([j, a, b]) => j === i && a <= t && t < b) || (i === 0 && t <= 0);
+  const memAt = (t) => L.range(NL + 1).filter((i) => alive(i, t)).length;
+  const peakTo = (t) => { let m = 0; for (let q = 0; q <= t; q += 0.25) m = Math.max(m, memAt(q)); return m; };
+  const CHK = new Set([0, ...L.range(1, NL).filter((i) => i % KS === 0)]);
+  const lay = (g) => { const x0 = 30, w = (g.W - 60) / NL; return { x0, w, y: 54, h: 46, sx: (i) => x0 + i * w }; };
+  const TONE = { fwd: "s1", re: "s2", bwd: "s3" };
+  function scene(g, t, { seg = true } = {}) {
+    const Q = lay(g), cur = ops.filter((o) => o.t <= t && t < o.t + dur(o)).pop();
+    for (let s = 0; s < NL / KS; s++) if (seg) { g.box(Q.sx(s * KS) + 2, Q.y - 26, KS * Q.w - 4, Q.h + 34, { fill: g.a(["s5", "s4", "s6"][s % 3], 0.08), stroke: g.a(["s5", "s4", "s6"][s % 3], 0.5), r: 6, lw: 1 }); g.text(Q.sx(s * KS) + (KS * Q.w) / 2, Q.y - 14, `segment ${s + 1}`, { size: 11.5, color: "ink2" }); }
+    for (let l = 1; l <= NL; l++) { const on = cur && cur.layer === l; g.box(Q.sx(l - 1) + Q.w * 0.2, Q.y, Q.w * 0.6, Q.h, { tone: on ? TONE[cur.kind] : null, fill: on ? undefined : "surface", stroke: on ? TONE[cur.kind] : "axis", text: `L${l}`, size: 12, glow: on ? 0.8 : 0 }); }
+    const my = Q.y + Q.h + 36; g.text(g.W / 2, my + 54, "activations kept in memory (bold: checkpoints)", { size: 11.5, color: "ink2" });
+    for (let i = 0; i < NL; i++) { const x = Q.sx(i), on = alive(i, t); g.box(x - 11, my, 22, 22, { fill: on ? g.a("s7", 0.55) : "surface", stroke: on ? "s7" : "grid", r: 3, lw: CHK.has(i) ? 2 : 1, dash: on ? null : [3, 3] }); g.text(x, my + 34, `a${i}`, { size: 10.5, color: CHK.has(i) ? "ink" : "ink2", bold: CHK.has(i) });
+      g.line([[x + 11, Q.y + Q.h / 2], [Q.sx(i) + Q.w * 0.2, Q.y + Q.h / 2]], { color: "grid", lw: 1 }); }
+    if (cur) { const f = L.clamp((t - cur.t) / dur(cur), 0, 1), a = cur.kind === "bwd" ? cur.layer : cur.layer - 1, b = cur.kind === "bwd" ? cur.layer - 1 : cur.layer, x = g.lerp(Q.sx(a), Q.sx(b), f); g.dot(x, Q.y + Q.h + 12, 6, { tone: TONE[cur.kind] }); }
+    const n = memAt(t), x = g.W - 20; g.text(x, g.H - 46, `stored now: ${n}`, { size: 12.5, bold: true, align: "right" }); g.text(x, g.H - 26, `peak so far: ${peakTo(t)}  (normal training: ${ALL.peak})`, { size: 12, align: "right", color: "ink2" });
+    const done = ops.filter((o) => o.t + dur(o) <= t + 1e-9), cnt = (k) => done.filter((o) => o.kind === k).length;
+    g.text(20, g.H - 46, `forward ${cnt("fwd")}   recomputed ${cnt("re")}   backward ${cnt("bwd")}`, { size: 12.5, align: "left" });
+    g.text(20, g.H - 26, cur ? `now: ${{ fwd: "forward", re: "recompute", bwd: "backward" }[cur.kind]} through L${cur.layer}` : "", { size: 12, align: "left", color: cur ? TONE[cur.kind] : "ink2", bold: true });
+  }
+  const run = (a, b) => (g, p) => scene(g, g.lerp(T[a], T[b], g.seg(p, 0.03, 0.97)) - (p >= 0.97 ? 1e-6 : 0));
+  const steps = [
+    { how: 0, title: `Cut the ${NL} layers into segments of ${KS}`, dur: 3,
+      text: `The lab's own schedule for a small network: ${NL} layers, a checkpoint every ${KS} layers. $a_i$ is the input of layer $i+1$, so $a_0$ is the network's input. The inputs of the segments ($a_0$, $a_3$, $a_6$, bold) will be the checkpoints.`,
+      draw(g, p) { scene(g, 0); } },
+    { how: 1, title: "Forward: keep only the checkpoints", dur: 5,
+      text: `The forward pass runs through all ${NL} layers. Each activation is freed as soon as the next layer has used it, except the checkpoints. In the last segment the lab also keeps $a_7$ and $a_8$, which saves rebuilding it (see step 3 of the list).`,
+      draw: run(0, 1) },
+    { how: 3, title: "Backward through the last segment", dur: 4,
+      text: "The output's gradient flows back through layers 9, 8 and 7. Their inputs are still in memory, and each is freed right after its backward step.",
+      draw: run(1, 2) },
+    { how: 2, title: "Rebuild segment 2 from its checkpoint", dur: 3.5,
+      text: "To go back through layers 6 to 4, their inputs are needed again. The schedule takes the checkpoint $a_3$ and runs layers 4 and 5 forward a second time (orange), this time keeping $a_4$ and $a_5$.",
+      draw: run(2, 3) },
+    { how: 3, title: "Backpropagate through segment 2, freeing as it goes", dur: 4,
+      text: "Backward steps through layers 6, 5 and 4 use the rebuilt activations and free each one after use, the checkpoint $a_3$ last.",
+      draw: run(3, 4) },
+    { how: 4, title: "Segment 1 the same way, then done", dur: 5,
+      text: `Rebuild $a_1, a_2$ from the input, backpropagate to layer 1. Peak memory ${SC.peak} activations instead of ${ALL.peak}, for ${SC.re} extra forward steps (time ${SC.T} instead of ${ALL.T}, + ${Math.round((100 * (SC.T - ALL.T)) / ALL.T)}%). The gradients are exactly the same.`,
+      draw: run(4, 5) },
+  ];
+  L.flow({ title: "Watch checkpointing run: forward, rebuild, backward, segment by segment", steps, height: (w) => Math.max(250, Math.min(265, w * 0.4)) });
+})();
 </script>
 </body></html>

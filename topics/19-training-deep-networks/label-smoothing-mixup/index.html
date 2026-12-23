@@ -144,5 +144,50 @@ function draw() {
 const loop = L.loop(() => { if (hard.t >= MAX) return false; for (let i = 0; i < 25; i++) { trainStep(hard, 0, 0); if (soft.t < hard.t) trainStep(soft, ui.v.eps, ui.v.alpha); } draw(); if (hard.t >= MAX) return false; });
 L.playButton(ui.els.play, loop, ["▶ Train longer", "⏸ Pause"]);
 init(); draw();
+
+// ---- mechanism flow: one label made soft (smoothing), one pair blended (mixup), the loss they lead to, and the two trained networks at test time ----
+(() => {
+  const EPS = 0.1, AL = 0.2, X0 = tr.X, Y0 = tr.y, I = Y0.indexOf(1), J = Y0.indexOf(2), oneHot = [0, 1, 0], sm = oneHot.map((v) => (1 - EPS) * v + EPS / K);
+  const RB = L.Random(31), LAMS = L.range(30).map(() => RB.beta(AL, AL)), LAM = LAMS.find((v) => v > 0.25 && v < 0.75) ?? 0.5, ymix = L.range(K).map((k) => LAM * (k === Y0[I]) + (1 - LAM) * (k === Y0[J]));
+  const xmix = [0, 1].map((d) => LAM * X0[I][d] + (1 - LAM) * X0[J][d]), GSTAR = Math.log((K * (1 - EPS)) / EPS + 1);
+  const pTrue = (gp) => Math.exp(gp) / (Math.exp(gp) + 2), lossH = (gp) => -Math.log(pTrue(gp)), lossS = (gp) => -(sm[1] * Math.log(pTrue(gp)) + 2 * sm[0] * Math.log(1 / (Math.exp(gp) + 2)));
+  const MH = measure(hard), MS = measure(soft), q = new Float64Array(K), TI = te.y.indexOf(2), xt = te.X[TI], PH = Array.from(soft3(forward(hard, xt[0], xt[1]), q)), PS = Array.from(soft3(forward(soft, xt[0], xt[1]), q));
+  const MAP = (g) => { const h = g.H - 40, w = Math.min(g.W * 0.44, h * (3 / 2.8)); return { x: 12, y: 24, w, h: w * (2.8 / 3) }; }, at = (R, p) => [R.x + ((p[0] + 1.5) / 3) * R.w, R.y + ((1.45 - p[1]) / 2.8) * R.h];
+  function map(g, { hl = [], pts = X0, labels = Y0, alpha = 0.35 } = {}) { const R = MAP(g); g.box(R.x, R.y, R.w, R.h, { fill: "surface", stroke: "grid", r: 3, lw: 1 }); pts.forEach((x, i) => g.dot(...at(R, x), 3.2, { tone: CLS[labels[i]], alpha: hl.includes(i) ? 1 : alpha })); hl.forEach((i) => g.ring(...at(R, pts[i]), 8, { tone: "ink", lw: 2 })); return R; }
+  const bars = (g, x, y, w, h, vals, lab, a = 1) => { const bw = w / K; g.text(x, y - 10, lab, { size: 12, bold: true, align: "left", alpha: a, max: w + 40 }); g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1, alpha: a });
+    vals.forEach((v, k) => { const hh = v * h * 0.86; g.box(x + k * bw + 4, y + h - hh, bw - 8, Math.max(1, hh), { fill: CLS[k], stroke: CLS[k], r: 2, lw: 0.5, alpha: a }); g.text(x + (k + 0.5) * bw, y + h - hh - 9, v.toFixed(3), { size: 10.5, mono: true, alpha: a }); g.text(x + (k + 0.5) * bw, y + h + 12, `class ${k + 1}`, { size: 10.5, color: "ink2", alpha: a }); }); };
+  const side = (g) => { const R = MAP(g); return { x: R.x + R.w + 26, w: g.W - R.x - R.w - 40 }; };
+  const pc = (v) => `${(100 * v).toFixed(1)}%`;
+  const steps = [
+    { how: 0, title: "Write the label as a list of probabilities", dur: 3,
+      text: `One of the lab's training points (ringed) has label class 2. As a target for 3 classes it is the one-hot list $(0, 1, 0)$: all probability on class 2, none on the others.`,
+      draw(g, p) { map(g, { hl: [I] }); const S = side(g); bars(g, S.x, 80, Math.min(S.w, 220), g.H - 130, oneHot, "target: one-hot", g.seg(p, 0.2, 0.6)); } },
+    { how: 1, title: `Label smoothing: move ε = ${EPS} to a uniform guess`, dur: 3.5,
+      text: `The target becomes $(1-\\varepsilon)\\,y + \\varepsilon/3$: $(${sm.map((v) => v.toFixed(3)).join(", ")})$. The network is never told to be fully sure, even when the label is right, and a wrong label costs less.`,
+      draw(g, p) { map(g, { hl: [I] }); const S = side(g), u = g.seg(p, 0.15, 0.75); bars(g, S.x, 80, Math.min(S.w, 220), g.H - 130, oneHot.map((v, k) => g.lerp(v, sm[k], u)), `target: (1 − ${EPS}) · one-hot + ${EPS}/3`); } },
+    { how: 2, title: "Mixup: blend two examples and their labels", dur: 5,
+      text: `Draw $\\lambda$ from Beta(${AL}, ${AL}): most draws lie near 0 or 1 (ticks below), here $\\lambda = ${LAM.toFixed(2)}$. The class-2 point is paired with a class-3 point; the input and the label are both averaged with weights $\\lambda$ and $1-\\lambda$.`,
+      draw(g, p) { const R = map(g, { hl: [I, J], alpha: 0.25 }), u = g.seg(p, 0.2, 0.6), a = at(R, X0[I]), b = at(R, X0[J]), m = at(R, xmix);
+        g.line([a, b], { color: "ink2", lw: 1.2, dash: [4, 3] }); const c = [g.lerp(a[0], m[0], u), g.lerp(a[1], m[1], u)]; g.dot(c[0], c[1], 6, { tone: "s7", stroke: "ink", lw: 1.5 }); if (u > 0.95) g.text(m[0] + 10, m[1] - 10, "blend", { size: 11.5, bold: true, align: "left" });
+        const S = side(g), bw = Math.min(S.w, 220); bars(g, S.x, 76, bw, g.H - 166, L.range(K).map((k) => g.lerp(k === Y0[I] ? 1 : 0, ymix[k], g.seg(p, 0.4, 0.8))), `target: ${LAM.toFixed(2)} · class 2 + ${(1 - LAM).toFixed(2)} · class 3`);
+        const ty = g.H - 30; g.line([[S.x, ty], [S.x + bw, ty]], { color: "axis", lw: 1 }); LAMS.forEach((v) => g.line([[S.x + v * bw, ty - 6], [S.x + v * bw, ty + 6]], { color: v === LAM ? "s7" : "ink2", lw: v === LAM ? 3 : 1.2, alpha: v === LAM ? 1 : 0.6 }));
+        g.text(S.x, ty + 15, "λ = 0", { size: 10.5, color: "ink2", align: "left" }); g.text(S.x + bw, ty + 15, "1", { size: 10.5, color: "ink2", align: "right" }); g.text(S.x + bw / 2, ty + 15, "30 draws of λ", { size: 10.5, color: "ink2" }); } },
+    { how: 3, title: "Usual cross-entropy on the softer target", dur: 4.5,
+      text: `The loss is $-\\sum_k y_k \\log p_k$ with the new $y$; nothing else changes. Its gradient on each score is $p_k - y_k$. With the one-hot target it only reaches 0 at infinite confidence; with $\\varepsilon = ${EPS}$ the loss is lowest at a score gap of $\\log 28 = ${GSTAR.toFixed(2)}$, the dashed line in the lab.`,
+      draw(g, p) { const x0 = 56, y0 = 20, w = g.W - 80, h = g.H - 64, lo = -2, hi = 10, top = 2.6, X = (v) => x0 + ((v - lo) / (hi - lo)) * w, Y = (v) => y0 + h - (Math.min(v, top) / top) * h, u = g.seg(p, 0.05, 0.7), gs = L.linspace(lo, lo + (hi - lo) * u, 120);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); [0, 2, 4, 6, 8, 10].forEach((v) => g.text(X(v), y0 + h + 12, String(v), { size: 10.5, color: "ink2" })); [0, 1, 2].forEach((v) => g.text(x0 - 6, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w / 2, g.H - 12, "score gap: labelled class − the others", { size: 11.5, color: "ink2" }); g.text(x0 - 40, y0 - 6, "loss", { size: 11.5, color: "ink2", align: "left" });
+        g.line(gs.map((v) => [X(v), Y(lossH(v))]), { color: "ink2", lw: 2.2 }); g.line(gs.map((v) => [X(v), Y(lossS(v))]), { color: "s7", lw: 2.6 });
+        const a = g.seg(p, 0.7, 0.9); g.line([[X(GSTAR), y0], [X(GSTAR), y0 + h]], { color: "ink", lw: 1.4, dash: [5, 4], alpha: a }); g.dot(X(GSTAR), Y(lossS(GSTAR)), 5, { tone: "s7", alpha: a });
+        g.text(X(GSTAR) + 8, y0 + 12, `smoothed: lowest at ${GSTAR.toFixed(2)}`, { size: 12, color: "s7", bold: true, align: "left", alpha: a });
+        g.text(X(9.8), Y(lossH(9.8)) - 12, "one-hot: keeps falling", { size: 12, color: "ink2", bold: true, align: "right", alpha: g.seg(p, 0.6, 0.8) }); } },
+    { how: 4, title: "Test time: plain inputs, the network as it is", dur: 4,
+      text: `No smoothing or blending at test time. The lab's two networks after ${hard.t} steps on a new class-3 point (ringed): hard labels give the bars on the left, $\\varepsilon = ${EPS}$ the right ones. Over 3,000 new points: confidence ${pc(MH.conf)} vs accuracy ${pc(MH.acc)}, against ${pc(MS.conf)} vs ${pc(MS.acc)}.`,
+      draw(g, p) { const R = map(g, { pts: te.X.slice(0, 300), labels: te.y.slice(0, 300), alpha: 0.3 }); g.ring(...at(R, xt), 8, { tone: "ink", lw: 2.5 }); g.dot(...at(R, xt), 4, { tone: CLS[2] });
+        const S = side(g), bw = (S.w - 16) / 2, h = g.H - 150, u = g.seg(p, 0.1, 0.5); bars(g, S.x, 76, bw, h - 16, PH.map((v) => v * u), "hard labels"); bars(g, S.x + bw + 16, 76, bw, h - 16, PS.map((v) => v * u), `ε = ${EPS}`);
+        const v = g.seg(p, 0.6, 0.9); g.text(S.x, g.H - 46, `calibration error ${pc(MH.ece)}`, { size: 12, align: "left", alpha: v, max: bw + 10 }); g.text(S.x + bw + 16, g.H - 46, `calibration error ${pc(MS.ece)}`, { size: 12, align: "left", alpha: v, color: "s7", bold: true, max: bw + 10 }); } },
+  ];
+  L.flow({ title: "Watch soft targets being made: label smoothing, mixup, and their loss", steps, height: (w) => Math.max(300, Math.min(360, w * 0.54)) });
+})();
 </script>
 </body></html>

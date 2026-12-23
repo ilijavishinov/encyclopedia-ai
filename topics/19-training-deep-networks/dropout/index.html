@@ -91,5 +91,76 @@ function draw() {
 }
 data(); init(); draw();
 L.preview(ui.els.play, () => { train(); step++; if (step % 20 === 0) hist.push([step, trainLoss(), testLoss()]); return step < 6000; }, init, { draw });
+
+// ---- mechanism flow: one training example through a dropout mask, backprop through the survivors, then test time and MC dropout ----
+(() => {
+  const PD = 0.3, SH = 12, R0 = L.Random(3), N0 = { W1: L.range(H).map(() => R0.n(0, 2.5)), b1: L.range(H).map(() => R0.n(0, 2)), W2: L.range(H).map(() => R0.n(0, 1 / Math.sqrt(H))), b2: 0 }; // the lab's starting weights
+  const RD = L.Random(23), XT = L.range(NTR).map(() => RD.u() * 3.6 - 1.8), YT = XT.map((x) => truth(x) + RD.n(0, 0.3));      // the lab's default training data
+  const hid = (N, x) => L.range(H).map((j) => Math.tanh(N.W1[j] * x + N.b1[j])), outp = (N, hs, m) => N.b2 + L.sum(hs.map((h, j) => N.W2[j] * h * (m ? m[j] : 1)));
+  const mask = (R) => L.range(H).map(() => (R.u() < PD ? 0 : 1 / (1 - PD))), RM = L.Random(5), M0 = mask(RM), MS = [M0, mask(RM), mask(RM)], x0 = XT[0], y0 = YT[0];
+  const h0 = hid(N0, x0), oF = outp(N0, h0), oM = outp(N0, h0, M0), RA = L.Random(8), oAvg = L.mean(L.range(2000).map(() => outp(N0, h0, mask(RA)))), nDrop = M0.filter((v) => !v).length;
+  const d0 = (2 * (oM - y0)) / NTR, gW2 = h0.map((h, j) => d0 * h * M0[j]);
+  let TR = null, started = false, done = 0; const XS = L.linspace(-2, 2, 120);
+  const lazy = () => { if (started) return; started = true; const R = L.Random(3), N = { W1: L.range(H).map(() => R.n(0, 2.5)), b1: L.range(H).map(() => R.n(0, 2)), W2: L.range(H).map(() => R.n(0, 1 / Math.sqrt(H))), b2: 0 }, RT = L.Random(77), m1 = new Float64Array(3 * H + 1), m2 = new Float64Array(3 * H + 1);
+    const stepT = (t) => { const G = new Float64Array(3 * H + 1); for (let i = 0; i < NTR; i++) { const x = XT[i], m = mask(RT), hs = hid(N, x), e = outp(N, hs, m) - YT[i], d = (2 * e) / NTR; G[3 * H] += d;
+        for (let j = 0; j < H; j++) { if (!m[j]) continue; G[2 * H + j] += d * hs[j] * m[j]; const dz = d * N.W2[j] * m[j] * (1 - hs[j] * hs[j]); G[j] += dz * x; G[H + j] += dz; } }
+      const P = [...N.W1, ...N.b1, ...N.W2, N.b2]; for (let k = 0; k < P.length; k++) { m1[k] = 0.9 * m1[k] + 0.1 * G[k]; m2[k] = 0.999 * m2[k] + 0.001 * G[k] * G[k]; P[k] -= (0.01 * m1[k] / (1 - 0.9 ** t)) / (Math.sqrt(m2[k] / (1 - 0.999 ** t)) + 1e-8); }
+      for (let j = 0; j < H; j++) { N.W1[j] = P[j]; N.b1[j] = P[H + j]; N.W2[j] = P[2 * H + j]; } N.b2 = P[3 * H]; };
+    const slice = () => { for (let k = 0; k < 300 && done < 6000; k++) stepT(++done); if (done < 6000) { setTimeout(slice, 0); return api.redraw(); }
+      const full = XS.map((x) => outp(N, hid(N, x))), RM2 = L.Random(99), cs = L.range(30).map(() => { const m = mask(RM2); return XS.map((x) => outp(N, hid(N, x), m)); });
+      const mu = XS.map((_, i) => L.mean(cs.map((c) => c[i]))), sd = XS.map((_, i) => L.std(cs.map((c) => c[i])));
+      TR = { full, cs, lo: mu.map((m, i) => m - 2 * sd[i]), hi: mu.map((m, i) => m + 2 * sd[i]), sd: L.mean(sd) }; api.redraw(); };
+    setTimeout(slice, 20); };
+  const lay = (g) => { const xi = 50, xh = g.W * 0.36, xo = g.W * 0.56, top = 22, dy = (g.H - 50) / (SH - 1); return { xi, xh, xo, Y: (j) => top + j * dy, yi: g.H / 2 - 10, yo: g.H / 2 - 10, px: g.W * 0.64 }; };
+  function net(g, m, { edgeP = 1, grad = null, alpha = 1 } = {}) {
+    const Q = lay(g);
+    for (let j = 0; j < SH; j++) { const off = m && !m[j], y = Q.Y(j), a = off ? 0.12 : 0.6;
+      g.line([[Q.xi, Q.yi], [g.lerp(Q.xi, Q.xh, edgeP), g.lerp(Q.yi, y, edgeP)]], { color: off ? "grid" : "axis", lw: 1, alpha: a * alpha });
+      g.line([[Q.xh, y], [g.lerp(Q.xh, Q.xo, edgeP), g.lerp(y, Q.yo, edgeP)]], { color: grad && !off ? "bad" : off ? "grid" : "axis", lw: grad && !off ? 1 + 6 * Math.min(1, Math.abs(grad[j]) / Math.max(...grad.map(Math.abs))) : 1, alpha: (grad && !off ? 0.8 : a) * alpha }); }
+    for (let j = 0; j < SH; j++) { const off = m && !m[j], y = Q.Y(j); g.dot(Q.xh, y, 8, { tone: off ? "grid" : "s1", alpha }); if (off) { g.line([[Q.xh - 6, y - 6], [Q.xh + 6, y + 6]], { color: "bad", lw: 2, alpha }); g.line([[Q.xh - 6, y + 6], [Q.xh + 6, y - 6]], { color: "bad", lw: 2, alpha }); } }
+    g.dot(Q.xi, Q.yi, 11, { tone: "s2", alpha }); g.text(Q.xi, Q.yi + 22, `x = ${x0.toFixed(2)}`, { size: 11.5, alpha }); g.dot(Q.xo, Q.yo, 11, { tone: "s1", alpha });
+    g.text(Q.xh, g.H - 8, `${SH} of the ${H} hidden units`, { size: 11, color: "ink2", alpha });
+  }
+  const panel = (g, rows) => { const Q = lay(g), w = g.W - Q.px - 10; let y = 24; rows.forEach(([s, o = {}]) => { if (o.gap) { y += o.gap; return; } y += g.wrap(Q.px, y, s, w, { size: o.size || 12.5, bold: !!o.bold, color: o.color || "ink", alpha: o.alpha ?? 1, mono: !!o.mono }) + 5; }); };
+  const f2 = (v) => v.toFixed(2).replace("-", "−"), f3 = (v) => v.toFixed(3).replace("-", "−");
+  const steps = [
+    { how: 0, title: "Sample a mask for this example", dur: 3.5,
+      text: `One training example of the lab's default data, the network at its starting weights, $p = ${PD}$. Every hidden unit flips a coin: with probability 0.3 it is switched off. Here ${nDrop} of the ${H} units are dropped (${SH} are drawn).`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0.1, 0.9) * SH); net(g, M0.map((v, j) => (j < k ? v : 1)));
+        panel(g, [["mask m ~ Bernoulli(0.7)", { bold: true }], ...L.range(SH).filter((j) => j < k).slice(0, 12).map((j) => [`unit ${j + 1}: ${M0[j] ? "kept" : "dropped"}`, { size: 11.5, color: M0[j] ? "ink" : "bad" }])]); } },
+    { how: 1, title: "Multiply by the mask and by 1/(1−p)", dur: 4,
+      text: `Survivors are scaled by $1/0.7 = 1.43$, dropped units give 0. The output with this mask is ${f3(oM)} instead of ${f3(oF)}, but averaged over 2,000 masks it is ${f3(oAvg)}: the scaling keeps the expected activation unchanged.`,
+      draw(g, p) { net(g, M0); const Q = lay(g), u = g.seg(p, 0.1, 0.6);
+        for (let j = 0; j < SH; j++) { const y = Q.Y(j), v = h0[j] * (u > 0.5 ? M0[j] : 1); g.text(Q.xh + 14, y, f2(v), { size: 11, mono: true, align: "left", color: M0[j] ? "ink" : "bad", alpha: 0.4 + 0.6 * u }); }
+        panel(g, [["h̃ⱼ = hⱼ · mⱼ", { bold: true }], ["mⱼ = 0 or 1/0.7 = 1.43", { size: 12 }], ["", { gap: 10 }], [`output, this mask: ${f3(oM)}`, { alpha: g.seg(p, 0.5, 0.7) }], [`output, no mask: ${f3(oF)}`, { alpha: g.seg(p, 0.6, 0.8) }], [`mean of 2,000 masks: ${f3(oAvg)}`, { bold: true, alpha: g.seg(p, 0.75, 0.95) }]]); } },
+    { how: 2, title: "Backprop only through the surviving units", dur: 4,
+      text: `The error $\\hat y - y = ${f3(oM - y0)}$ flows back only along the kept units (red, thicker = larger gradient). A dropped unit gets gradient exactly 0, so this step cannot rely on it.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.7); net(g, M0, { grad: u > 0 ? gW2.map((v) => v * u) : null }); const Q = lay(g);
+        g.text(Q.xo, Q.yo + 24, `ŷ − y = ${f3(oM - y0)}`, { size: 11.5, bold: true, color: "bad" });
+        panel(g, [["gradient of output weight j", { bold: true }], ["∂L/∂w₂ⱼ = (2/20)(ŷ − y) · h̃ⱼ", { size: 11.5, mono: true }], ...L.range(Math.min(SH, 8)).map((j) => [`unit ${j + 1}: ${M0[j] ? f3(gW2[j]) : "0 (dropped)"}`, { size: 11.5, color: M0[j] ? "ink" : "bad", alpha: u }])]); } },
+    { how: 2, title: "Next example, new mask", dur: 4,
+      text: "Every example in every step draws a fresh mask, so each update trains a different thinned network. No unit can count on a particular partner being there, so each must be useful on its own.",
+      draw(g, p) { const cw = (g.W - 20) / 3, dy = (g.H - 70) / (SH - 1);
+        MS.forEach((m, q) => { const a = g.seg(p, q * 0.25, q * 0.25 + 0.3), cx = 10 + q * cw + cw / 2; g.text(cx, 14, `example ${q + 1}`, { size: 12.5, bold: true, alpha: a });
+          for (let j = 0; j < SH; j++) { const y = 34 + j * dy, off = !m[j]; g.line([[cx - cw * 0.3, g.H / 2], [cx, y]], { color: off ? "grid" : "axis", lw: 1, alpha: a * (off ? 0.2 : 0.6) }); g.line([[cx, y], [cx + cw * 0.3, g.H / 2]], { color: off ? "grid" : "axis", lw: 1, alpha: a * (off ? 0.2 : 0.6) });
+            g.dot(cx, y, 6, { tone: off ? "grid" : "s1", alpha: a }); }
+          g.dot(cx - cw * 0.3, g.H / 2, 7, { tone: "s2", alpha: a }); g.dot(cx + cw * 0.3, g.H / 2, 7, { tone: "s1", alpha: a });
+          g.text(cx, g.H - 12, `${m.filter((v) => !v).length} of ${H} dropped`, { size: 11.5, color: "ink2", alpha: a }); }); } },
+    { how: 3, title: "Test time: the full network, or many masks (MC dropout)", dur: 4.5,
+      text: "After training (6,000 steps with $p = 0.3$, the flow's own run with seeded masks), the full network without masks is the prediction (blue). Keeping dropout on and averaging 30 masks gives the grey curves and the ±2σ band: a rough sense of uncertainty.",
+      draw(g, p) { const x0p = 40, y0p = 14, w = g.W - 60, h = g.H - 44, X = (x) => x0p + ((x + 2) / 4) * w, Y = (y) => y0p + ((2 - y) / 4) * h;
+        g.box(x0p, y0p, w, h, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+        if (!TR) { g.text(g.W / 2, g.H / 2, started ? `training the flow's copy: ${done} of 6,000 steps` : "press ▶ or ▶| to train", { size: 13, color: "ink2" }); return; }
+        const u = g.seg(p, 0.35, 0.8); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(x0p, y0p, w, h); g.ctx.clip();
+        g.line([...XS.map((x, i) => [X(x), Y(TR.hi[i])]), ...XS.map((x, i) => [X(x), Y(TR.lo[i])]).reverse()], { color: g.a("s3", 0), fill: g.a("s3", 0.18 * u), close: true, lw: 0 });
+        TR.cs.slice(0, 6).forEach((c) => g.line(XS.map((x, i) => [X(x), Y(c[i])]), { color: "axis", lw: 1, alpha: 0.6 * u }));
+        g.line(XS.map((x) => [X(x), Y(truth(x))]), { color: "ink2", lw: 1.4, dash: [5, 4] }); g.line(XS.map((x, i) => [X(x), Y(TR.full[i])]), { color: "s1", lw: 2.6, alpha: g.seg(p, 0, 0.3) }); g.ctx.restore();
+        XT.forEach((x, i) => g.dot(X(x), Y(YT[i]), 4, { tone: "s2" }));
+        g.text(x0p + 8, y0p + 14, `MC band: ±2σ, σ about ${TR.sd.toFixed(2)} on average`, { size: 12, align: "left", alpha: u }); } },
+  ];
+  const api = L.flow({ title: "Watch dropout run: mask, rescale, backprop through survivors, test time", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+  ["flowstep", "click", "keydown"].forEach((e) => api.section.addEventListener(e, lazy));
+  if (/flow=/.test(location.hash)) lazy();
+})();
 </script>
 </body></html>

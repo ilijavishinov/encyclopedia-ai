@@ -127,5 +127,96 @@ function draw() {
   L.readout("#ro", { GPUs: r.N, "time per step": time(r.time), "speed-up over one (imaginary, big enough) GPU": `${L.fmt(r.ideal / r.time, 1)} of ${r.N}`, "memory per GPU": gb(mem) + (fits ? "" : " ✗"), "lost to exchange": L.pct((r.talk + r.sync) / r.time, 0), "lost to waiting": L.pct(Math.max(0, r.idle) / r.time, 0), ...(found === "none" ? { search: "no split of this many GPUs fits" } : found ? { search: "fastest split found" } : {}) });
 }
 draw();
+
+// ---- mechanism flow: a tiny 4-weight model on 4 GPUs (ring all-reduce, sharding), the lab's own pipeline schedule, a sliced matrix, experts ----
+(() => {
+  const R = L.Random(7), WT = [1, -0.5, 0.25, 0.75], W = [0.5, -0.3, 0.2, 0.1], LRt = 0.1, G = 4, CH = ["#1", "#2", "#3", "#4"];
+  const ex = L.range(8).map(() => { const x = L.range(4).map(() => +R.n().toFixed(1)); return { x, y: L.dot(WT, x) + R.n(0, 0.1) }; });
+  const grad = (part) => L.range(4).map((c) => L.mean(part.map((e) => 2 * (L.dot(W, e.x) - e.y) * e.x[c])));
+  const GR = L.range(G).map((k) => grad(ex.slice(2 * k, 2 * k + 2))), AVG = L.range(4).map((c) => L.mean(GR.map((q) => q[c]))), W1 = W.map((v, c) => v - LRt * AVG[c]);
+  // ring all-reduce: 3 hops reduce-scatter, then 3 hops all-gather; state = [gpu][chunk] = { v: partial sum, n: contributions }
+  const S = [GR.map((q) => q.map((v) => ({ v, n: 1 })))], HOPS = [];
+  for (let s = 0; s < 6; s++) { const prev = S[S.length - 1], nx = prev.map((r) => r.map((c) => ({ ...c }))), sends = [];
+    for (let i = 0; i < G; i++) { const c = s < 3 ? (((i - s) % G) + G) % G : (((i + 1 - (s - 3)) % G) + G) % G, j = (i + 1) % G; sends.push([i, j, c]);
+      if (s < 3) nx[j][c] = { v: prev[j][c].v + prev[i][c].v, n: prev[j][c].n + prev[i][c].n }; else nx[j][c] = { ...prev[i][c] }; }
+    S.push(nx); HOPS.push(sends); }
+  const f2 = (v) => (Math.abs(v) < 0.005 ? "0.00" : v.toFixed(2)).replace("-", "−");
+  const cols = (g) => { const w = (g.W - 30) / G; return L.range(G).map((k) => 10 + k * (w + 3.3)); }, cw = (g) => (g.W - 30) / G - 6;
+  const row = (g, x, y, w, vals, o = {}) => { const n = vals.length, c = w / n; vals.forEach((v, k) => { const on = o.on ? o.on(k) : true;
+    g.box(x + k * c + 1, y, c - 2, 22, { fill: on ? g.a(o.tone || "s1", o.alpha ? o.alpha(k) : 0.3) : "surface", stroke: on ? (o.tone || "s1") : "grid", r: 3, lw: 1, dash: on ? null : [3, 3] });
+    if (on) g.text(x + (k + 0.5) * c, y + 11, f2(v), { size: 11, mono: true, max: c - 3 }); }); };
+  // pipeline: the lab's own schedule for the default split, with 4 and with 16 micro-batches
+  const md = MODELS.m, PL = [4, 16].map((m) => ({ m, r: plan(md, 2, 4, 4, m, false, 100e9) })), TMAX = Math.max(...PL.map((q) => q.r.time));
+  // tensor slices: y = W x with W cut into two column slices
+  const RT = L.Random(3), MW = L.range(4).map(() => L.range(4).map(() => RT.int(5) - 2)), XV = [1, 2, -1, 3], Y1 = MW.map((r) => r[0] * XV[0] + r[1] * XV[1]), Y2 = MW.map((r) => r[2] * XV[2] + r[3] * XV[3]);
+  // experts: 8 tokens, 4 experts, experts 1–2 on GPU 1 and 3–4 on GPU 2; a fixed toy router
+  const RE = L.Random(11), TOKS = L.range(8).map((i) => ({ home: i < 4 ? 0 : 1, e: RE.int(4) })), CROSS = TOKS.filter((t) => (t.e < 2 ? 0 : 1) !== t.home).length;
+  const steps = [
+    { how: 0, title: "Data parallel: each copy takes a part of the batch", dur: 4,
+      text: "A toy model with 4 weights on 4 GPUs. Every GPU holds the same weights $w$; the batch of 8 examples is split into 4 parts of 2. Each GPU computes the gradient on its own 2 examples, and the 4 gradients differ.",
+      draw(g, p) { const X = cols(g), w = cw(g), u = g.seg(p, 0, 0.35), v = g.seg(p, 0.45, 0.8), y0 = Math.max(70, (g.H - 160) / 2);
+        X.forEach((x, k) => { g.box(x, y0, w, 150, { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.text(x + w / 2, y0 + 14, `GPU ${k + 1}`, { size: 12.5, bold: true });
+          g.text(x + 6, y0 + 58, "weights w", { size: 11, color: "ink2", align: "left" }); row(g, x + 4, y0 + 66, w - 8, W, { tone: "ink2", alpha: () => 0.15 });
+          g.text(x + 6, y0 + 104, "its gradient", { size: 11, color: "ink2", align: "left", alpha: v }); if (v > 0) row(g, x + 4, y0 + 112, w - 8, GR[k], { tone: ["s1", "s2", "s3", "s5"][k], alpha: () => 0.3 * v }); });
+        ex.forEach((e, i) => { const k = Math.floor(i / 2), x0 = 30 + i * ((g.W - 60) / 8), x1 = X[k] + w / 4 + (i % 2) * (w / 2); g.chip(g.lerp(x0, x1, u), g.lerp(24, y0 + 36, u), `ex ${i + 1}`, { tone: "s4", size: 11 }); });
+        if (u < 0.05) g.text(g.W / 2, 46, "one batch of 8 examples", { size: 12, color: "ink2" });
+        g.text(g.W / 2, y0 + 172, "same weights, different data → 4 different gradients", { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 0, title: "All-reduce: average the gradients around a ring", dur: 6,
+      text: "Each GPU cuts its gradient into 4 chunks. In 3 hops every GPU passes one chunk to its neighbour, which adds it (reduce-scatter); in 3 more hops the finished sums are copied around (all-gather). Each link carries only 6 chunks, whatever the number of GPUs.",
+      draw(g, p) { const u = g.seg(p, 0.02, 0.92) * 6, h = Math.min(5, Math.floor(u)), f = u - h, st = p > 0.92 ? S[6] : S[h], x0 = 70, cwd = (g.W - x0 - 130) / 4, rh = Math.min(44, (g.H - 70) / 4);
+        CH.forEach((c, k) => g.text(x0 + (k + 0.5) * cwd, 18, `chunk ${k + 1}`, { size: 11.5, color: "ink2" }));
+        st.forEach((r, i) => { const y = 32 + i * rh; g.text(x0 - 8, y + rh / 2, `GPU ${i + 1}`, { size: 12, bold: true, align: "right" });
+          r.forEach((c, k) => { g.box(x0 + k * cwd + 2, y + 3, cwd - 4, rh - 6, { fill: g.a("s1", 0.06 + 0.11 * c.n), stroke: c.n === 4 ? "s1" : "grid", r: 4, lw: c.n === 4 ? 2 : 1 }); g.text(x0 + (k + 0.5) * cwd, y + rh / 2 - 6, f2(c.v), { size: 11.5, mono: true }); g.text(x0 + (k + 0.5) * cwd, y + rh / 2 + 8, `${c.n} of 4`, { size: 10.5, color: "ink2" }); }); });
+        if (p <= 0.92) HOPS[h].forEach(([i, j, c]) => { const x = x0 + (c + 0.5) * cwd + 12, ya = 32 + i * rh + rh / 2, yb = j ? 32 + j * rh + rh / 2 : 32 + rh / 2; if (j) g.arrow(x, ya + 8, x, yb - 8, { p: f, color: "accent", lw: 2 }); else g.arrow(x + 6, ya, x + 6, yb, { p: f, color: "accent", lw: 1.6, bend: -0.25, dash: [4, 3] }); });
+        const tx = x0 + 4 * cwd + 14; g.text(tx, 40, p > 0.92 ? "done" : h < 3 ? `reduce-scatter, hop ${h + 1} of 3` : `all-gather, hop ${h - 2} of 3`, { size: 12, bold: true, align: "left", max: g.W - tx - 6 });
+        g.wrap(tx, 60, h < 3 && p <= 0.92 ? "receiver adds the chunk" : "receiver copies the finished sum", g.W - tx - 8, { size: 11.5, color: "ink2" });
+        if (p > 0.92) { g.wrap(tx, 100, `÷ 4 = average gradient (${AVG.map(f2).join(", ")})`, g.W - tx - 8, { size: 11.5 }); } } },
+    { how: 1, title: "Sharded copies: store a quarter, borrow the rest", dur: 5,
+      text: `With ZeRO-3 / FSDP each GPU stores only its own chunk of the weights and optimizer state; the other chunks are gathered, used and dropped. A reduce-scatter leaves each GPU the summed gradient of its own chunk, and it updates only that: $w \\leftarrow w - ${LRt}\\,\\bar g$.`,
+      draw(g, p) { const X = cols(g), w = cw(g), a = g.seg(p, 0.05, 0.3), b = g.seg(p, 0.3, 0.5), c = g.seg(p, 0.5, 0.75), d = g.seg(p, 0.75, 0.95);
+        const phase = d > 0 ? "4. update own chunk, drop the borrowed ones" : c > 0 ? "3. reduce-scatter: keep only the own chunk's sum" : b > 0 ? "2. forward and backward with the full weights" : "1. all-gather the weights";
+        g.text(g.W / 2, 18, phase, { size: 12.5, bold: true });
+        X.forEach((x, k) => { g.box(x, 34, w, Math.min(g.H - 48, 200), { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.text(x + w / 2, 50, `GPU ${k + 1}`, { size: 12.5, bold: true });
+          g.text(x + 6, 72, "weights", { size: 11, color: "ink2", align: "left" });
+          row(g, x + 4, 80, w - 8, W.map((v, q) => (q === k && d > 0.5 ? W1[q] : v)), { tone: "s1", on: (q) => q === k || (a > 0.5 && d < 0.5), alpha: (q) => (q === k ? 0.55 : 0.15) });
+          g.text(x + 6, 122, "gradient", { size: 11, color: "ink2", align: "left", alpha: b });
+          if (b > 0) row(g, x + 4, 130, w - 8, c > 0.5 ? AVG.map((v) => v * 4) : GR[k], { tone: "s3", on: (q) => q === k || c < 0.5, alpha: () => 0.3 });
+          g.text(x + w / 2, 176, "stored for good:", { size: 11, color: "ink2" }); g.text(x + w / 2, 192, `chunk ${k + 1} of 4`, { size: 12, bold: true }); });
+        g.text(g.W / 2, Math.min(g.H - 48, 200) + 56, "memory per GPU: a quarter of the weights, gradients and optimizer state", { size: 12, color: "ink2", alpha: d }); } },
+    { how: 2, title: "Pipeline: micro-batches follow each other down the stages", dur: 6,
+      text: `The lab's own schedule for its default split (70 billion, 4 stages). Each stage holds a quarter of the layers; a micro-batch goes forward (blue) down the stages and backward (green) up again. With 4 micro-batches ${(100 * Math.max(0, PL[0].r.idle) / PL[0].r.time).toFixed(0)}% of the time is waiting; with 16 it is ${(100 * Math.max(0, PL[1].r.idle) / PL[1].r.time).toFixed(0)}%.`,
+      draw(g, p) { const x0 = 62, w = g.W - x0 - 14, now = g.seg(p, 0.02, 0.95) * TMAX, bh = (g.H - 70) / 2;
+        PL.forEach(({ m, r }, q) => { const y0 = 22 + q * (bh + 18), sh = (bh - 18) / 4, X = (t) => x0 + (t / TMAX) * w;
+          g.text(x0, y0 - 8, `${m} micro-batches: step ${r.time.toFixed(0)} s, waiting ${(100 * Math.max(0, r.idle) / r.time).toFixed(0)}%`, { size: 12, bold: true, align: "left" });
+          for (let s = 0; s < 4; s++) { g.text(x0 - 6, y0 + s * sh + sh / 2, `stage ${s + 1}`, { size: 10.5, color: "ink2", align: "right" }); g.box(x0, y0 + s * sh + 1, (r.body / TMAX) * w, sh - 2, { fill: g.a("ink2", 0.1), stroke: g.a("ink2", 0.1), r: 0, lw: 0 }); }
+          r.ops.forEach((o) => { if (o.t > now) return; const e = Math.min(now, o.t + o.c + o.talk), x = X(o.t), ww = X(e) - x; g.box(x, y0 + o.s * sh + 1, Math.max(0.5, ww - 0.6), sh - 2, { fill: o.k === "F" ? "s1" : "s3", stroke: o.k === "F" ? "s1" : "s3", r: 1, lw: 0.4 });
+            if (ww > 12 && sh > 12) g.text(x + ww / 2, y0 + o.s * sh + sh / 2, String(o.m + 1), { size: 10, color: "#ffffff", bold: true }); });
+          if (now > r.body) g.box(X(r.body), y0 + 1, Math.min(X(now), X(r.time)) - X(r.body), 4 * sh - 2, { fill: "s7", stroke: "s7", r: 0, lw: 0, alpha: 0.85 }); });
+        g.text(g.W - 14, g.H - 8, "purple: gradients averaged between the 2 copies", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 3, title: "Tensor slices: each GPU multiplies with its part of the matrix", dur: 4.5,
+      text: "One layer $y = Wx$ cut into $T = 2$ slices of columns. GPU 1 multiplies its two columns with the first half of $x$, GPU 2 the rest. Each gets a partial $y$; one exchange adds them. A real layer does this twice per direction, so the GPUs need fast links.",
+      draw(g, p) { const cs = Math.min(34, (g.H - 90) / 4), a = g.seg(p, 0.1, 0.45), b = g.seg(p, 0.55, 0.9), gw = 2 * cs + 20 + cs + 30 + cs;
+        [[0, Y1, "GPU 1"], [2, Y2, "GPU 2"]].forEach(([c0, Yp, lab], q) => { const x = 12 + q * (gw + 24), y = 40;
+          g.box(x - 6, y - 26, gw + 12, 4 * cs + 52, { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.text(x + gw / 2, y - 12, lab, { size: 12.5, bold: true });
+          g.matrix(x, y, 2 * cs, 4 * cs, MW.map((r) => r.slice(c0, c0 + 2)), { lo: -2, hi: 2, diverge: true, labels: true, digits: 0 });
+          g.text(x + 2 * cs + 10, y + 2 * cs, "×", { size: 15 }); g.matrix(x + 2 * cs + 20, y + cs, cs, 2 * cs, [[XV[c0]], [XV[c0 + 1]]], { lo: -3, hi: 3, diverge: true, labels: true, digits: 0 });
+          g.text(x + 3 * cs + 32, y + 2 * cs, "=", { size: 15, alpha: a }); g.ctx.save(); g.ctx.globalAlpha = a; g.matrix(x + 3 * cs + 44, y, cs, 4 * cs, Yp.map((v) => [v]), { lo: -8, hi: 8, diverge: true, labels: true, digits: 0 }); g.ctx.restore(); });
+        const yx = 12 + 2 * (gw + 24) + 10, Y = Y1.map((v, i) => v + Y2[i]);
+        if (yx + cs + 20 < g.W) { g.text(yx - 2, 40 + 2 * cs, "→", { size: 15, alpha: b }); g.ctx.save(); g.ctx.globalAlpha = b; g.matrix(yx + 14, 40, cs, 4 * cs, Y.map((v) => [v]), { lo: -8, hi: 8, diverge: true, labels: true, digits: 0 }); g.ctx.restore(); g.text(yx + 14 + cs / 2, 40 + 4 * cs + 14, "y", { size: 12, bold: true, alpha: b }); }
+        g.text(12, 40 + 4 * cs + 50, `exchange: add the partial results  (${Y1.join(", ")}) + (${Y2.join(", ")}) = (${Y1.map((v, i) => v + Y2[i]).join(", ")})`.replace(/-/g, "−"), { size: 12, align: "left", alpha: b, max: g.W - 24 }); } },
+    { how: 4, title: "Experts: tokens travel to their expert and back", dur: 5,
+      text: `A toy mixture with 4 experts: experts 1–2 live on GPU 1, 3–4 on GPU 2. A router picks one expert per token. ${CROSS} of the 8 tokens have to cross to the other GPU and come back (an all-to-all exchange); the others stay at home.`,
+      draw(g, p) { const bw = (g.W - 40) / 2, top = 40, a = g.seg(p, 0.05, 0.4), b = g.seg(p, 0.45, 0.55), c = g.seg(p, 0.6, 0.95), ET = ["s1", "s2", "s3", "s5"];
+        [0, 1].forEach((q) => { const x = 14 + q * (bw + 12); g.box(x, top - 22, bw, g.H - top + 8, { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.text(x + bw / 2, top - 8, `GPU ${q + 1}`, { size: 12.5, bold: true });
+          [0, 1].forEach((e) => { const ex2 = x + 14 + e * (bw / 2), eb = bw / 2 - 28; g.box(ex2, g.H - 70, eb, 40, { tone: ET[2 * q + e], text: `expert ${2 * q + e + 1}`, size: 12 }); }); });
+        const home = (i) => { const t = TOKS[i], k = i % 4; return [14 + t.home * (bw + 12) + 20 + k * ((bw - 40) / 4) + (bw - 40) / 8, top + 30]; };
+        const dest = (i) => { const t = TOKS[i], q = t.e < 2 ? 0 : 1, ex2 = 14 + q * (bw + 12) + 14 + (t.e % 2) * (bw / 2), slot = TOKS.slice(0, i).filter((s) => s.e === t.e).length; return [ex2 + 14 + slot * 22, g.H - 92]; };
+        TOKS.forEach((t, i) => { const [hx, hy] = home(i), [dx, dy] = dest(i), u = c > 0 ? 1 - c : a, x = g.lerp(hx, dx, u), y = g.lerp(hy, dy, u), crosses = (t.e < 2 ? 0 : 1) !== t.home;
+          if (a > 0 && c < 1 && crosses) g.line([[hx, hy], [dx, dy]], { color: "accent", lw: 1, dash: [3, 3], alpha: 0.6 });
+          g.dot(x, y, 9, { tone: b > 0 || c > 0 ? ET[t.e] : "ink2", stroke: crosses ? "accent" : null, lw: 2 }); g.text(x, y, String(i + 1), { size: 10.5, bold: true, color: "#ffffff" }); });
+        g.chip(g.W / 2, (top + 30 + g.H - 92) / 2, c > 0 ? "results travel back to the tokens' home GPU" : a > 0.99 ? "each expert processes its tokens" : "router picks an expert, token travels", { tone: "ink2", size: 11.5 }); } },
+  ];
+  L.flow({ title: "Watch the splits run: all-reduce, sharding, pipeline, tensor slices, experts", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

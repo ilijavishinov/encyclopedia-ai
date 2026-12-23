@@ -90,5 +90,74 @@ function draw() {
 }
 gen(); split(); fitTeacher(); initS(); draw();
 L.preview(ui.els.play, () => { trainS(); step++; return step < 1500; }, initS, { draw });
+
+// ---- mechanism flow: the lab's teacher, one point's logits softened by τ, the student's two gradients, training on 12 points, and the LLM case ----
+(() => {
+  const TCH = teacher, TR = tr.slice(), TE = te.slice(), XS = X, YS = Y, TAU = 3, NX = 40, NY = 38, XL = [-2, 2], YL = [-1.8, 2];
+  const pr = (W, x, t = 1) => sm(logits(W, x), t), accW = (W) => L.mean(TE.map((i) => +(L.argmax(logits(W, XS[i])) === YS[i])));
+  const I0 = TR.slice().sort((a, b) => Math.abs(Math.max(...pr(TCH, XS[a])) - 0.8) - Math.abs(Math.max(...pr(TCH, XS[b])) - 0.8))[0], x0 = XS[I0], y0 = YS[I0], z0 = logits(TCH, x0), p1 = sm(z0, 1), p3 = sm(z0, TAU);
+  const gSoft = p3.map((q) => TAU * (q - 0.25)), gHard = L.range(K).map((k) => (k === y0 ? 1 : 0) - 0.25);   // pushes (minus the gradients) at the student's start, all logits 0
+  const grid = (W) => L.range(NY).map((r) => L.range(NX).map((c) => pr(W, [XL[0] + ((c + 0.5) / NX) * 4, YL[1] - ((r + 0.5) / NY) * 3.8])));
+  const GT = grid(TCH), TA = accW(TCH);
+  let SN = null, started = false;
+  const lazy = () => { if (started) return; started = true; setTimeout(() => {                           // two students, 1,500 steps each: only once the flow is used
+    const F = TCH[0].length, Fs = TR.map((i) => feat(XS[i])), PT = TR.map((i) => pr(TCH, XS[i], TAU));
+    const train = (a, keep) => { const W = L.range(K).map(() => new Array(F).fill(0)), snaps = {};
+      for (let s = 1; s <= 1500; s++) { const g = W.map(() => new Array(F).fill(0));
+        Fs.forEach((f, n) => { const zs = W.map((w) => L.dot(w, f)), ps = sm(zs, TAU), q1 = sm(zs, 1); for (let k = 0; k < K; k++) { const d = a * TAU * (ps[k] - PT[n][k]) + (1 - a) * (q1[k] - (YS[TR[n]] === k ? 1 : 0)); for (let j = 0; j < F; j++) g[k][j] += (d * f[j]) / TR.length; } });
+        W.forEach((w, k) => w.forEach((_, j) => (w[j] -= g[k][j] + 2e-3 * w[j]))); if (keep.includes(s)) snaps[s] = W.map((w) => w.slice()); }
+      return { W, snaps };
+    };
+    const soft = train(1, [20, 150]), hard = train(0, []);
+    SN = { st: [[20, soft.snaps[20]], [150, soft.snaps[150]], [1500, soft.W]].map(([s, W]) => ({ s, G: grid(W), acc: accW(W) })), hardAcc: accW(hard.W), hardG: grid(hard.W) }; api.redraw(); }, 20); };
+  const imgs = new Map();
+  function field(g, G, R, key) {
+    const ck = key + [g.c("s1"), g.c("surface")].join(); let cv = imgs.get(ck);
+    if (!cv) { cv = document.createElement("canvas"); cv.width = NX; cv.height = NY; const cx = cv.getContext("2d"), im = cx.createImageData(NX, NY), bg = L.hex2rgb(g.c("surface")), cols = CS.map((c) => L.hex2rgb(g.c(c)));
+      G.forEach((row, r) => row.forEach((p, c) => { const k = L.argmax(p), m = L.mix(bg, cols[k], Math.min(0.55, (p[k] - 0.25) * 0.95)), o = 4 * (r * NX + c); im.data[o] = m[0]; im.data[o + 1] = m[1]; im.data[o + 2] = m[2]; im.data[o + 3] = 255; }));
+      cx.putImageData(im, 0, 0); imgs.set(ck, cv); }
+    g.ctx.save(); g.ctx.imageSmoothingEnabled = true; g.ctx.drawImage(cv, R.x, R.y, R.w, R.h); g.ctx.restore(); g.line([[R.x, R.y], [R.x + R.w, R.y], [R.x + R.w, R.y + R.h], [R.x, R.y + R.h]], { close: true, color: "grid", lw: 1 });
+  }
+  const M = (R, p) => [R.x + ((p[0] - XL[0]) / 4) * R.w, R.y + ((YL[1] - p[1]) / 3.8) * R.h];
+  const plotR = (g) => { const h = g.H - 30, w = Math.min(g.W * 0.48, h * (4 / 3.8)); return { x: 10, y: 20, w, h: w * (3.8 / 4) }; };
+  const pts = (g, R, idx, r, a = 1) => idx.forEach((i) => g.dot(...M(R, XS[i]), r, { tone: CS[YS[i]], alpha: a, stroke: r > 4 ? "ink" : null, lw: 1.5 }));
+  const bars4 = (g, x, y, w, h, vals, { lab = "", fmt = (v) => `${(100 * v).toFixed(0)}%`, signed = false, max = 1 } = {}) => {
+    const bw = w / K; g.text(x, y - 10, lab, { size: 12, bold: true, align: "left" }); const base = signed ? y + h / 2 : y + h; g.line([[x, base], [x + w, base]], { color: "axis", lw: 1 });
+    vals.forEach((v, k) => { const hh = (Math.abs(v) / max) * (signed ? h / 2 : h); g.box(x + k * bw + 4, v >= 0 ? base - hh : base, bw - 8, Math.max(1, hh), { fill: CS[k], stroke: CS[k], r: 2, lw: 0.5 }); g.text(x + (k + 0.5) * bw, v >= 0 ? base - hh - 8 : base + hh + 9, fmt(v), { size: 10.5, mono: true }); });
+    L.range(K).forEach((k) => g.text(x + (k + 0.5) * bw, y + h + (signed ? 14 : 12), `class ${k}`, { size: 10.5, color: "ink2" })); };
+  const right = (g) => { const R = plotR(g); return { x: R.x + R.w + 26, w: g.W - R.x - R.w - 40 }; };
+  const steps = [
+    { how: 0, title: "The teacher: a larger model, already trained", dur: 3,
+      text: `The lab's teacher was fitted to 200 labelled points; shading shows its prediction (test accuracy ${(100 * TA).toFixed(1)}%). The student will get only the ${TR.length} labelled points with black rings, but may ask the teacher about them.`,
+      draw(g, p) { const R = plotR(g); field(g, GT, R, "T"); pts(g, R, TE, 2.2, 0.5); pts(g, R, TR, 5.5, g.seg(p, 0.3, 0.7)); const Q = right(g);
+        g.wrap(Q.x, 30, `teacher: 49 radial features, trained on 200 points`, Q.w, { size: 12.5, bold: true }); g.wrap(Q.x, 80, `test accuracy ${(100 * TA).toFixed(1)}%`, Q.w, { size: 12.5 }); g.wrap(Q.x, 110, `student's labelled points: ${TR.length}`, Q.w, { size: 12.5, alpha: g.seg(p, 0.3, 0.7) }); } },
+    { how: 1, title: `Soften the teacher's logits with τ = ${TAU}`, dur: 4.5,
+      text: `For one of the student's points (class ${y0}, ringed) the teacher's logits are $(${z0.map((v) => v.toFixed(1)).join(", ")})$. Softmax gives the left bars; dividing the logits by $\\tau = ${TAU}$ first gives the flatter right bars, which show which other classes it finds plausible.`,
+      draw(g, p) { const R = plotR(g); field(g, GT, R, "T"); pts(g, R, TE, 2.2, 0.3); pts(g, R, TR, 5.5); g.ring(...M(R, x0), 11, { tone: "ink", lw: 2.5 }); const Q = right(g), bw = (Q.w - 14) / 2, h = g.H - 110;
+        bars4(g, Q.x, 50, bw, h, p1, { lab: "softmax(z), τ = 1" }); const u = g.seg(p, 0.3, 0.8); bars4(g, Q.x + bw + 14, 50, bw, h, p1.map((v, k) => g.lerp(v, p3[k], u)), { lab: `softmax(z / ${TAU})` }); } },
+    { how: 2, title: "The student's update: soft targets vs the hard label", dur: 4.5,
+      text: `The untrained student says 25% for every class. Matching the soft targets (KL divergence) pushes each logit by $\\tau(p^T - p^S)$: all four classes get a graded signal. The hard label only says "class ${y0}, not the others": three equal pushes down, one up.`,
+      draw(g, p) { const Q = { x: 20, w: g.W - 40 }, bw = (Q.w - 40) / 3, h = g.H - 110, mx = Math.max(...gSoft.map(Math.abs), ...gHard.map(Math.abs)) * 1.15, u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.5, 0.9);
+        bars4(g, Q.x, 64, bw, h - 14, [0.25, 0.25, 0.25, 0.25], { lab: "student now (τ = 3)" });
+        bars4(g, Q.x + bw + 20, 64, bw, h - 14, gSoft.map((q) => q * u), { lab: "push from the soft targets", signed: true, max: mx, fmt: (q) => q.toFixed(2).replace("-", "−") });
+        bars4(g, Q.x + 2 * (bw + 20), 64, bw, h - 14, gHard.map((q) => q * v), { lab: "push from the hard label", signed: true, max: mx, fmt: (q) => q.toFixed(2).replace("-", "−") }); } },
+    { how: 2, title: `Train the student on ${TR.length} points`, dur: 5,
+      text: `Gradient steps on the soft-target loss ($\\alpha = 1$, $\\tau = ${TAU}$) for the lab's 1,500 steps. Its regions grow toward the teacher's. The same 12 points with hard labels only ($\\alpha = 0$) give a weaker student (numbers on the right). The flow trains both when you first play or step it.`,
+      draw(g, p) { const R = plotR(g), Q = right(g); if (!SN) { field(g, GT, R, "T"); g.text(R.x + R.w / 2, R.y + R.h / 2, started ? "training the students…" : "press ▶ or ▶| to train", { size: 13, bold: true }); return; }
+        const k = Math.min(2, Math.floor(g.seg(p, 0, 0.9) * 3)), S = SN.st[k]; field(g, S.G, R, "S" + k); pts(g, R, TE, 2.2, 0.4); pts(g, R, TR, 5.5);
+        g.wrap(Q.x, 30, `student after ${S.s} steps`, Q.w, { size: 12.5, bold: true }); g.wrap(Q.x, 56, `test accuracy ${(100 * S.acc).toFixed(1)}%`, Q.w, { size: 12.5 });
+        g.wrap(Q.x, 100, `hard labels only, 1,500 steps: ${(100 * SN.hardAcc).toFixed(1)}%`, Q.w, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.9, 1) }); g.wrap(Q.x, 144, `teacher: ${(100 * TA).toFixed(1)}%`, Q.w, { size: 12.5, color: "ink2" }); } },
+    { how: 3, title: "For LLMs: distributions over the next token", dur: 4,
+      text: "A made-up toy example: for “The cat sat on the …” a teacher LLM spreads its next-token probability over several words. Logit distillation trains the student on the whole distribution; sequence-level distillation only on the text the teacher generated, one token at a time.",
+      draw(g, p) { const W = ["mat", "floor", "sofa", "bed", "roof"], PT = [0.52, 0.21, 0.14, 0.08, 0.05], x0 = 20, w = (g.W - 60) / 2, h = g.H - 140, bw = w / W.length, u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.5, 0.9);
+        g.text(g.W / 2, 18, "“The cat sat on the …”", { size: 13, bold: true });
+        [[PT, "logit distillation: target = teacher's distribution", u], [PT.map((q, k) => (k ? 0 : 1)), "sequence-level: target = the token it wrote", v]].forEach(([vals, lab, a], j) => { const x = x0 + j * (w + 20), y = 76;
+          g.text(x, y - 26, lab, { size: 11.5, bold: true, align: "left", alpha: a, max: w }); g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1, alpha: a });
+          vals.forEach((q, k) => { const hh = q * h; g.box(x + k * bw + 4, y + h - hh, bw - 8, Math.max(1, hh), { fill: "s1", stroke: "s1", r: 2, lw: 0.5, alpha: a }); g.text(x + (k + 0.5) * bw, y + h - hh - 9, `${Math.round(100 * q)}%`, { size: 10.5, mono: true, alpha: a }); g.text(x + (k + 0.5) * bw, y + h + 12, W[k], { size: 11, color: "ink2", alpha: a }); }); }); } },
+  ];
+  const api = L.flow({ title: "Watch distillation run: soften the teacher, match it, train the student", steps, height: (w) => Math.max(300, Math.min(360, w * 0.54)) });
+  ["flowstep", "click", "keydown"].forEach((e) => api.section.addEventListener(e, lazy));
+  if (/flow=/.test(location.hash)) lazy();
+})();
 </script>
 </body></html>

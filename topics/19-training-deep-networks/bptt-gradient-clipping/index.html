@@ -140,5 +140,71 @@ function draw() {
 const loop = L.loop(() => { if (shown >= STEPS) shown = 0; shown = Math.min(STEPS, shown + 2); draw(); if (shown >= STEPS) return false; });
 L.playButton(ui.els.play, loop, ["▶ Run descent", "⏸ Pause"]);
 makeRnn(); descend(); survey(); draw();
+
+// ---- mechanism flow: BPTT by hand on the lab's one-unit network, at the step where the plain run meets the cliff ----
+(() => {
+  const sg = (x) => 1 / (1 + Math.exp(-x)), LR = 0.3, C = 0.5, K = 10;
+  let w = 6.5, b = -3, at = { n: 0 };                  // the lab's default start and learning rate, plain descent
+  for (let i = 0; i < STEPS; i++) { const [l, gw, gb] = lossGrad(w, b), n = Math.hypot(gw, gb); if (n > at.n) at = { n, i, w, b, l }; w -= LR * gw; b -= LR * gb; }
+  const PATH = gd(6.5, -3, LR, 0, true).path.slice(0, at.i + 1), W0 = at.w, B0 = at.b, h = [0.5]; for (let t = 1; t <= 50; t++) h.push(W0 * sg(h[t - 1]) + B0);
+  const s = sg(h[50]), d = new Array(51).fill(0); d[50] = 2 * (s - 0.7) * s * (1 - s);
+  const slope = (t) => W0 * sg(h[t - 1]) * (1 - sg(h[t - 1]));       // dh_t / dh_{t-1}
+  for (let t = 50; t >= 1; t--) d[t - 1] = d[t] * slope(t);
+  const cw = L.range(51).map((t) => (t ? d[t] * sg(h[t - 1]) : 0)), cb = L.range(51).map((t) => (t ? d[t] : 0));
+  const GW = L.sum(cw), GB = L.sum(cb), TW = L.sum(cw.slice(51 - K)), TB = L.sum(cb.slice(51 - K)), NG = Math.hypot(GW, GB), cos = (GW * TW + GB * TB) / (NG * Math.hypot(TW, TB));
+  const sci = (v) => { if (v === 0) return "0"; if (Math.abs(v) >= 0.01 && Math.abs(v) < 1000) return v.toFixed(Math.abs(v) < 1 ? 3 : 1); const e = Math.floor(Math.log10(Math.abs(v))); return `${(v / 10 ** e).toFixed(1)}·10^${e}`; };
+  const fr = (g) => ({ x: 52, y: 26, w: g.W - 72, h: g.H - 112 }), X = (g, t) => fr(g).x + (t / 50) * fr(g).w;
+  function axes(g, lab, lo, hi, ticks, fmt) {
+    const F = fr(g), Y = (v) => F.y + F.h - ((v - lo) / (hi - lo)) * F.h;
+    g.line([[F.x, F.y], [F.x, F.y + F.h], [F.x + F.w, F.y + F.h]], { color: "axis", lw: 1 });
+    ticks.forEach((v) => { g.text(F.x - 6, Y(v), fmt(v), { size: 10.5, color: "ink2", align: "right" }); g.line([[F.x, Y(v)], [F.x + F.w, Y(v)]], { color: "grid", lw: 0.8 }); });
+    [0, 10, 20, 30, 40, 50].forEach((t) => g.text(X(g, t), F.y + F.h + 12, String(t), { size: 10.5, color: "ink2" }));
+    g.text(F.x + F.w / 2, F.y + F.h + 28, "time step t", { size: 11.5, color: "ink2" }); g.text(F.x, 12, lab, { size: 12, bold: true, align: "left" }); return Y;
+  }
+  const foot = (g, s1, s2, a = 1) => { g.text(14, g.H - 30, s1, { size: 12.5, align: "left", alpha: a, max: g.W - 28 }); if (s2) g.text(14, g.H - 12, s2, { size: 12, align: "left", color: "ink2", alpha: a, max: g.W - 28 }); };
+  const bars = (g, Y, vals, base, upto, tone, from = 0, alpha = 1) => { const bw = fr(g).w / 51; vals.forEach((v, t) => { if (t < from || t > upto) return; const y = Y(v), y0 = Y(base); g.box(X(g, t) - bw * 0.4, Math.min(y, y0), bw * 0.8, Math.abs(y0 - y), { fill: tone, stroke: tone, r: 1, lw: 0.5, alpha }); }); };
+  const lg = d.map((v) => Math.log10(Math.abs(v))), lo = Math.floor(Math.min(...lg)), hi = Math.ceil(Math.max(...lg));
+  const steps = [
+    { how: 0, title: "Unroll: run forward and keep every state", dur: 4,
+      text: `The lab's one-unit network $h_t = w\\,\\sigma(h_{t-1}) + b$ at the weights its plain run reaches at step ${at.i} ($w = ${W0.toFixed(2)}$, $b = ${B0.toFixed(2)}$). All 51 states are stored, because the backward pass needs them. The output $\\sigma(h_{50})$ is compared with the target 0.7.`,
+      draw(g, p) { const Y = axes(g, "hidden state hₜ", 0.4, 1.5, [0.5, 1, 1.5], (v) => v.toFixed(1)), u = g.seg(p, 0, 0.85) * 50, n = Math.floor(u);
+        g.line(L.range(n + 1).map((t) => [X(g, t), Y(h[t])]), { color: "s1", lw: 2 }); L.range(n + 1).forEach((t) => g.dot(X(g, t), Y(h[t]), 2.2, { tone: "s1" }));
+        const [tx, ty] = [X(g, u), Y(h[n] + (h[Math.min(50, n + 1)] - h[n]) * (u - n))]; g.dot(tx, ty, 5, { tone: "accent" });
+        foot(g, `h₀ = 0.5  →  h₅₀ = ${h[50].toFixed(2)}   output σ(h₅₀) = ${s.toFixed(3)}, target 0.7, loss ${at.l.toFixed(4)}`, "h stays near 0.5 for about 20 steps, then drifts away: tiny early differences decide where it ends", g.seg(p, 0.85, 1)); } },
+    { how: 1, title: "Send the error back, one step at a time", dur: 4.5,
+      text: `Start with $\\partial L/\\partial h_{50} = ${sci(d[50])}$ and walk back. Each step multiplies by the local slope $\\partial h_t/\\partial h_{t-1} = w\\,\\sigma'(h_{t-1})$, here between ${Math.min(...L.range(50).map((t) => slope(t + 1))).toFixed(2)} and ${Math.max(...L.range(50).map((t) => slope(t + 1))).toFixed(2)}. Factors above 1 make the signal grow on the way back: it explodes.`,
+      draw(g, p) { const Y = axes(g, "error signal |∂L/∂hₜ| (log₁₀)", lo, hi, L.range(hi - lo + 1).map((k) => lo + k), (v) => String(v).replace("-", "−")), k = Math.round(g.seg(p, 0, 0.85) * 50), t0 = 50 - k;
+        bars(g, Y, lg, lo, 50, "s1", t0); g.dot(X(g, t0), Y(lg[t0]), 5, { tone: "accent" });
+        if (t0 > 0 && t0 < 50) g.text(X(g, t0), Y(lg[t0]) - 14, `× ${slope(t0 + 1).toFixed(2)}`, { size: 11.5, bold: true });
+        foot(g, `t = ${t0}:  |∂L/∂h| = ${sci(Math.abs(d[t0]))}`, `from t = 50 to t = 0 the signal grew ${sci(Math.abs(d[0] / d[50]))}-fold`, 1); } },
+    { how: 2, title: "Add up the contributions of all time steps", dur: 4,
+      text: `The same $w$ and $b$ are used at every step, so their gradients are sums: step $t$ adds $\\partial L/\\partial h_t\\cdot\\sigma(h_{t-1})$ to $\\partial L/\\partial w$ and $\\partial L/\\partial h_t$ to $\\partial L/\\partial b$. The early steps, where the signal has grown, dominate: $g = (${sci(GW)}, ${sci(GB)})$, length ${NG.toFixed(1)}.`,
+      draw(g, p) { const mx = Math.max(...cw), Y = axes(g, "contribution to ∂L/∂w at each step", 0, mx * 1.05, [0, mx / 2, mx].map((v) => +v.toPrecision(2)), (v) => sci(v)), u = Math.round(g.seg(p, 0, 0.8) * 50);
+        bars(g, Y, cw, 0, 50, "s1", 50 - u); const run = L.sum(cw.slice(50 - u));
+        foot(g, `running sum ∂L/∂w = ${sci(run)}   (all 50 steps: ${sci(GW)};  ∂L/∂b = ${sci(GB)})`, `gradient length ‖g‖ = ${NG.toFixed(1)}: the largest the lab's plain run meets`, g.seg(p, 0.8, 1)); } },
+    { how: 3, title: `Truncate: keep only the last ${K} steps`, dur: 4,
+      text: `Truncated BPTT stops after $k = ${K}$ steps back. It is cheaper, but here it keeps only ${(100 * TW / GW).toFixed(1)}% of the $w$-gradient${cos > 0.98 ? `. The direction hardly changes (cosine ${cos.toFixed(2)}), the length does` : `, and the direction changes (cosine ${cos.toFixed(2)})`}: the steps that matter, where the signal had grown, lie further back than ${K} steps.`,
+      draw(g, p) { const mx = Math.max(...cw), Y = axes(g, "contribution to ∂L/∂w at each step", 0, mx * 1.05, [0, mx / 2, mx].map((v) => +v.toPrecision(2)), (v) => sci(v)), F = fr(g), a = g.seg(p, 0.1, 0.5);
+        g.box(F.x, F.y, X(g, 50 - K + 0.5) - F.x, F.h, { fill: g.a("ink2", 0.12 * a), stroke: "grid", r: 0, lw: 0.5 }); bars(g, Y, cw, 0, 50, "s1", 51 - K);
+        bars(g, Y, cw, 0, 50 - K, "s1", 0, 1 - 0.75 * a);
+        g.text(X(g, 25), F.y + 14, "cut off: these steps get no signal", { size: 11.5, color: "ink2", alpha: a });
+        foot(g, `truncated: ∂L/∂w = ${sci(TW)}, ∂L/∂b = ${sci(TB)}   vs full ${sci(GW)}, ${sci(GB)}`, `cosine between truncated and full gradient: ${cos.toFixed(2)}`, g.seg(p, 0.5, 0.8)); } },
+    { how: 4, title: "Clip the gradient, then update", dur: 4.5,
+      text: `Back to the full gradient, length ${NG.toFixed(1)}. The plain update $-\\eta g$ with $\\eta = 0.3$ would jump ${(LR * NG).toFixed(1)} units, far off the lab's map. Clipping at $c = ${C}$ rescales $g$ to length 0.5 first, so the step is only ${(LR * C).toFixed(2)} long and the run stays in the valley.`,
+      draw(g, p) { const mw = Math.min(g.W * 0.55, (g.H - 40) * 1.4), mh = mw / 1.4, mx = 16, my = 22, MX = (v) => mx + ((v - 3) / 4.5) * mw, MY = (v) => my + ((-0.8 - v) / 3.2) * mh;
+        g.box(mx, my, mw, mh, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); g.text(mx + mw / 2, my + mh + 14, "the lab's map: w from 3 to 7.5, b from −4 to −0.8", { size: 11, color: "ink2" });
+        g.line(PATH.map(([u, v]) => [MX(u), MY(v)]), { color: "s2", lw: 1.6, alpha: 0.6 });
+        const x0 = MX(W0), y0 = MY(B0), u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.55, 0.9), n = Math.hypot(GW, GB);
+        g.dot(x0, y0, 5, { tone: "ink" });
+        const dx = (-GW * mw) / 4.5, dy = (GB * mh) / 3.2, dl = Math.hypot(dx, dy), far = [x0 + (dx / dl) * 2 * mw, y0 + (dy / dl) * 2 * mw];
+        g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(mx, my, mw, mh); g.ctx.clip(); g.arrow(x0, y0, far[0], far[1], { p: u * 0.5, color: "s2", lw: 2.2 }); g.ctx.restore();
+        const cx = MX(W0 - LR * C * GW / n), cy = MY(B0 - LR * C * GB / n); g.arrow(x0, y0, cx, cy, { p: v, color: "s3", lw: 2.6, head: 6 }); g.ring(x0, y0, 14, { tone: "s3", alpha: v }); g.text(x0 + 18, y0 - 12, "clipped step", { size: 11.5, color: "s3", bold: true, align: "left", alpha: v });
+        const tx = mx + mw + 16, tw = g.W - tx - 10; let y = 30;
+        [[`‖g‖ = ${n.toFixed(1)} > c = ${C}`, { bold: true }], ["plain step: 0.3 · g", { color: "s2", bold: true, alpha: u }], [`length ${(LR * n).toFixed(1)}, off the map`, { alpha: u }],
+          ["clipped: g · min(1, c/‖g‖)", { color: "s3", bold: true, alpha: v }], [`factor ${(C / n).toFixed(4)}, step length ${(LR * C).toFixed(2)}`, { alpha: v }], ["same direction, safe length", { color: "ink2", alpha: g.seg(p, 0.9, 1) }]]
+          .forEach(([t, o]) => { y += g.wrap(tx, y, t, tw, { size: 12.5, bold: !!o.bold, color: o.color || "ink", alpha: o.alpha ?? 1 }) + 6; }); } },
+  ];
+  L.flow({ title: "Watch BPTT run: forward, error back through time, sum, truncate, clip", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -83,5 +83,106 @@ function draw() {
 }
 gen(); init(); draw();
 L.preview(ui.els.play, () => { train(); step++; if (step < 1500) return true; adv = Xte.map((x, i) => attack(x, Yte[i])); return false; }, init, { draw });
+
+// ---- mechanism flow: one test point attacked by FGSM and PGD, then adversarial training (own seeded copy of the lab's data and network) ----
+(() => {
+  const R8 = L.Random(8), mk = (n) => { const D = L.data.moons(n, R8, 0.12); return { X: D.X.map((p) => [p[0] * 0.45, p[1] * 0.45]), y: D.y }; };
+  const tr = mk(200), te = mk(200), EPS = 0.15, XL = [-0.7, 1.15], YL = [-0.5, 0.75], NP = 4 * HD + 1;
+  const newNet = () => { const R = L.Random(4); return { W1: L.range(HD).map(() => [R.n(0, 1), R.n(0, 1)]), b1: new Array(HD).fill(0), w2: L.range(HD).map(() => R.n(0, 0.3)), b2: 0, m: new Float64Array(NP), v: new Float64Array(NP), t: 0 }; };
+  const out = (N, x) => { let o = N.b2; for (let j = 0; j < HD; j++) { const z = N.W1[j][0] * x[0] + N.W1[j][1] * x[1] + N.b1[j]; if (z > 0) o += N.w2[j] * z; } return o; };
+  const gx = (N, x, y) => { const d = L.sigmoid(out(N, x)) - y, g = [0, 0]; for (let j = 0; j < HD; j++) if (N.W1[j][0] * x[0] + N.W1[j][1] * x[1] + N.b1[j] > 0) { g[0] += d * N.w2[j] * N.W1[j][0]; g[1] += d * N.w2[j] * N.W1[j][1]; } return g; };
+  const fgsm = (N, x, y) => { const g = gx(N, x, y); return [x[0] + EPS * Math.sign(g[0]), x[1] + EPS * Math.sign(g[1])]; };
+  const pgd = (N, x, y) => { let a = x.slice(); const path = [a]; for (let s = 0; s < 10; s++) { const g = gx(N, a, y); a = a.map((v, k) => L.clamp(v + 0.25 * EPS * Math.sign(g[k]), x[k] - EPS, x[k] + EPS)); path.push(a); } return path; };
+  function trainStep(N, R, advT) { // the lab's step: batch 32, Adam lr 0.01; advT replaces each example by its PGD version
+    const G = new Float64Array(NP);
+    for (let t = 0; t < 32; t++) { const i = R.int(200), y = tr.y[i], x = advT ? pgd(N, tr.X[i], y)[10] : tr.X[i], z = N.W1.map((w, j) => w[0] * x[0] + w[1] * x[1] + N.b1[j]);
+      let o = N.b2; for (let j = 0; j < HD; j++) if (z[j] > 0) o += N.w2[j] * z[j]; const d = (L.sigmoid(o) - y) / 32; G[NP - 1] += d;
+      for (let j = 0; j < HD; j++) if (z[j] > 0) { const c = d * N.w2[j]; G[3 * HD + j] += d * z[j]; G[2 * HD + j] += c; G[2 * j] += c * x[0]; G[2 * j + 1] += c * x[1]; } }
+    N.t++; const b1c = 1 - 0.9 ** N.t, b2c = 1 - 0.999 ** N.t;
+    const upd = (k, val) => { N.m[k] = 0.9 * N.m[k] + 0.1 * G[k]; N.v[k] = 0.999 * N.v[k] + 0.001 * G[k] * G[k]; return val - (0.01 * N.m[k] / b1c) / (Math.sqrt(N.v[k] / b2c) + 1e-8); };
+    for (let j = 0; j < HD; j++) { N.W1[j][0] = upd(2 * j, N.W1[j][0]); N.W1[j][1] = upd(2 * j + 1, N.W1[j][1]); N.b1[j] = upd(2 * HD + j, N.b1[j]); N.w2[j] = upd(3 * HD + j, N.w2[j]); }
+    N.b2 = upd(NP - 1, N.b2);
+  }
+  const NX = 56, NY = 38;
+  function summary(N) { // field grid, boundary segments, clean and robust accuracy, attacks on all test points
+    const Z = L.range(NY + 1).map((r) => L.range(NX + 1).map((c) => out(N, [XL[0] + (c / NX) * (XL[1] - XL[0]), YL[1] - (r / NY) * (YL[1] - YL[0])])));
+    const seg = []; for (let r = 0; r < NY; r++) for (let c = 0; c < NX; c++) { const v = [Z[r][c], Z[r][c + 1], Z[r + 1][c + 1], Z[r + 1][c]], P = [[c, r], [c + 1, r], [c + 1, r + 1], [c, r + 1]], q = [];
+      for (let e = 0; e < 4; e++) { const a = v[e], b = v[(e + 1) % 4]; if ((a > 0) !== (b > 0)) { const f = a / (a - b), A = P[e], B = P[(e + 1) % 4]; q.push([A[0] + f * (B[0] - A[0]), A[1] + f * (B[1] - A[1])]); } }
+      for (let k = 0; k + 1 < q.length; k += 2) seg.push([q[k], q[k + 1]]); }
+    const ok = te.X.map((x, i) => (out(N, x) > 0 ? 1 : 0) === te.y[i]), at = te.X.map((x, i) => pgd(N, x, te.y[i])[10]), okA = at.map((a, i) => (out(N, a) > 0 ? 1 : 0) === te.y[i]);
+    return { Z, seg, ok, at, okA, clean: L.mean(ok.map(Number)), rob: L.mean(okA.map(Number)) };
+  }
+  const STD = newNet(), RS = L.Random(5); for (let s = 0; s < 1500; s++) trainStep(STD, RS, false);
+  const S0 = summary(STD), py = (N, x, y) => { const p = L.sigmoid(out(N, x)); return y ? p : 1 - p; };
+  // the example: a correct point that FGSM does not flip but PGD does (else any point PGD flips), most confident first
+  const cand = L.range(200).filter((i) => S0.ok[i] && !S0.okA[i]), soft = cand.filter((i) => (out(STD, fgsm(STD, te.X[i], te.y[i])) > 0 ? 1 : 0) === te.y[i]);
+  const I = (soft.length ? soft : cand).sort((a, b) => py(STD, te.X[b], te.y[b]) - py(STD, te.X[a], te.y[a]))[0] ?? 0;
+  const x0 = te.X[I], y0 = te.y[I], G0 = gx(STD, x0, y0), f2 = (v) => (Math.abs(v) < 0.01 ? v.toExponential(1) : v.toFixed(2)).replace("-", "−"), xf = fgsm(STD, x0, y0), PP = pgd(STD, x0, y0), p0 = py(STD, x0, y0), pf = py(STD, xf, y0), pp = py(STD, PP[10], y0);
+  const flipF = (out(STD, xf) > 0 ? 1 : 0) !== y0, nLost = L.range(200).filter((i) => S0.ok[i] && !S0.okA[i]).length;
+  const RB = L.Random(21), batch = L.range(32).map(() => RB.int(200)).map((i) => ({ i, a: pgd(STD, tr.X[i], tr.y[i])[10] }));
+  let ADV = null, S1 = null, started = false, done = 0;
+  const lazy = () => { if (started) return; started = true; const N = newNet(), R = L.Random(5);
+    const slice = () => { for (let k = 0; k < 60 && done < 1500; k++, done++) trainStep(N, R, true); if (done < 1500) setTimeout(slice, 0); else { ADV = N; S1 = summary(N); } api.redraw(); }; setTimeout(slice, 20); };
+  const box = (g) => { const pw = Math.min(g.W * 0.6, (g.H - 24) * 1.85 / 1.25), ph = pw * 1.25 / 1.85; return { ox: 10, oy: (g.H - ph) / 2, pw, ph }; };
+  const M = (g, p) => { const b = box(g); return [b.ox + ((p[0] - XL[0]) / 1.85) * b.pw, b.oy + ((YL[1] - p[1]) / 1.25) * b.ph]; };
+  function plot(g, S, { pts = 1 } = {}) {
+    const b = box(g), cw = b.pw / NX, ch = b.ph / NY, ctx = g.ctx;
+    g.box(b.ox, b.oy, b.pw, b.ph, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+    if (S) { const key = [g.c("s1"), g.c("s2"), g.c("surface")].join();
+      if (!S.img || S.img.key !== key) { const cv = document.createElement("canvas"), c0 = L.hex2rgb(g.c("s1")), c1 = L.hex2rgb(g.c("s2")), bg = L.hex2rgb(g.c("surface")); cv.width = NX + 1; cv.height = NY + 1; cv.key = key;
+        const cx = cv.getContext("2d"), im = cx.createImageData(NX + 1, NY + 1); S.Z.forEach((row, r) => row.forEach((v, c) => { const q = L.sigmoid(v), m = L.mix(bg, q > 0.5 ? c1 : c0, Math.min(0.5, Math.abs(q - 0.5) * 1.3)), k = 4 * (r * (NX + 1) + c); im.data[k] = m[0]; im.data[k + 1] = m[1]; im.data[k + 2] = m[2]; im.data[k + 3] = 255; }));
+        cx.putImageData(im, 0, 0); S.img = cv; }
+      ctx.save(); ctx.imageSmoothingEnabled = true; ctx.drawImage(S.img, 0.5, 0.5, NX, NY, b.ox, b.oy, b.pw, b.ph); ctx.restore();
+      ctx.save(); ctx.strokeStyle = g.c("ink"); ctx.lineWidth = 2; ctx.beginPath(); S.seg.forEach(([a, q]) => { ctx.moveTo(b.ox + a[0] * cw, b.oy + a[1] * ch); ctx.lineTo(b.ox + q[0] * cw, b.oy + q[1] * ch); }); ctx.stroke(); ctx.restore(); }
+    te.X.forEach((x, i) => { const [X, Y] = M(g, x); g.dot(X, Y, 2.6, { tone: te.y[i] ? "s2" : "s1", alpha: pts }); });
+  }
+  const sq = (g, x, a = 1) => { const [X1, Y1] = M(g, [x[0] - EPS, x[1] + EPS]), [X2, Y2] = M(g, [x[0] + EPS, x[1] - EPS]); g.box(X1, Y1, X2 - X1, Y2 - Y1, { fill: g.a("accent", 0.08), stroke: "accent", r: 1, lw: 1.6, dash: [4, 3], alpha: a }); };
+  const tone = y0 ? "s2" : "s1", side = (g) => box(g).ox + box(g).pw + 16, pc = (v) => (100 * v).toFixed(1) + "%";
+  const panel = (g, rows, a = 1) => { const x = side(g), w = g.W - x - 10; let y = 22; rows.forEach(([s, o = {}]) => { if (o.gap) { y += o.gap; return; } y += g.wrap(x, y, s, w, { size: o.size || 12.5, bold: !!o.bold, color: o.color || "ink", alpha: (o.alpha ?? 1) * a }) + 4; }); };
+  const pt = (g, x, o = {}) => { const [X, Y] = M(g, x); g.dot(X, Y, o.r || 5.5, { tone, stroke: "ink", lw: 1.5, alpha: o.alpha ?? 1 }); return [X, Y]; };
+  const cross = (g, x, a = 1) => { const [X, Y] = M(g, x); g.line([[X - 5, Y - 5], [X + 5, Y + 5]], { color: tone, lw: 2.6, alpha: a }); g.line([[X - 5, Y + 5], [X + 5, Y - 5]], { color: tone, lw: 2.6, alpha: a }); };
+  const steps = [
+    { how: 0, title: "Pick a point and a budget", dur: 3,
+      text: `A test point of class ${y0} that the trained network gets right: $p(y{=}${y0}\\mid\\mathbf x) = ${p0.toFixed(2)}$. The budget $\\epsilon = 0.15$ lets each coordinate move by at most 0.15: the dashed square. The flow trains its own copy of the lab's network (same data and start, fixed batches).`,
+      draw(g, p) { plot(g, S0, { pts: 0.45 }); sq(g, x0, g.seg(p, 0.3, 0.7)); pt(g, x0, { r: 4 + 2 * g.seg(p, 0, 0.3) });
+        panel(g, [["the input", { bold: true }], [`x = (${x0[0].toFixed(2)}, ${x0[1].toFixed(2)}),  y = ${y0}`], [`p(y | x) = ${p0.toFixed(2)}`, { color: "good" }], ["", { gap: 10 }], ["the budget", { bold: true, alpha: g.seg(p, 0.3, 0.7) }], ["‖δ‖∞ ≤ ε = 0.15: any point inside the square is allowed", { alpha: g.seg(p, 0.3, 0.7) }]]); } },
+    { how: 1, title: "FGSM: one step along the sign of the gradient", dur: 4,
+      text: `The gradient of the loss with respect to the input is (${f2(G0[0])}, ${f2(G0[1])})${p0 > 0.95 ? ": tiny, because the network is sure" : ""}. FGSM keeps only its signs and jumps straight to a corner of the square. Here $p$ only drops from ${p0.toFixed(2)} to ${pf.toFixed(2)}: ${flipF ? "the label flips" : "the label holds"}.`,
+      draw(g, p) { plot(g, S0, { pts: 0.45 }); sq(g, x0); const [X, Y] = pt(g, x0), n = Math.hypot(...G0) || 1, u = g.seg(p, 0, 0.3), v = g.seg(p, 0.4, 0.8);
+        g.arrow(X, Y, X + (G0[0] / n) * 40, Y - (G0[1] / n) * 40, { p: u, color: "ink2", lw: 1.6 });
+        const [Xf, Yf] = M(g, xf); g.arrow(X, Y, Xf, Yf, { p: v, color: "bad", lw: 2 }); if (v > 0.98) cross(g, xf);
+        panel(g, [["gradient ∇ₓL", { bold: true }], [`(${f2(G0[0])}, ${f2(G0[1])})`, { alpha: u }], [`sign: (${Math.sign(G0[0])}, ${Math.sign(G0[1])})  →  x + 0.15 · sign`, { alpha: g.seg(p, 0.3, 0.5) }], ["", { gap: 10 }],
+          ["after one step", { bold: true, alpha: v }], [`p(y | x′) = ${pf.toFixed(2)}`, { color: flipF ? "bad" : "good", alpha: v }], [flipF ? "label flipped" : "still correct: the corner is not the worst point", { alpha: g.seg(p, 0.8, 1) }]]); } },
+    { how: 2, title: "PGD: small steps, projected back into the box", dur: 4.5,
+      text: `PGD takes 10 steps of $0.25\\,\\epsilon$, each along the sign of the gradient at the current point, and clips back into the square after each one. It can follow the boundary: $p$ falls to ${pp.toFixed(2)} and the label flips.`,
+      draw(g, p) { plot(g, S0, { pts: 0.45 }); sq(g, x0); pt(g, x0); const k = Math.min(10, Math.floor(g.seg(p, 0, 0.85) * 10.99)), path = PP.slice(0, k + 1).map((q) => M(g, q));
+        g.line(path, { color: "bad", lw: 2 }); path.slice(1).forEach(([X, Y]) => g.dot(X, Y, 2.4, { tone: "bad" })); if (k === 10) cross(g, PP[10]);
+        const pk = py(STD, PP[k], y0);
+        panel(g, [["PGD, 10 steps of 0.0375", { bold: true }], [`step ${k} of 10`], [`p(y | x′) = ${pk.toFixed(2)}`, { color: (out(STD, PP[k]) > 0 ? 1 : 0) === y0 ? "good" : "bad" }], ["", { gap: 10 }], ["each step: move by 0.0375 · sign(∇ₓL), then clip each coordinate to x ± 0.15", { size: 12, color: "ink2" }]]); } },
+    { how: 2, title: "Attack every test point", dur: 3.5,
+      text: `The same PGD attack on all 200 test points: ${nLost} correct points are pushed across the boundary (red arrows). Accuracy falls from ${pc(S0.clean)} to ${pc(S0.rob)}, although no point moved by more than 0.15 per coordinate.`,
+      draw(g, p) { plot(g, S0, { pts: 0.5 }); const u = g.seg(p, 0.1, 0.8);
+        te.X.forEach((x, i) => { if (!S0.ok[i] || S0.okA[i]) return; const [X, Y] = M(g, x), [A, B] = M(g, S0.at[i]); g.arrow(X, Y, A, B, { p: u, color: "bad", lw: 1.3, head: 5 }); });
+        panel(g, [["standard training", { bold: true }], [`clean accuracy ${pc(S0.clean)}`], [`under attack ${pc(S0.rob)}`, { color: "bad", alpha: g.seg(p, 0.6, 0.9) }], [`${nLost} points flipped`, { alpha: g.seg(p, 0.6, 0.9) }]]); } },
+    { how: 3, title: "Adversarial training: train on the attacked batch", dur: 4,
+      text: "Each training batch of 32 points is replaced by its PGD versions (the inner max), and the weights take their gradient step on those (the outer min). The lab does this for 1,500 steps; the flow trains its own robust copy in the background when you first play or step it.",
+      draw(g, p) { plot(g, S0, { pts: 0.15 }); const u = g.seg(p, 0.1, 0.6);
+        batch.forEach(({ i, a }) => { const x = tr.X[i], [X, Y] = M(g, x), [A, B] = M(g, a); g.dot(X, Y, 3, { tone: tr.y[i] ? "s2" : "s1", alpha: 1 - 0.6 * u }); g.dot(g.lerp(X, A, u), g.lerp(Y, B, u), 3.4, { tone: tr.y[i] ? "s2" : "s1", stroke: "ink", lw: 1 }); });
+        panel(g, [["one training step", { bold: true }], ["1. sample 32 training points"], ["2. attack each with PGD (ε = 0.15)", { alpha: g.seg(p, 0.1, 0.4) }], ["3. gradient step on the loss of the attacked points", { alpha: g.seg(p, 0.6, 0.8) }], ["", { gap: 10 }],
+          [ADV ? "robust copy trained: next step" : started ? `training the robust copy: ${done} of 1,500 steps` : "press ▶ or ▶| to train the robust copy", { color: "ink2", size: 12, alpha: g.seg(p, 0.7, 1) }]]); } },
+    { how: 3, title: "The boundary moves away from the data", dur: 4,
+      text: "After 1,500 attacked batches the boundary keeps a margin around the training points. The same PGD attack with the same budget now flips far fewer points, at a small cost in clean accuracy (numbers on the right).",
+      draw(g, p) {
+        if (!S1) { plot(g, S0, { pts: 0.45 }); panel(g, [["training the robust copy…", { bold: true }], [`${done} of 1,500 steps`]]); return; }
+        plot(g, S1, { pts: 0.5 }); const u = g.seg(p, 0.3, 0.8);
+        te.X.forEach((x, i) => { if (!S1.ok[i] || S1.okA[i]) return; const [X, Y] = M(g, x), [A, B] = M(g, S1.at[i]); g.arrow(X, Y, A, B, { p: u, color: "bad", lw: 1.3, head: 5 }); });
+        sq(g, x0); pt(g, x0); const PA = pgd(ADV, x0, y0)[10], okA = (out(ADV, PA) > 0 ? 1 : 0) === y0;
+        panel(g, [["standard → adversarial", { bold: true }], [`clean: ${pc(S0.clean)} → ${pc(S1.clean)}`], [`under attack: ${pc(S0.rob)} → ${pc(S1.rob)}`, { color: "good", alpha: g.seg(p, 0.5, 0.9) }], ["", { gap: 10 }],
+          [`our point after PGD: p = ${py(ADV, PA, y0).toFixed(2)} (${okA ? "still correct" : "still flipped"})`, { alpha: g.seg(p, 0.7, 1) }]]); } },
+  ];
+  const api = L.flow({ title: "Watch an attack run: FGSM, PGD and adversarial training on the lab's moons", steps, height: (w) => Math.max(300, Math.min(400, w * 0.6)) });
+  ["flowstep", "click", "keydown"].forEach((e) => api.section.addEventListener(e, lazy));
+  if (/flow=/.test(location.hash)) lazy(); // a link straight to a step counts as opening the flow
+})();
 </script>
 </body></html>

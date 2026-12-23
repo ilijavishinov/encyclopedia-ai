@@ -125,5 +125,60 @@ function draw() {
 const loop = L.loop(() => { if (shown >= E) shown = 1; shown = Math.min(E, Math.ceil(shown * 1.04 + 0.5)); if (shown >= kept().stop && shown < E) { shown = E; look = kept().keep; draw(); return false; } draw(); if (shown >= E) return false; });
 L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
 init(); draw();
+
+// ---- mechanism flow: the lab's default run epoch by epoch: validate, keep the best copy, count patience, stop, restore ----
+(() => {
+  const S0 = S, PAT = PATS[ui.v.pat], [BEST, STOP] = rule(S0.val, PAT), M = ui.v.m, EX = Math.min(E, Math.max(140, Math.ceil((STOP * 1.15) / 10) * 10));
+  const trace = L.range(EX + 1).map((e) => { let b = 0; for (let q = 1; q <= e; q++) if (S0.val[q] < S0.val[b]) b = q; return { b, wait: e - b }; });
+  const ymax = Math.max(...S0.val.slice(0, EX + 1), ...S0.train.slice(0, EX + 1)) * 1.05;
+  const chart = (g) => ({ x: 50, y: 18, w: g.W - 240, h: g.H - 64 }), side = (g) => g.W - 176;
+  function curves(g, upto, { best = null, shade = null } = {}) {
+    const R = chart(g), X = (e) => R.x + (e / EX) * R.w, Y = (v) => R.y + R.h - (v / ymax) * R.h;
+    g.line([[R.x, R.y], [R.x, R.y + R.h], [R.x + R.w, R.y + R.h]], { color: "axis", lw: 1 });
+    L.range(Math.floor(EX / 20) + 1).map((k) => k * 20).forEach((e) => { if ((e / 20) % (EX > 200 ? 2 : 1) === 0) g.text(X(e), R.y + R.h + 11, String(e), { size: 10.5, color: "ink2" }); });
+    [0, ymax / 2].forEach((v) => g.text(R.x - 6, Y(v), v.toFixed(2), { size: 10.5, color: "ink2", align: "right" }));
+    g.text(R.x + R.w / 2, R.y + R.h + 26, "epoch", { size: 11, color: "ink2" });
+    if (shade) g.box(X(shade[0]), R.y, X(shade[1]) - X(shade[0]), R.h, { fill: g.a("s4", 0.18), stroke: g.a("s4", 0.18), r: 0, lw: 0 });
+    const k = Math.floor(upto); g.line(L.range(k + 1).map((e) => [X(e), Y(S0.train[e])]), { color: "s1", lw: 2 }); g.line(L.range(k + 1).map((e) => [X(e), Y(S0.val[e])]), { color: "s2", lw: 1.8 });
+    g.dot(X(k), Y(S0.val[k]), 3.5, { tone: "s2" }); if (best != null) g.dot(X(best), Y(S0.val[best]), 6, { tone: "s2", stroke: "ink", lw: 1.5 });
+    g.text(R.x + 6, R.y + 8, "validation", { size: 11.5, color: "s2", bold: true, align: "left" }); g.text(R.x + 6, R.y + 24, "training", { size: 11.5, color: "s1", bold: true, align: "left" });
+    return { X, Y };
+  }
+  const card = (g, y, title, val, o = {}) => { const x = side(g), w = 166; g.box(x, y, w, 44, { tone: o.tone || null, fill: o.tone ? undefined : "surface", stroke: o.tone || "axis", r: 6, lw: 1.2, glow: o.glow || 0 }); g.text(x + 8, y + 12, title, { size: 11, color: "ink2", align: "left" }); g.text(x + 8, y + 30, val, { size: 13, bold: true, align: "left", max: w - 14 }); };
+  function fit(g, w, { pts = true, top = 14 } = {}) {
+    const R = { x: 40, y: top, w: g.W - 60, h: g.H - top - 26 }, X = (x) => R.x + ((x + 1) / 2) * R.w, Y = (y) => R.y + ((2.6 - y) / 5.2) * R.h;
+    g.box(R.x, R.y, R.w, R.h, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(R.x, R.y, R.w, R.h); g.ctx.clip();
+    g.line(GRID.map((x, i) => [X(x), Y(GY[i])]), { color: "s3", lw: 2, dash: [6, 4] });
+    (w || []).forEach(([ww, tone, lw]) => g.line(GRID.map((x, i) => [X(x), Y(dotp(GP[i], ww))]), { color: tone, lw })); g.ctx.restore();
+    if (pts) { S0.tr.x.forEach((x, i) => g.dot(X(x), Y(S0.tr.y[i]), 4, { tone: "s1" })); S0.va.x.slice(0, M).forEach((x, i) => g.dot(X(x), Y(S0.va.y[i]), 4, { fill: "surface", stroke: "s2", lw: 2 })); }
+    return { X, Y };
+  }
+  const steps = [
+    { how: 0, title: "Set validation data aside", dur: 3.5,
+      text: `The lab's default data: ${N} training points (filled) drive the weight updates, ${M} validation points (rings) are only ever looked at. The model has ${P} features, more than there are training points, so it can end up chasing noise.`,
+      draw(g, p) { fit(g, [], { pts: true }); g.text(g.W - 30, 28, "dashed: the true curve", { size: 11.5, color: "s3", align: "right", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "After every epoch, measure the validation error", dur: 4,
+      text: "Each epoch is one pass of mini-batch gradient descent over the training points, followed by one look at the validation error. The training error keeps falling; the validation error falls fast, then flattens out and wobbles.",
+      draw(g, p) { const e = Math.round(g.seg(p, 0, 0.95) * BEST * 0.6); curves(g, e); card(g, 18, "epoch", String(e)); card(g, 70, "training error", S0.train[e].toFixed(3), { tone: "s1" }); card(g, 122, "validation error", S0.val[e].toFixed(3), { tone: "s2" }); } },
+    { how: 2, title: "New best? Save a copy of the weights", dur: 4.5,
+      text: `Whenever the validation error is the lowest so far, the current weights are copied aside (the ringed dot). Here the last new best comes at epoch ${BEST}, with validation error ${S0.val[BEST].toFixed(3)}.`,
+      draw(g, p) { const e = Math.round(g.lerp(BEST * 0.6, BEST, g.seg(p, 0, 0.9))), t = trace[e], fresh = t.wait === 0; curves(g, e, { best: t.b });
+        card(g, 18, "epoch", String(e)); card(g, 70, "validation error", S0.val[e].toFixed(3), { tone: "s2" }); card(g, 122, "saved copy", `epoch ${t.b} (${S0.val[t.b].toFixed(3)})`, { tone: fresh ? "accent" : null, glow: fresh ? 1 : 0 }); } },
+    { how: 3, title: `Count the checks without progress: patience ${PAT}`, dur: 5,
+      text: `After epoch ${BEST} no check beats the saved copy. A counter grows by one per epoch and would reset on a new best. When it reaches the patience of ${PAT}, at epoch ${STOP}, training stops. A single bad epoch is not enough, because the curve is jagged.`,
+      draw(g, p) { const e = Math.round(g.lerp(BEST, STOP, g.seg(p, 0, 0.85))), t = trace[e]; curves(g, e, { best: t.b, shade: [BEST, e] });
+        card(g, 18, "epoch", String(e)); card(g, 70, "saved copy", `epoch ${t.b}`);
+        const x = side(g), y = 130, n = PAT, cols = Math.min(n, 10), c = 166 / cols; g.text(x, y - 6, `no progress: ${t.wait} of ${PAT}`, { size: 12, bold: true, align: "left" });
+        for (let k = 0; k < Math.min(n, 100); k++) g.box(x + (k % cols) * c + 1, y + 4 + Math.floor(k / cols) * (c + 2), c - 3, c - 3, { fill: k < t.wait ? "s4" : "surface", stroke: "s4", r: 2, lw: 1 });
+        if (e >= STOP) g.chip(x + 83, y + 26 + Math.ceil(Math.min(n, 100) / cols) * (c + 2), "stop", { tone: "bad", size: 12 }); } },
+    { how: 4, title: "Restore the saved copy", dur: 4.5,
+      text: `The last weights are from epoch ${STOP}, ${PAT} checks past the best. Training goes back to epoch ${BEST}. Its error on new data is ${S0.truth[BEST].toFixed(2)}; the weights at the stop give ${S0.truth[STOP].toFixed(2)}, and all ${E.toLocaleString("en")} epochs would give ${S0.truth[E].toFixed(2)}.`,
+      draw(g, p) { const a = g.seg(p, 0, 0.3), b = g.seg(p, 0.35, 0.7);
+        fit(g, [[S0.W[E], g.a("ink2", 0.55 * a), 1.4], [S0.W[STOP], g.a("s7", 0.5 * (1 - b) + 0.25), 1.6], [S0.W[BEST], g.a("s7", b), 2.8]], { pts: true, top: 62 });
+        const x = g.W - 30; g.text(x, 12, `kept: epoch ${BEST}, error on new data ${S0.truth[BEST].toFixed(2)}`, { size: 12, bold: true, color: "s7", align: "right", alpha: b });
+        g.text(x, 30, `stopped at epoch ${STOP}: ${S0.truth[STOP].toFixed(2)}`, { size: 11.5, color: "ink2", align: "right" }); g.text(x, 48, `all ${E.toLocaleString("en")} epochs (grey): ${S0.truth[E].toFixed(2)}`, { size: 11.5, color: "ink2", align: "right", alpha: a }); } },
+  ];
+  L.flow({ title: "Watch early stopping run: validate, save the best, wait, stop, restore", steps, height: (w) => Math.max(300, Math.min(360, w * 0.54)) });
+})();
 </script>
 </body></html>
