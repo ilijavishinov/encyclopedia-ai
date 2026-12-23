@@ -107,6 +107,62 @@ function draw() {
   L.readout("#ro", Object.assign({ "dense training step": step, "test accuracy (current net)": L.pct(acc(), 1), "non-zero weights": `${nz} / ${tot}` }, lot ? { [`ticket @${L.pct(lot.s, 0)}, rewound: 150 / 1500 steps`]: `${L.pct(lot.rewindEarly, 0)} / ${L.pct(lot.rewind, 0)}`, "same mask, random re-init": `${L.pct(lot.reinitEarly, 0)} / ${L.pct(lot.reinit, 0)}` } : {}));
 }
 gen(); init(); draw();
+// ---- mechanism flow: magnitude pruning, fine-tuning and a lottery ticket on a tiny 2 → 16 → 1 network (own toy, trains in ~20 ms) ----
+(() => {
+  const NH = 16, Rd = L.Random(21), mk = (n) => L.range(n).map(() => { const x = [2 * Rd.u() - 1, 2 * Rd.u() - 1]; return [x, x[0] ** 2 + x[1] ** 2 < 0.45 ? 1 : 0]; }), TR = mk(150), TE = mk(300);
+  const Ri = L.Random(5), P0 = { W: L.range(NH).map(() => [Ri.n(0, 1.5), Ri.n(0, 1.5)]), b: L.range(NH).map(() => Ri.n(0, 0.5)), v: L.range(NH).map(() => Ri.n(0, 0.5)), c: 0 };
+  const cp = (P) => ({ W: P.W.map((r) => r.slice()), b: P.b.slice(), v: P.v.slice(), c: P.c });
+  const out = (P, x) => { let o = P.c; for (let j = 0; j < NH; j++) { const z = P.W[j][0] * x[0] + P.W[j][1] * x[1] + P.b[j]; if (z > 0) o += P.v[j] * z; } return o; };
+  function fit(P0_, M, steps) { const P = cp(P0_), st = new Map(); let t = 0; const ad = (arr, i, gv, key) => { const s = st.get(key) || [0, 0]; s[0] = 0.9 * s[0] + 0.1 * gv; s[1] = 0.999 * s[1] + 0.001 * gv * gv; st.set(key, s); arr[i] -= 0.05 * (s[0] / (1 - 0.9 ** t)) / (Math.sqrt(s[1] / (1 - 0.999 ** t)) + 1e-8); };
+    for (let k = 0; k < steps; k++) { t++; const gW = P.W.map(() => [0, 0]), gb = new Array(NH).fill(0), gv = new Array(NH).fill(0); let gc = 0;
+      for (const [x, y] of TR) { const z = P.W.map((w, j) => w[0] * x[0] + w[1] * x[1] + P.b[j]), o = P.c + L.sum(z.map((v, j) => (v > 0 ? P.v[j] * v : 0))), d = (L.sigmoid(o) - y) / TR.length; gc += d;
+        for (let j = 0; j < NH; j++) if (z[j] > 0) { gv[j] += d * z[j]; const e = d * P.v[j]; gb[j] += e; gW[j][0] += e * x[0]; gW[j][1] += e * x[1]; } }
+      for (let j = 0; j < NH; j++) { for (const i of [0, 1]) { if (M && !M[j * 3 + i]) P.W[j][i] = 0; else ad(P.W[j], i, gW[j][i], j * 3 + i); } if (M && !M[j * 3 + 2]) P.v[j] = 0; else ad(P.v, j, gv[j], j * 3 + 2); ad(P.b, j, gb[j], 100 + j); }
+      const cc = [P.c]; ad(cc, 0, gc, 999); P.c = cc[0]; }
+    return P; }
+  const flat = (P) => L.range(NH).flatMap((j) => [P.W[j][0], P.W[j][1], P.v[j]]), acc = (P) => L.mean(TE.map(([x, y]) => +((out(P, x) > 0 ? 1 : 0) === y)));
+  const layerOf = (k) => (k % 3 === 2 ? 1 : 0), maskOf = (P, s) => { const a = flat(P).map(Math.abs), thr = [0, 1].map((l) => { const v = a.filter((_, k) => layerOf(k) === l).sort((p, q) => p - q); return v[Math.floor(s * v.length)]; }); return a.map((v, k) => v >= thr[layerOf(k)]); };   // magnitude ranking within each layer
+  const apply = (P, M) => { const Q = cp(P); for (let j = 0; j < NH; j++) { if (!M[j * 3]) Q.W[j][0] = 0; if (!M[j * 3 + 1]) Q.W[j][1] = 0; if (!M[j * 3 + 2]) Q.v[j] = 0; } return Q; };
+  const D50 = fit(P0, null, 50), DN = fit(P0, null, 400), M1 = maskOf(DN, 0.5), PR1 = apply(DN, M1), FT1 = fit(PR1, M1, 200), M2 = maskOf(FT1, 0.7), PR2 = apply(FT1, M2), FT2 = fit(PR2, M2, 200);
+  const Rr = L.Random(9), RE = { W: P0.W.map(() => [Rr.n(0, 1.5), Rr.n(0, 1.5)]), b: P0.b.map(() => Rr.n(0, 0.5)), v: P0.v.map(() => Rr.n(0, 0.5)), c: 0 };
+  const LT = fit(apply(P0, M2), M2, 400), RI = fit(apply(RE, M2), M2, 400);
+  const A = { d0: acc(P0), d50: acc(D50), dn: acc(DN), pr1: acc(PR1), ft1: acc(FT1), pr2: acc(PR2), ft2: acc(FT2), lt: acc(LT), ri: acc(RI) }, NW = 3 * NH;
+  const G = 30, field = (P) => L.range(G).map((r) => L.range(G).map((c) => L.sigmoid(out(P, [-1 + (2 * (c + 0.5)) / G, 1 - (2 * (r + 0.5)) / G]))));
+  const F = { d0: field(P0), d50: field(D50), dn: field(DN), pr1: field(PR1), ft1: field(FT1), pr2: field(PR2), ft2: field(FT2), lt: field(LT), ri: field(RI) };
+  function region(g, x, y, w, Fm, label, a) { const cs = w / G; for (let r = 0; r < G; r++) for (let c = 0; c < G; c++) { const p = Fm[r][c]; g.ctx.fillStyle = g.a(p > 0.5 ? "s2" : "s1", 0.1 + 0.55 * Math.abs(p - 0.5)); g.ctx.fillRect(x + c * cs, y + r * cs, cs + 0.5, cs + 0.5); }
+    TE.slice(0, 120).forEach(([[u, v], k]) => g.dot(x + ((u + 1) / 2) * w, y + ((1 - v) / 2) * w, 1.8, { tone: k ? "s2" : "s1" })); g.ctx.strokeStyle = g.c("axis"); g.ctx.strokeRect(x, y, w, w);
+    g.text(x + w / 2, y + w + 12, label, { size: 11.5, bold: true }); if (a != null) g.text(x + w / 2, y + w + 28, `test accuracy ${L.pct(a, 1)}`, { size: 11, color: "ink2" }); }
+  function diagram(g, x, y, w, h, P, M, { u = 1, dropped = null } = {}) { const ix = x + 14, hx = x + w / 2, ox = x + w - 14, Y = (j) => y + 10 + (j / (NH - 1)) * (h - 20), iy = [y + h * 0.35, y + h * 0.65], oy = y + h / 2, fl = flat(P), mx = Math.max(...fl.map(Math.abs));
+    const edge = (a, b, k) => { const on = !M || M[k], gone = dropped && dropped[k]; if (!on && !gone) return; g.line([a, b], { color: fl[k] >= 0 ? "s2" : "s1", lw: 0.5 + 3 * Math.abs(fl[k]) / mx, alpha: gone ? 0.8 * (1 - u) : 0.85 }); };
+    for (let j = 0; j < NH; j++) { edge([ix, iy[0]], [hx, Y(j)], j * 3); edge([ix, iy[1]], [hx, Y(j)], j * 3 + 1); edge([hx, Y(j)], [ox, oy], j * 3 + 2); }
+    iy.forEach((v, k) => g.dot(ix, v, 6, { tone: "ink2", label: k ? "x₂" : "x₁" })); for (let j = 0; j < NH; j++) g.dot(hx, Y(j), 4.5, { tone: "ink2" }); g.dot(ox, oy, 6, { tone: "ink2" }); }
+  const lay = (g) => { const rw = Math.min(g.H - 60, g.W * 0.34); return { rx: g.W - rw - 14, rw, dw: g.W - rw - 40 }; };
+  const steps = [
+    { how: 0, title: "Train the dense network", dur: 4,
+      text: `An own toy so that every step runs instantly: a 2 → 16 → 1 ReLU network with ${NW} weights learns whether a point lies inside a circle. Full-batch Adam, 400 steps: test accuracy ${L.pct(A.d0, 0)} → ${L.pct(A.d50, 0)} → ${L.pct(A.dn, 1)}.`,
+      draw(g, p) { const q = lay(g), k = Math.min(2, Math.floor(g.seg(p, 0, 0.9) * 3)), PP = [P0, D50, DN][k]; diagram(g, 10, 10, q.dw, g.H - 30, PP); region(g, q.rx, 10, q.rw, [F.d0, F.d50, F.dn][k], `after ${[0, 50, 400][k]} steps`, [A.d0, A.d50, A.dn][k]); } },
+    { how: 1, title: "Rank the weights by |w| and cut the smallest half", dur: 4,
+      text: `The ${NW} weights sorted by magnitude, separately for each layer (the output weights are smaller by nature). The threshold is each layer's 50% quantile: the weights below it (grey) get mask 0. In the network, thickness is |w| and colour the sign.`,
+      draw(g, p) { const fl = flat(DN), u = g.seg(p, 0.4, 0.8), y = 34, h = g.H - 84, gap = 30, x0 = 40, wAll = g.W - 60 - gap, bw = wAll / NW;
+        [[0, "input → hidden"], [1, "hidden → output"]].forEach(([l, nm]) => { const ks = L.range(NW).filter((k) => layerOf(k) === l).sort((a, b) => Math.abs(fl[b]) - Math.abs(fl[a])), x = x0 + (l ? (NW * 2) / 3 * bw + gap : 0), w = ks.length * bw, mx = Math.abs(fl[ks[0]]);
+          ks.forEach((k, r) => { const bh = (Math.abs(fl[k]) / mx) * h * g.seg(p, 0, 0.35), keep = M1[k]; g.ctx.fillStyle = g.a(!keep && u > 0 ? "ink2" : fl[k] >= 0 ? "s2" : "s1", !keep ? g.lerp(0.85, 0.3, u) : 0.85); g.ctx.fillRect(x + r * bw + 1, y + h - bh, bw - 2, bh); });
+          g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 }); const thr = Math.min(...ks.filter((k) => M1[k]).map((k) => Math.abs(fl[k]))), ty = y + h - (thr / mx) * h;
+          g.line([[x, ty], [x + w, ty]], { color: "ink", lw: 1.4, dash: [5, 4], alpha: u }); g.text(x + w, ty - 9, `|w| ≥ ${L.fmt(thr, 2)}`, { size: 11, align: "right", alpha: u });
+          g.text(x + w / 2, y - 14, `${nm} (${ks.length})`, { size: 12, bold: true }); g.text(x + w / 4, y + 8, "kept", { size: 11.5, alpha: u }); g.text(x + (3 * w) / 4, y + 8, "pruned", { size: 11.5, color: "ink2", alpha: u }); });
+        g.text(g.W / 2, g.H - 18, "weights, largest |w| first", { size: 11, color: "ink2" }); } },
+    { how: 1, title: "Apply the mask", dur: 3.5,
+      text: `$W_{\\text{pruned}}=\\mathbf m\\odot W$: the small connections vanish. With half of the weights gone and no retraining the test accuracy is ${L.pct(A.pr1, 1)} (dense: ${L.pct(A.dn, 1)}).`,
+      draw(g, p) { const q = lay(g), u = g.seg(p, 0.1, 0.7); diagram(g, 10, 10, q.dw, g.H - 30, DN, M1, { u, dropped: M1.map((m) => !m) }); region(g, q.rx, 10, q.rw, u < 0.5 ? F.dn : F.pr1, u < 0.5 ? "dense" : "50% pruned", u < 0.5 ? A.dn : A.pr1); } },
+    { how: 2, title: "Fine-tune the survivors, then prune again", dur: 5,
+      text: `200 Adam steps on the ${NW / 2} survivors (pruned ones stay at 0): ${L.pct(A.ft1, 1)}. Round 2 cuts to 70%, leaving ${M2.filter(Boolean).length} weights: ${L.pct(A.pr2, 1)} before and ${L.pct(A.ft2, 1)} after another 200 steps.`,
+      draw(g, p) { const q = lay(g), k = Math.min(2, Math.floor(g.seg(p, 0, 0.9) * 3)), PP = [FT1, PR2, FT2][k], MM = [M1, M2, M2][k]; diagram(g, 10, 10, q.dw, g.H - 30, PP, MM);
+        region(g, q.rx, 10, q.rw, [F.ft1, F.pr2, F.ft2][k], ["50%, fine-tuned", "70%, before fine-tuning", "70%, fine-tuned"][k], [A.ft1, A.pr2, A.ft2][k]); } },
+    { how: 3, title: "Lottery ticket: rewind the survivors to their start", dur: 5,
+      text: `Keep the 70% mask, but reset the ${M2.filter(Boolean).length} survivors to their values before training and train 400 steps: ${L.pct(A.lt, 1)}. The same mask with fresh random values reaches ${L.pct(A.ri, 1)}. On a net this small one comparison proves little; the lab repeats it on its 1,720-weight network.`,
+      draw(g, p) { const w = Math.min(g.H - 60, (g.W - 60) / 3); region(g, 10, 10, w, F.ft2, "fine-tuned (round 2)", A.ft2); region(g, 30 + w, 10, w, F.lt, "rewound ticket", g.seg(p, 0.2, 0.5) > 0 ? A.lt : null); region(g, 50 + 2 * w, 10, w, F.ri, "random re-init", g.seg(p, 0.6, 0.9) > 0 ? A.ri : null); } },
+  ];
+  L.flow({ title: "Watch magnitude pruning and a lottery ticket on a tiny network", steps, height: (w) => Math.max(300, Math.min(360, w * 0.5)) });
+})();
 L.preview(ui.els.play, () => { train(); step++; if (step < 2500) return true; net.dense = null; applyMask(); curve = sweep(); return false; }, init, { draw });
 </script>
 </body></html>

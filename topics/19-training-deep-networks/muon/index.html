@@ -89,6 +89,51 @@ function draw() {
   L.readout("#ro", { step, "loss/initial: SGD-m": h ? L.fmt(h[1] / l0, 4) : "1", "Adam": h ? L.fmt(h[2] / l0, 4) : "1", "Muon": h ? L.fmt(h[3] / l0, 4) : "1", "orthogonalised σ range": `${L.fmt(Math.min(...so), 2)} – ${L.fmt(Math.max(...so), 2)}` });
 }
 init(); draw();
+// ---- mechanism flow: three Muon steps on the lab's layer (condition 10², computed at load: 16×16 matrices only) ----
+(() => {
+  const Z = () => L.range(D).map(() => new Array(D).fill(0)), l0 = loss(Z()), RUN = []; let W = Z(), M = Z();
+  for (let t = 1; t <= 3; t++) { const G = grad(W); M = M.map((r, i) => r.map((v, j) => 0.9 * v + G[i][j])); const N = M.map((r, i) => r.map((v, j) => G[i][j] + 0.9 * v)), O = newtonSchulz(N, 5), lr = Math.max(0.02, 1 - t / 300) * 0.08, Wn = W.map((r, i) => r.map((v, j) => v - lr * O[i][j]));
+    const sv = svals(N).sort((a, b) => b - a), ns = L.range(6).map((k) => svals(newtonSchulz(N, k)).sort((a, b) => b - a));
+    RUN.push({ G, M: M.map((r) => r.slice()), N, O, sv, ns, lr, before: loss(W) / l0, after: loss(Wn) / l0, W: W, Wn }); W = Wn; }
+  const band = (a) => a.filter((v) => v > 0.6 && v < 1.25).length, R1 = RUN[0], lgs = (v) => Math.log10(Math.max(1e-4, v)), rng = (a) => `${L.fmt(Math.min(...a), 2)} – ${L.fmt(Math.max(...a), 2)}`, spread = (a) => Math.max(...a) / Math.min(...a);
+  const mat = (g, x, y, s, A, label, o = {}) => { const m = Math.max(...A.flat().map(Math.abs)) || 1; g.matrix(x, y, s, s, A, { lo: -m, hi: m, diverge: true, ...o }); g.text(x + s / 2, y + s + 12, label, { size: 11.5, bold: true, alpha: o.alpha ?? 1 }); };
+  const sbars = (g, x, y, w, h, vals, { tone = "s1", alpha = 1, title, ref = true } = {}) => { const lo = -3.5, hi = 0.7, Y = (v) => y + h - ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * h, bw = w / D;
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis", lw: 1 }); [-3, -2, -1, 0].forEach((v) => g.text(x - 4, Y(v), v ? `10${sup(v)}` : "1", { size: 10.5, align: "right", color: "ink2" }));
+    if (ref) g.line([[x, Y(0)], [x + w, Y(0)]], { color: "ink2", lw: 1, dash: [4, 4] });
+    vals.forEach((v, k) => { const yy = Y(lgs(v)); g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = g.c(tone); g.ctx.fillRect(x + k * bw + 1.5, yy, bw - 3, y + h - yy); g.ctx.restore(); });
+    if (title) g.text(x, y - 10, title, { size: 11.5, bold: true, align: "left", alpha }); };
+  const sup = (v) => String(v).replace("-", "⁻").replace(/\d/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]);
+  const steps = [
+    { how: 0, title: "Gradient and momentum of one weight matrix", dur: 4,
+      text: "The lab's 16×16 linear layer, starting from zero weights. Each step adds the new gradient to the decayed momentum, $M_t=0.9\\,M_{t-1}+G_t$. Shown: the first three gradients and momenta (one colour positive, the other negative).",
+      draw(g, p) { const s = Math.min((g.W - 80) / 3, (g.H - 70) / 2), gx = (g.W - 3 * s - 40) / 2;
+        RUN.forEach((r, t) => { const u = g.seg(p, 0.1 + 0.28 * t, 0.35 + 0.28 * t); mat(g, gx + t * (s + 20), 8, s, r.G, `G${t + 1}`, { alpha: u }); mat(g, gx + t * (s + 20), s + 32, s, r.M, `M${t + 1}`, { alpha: u }); }); } },
+    { how: 1, title: "Its singular values span orders of magnitude", dur: 3.5,
+      text: `Write the matrix as $U\\Sigma V^\\top$: 16 perpendicular directions, each with a strength σ. For the first step (the lab orthogonalises $G+0.9M$) the strengths range from ${L.fmt(R1.sv[0], 2)} down to ${L.fmt(R1.sv[D - 1], 3)}, a factor of ${Math.round(spread(R1.sv))}. A plain step would barely move the weak directions.`,
+      draw(g, p) { const x = 60, w = g.W - 80, h = g.H - 80; sbars(g, x, 34, w, h, R1.sv.map((v) => v / R1.sv[0]).map((v, k) => (k / D <= g.seg(p, 0, 0.8) ? v : 1e-9)), { tone: "ink2", title: "σ of the momentum, divided by the largest", ref: false });
+        g.text(x + w / 2, g.H - 18, "direction 1 … 16 (strongest to weakest)", { size: 11, color: "ink2" }); } },
+    { how: 1, title: "Newton–Schulz pushes every σ towards 1", dur: 5,
+      text: `Start from $M/\\|M\\|_F$ and apply $aX+b(XX^\\top)X+c(XX^\\top)^2X$ five times. Each round lifts the small σ and pulls the large ones down, without an SVD. After 5 rounds ${band(R1.ns[5])} of 16 lie between 0.6 and 1.25; the weakest is still ${L.fmt(R1.ns[5][D - 1], 2)} and would need more rounds.`,
+      draw(g, p) { const k = Math.min(5, Math.floor(g.seg(p, 0, 0.92) * 6)), x = 60, w = g.W * 0.62 - 70, h = g.H - 80;
+        sbars(g, x, 34, w, h, R1.ns[k], { tone: k ? "s1" : "ink2", title: `σ after ${k} Newton–Schulz round${k === 1 ? "" : "s"}` });
+        const s = Math.min(g.W * 0.38 - 20, g.H - 60); mat(g, g.W - s - 10, 30, s, k === 5 ? R1.O : newtonSchulz(R1.N, k), k === 5 ? "O = orthogonalised" : `X${k}`); } },
+    { how: 2, title: "Update the weights with the orthogonal matrix", dur: 4,
+      text: `$W\\leftarrow W-\\eta\\,O$ with $\\eta=${R1.lr.toFixed(4)}$ (16 in, 16 out, so the shape factor is 1). Every direction moves by the same amount. The loss falls from 1 to ${L.fmt(R1.after, 3)} of its starting value in this first step.`,
+      draw(g, p) { const s = Math.min((g.W - 140) / 3, g.H - 80), y = 30, u = g.seg(p, 0.3, 0.8);
+        mat(g, 10, y, s, R1.W, "W before (zero)"); g.text(10 + s + 30, y + s / 2, "− η ×", { size: 13, bold: true }); mat(g, 70 + s, y, s, R1.O, "O"); g.text(70 + 2 * s + 30, y + s / 2, "=", { size: 14, bold: true });
+        mat(g, 130 + 2 * s, y, s, R1.Wn, "W after", { alpha: u }); g.box(10, y, s, s, { fill: "surface", stroke: "axis", lw: 1, r: 0 }); g.chip(g.W / 2, g.H - 18, `loss / initial: 1 → ${L.fmt(R1.after, 3)}`, { tone: "s1", alpha: u }); } },
+    { how: 2, title: "Repeat: three steps", dur: 4.5,
+      text: `Each step: new gradient, momentum, Newton–Schulz, update. The raw momentum's σ spread is ${RUN.map((r) => Math.round(spread(r.sv))).join(", ")} in steps 1 to 3; after orthogonalising, at least ${Math.min(...RUN.map((r) => band(r.ns[5])))} of the 16 σ lie between 0.6 and 1.25 each time. Loss / initial after three steps: ${L.fmt(RUN[2].after, 3)}.`,
+      draw(g, p) { const k = Math.min(2, Math.floor(g.seg(p, 0, 0.95) * 3)), r = RUN[k], w = (g.W - 110) / 2, h = g.H - 110;
+        sbars(g, 50, 40, w, h, r.sv.map((v) => v / r.sv[0]), { tone: "ink2", title: `step ${k + 1}: momentum σ / max`, ref: false }); sbars(g, 90 + w, 40, w, h, r.ns[5], { tone: "s1", title: `step ${k + 1}: after 5 rounds` });
+        RUN.forEach((q, t) => g.chip(50 + t * 150, g.H - 22, `step ${t + 1}: loss ${L.fmt(q.after, 3)}`, { tone: t <= k ? "s1" : "grid", align: "left", size: 10.5 })); } },
+    { how: 3, title: "Which weights get Muon", dur: 3.5,
+      text: "In a transformer, Muon updates the 2-D hidden matrices: the attention projections and the MLP layers. Embeddings, the output layer, norm gains and biases are not hidden linear maps and keep AdamW.",
+      draw(g, p) { const items = [["token embedding", "AdamW"], ["attention: W_Q, W_K, W_V, W_O", "Muon"], ["MLP: W_up, W_down", "Muon"], ["norm gains, biases", "AdamW"], ["output layer", "AdamW"]], h = Math.min(46, (g.H - 40) / items.length - 8), w = g.W * 0.6, x = (g.W - w) / 2;
+        items.forEach(([n, o], k) => { const y = 20 + k * (h + 8), u = g.seg(p, 0.1 * k, 0.1 * k + 0.3), mu = o === "Muon"; g.box(x, y, w, h, { tone: mu ? "s1" : "s3", text: n, size: 12.5, alpha: u }); g.chip(x + w + 14, y + h / 2, o, { tone: mu ? "s1" : "s3", align: "left", alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch Muon run: momentum, orthogonalise, update", steps, height: (w) => Math.max(320, Math.min(400, w * 0.58)) });
+})();
 L.preview(ui.els.play, () => { stepAll(); return step < 300; }, init, { draw });
 </script>
 </body></html>

@@ -129,5 +129,56 @@ function draw() {
   document.getElementById("note").textContent = hand ? `Tasks 1 and 2 only: ${hand[0].toFixed(2)} × change 1 + ${hand[1].toFixed(2)} × change 2. Move any control to leave the map.` : "Darker means a smaller error in light mode, brighter in dark mode. Drag in the map to mix the first two task vectors by hand." + (v.method === "avg" ? " The average ignores λ." : "");
 }
 init(); draw();
+// ---- mechanism flow: task vectors, then sum / TIES, on the lab's default 3 tasks (snapshot at load) ----
+(() => {
+  const W = world, TT = 3, M = W.same.slice(0, TT), w0 = W.w0, tv = M.map((w) => w.map((v, i) => v - w0[i]));
+  const XS = L.linspace(-1, 1, 121), cur = (w) => XS.map((x) => net(w, x)), C0 = cur(w0), CS = M.map(cur), goal = XS.map((x) => target(TT, x));
+  const wS = merge("sum", TT, 1, 20), wA = merge("avg", TT, 1, 20), wT = merge("ties", TT, 1, 20), CM = { sum: cur(wS), avg: cur(wA), ties: cur(wT) };
+  const E = { pre: errOn(w0, TT), sum: errOn(wS, TT), avg: errOn(wA, TT), ties: errOn(wT, TT) }, ES = L.range(TT).map((t) => errAt(M[t], t));
+  const NC = 36, pick = L.range(N).sort((a, b) => Math.max(...tv.map((v) => Math.abs(v[b]))) - Math.max(...tv.map((v) => Math.abs(v[a])))).filter((_, k) => k % 10 === 0).slice(0, NC).sort((a, b) => a - b);   // every 10th of the 360 most-changed weights, so trimming shows
+  const rowOf = (v) => pick.map((i) => v[i]), TV = tv.map(rowOf), SUM = pick.map((i) => L.sum(tv.map((v) => v[i]))), TR = tv.map((v) => rowOf(trim(v, 20)));
+  const VOTE = pick.map((_, c) => Math.sign(L.sum(TR.map((r) => r[c])))), TIES = pick.map((_, c) => { const ag = TR.map((r) => r[c]).filter((x) => x * VOTE[c] > 0); return ag.length ? L.mean(ag) : 0; });
+  const big = Math.max(...TV.flat().map(Math.abs), ...SUM.map(Math.abs)), conflicts = pick.filter((_, c) => TV.some((r) => r[c] > 0.02 * big) && TV.some((r) => r[c] < -0.02 * big)).length;
+  const moved = L.range(TT).map((t) => tv[t].filter((x) => Math.abs(x) > 0.01).length);
+  const all = [...C0, ...goal, ...CS.flat()], lo = Math.min(...all) - 0.25, hi = Math.max(...all) + 0.3;
+  function panel(g, x, y, w, h, lines, { secs = [], title } = {}) {
+    const X = (v) => x + ((v + 1) / 2) * w, Y = (v) => y + h - ((v - lo) / (hi - lo)) * h;
+    g.box(x, y, w, h, { fill: "surface", stroke: "axis", lw: 1, r: 4 });
+    secs.forEach((t) => { const [p, q] = W.sec[t]; g.ctx.save(); g.ctx.fillStyle = g.a("s4", 0.14); g.ctx.fillRect(X(p), y + 1, X(q) - X(p), h - 2); g.ctx.restore(); g.text((X(p) + X(q)) / 2, y + h - 9, `task ${t + 1}`, { size: 10.5, color: "ink2" }); });
+    lines.forEach(([ys, o]) => g.line(XS.map((v, i) => [X(v), Y(ys[i])]), o));
+    if (title) g.text(x + 6, y + 11, title, { size: 11.5, bold: true, align: "left", max: w - 12 });
+  }
+  const strip = (g, y, h, label, row, { alpha = 1, hl = [] } = {}) => { const x = 104, w = g.W - x - 12; g.text(x - 8, y + h / 2, label, { size: 11.5, align: "right", bold: true, alpha });
+    g.matrix(x, y, w, h, [row], { lo: -big, hi: big, diverge: true, alpha, hl }); };
+  const steps = [
+    { how: 0, title: "Start from one pretrained network", dur: 3,
+      text: `The lab's pretrained network: ${N} weights that draw a smooth curve. Every specialist will start from exactly these weights $w_0$. The shaded sections are where the three tasks will each add one bump (dashed: the goal).`,
+      draw(g, p) { panel(g, 10, 10, g.W - 20, g.H - 20, [[goal, { color: "ink", lw: 1.5, dash: [5, 4], alpha: g.seg(p, 0.4, 0.8) }], [C0, { color: "ink2", lw: 2.4 }]], { secs: [0, 1, 2], title: "pretrained network w₀" }); } },
+    { how: 1, title: "Fine-tune one copy per task", dur: 4,
+      text: `Each copy is trained for 100 steps on points of its own section only. Each learns its bump (error ${ES.map((e) => e.toFixed(4)).join(", ")} on its section) and drifts a little elsewhere.`,
+      draw(g, p) { const w = (g.W - 40) / 3; for (let t = 0; t < TT; t++) { const u = g.seg(p, 0.1 + 0.25 * t, 0.4 + 0.25 * t);
+        panel(g, 10 + t * (w + 10), 10, w, g.H - 20, [[C0, { color: "ink2", lw: 1.4, alpha: 0.5 }], [CS[t].map((v, i) => g.lerp(C0[i], v, u)), { color: "s7", lw: 2.4 }]], { secs: [t], title: `specialist ${t + 1}` }); } } },
+    { how: 2, title: "Subtract: one task vector per task", dur: 4,
+      text: `$\\tau_t=w_t-w_0$ keeps only what fine-tuning changed. Shown: ${NC} of the most-changed weights (one colour up, the other down). ${moved.join(", ")} of the ${N} weights moved by more than 0.01; in ${conflicts} of the shown columns two tasks pull in opposite directions.`,
+      draw(g, p) { const h = Math.min(72, (g.H - 60) / 3.4); g.text(104, 18, `change of weight, ${NC} of ${N} weights`, { size: 11.5, align: "left", color: "ink2" });
+        TV.forEach((r, t) => strip(g, 34 + t * (h + 12), h, `τ${t + 1}`, r, { alpha: g.seg(p, 0.1 + 0.25 * t, 0.35 + 0.25 * t) })); } },
+    { how: 3, title: "Combine: add the task vectors", dur: 3.5,
+      text: "Task arithmetic adds the three rows column by column. Where only one task changed a weight, its change survives at full size; where two tasks disagree, they partly cancel. Averaging would divide every column by 3.",
+      draw(g, p) { const h = Math.min(60, (g.H - 70) / 4.6); TV.forEach((r, t) => strip(g, 14 + t * (h + 8), h, `τ${t + 1}`, r, { alpha: 0.85 }));
+        const y = 24 + 3 * (h + 8), u = g.seg(p, 0.2, 0.7); g.text(g.W / 2, y + 2, "↓  sum of the columns", { size: 11.5, color: "ink2", alpha: u });
+        strip(g, y + 14, h, "Σ τ", SUM, { alpha: u }); } },
+    { how: 3, title: "Or TIES: trim, vote, merge", dur: 4.5,
+      text: "TIES first keeps only the largest 20% of each task vector (the rest becomes 0), lets the tasks vote on the sign of every weight, and averages only the changes that agree with the vote. A change that only one task made keeps its full size.",
+      draw(g, p) { const h = Math.min(52, (g.H - 80) / 5.6); TR.forEach((r, t) => strip(g, 12 + t * (h + 6), h, `trimmed τ${t + 1}`, r, { alpha: g.seg(p, 0, 0.3) }));
+        const y1 = 18 + 3 * (h + 6), u = g.seg(p, 0.35, 0.6), v = g.seg(p, 0.65, 0.95); strip(g, y1, h, "vote", VOTE.map((s) => s * big * 0.6), { alpha: u });
+        strip(g, y1 + h + 12, h, "TIES", TIES, { alpha: v }); } },
+    { how: 4, title: "Add the result to w₀: one network, three bumps", dur: 4,
+      text: `With $\\lambda=1$ and no training at all, the error on the three sections falls from ${E.pre.toFixed(3)} (pretrained) to ${E.sum.toFixed(3)} with the sum and ${E.ties.toFixed(3)} with TIES. The average reaches only ${E.avg.toFixed(3)}: each bump is a third as high.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.6);
+        panel(g, 10, 10, g.W - 20, g.H - 20, [[goal, { color: "ink", lw: 1.5, dash: [5, 4] }], [C0, { color: "ink2", lw: 1.4, alpha: 0.6 }], [CM.avg, { color: "s2", lw: 1.8, alpha: g.seg(p, 0.6, 0.9) }], [CM.sum.map((v, i) => g.lerp(C0[i], v, u)), { color: "s1", lw: 2.8 }]], { secs: [0, 1, 2], title: "w₀ + λ Σ τ" });
+        g.chip(g.W - 20, 26, `sum ${E.sum.toFixed(3)}`, { tone: "s1", align: "right", alpha: u }); g.chip(g.W - 20, 50, `average ${E.avg.toFixed(3)}`, { tone: "s2", align: "right", alpha: g.seg(p, 0.6, 0.9) }); } },
+  ];
+  L.flow({ title: "Watch model merging: task vectors, added back to one network", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -131,5 +131,66 @@ function draw() {
   L.readout("#ro", { "meta-training steps": meta, "this task: MAML error": L.fmt(res[0], 2), "this task: pretrained error": L.fmt(res[1], 2), [`avg after ${n} step${n === 1 ? "" : "s"}: MAML`]: L.fmt(curves[0][n], 2), "pretrained": L.fmt(curves[1][n], 2), "random": L.fmt(curves[2][n], 2) });
 }
 init(); draw();
+// ---- mechanism flow: one MAML meta-step on a batch of sine tasks (snapshot of the lab's start after 150 meta-steps) ----
+(() => {
+  const TH = Float64Array.from(maml.th), TH0 = Float64Array.from(scratch.th), gb = vec(), XS = L.linspace(-5, 5, 41);
+  const Rf = L.Random(77), tasks = L.range(TASKS).map(() => { const T = newTask(Rf), [xs, ys] = draws(Rf, T, SHOTS), [xq, yq] = draws(Rf, T, SHOTS); return { T, xs, ys, xq, yq }; });
+  const step1 = (th, xs, ys) => { grad(th, xs, ys, gb); const o = vec(); for (let i = 0; i < NP; i++) o[i] = th[i] - ALPHA * gb[i]; return o; };
+  const lossAt = (th, xs, ys) => L.mean(xs.map((x, k) => (forward(th, x) - ys[k]) ** 2)), curveOf = (th) => XS.map((x) => forward(th, x));
+  tasks.forEach((k) => { k.ad = step1(TH, k.xs, k.ys); k.c0 = curveOf(TH); k.c1 = curveOf(k.ad); k.s0 = lossAt(TH, k.xs, k.ys); k.s1 = lossAt(k.ad, k.xs, k.ys); k.q = lossAt(k.ad, k.xq, k.yq);
+    k.fit = k.xq.map((x) => forward(k.ad, x)); const a0 = step1(TH0, k.xs, k.ys); k.q0 = lossAt(a0, k.xq, k.yq); k.r0 = curveOf(a0); });
+  const meta1 = L.mean(tasks.map((k) => k.q)), meta0 = L.mean(tasks.map((k) => k.q0)), K0 = tasks[0];
+  const NT = { A: 2.5, ph: 2.2 }, [nx, ny] = draws(L.Random(4), NT, 20).map((v) => v.slice(0, 5));   // the lab's default new task and its 5 examples
+  const ad = [TH]; for (let s = 1; s <= 3; s++) ad.push(step1(ad[s - 1], nx, ny)); const adC = ad.map(curveOf), adE = ad.map((th) => mse(th, NT));
+  function panel(g, x, y, w, h, T, { sup, qry, curves = [], resid = null, title, alpha = 1 } = {}) {
+    const X = (v) => x + ((v + 5) / 10) * w, Y = (v) => y + h / 2 - (L.clamp(v, -4.5, 4.5) / 4.5) * (h / 2 - 4);
+    g.box(x, y, w, h, { fill: "surface", stroke: "axis", lw: 1, r: 4, alpha }); g.line([[x, Y(0)], [x + w, Y(0)]], { color: "grid", lw: 1, alpha });
+    if (T) g.line(XS.map((v) => [X(v), Y(wave(T, v))]), { color: "ink2", lw: 1.4, dash: [4, 4], alpha });
+    curves.forEach((c) => g.line(XS.map((v, i) => [X(v), Y(c.y[i])]), { color: c.tone, lw: c.lw || 2, alpha: (c.alpha ?? 1) * alpha }));
+    if (resid) resid.x.forEach((v, i) => g.line([[X(v), Y(resid.y[i])], [X(v), Y(resid.f[i])]], { color: "bad", lw: 1.5, alpha: resid.a }));
+    if (sup) sup[0].forEach((v, i) => g.dot(X(v), Y(sup[1][i]), 3.6, { tone: "ink", alpha: alpha * (sup[2] ?? 1) }));
+    if (qry) qry[0].forEach((v, i) => g.dot(X(v), Y(qry[1][i]), 3.6, { fill: "surface", stroke: "s4", lw: 1.8, alpha: alpha * (qry[2] ?? 1) }));
+    if (title) g.text(x + 6, y + 10, title, { size: 11, align: "left", bold: true, alpha, max: w - 10 });
+  }
+  const mix = (a, b, u) => a.map((v, i) => g0lerp(v, b[i], u)), g0lerp = (a, b, u) => a + (b - a) * u;
+  const grid4 = (g, fn) => { const w = (g.W - 50) / 4, h = g.H - 70; for (let k = 0; k < 4; k++) fn(10 + k * (w + 10), 30, w, h, tasks[k], k); };
+  const big = (g) => ({ x: 10, y: 10, w: g.W * 0.58, h: g.H - 20, tx: g.W * 0.58 + 26, tw: g.W * 0.42 - 34 });
+  const steps = [
+    { how: 0, title: "Draw a batch of tasks", dur: 3.5,
+      text: `Each task is its own sine wave. A batch has ${TASKS} tasks (4 shown); each gets ${SHOTS} support examples (filled) for the inner step and ${SHOTS} query examples (hollow) to judge it. These tasks are this flow's own draw.`,
+      draw(g, p) { g.text(10, 14, `meta-batch: ${TASKS} tasks, 4 shown`, { size: 12, align: "left", bold: true });
+        grid4(g, (x, y, w, h, k, i) => { const u = g.seg(p, 0.1 + 0.18 * i, 0.35 + 0.18 * i); panel(g, x, y, w, h, k.T, { sup: [k.xs, k.ys], qry: [k.xq, k.yq], title: `A = ${k.T.A.toFixed(1)}, φ = ${k.T.ph.toFixed(1)}`, alpha: u }); }); } },
+    { how: 1, title: "Inner loop: one gradient step on the support set", dur: 4,
+      text: `Copy the shared start θ (pale) and take one ordinary gradient step on task 1's ${SHOTS} support points, $\\theta'=\\theta-\\alpha\\nabla L^{\\text{support}}$ with $\\alpha=0.03$. The curve bends towards the points; the support error falls from ${K0.s0.toFixed(2)} to ${K0.s1.toFixed(2)}.`,
+      draw(g, p) { const b = big(g), u = g.seg(p, 0.2, 0.8);
+        panel(g, b.x, b.y, b.w, b.h, K0.T, { sup: [K0.xs, K0.ys], curves: [{ y: K0.c0, tone: "s1", alpha: 0.4 }, { y: mix(K0.c0, K0.c1, u), tone: "s1", lw: 2.8 }], title: "task 1" });
+        g.text(b.tx, 30, "support error", { size: 12, align: "left", bold: true }); g.text(b.tx, 54, `θ:   ${K0.s0.toFixed(2)}`, { size: 12.5, align: "left", mono: true });
+        g.text(b.tx, 76, `θ′:  ${g0lerp(K0.s0, K0.s1, u).toFixed(2)}`, { size: 12.5, align: "left", mono: true, alpha: g.seg(p, 0.2, 0.3) });
+        g.wrap(b.tx, 104, `θ has ${NP} weights (a 1→32→32→1 network); every one of them moves.`, b.tw, { size: 11.5, color: "ink2" }); } },
+    { how: 2, title: "Judge θ′ on the query set", dur: 3.5,
+      text: `The adapted weights are tested on the ${SHOTS} query points that the step did not see. The red gaps are the errors; their mean square is the query loss ${K0.q.toFixed(2)}. This number, not the support error, is what MAML trains.`,
+      draw(g, p) { const b = big(g), u = g.seg(p, 0.15, 0.6);
+        panel(g, b.x, b.y, b.w, b.h, K0.T, { sup: [K0.xs, K0.ys, 0.25], qry: [K0.xq, K0.yq], curves: [{ y: K0.c1, tone: "s1", lw: 2.8 }], resid: { x: K0.xq, y: K0.yq, f: K0.fit, a: u }, title: "task 1, after the step" });
+        g.text(b.tx, 30, "query loss of θ′", { size: 12, align: "left", bold: true }); g.text(b.tx, 56, K0.q.toFixed(2), { size: 20, align: "left", bold: true, mono: true, color: "bad", alpha: g.seg(p, 0.6, 0.8) }); } },
+    { how: 3, title: "Outer loop: average over tasks, update θ", dur: 4.5,
+      text: `Every task gets its own θ′ and query loss; their mean, ${meta1.toFixed(2)} over all ${TASKS} tasks, is the meta-loss. Its gradient flows back through each inner step (second derivatives included) and Adam moves the shared θ.`,
+      draw(g, p) { grid4(g, (x, y, w, h, k, i) => { panel(g, x, y, w, h - 26, k.T, { qry: [k.xq, k.yq], curves: [{ y: k.c0, tone: "s1", alpha: 0.35 }, { y: k.c1, tone: "s1", lw: 2.4 }], title: `task ${i + 1}` });
+          g.chip(x + w / 2, y + h - 8, `query loss ${k.q.toFixed(2)}`, { tone: "bad", alpha: g.seg(p, 0.1 + 0.12 * i, 0.3 + 0.12 * i), size: 10.5 }); });
+        const u = g.seg(p, 0.7, 0.9); g.text(g.W / 2, 14, `meta-loss = mean of ${TASKS} query losses = ${meta1.toFixed(2)}   →   θ ← θ − Adam(∇θ meta-loss)`, { size: 12, bold: true, alpha: u, max: g.W - 20 }); } },
+    { how: 3, title: "Repeat: the start becomes poised", dur: 4,
+      text: `The lab repeats this 150 times on load. On these ${TASKS} tasks the meta-loss falls from ${meta0.toFixed(2)} (random start, meta-step 0) to ${meta1.toFixed(2)} (after 150 meta-steps). Pale curves: the start; strong: after one step on task 1.`,
+      draw(g, p) { const w = (g.W - 30) / 2, h = g.H - 60, u = g.seg(p, 0.35, 0.6);
+        panel(g, 10, 30, w, h, K0.T, { sup: [K0.xs, K0.ys], curves: [{ y: curveOf(TH0), tone: "s7", alpha: 0.4 }, { y: K0.r0, tone: "s7", lw: 2.6 }], title: "meta-step 0" });
+        panel(g, 20 + w, 30, w, h, K0.T, { sup: [K0.xs, K0.ys], curves: [{ y: K0.c0, tone: "s1", alpha: 0.4 }, { y: K0.c1, tone: "s1", lw: 2.6 }], title: "meta-step 150", alpha: u });
+        g.chip(10 + w / 2, 15, `meta-loss ${meta0.toFixed(2)}`, { tone: "s7" }); g.chip(20 + 1.5 * w, 15, `meta-loss ${meta1.toFixed(2)}`, { tone: "s1", alpha: u }); } },
+    { how: 4, title: "Test time: a new task, a few steps", dur: 4.5,
+      text: `The lab's default new task ($A=2.5$, $\\varphi=2.2$) with its 5 examples. From θ, the error on the whole wave is ${adE[0].toFixed(2)}; after 1, 2 and 3 steps it is ${adE.slice(1).map((v) => v.toFixed(2)).join(", ")}. The 1-step value is the lab's \u201cthis task: MAML error\u201d on load.`,
+      draw(g, p) { const b = big(g), k = Math.min(3, Math.floor(g.seg(p, 0, 0.9) * 4));
+        panel(g, b.x, b.y, b.w, b.h, NT, { sup: [nx, ny], curves: adC.slice(0, k + 1).map((c, i) => ({ y: c, tone: "s1", alpha: i === k ? 1 : 0.25, lw: i === k ? 2.8 : 1.6 })), title: "new task, 5 examples" });
+        g.text(b.tx, 30, "error on the whole wave", { size: 12, align: "left", bold: true });
+        adE.forEach((e, i) => g.text(b.tx, 56 + 22 * i, `${i} step${i === 1 ? " " : "s"}: ${e.toFixed(2)}`, { size: 12.5, align: "left", mono: true, alpha: i <= k ? 1 : 0.15, bold: i === k })); } },
+  ];
+  L.flow({ title: "Watch MAML run: inner step, query loss, outer update", steps, height: (w) => Math.max(320, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>
