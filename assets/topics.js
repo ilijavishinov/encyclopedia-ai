@@ -2506,6 +2506,21 @@ window.TOPICS = [
   { slug: "scikit-survival-models", cat: "statmodel", year: 2020, title: "scikit-survival: every model side by side",
     who: "<r-n n='D. R. Cox'>A researcher</r-n> (1972); <r-n n='H. Ishwaran et al.'>researchers</r-n> (2008); <r-n n='N. Simon et al.'>researchers</r-n> (2011); <r-n n='S. Pölsterl'>a researcher</r-n> (2020)", paper: "<r-n n='S. Pölsterl'>A researcher</r-n>, scikit-survival: A Library for Time-to-Event Analysis Built on Top of scikit-learn (JMLR 2020)",
     blurb: "Every estimator of the Python survival package (Kaplan–Meier to survival SVMs, forests, boosting and ensembles) fitted on the same censored patients and scored with the same C-index, AUC and Brier score." },
+  { slug: "curse-of-dimensionality", cat: "transform", year: 1957, title: "The curse of dimensionality",
+    who: "Bellman (1957); Stone (1982); Beyer et al. (1999)", paper: "Dynamic Programming (1957); When is \"nearest neighbor\" meaningful? (1999)",
+    blurb: "Why low-dimensional intuition fails: volume moves into the shell and corners, all distances look alike, and neighbourhoods stop being local." },
+  { slug: "meta-analysis", cat: "inference", year: 1986, title: "Meta-analysis: fixed & random effects",
+    who: "Cochran (1954); Glass (1976); DerSimonian & Laird (1986); Higgins & Thompson (2002)", paper: "Meta-analysis in clinical trials (1986)",
+    blurb: "Pool many studies by inverse-variance weights, measure how much their true effects differ (τ², I²), and check the funnel plot for missing studies." },
+  { slug: "lqr-mpc", cat: "rl", year: 1960, title: "LQR & model predictive control",
+    who: "Kalman (1960); Richalet et al. (1978); Cutler & Ramaker (1980); Li & Todorov (2004)", paper: "Contributions to the theory of optimal control (1960)",
+    blurb: "Optimal control with a known model: the Riccati solution for linear dynamics and quadratic cost, and MPC, which re-plans a short horizon every step and respects constraints." },
+  { slug: "spurious-correlations", cat: "trust", year: 2020, title: "Spurious correlations & group robustness",
+    who: "Geirhos et al. (2020); Sagawa et al. (2020); Liu et al. (2021)", paper: "Distributionally robust neural networks for group shifts (2020)",
+    blurb: "Why average-loss training grabs shortcuts that track the label only in the training data, how worst-group accuracy exposes them, and how group DRO, reweighting and JTT fix it." },
+  { slug: "selection-bias", cat: "causal", year: 1946, title: "Selection bias & collider bias",
+    who: "Berkson (1946); Heckman (1979); Hernán, Hernández-Díaz & Robins (2004)", paper: "A structural approach to selection bias (2004)",
+    blurb: "Filtering who enters the data on a common effect creates associations that do not exist: Berkson's paradox, survivorship bias, M-bias and the obesity paradox." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

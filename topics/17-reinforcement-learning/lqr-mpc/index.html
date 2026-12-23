@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LQR &amp; model predictive control</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="lqr-mpc" data-noterms="guidance, margin, temperature">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Balancing a broom on your hand is a control problem: you watch the tilt, predict where it is going, and move your hand just enough. If you know the physics, you do not need trial and error at all: you can compute the best reaction to every possible state in advance. For linear dynamics and a quadratic cost this has an exact answer, the <b>linear–quadratic regulator</b> (LQR): the best action is a fixed matrix times the state. It is found by a backward recursion, the Riccati equation, the continuous-state cousin of <a href="../../17-reinforcement-learning/policy-value-iteration/index.html">value iteration</a>.</p>
+    <p>Real systems have limits: motors saturate, tracks end, cars must stay in the lane. <b>Model predictive control</b> (MPC) handles them by planning. At every step it solves a short optimisation over the next few seconds with the limits built in, applies only the first move, measures where it actually ended up, and plans again. Constantly re-planning also corrects for model errors and disturbances.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Model:</b> linearise the dynamics around the goal (pole upright): $x_{t+1}=Ax_t+Bu_t$, with $x$ = cart position and speed, pole angle and angular speed.</li>
+      <li><b>Cost:</b> choose how much each deviation costs ($Q$) and how much force costs ($R$). Their ratio is the main design knob.</li>
+      <li><b>Riccati:</b> starting from the end of time, work backward. Each step turns the cost-to-go matrix $P$ into the one a step earlier. It converges to a fixed $P$ and gain $K$.</li>
+      <li><b>LQR:</b> apply $u_t=-Kx_t$ at every step. It is optimal while the model is right and no limit is hit.</li>
+      <li><b>MPC:</b> at every step, optimise the next $N$ forces through the model under the limits (force, walls), with $P$ as the cost of the final state.</li>
+      <li><b>Receding horizon:</b> apply only the first force, measure the new state, shift the window one step and plan again.</li>
+    </ol>
+  </div>
+  <h2>Kalman's regulator (1960) → industrial MPC (1978–80) → iLQR (2004) → model-based RL and robotics (2010s)</h2>
+  <p><r-n n="Rudolf Kalman">A researcher</r-n> solved the linear–quadratic problem in 1960, in the same years as his filter (see <a href="../../08-markov-monte-carlo/kalman/index.html">Kalman filter</a>). The two are mathematical duals, and together (LQG control) they steered the Apollo-era guidance systems. Chemical plants needed something LQR could not do: respect hard limits on valves, temperatures and pressures. <r-n n="Jacques Richalet">Researchers</r-n> (1978) and <r-n n="Charles Cutler">researchers</r-n> (1980, Shell's dynamic matrix control) introduced model predictive control for refineries. Once computers grew fast enough to solve the optimisation in milliseconds, MPC moved to cars, drones and legged robots. <r-n n="Weiwei Li">Researchers</r-n> (2004) made LQR work for nonlinear systems with iterative LQR (iLQR): linearise around the current plan, solve the LQR problem, roll out the new plan, repeat. In reinforcement learning, LQR is the one continuous problem with an exact solution, so it is the standard testbed for theory. Model-based RL (<a href="../../17-reinforcement-learning/dyna/index.html">Dyna</a>, PETS, and MPC inside <a href="../../31-self-supervised-world-models/world-models/index.html">learned world models</a>) plans through a learned model the same way.</p>
+  <h3>The problem</h3>
+  $$\min_{u_0,u_1,\dots}\ \sum_{t=0}^{\infty}\Big(x_t^\top Q\,x_t+u_t^\top R\,u_t\Big)\quad\text{subject to}\quad x_{t+1}=A\,x_t+B\,u_t$$
+  <span class="fx"><b>In words:</b> Keep the state near zero (the goal) without using too much force, forever. $Q$ says which deviations matter: in the lab a tilted pole costs 10 per rad², an off-centre cart 1 per m². $R$ prices the force. A cheap force (small $R$) gives an aggressive controller; an expensive one gives a gentle, slow controller.<span class="sym">$x_t$ — state at step $t$ (cart position, cart speed, pole angle, pole angular speed); $u_t$ — force on the cart; $A, B$ — linearised dynamics over one time step of 0.02 s</span></span>
+  <h3>The Riccati recursion</h3>
+  $$P_{k}=Q+A^\top P_{k+1}A-A^\top P_{k+1}B\,\big(R+B^\top P_{k+1}B\big)^{-1}B^\top P_{k+1}A,\qquad P_N=Q$$
+  <span class="fx"><b>In words:</b> $x^\top P_k x$ is the cheapest possible cost from state $x$ with $N-k$ steps left. One step of the recursion asks: if the future costs $x^\top P_{k+1}x$, what is the best force now, and what does that make the cost-to-go one step earlier? It is value iteration where the value function stays an exact quadratic. Run it until $P$ stops changing: that limit solves the discrete algebraic Riccati equation.<span class="sym">$P_k$ — cost-to-go matrix with $N-k$ steps left; $N$ — horizon</span></span>
+  $$u_t=-K\,x_t,\qquad K=\big(R+B^\top PB\big)^{-1}B^\top PA$$
+  <span class="fx"><b>In words:</b> The optimal policy is linear: each state component is multiplied by a fixed gain and the products are added up. For the balancing pole, the gain on the angle is large, and negative signs mean "push the cart under the falling pole". The closed loop $A-BK$ is stable whenever the system can be steered at all and $Q$ sees every unstable motion.<span class="sym">$K$ — gain matrix (here a row of 4 numbers); $P$ — the converged Riccati matrix</span></span>
+  <h3>Model predictive control</h3>
+  $$\min_{u_0,\dots,u_{N-1}}\ \sum_{k=0}^{N-1}\Big(x_k^\top Qx_k+u_k^\top Ru_k\Big)+x_N^\top P\,x_N\quad\text{s.t.}\quad x_{k+1}=Ax_k+Bu_k,\ \ |u_k|\le u_{\max},\ \ |p_k|\le p_{\max},\ \ x_0=\text{measured state}$$
+  <span class="fx"><b>In words:</b> Plan $N$ steps ahead through the model, with the constraints written in. The final-state cost $x_N^\top Px_N$ borrows the LQR cost-to-go, so the planner knows that the world does not end at the horizon. Without constraints this plan's first move is exactly LQR's. The problem is a quadratic program (QP): the lab solves it at every step with an accelerated projected-gradient method and treats the walls as soft constraints with a steep penalty, kept 5 cm inside the real walls as a safety margin. Only $u_0$ is applied; then the whole problem is solved again from the new state.<span class="sym">$N$ — horizon (steps); $u_{\max}$ — force limit; $p_k$ — cart position, $p_{\max}$ — wall</span></span>
+  <h3>Nonlinear systems: iLQR</h3>
+  <p>The lab uses one linearisation, around the upright pole, and simulates the true nonlinear cart-pole. That works as long as the angle stays moderate. For large motions (a swing-up, a robot arm, a car at the grip limit), iLQR linearises around the current planned trajectory instead: forward pass with the nonlinear model, backward Riccati pass with the local $A_t, B_t$ and quadratic cost terms, update the plan, repeat until it stops changing. Nonlinear MPC runs a few iLQR or sequential QP iterations at every control step.</p>
+  <h2>When to use what</h2>
+  <ul>
+    <li><b>LQR</b> when the model is good, the system stays near one operating point and limits are rarely hit. It is a few multiplications per step and comes with stability guarantees. With a single input, clipping LQR's force to the limit is often already near-optimal (the lab shows this).</li>
+    <li><b>MPC</b> when constraints matter (walls, lanes, actuator ranges, safety margins) or the goal changes over time. It costs an optimisation per step and needs a horizon long enough to see trouble coming.</li>
+    <li><b>Learned policies</b> (<a href="../../17-reinforcement-learning/policy-gradient/index.html">policy gradients</a>, <a href="../../17-reinforcement-learning/ppo/index.html">PPO</a>, <a href="../../17-reinforcement-learning/ddpg-td3-sac/index.html">SAC</a>) when no usable model exists. They need many trials: a basic random search over the four gains of a linear policy (8 random directions per update), run on the lab's wall scenario, had still not learned to balance the pole after 6400 episodes, where LQR needs none. A common compromise is to learn a model and plan through it with MPC.</li>
+  </ul>
+  <p><b>Pitfalls.</b> The cost weights are design choices, not facts: tune $Q$ and $R$ by looking at the closed-loop behaviour. A linearisation is valid only near its operating point. A short MPC horizon without a terminal cost can make a stable system unstable: in the lab, MPC with only $Q$ as the final cost fails even with a 50-step (1 s) horizon. Model errors are corrected only through feedback: both methods trust $A$ and $B$.</p>
+  <p><b>About the data.</b> The lab simulates the classic frictionless cart-pole (cart 1 kg, pole 0.1 kg and 1 m long, time step 0.02 s, 4th-order Runge–Kutta) for 6 seconds. Both controllers use the model linearised around the upright pole with the nominal pole mass, while the simulation can use a heavier or lighter pole ("true pole mass"). The cost weights are $Q=\operatorname{diag}(1,\,0.1,\,10,\,0.1)$ and the chosen $R=r$. The cart starts 0.5 m right of centre, at rest, with the pole leaning toward the right wall; walls are at ±1 m. Hitting a wall or tilting past 90° ends the run.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ Play. Both carts race right to get under the pole. LQR, with at most 13.3 N, hits the wall after 0.50 s. MPC sees the wall coming: it pushes harder at first (up to 17.8 N), stops the cart at 0.954 m, 4.6 cm short of the wall, and balances.</li>
+      <li>Shorten the MPC horizon: 25 steps (0.5 s) still works, at 20 steps the cart hits the wall after 1.08 s, and at 10 steps the pole falls after 1.28 s. Back at 40 steps, untick the Riccati final cost: now MPC hits the wall after 0.96 s, and even 50 steps fail (1.18 s). The final cost is what tells a short plan about the time after the horizon.</li>
+      <li>Make force cheap ($r=0.01$): the gains grow from (−2.8, −4.2, −39.6, −9.9) to (−8.6, −10.5, −69.5, −16.7), LQR now brakes in time by itself (peak 25.1 N, cart stops at 0.954 m) and the two controllers do the same thing. With expensive force ($r=10$) both hit the wall.</li>
+      <li>Limit the force to 10 N: LQR still hits the wall, while MPC balances using the full 10 N. At 8 N neither can stop the cart in time: no algorithm beats physics. Now set the lean to 0.2 rad with a 5 N limit: the walls never come close, and clipped LQR and MPC produce identical runs (cost 2.17 each). With one input and only a force limit, clipping is already as good as planning.</li>
+      <li>Make the true pole 4 times heavier than the controllers' model: MPC still balances (cost 5.22 instead of 4.38), because every re-plan starts from the measured state.</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="R. E. Kalman">A researcher</r-n>, "Contributions to the theory of optimal control", <i>Boletín de la Sociedad Matemática Mexicana</i> 5 (1960); <r-n n="J. Richalet, A. Rault, J. L. Testud & J. Papon">researchers</r-n>, "Model predictive heuristic control", <i>Automatica</i> 14 (1978); <r-n n="C. R. Cutler & B. L. Ramaker">researchers</r-n>, "Dynamic matrix control: a computer control algorithm", Joint Automatic Control Conference (1980); <r-n n="W. Li & E. Todorov">researchers</r-n>, "Iterative linear quadratic regulator design for nonlinear biological movement systems", ICINCO (2004); <r-n n="J. B. Rawlings, D. Q. Mayne & M. M. Diehl">researchers</r-n>, <i>Model Predictive Control: Theory, Computation, and Design</i>, 2nd ed. (Nob Hill, 2017); <r-n n="R. Tedrake">a researcher</r-n>, <a class="paper" href="https://underactuated.mit.edu/lqr.html" target="_blank" rel="noopener"><i>Underactuated Robotics</i>, chapter "Linear quadratic regulators"</a>; <r-n n="A. Zhang, Z. C. Lipton, M. Li & A. J. Smola">researchers</r-n>, <a class="paper" href="https://d2l.ai/chapter_reinforcement-learning/optimal-control.html" target="_blank" rel="noopener"><i>Dive into Deep Learning</i>, optimal control</a>.</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><canvas id="c3"></canvas><canvas id="c4"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const G = 9.81, MC = 1, MP = 0.1, LH = 0.5, DT = 0.02, STEPS = 300, WALL = 1, PW = 0.95, X0 = 0.5, RHO = 1e4;   // MPC keeps 5 cm from the walls
+const RS = [0.01, 0.03, 0.1, 0.3, 1, 3, 10], MF = [0.25, 0.5, 1, 2, 4], QD = [1, 0.1, 10, 0.1];
+let EP = null, tNow = 0;
+const ui = L.controls("#ctl", {
+  ri: { label: "force cost r", min: 0, max: RS.length - 1, step: 1, value: 2, fmt: (v) => RS[v] },
+  N: { label: "MPC horizon", min: 10, max: 50, step: 5, value: 40, fmt: (v) => `${v} steps (${(v * DT).toFixed(1)} s)` },
+  term: { type: "check", label: "MPC final-state cost P from Riccati", value: true },
+  umax: { label: "force limit", min: 3, max: 50, step: 1, value: 50, fmt: (v) => (v >= 50 ? "none" : v + " N") },
+  th0: { label: "start lean θ₀", min: 0, max: 0.5, step: 0.05, value: 0.3, fmt: (v) => `${(+v).toFixed(2)} rad (${Math.round((v * 180) / Math.PI)}°)` },
+  mf: { label: "true pole mass", min: 0, max: MF.length - 1, step: 1, value: 2, fmt: (v) => `${MF[v]}× the model's` },
+  btns: { type: "buttons", items: [{ label: "▶ Play", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { loop.stop(); tNow = 0; draw(); } }] },
+}, () => { loop.stop(); compute(); tNow = 0; draw(); });
+
+// ---- the true, nonlinear cart-pole (θ = 0 upright, θ > 0 leaning toward +x) ----
+function f(s, u, mp) {
+  const [, v, th, w] = s, M = MC + mp, st = Math.sin(th), ct = Math.cos(th), tmp = (u + mp * LH * w * w * st) / M;
+  const ath = (G * st - ct * tmp) / (LH * (4 / 3 - (mp * ct * ct) / M));
+  return [v, tmp - (mp * LH * ath * ct) / M, w, ath];
+}
+function rk4(s, u, mp) {
+  const add = (a, b, h) => a.map((v, i) => v + h * b[i]);
+  const k1 = f(s, u, mp), k2 = f(add(s, k1, DT / 2), u, mp), k3 = f(add(s, k2, DT / 2), u, mp), k4 = f(add(s, k3, DT), u, mp);
+  return s.map((v, i) => v + (DT / 6) * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
+}
+// ---- the controllers' model: linearised at the top, exact discretisation over one step ----
+function linear(mp = MP) {
+  const M = MC + mp, a = LH * (4 / 3 - mp / M), Ac = L.zeros(4, 4), Bc = [0, (1 + (mp * LH) / (M * a)) / M, 0, -1 / (M * a)];
+  Ac[0][1] = 1; Ac[2][3] = 1; Ac[3][2] = G / a; Ac[1][2] = (-mp * LH * G) / (M * a);
+  let A = L.eye(4), S = L.eye(4).map((r) => r.map((v) => v * DT)), Pw = L.eye(4);
+  for (let k = 1; k < 14; k++) { Pw = L.matmul(Pw, Ac).map((r) => r.map((v) => (v * DT) / k)); A = A.map((r, i) => r.map((v, j) => v + Pw[i][j])); S = S.map((r, i) => r.map((v, j) => v + (Pw[i][j] * DT) / (k + 1))); }
+  return { A, B: L.matvec(S, Bc) };
+}
+const Qm = () => QD.map((q, i) => QD.map((_, j) => (i === j ? q : 0)));
+function riccati(A, B, Q, r, keep = 0) {   // iterate the Riccati map from P = Q until it stops changing
+  let P = Q.map((row) => row.slice()); const hist = [];
+  for (let it = 0; it < 5000; it++) {
+    const PB = L.matvec(P, B), PA = L.matmul(P, A), den = r + L.dot(B, PB), K = L.matvec(L.T(PA), B).map((v) => v / den);
+    if (it < keep) hist.push({ P: P.map((row) => row.slice()), K });
+    const AtPA = L.matmul(L.T(A), PA), AtPB = L.matvec(L.T(A), PB);
+    const Pn = Q.map((row, i) => row.map((q, j) => q + AtPA[i][j] - AtPB[i] * K[j]));
+    let d = 0; Pn.forEach((row, i) => row.forEach((v, j) => (d = Math.max(d, Math.abs(v - P[i][j]))))); P = Pn;
+    if (d < 1e-10) { const PB2 = L.matvec(P, B), den2 = r + L.dot(B, PB2); return { P, K: L.matvec(L.T(L.matmul(P, A)), B).map((v) => v / den2), iters: it + 1, hist }; }
+  }
+  return { P, K: L.matvec(L.T(L.matmul(P, A)), B).map((v) => v / (r + L.dot(B, L.matvec(P, B)))), iters: 5000, hist };
+}
+// ---- MPC as a condensed QP in the N forces: cost ½UᵀHU + gᵀU, |u| ≤ umax, soft walls ----
+function buildMPC(A, B, Q, r, N, Pf, umax) {
+  const AkB = [B], Ak = [L.eye(4)]; for (let k = 1; k <= N; k++) { AkB.push(L.matvec(A, AkB[k - 1])); Ak.push(L.matmul(A, Ak[k - 1])); }
+  // state k+1 = A^(k+1) x0 + Σ_j A^(k-j) B u_j
+  const Gam = L.range(N).map((k) => L.range(N).map((j) => (j <= k ? AkB[k - j] : [0, 0, 0, 0])));   // Gam[k][j] = 4-vector
+  const Wk = (k) => (k === N - 1 ? Pf : Q), H = L.zeros(N, N), F = L.zeros(N, 4);
+  for (let k = 0; k < N; k++) { const Wq = Wk(k);
+    for (let i = 0; i <= k; i++) { const WG = L.matvec(Wq, Gam[k][i]);
+      for (let j = 0; j <= k; j++) H[i][j] += L.dot(Gam[k][j], WG);
+      const AW = L.matvec(L.T(Ak[k + 1]), WG); for (let c = 0; c < 4; c++) F[i][c] += AW[c]; } }
+  for (let i = 0; i < N; i++) H[i][i] += r;
+  const Pp = L.range(N).map((k) => Ak[k + 1][0]), Gp = L.range(N).map((k) => L.range(N).map((j) => Gam[k][j][0]));
+  const Gu = L.range(4).map((c) => L.solve(H, F.map((row) => row[c])));   // unconstrained plan = −Σ_c Gu[c]·x_c
+  // Lipschitz constant of the gradient (power iteration on H + ρ GpᵀGp)
+  let v = L.range(N).map(() => 1), lam = 1;
+  for (let it = 0; it < 60; it++) { const Gv = L.matvec(Gp, v), w = L.matvec(H, v).map((h, i) => h + RHO * L.sum(Gp.map((row, k) => row[i] * Gv[k]))); lam = L.norm(w); v = w.map((x) => x / lam); }
+  return { N, H, F, Pp, Gp, Gu, lip: lam, umax, prev: new Array(N).fill(0) };
+}
+function mpcPlan(M, x, iters = 250) {
+  const { N, H, F, Pp, Gp, Gu, lip, umax } = M, g0 = L.matvec(F, x), p0 = Pp.map((row) => L.dot(row, x));
+  const U0 = L.range(N).map((i) => -L.sum(L.range(4).map((c) => Gu[c][i] * x[c])));
+  const pos = (U) => p0.map((p, k) => p + L.dot(Gp[k], U));
+  if (U0.every((u) => Math.abs(u) <= umax) && pos(U0).every((p) => Math.abs(p) <= PW)) return U0;
+  let U = M.prev.slice(1).concat([0]), Y = U.slice(), tk = 1;
+  for (let it = 0; it < iters; it++) {
+    const p = pos(Y), ex = p.map((q) => (q > PW ? q - PW : q < -PW ? q + PW : 0)), HY = L.matvec(H, Y);
+    const Un = Y.map((y, i) => L.clamp(y - (HY[i] + g0[i] + RHO * L.sum(Gp.map((row, k) => row[i] * ex[k]))) / lip, -umax, umax));
+    const tn = (1 + Math.sqrt(1 + 4 * tk * tk)) / 2; Y = Un.map((u, i) => u + ((tk - 1) / tn) * (u - U[i])); U = Un; tk = tn;
+  }
+  return U;
+}
+function episode(kind, C) {
+  let s = [X0, 0, ui.v.th0, 0]; const xs = [s], us = [], plans = [], umax = ui.v.umax, mp = MP * MF[ui.v.mf], Q = Qm(), r = RS[ui.v.ri];
+  let J = 0, end = null; if (kind === "mpc") C.M.prev = new Array(C.M.N).fill(0);
+  for (let t = 0; t < STEPS; t++) {
+    let u;
+    if (kind === "lqr") u = L.clamp(-L.dot(C.K, s), -umax, umax);
+    else { const U = mpcPlan(C.M, s); C.M.prev = U; u = U[0]; if (t % 5 === 0) plans.push({ t, U }); }
+    J += (L.dot(s, L.matvec(Q, s)) + r * u * u) * DT; us.push(u); s = rk4(s, u, mp); xs.push(s);
+    if (Math.abs(s[0]) > WALL) { end = { t: (t + 1) * DT, why: "hit the wall" }; break; }
+    if (Math.abs(s[2]) > Math.PI / 2) { end = { t: (t + 1) * DT, why: "pole fell" }; break; }
+  }
+  return { xs, us, J, end, plans, maxU: Math.max(...us.map(Math.abs)), maxX: Math.max(...xs.map((q) => q[0])) };
+}
+function compute() {
+  const { A, B } = linear(), Q = Qm(), r = RS[ui.v.ri], R = riccati(A, B, Q, r), t0 = performance.now();
+  const M = buildMPC(A, B, Q, r, ui.v.N, ui.v.term ? R.P : Q, ui.v.umax);
+  EP = { A, B, R, M, lqr: episode("lqr", { K: R.K }) };
+  EP.mpc = episode("mpc", { M }); EP.ms = (performance.now() - t0) / EP.mpc.us.length;
+}
+
+const P1 = new L.Plot("#c", { height: 230, xlim: [-1.3, 1.3], ylim: [-0.25, 1.15], equal: true, pad: { l: 14, r: 14, b: 24, t: 8 } });
+const mk = (sel, ylim, lab) => { const p = new L.Plot(sel, { height: 130, xlim: [0, STEPS * DT], ylim, pad: { l: 52, b: 26, t: 8 } }); p.lab = lab; p.ondraw = draw; return p; };
+const P2 = mk("#c2", [-1.1, 1.1], "cart x (m)"), P3 = mk("#c3", [-40, 40], "angle (°)"), P4 = mk("#c4", [-50, 50], "force (N)");
+P1.ondraw = draw;
+const COL = { lqr: "s1", mpc: "s2" };
+function cartAt(ep, t) { const k = Math.min(ep.xs.length - 1, Math.round(t / DT)); return ep.xs[k]; }
+function drawCart(s, color, alpha, label) {
+  const [x, , th] = s, c = L.col(color), tip = [x + 2 * LH * Math.sin(th), 0.12 + 2 * LH * Math.cos(th)];
+  P1.rect(x - 0.13, 0, x + 0.13, 0.12, { color: c, alpha: 0.85 * alpha });
+  P1.line([x, tip[0]], [0.12, tip[1]], { color: c, width: 4, alpha });
+  P1.dot(tip[0], tip[1], { r: 5, color: c, alpha }); const left = label.startsWith("LQR"); P1.text(label, x + (left ? -0.16 : 0.16), -0.12, { size: 11.5, color: c, weight: 650, align: left ? "right" : "left" });
+}
+function draw() {
+  if (!EP) return;
+  P1.clear().axes({ y: false, x: false, grid: false });
+  P1.line([-1.3, 1.3], [0, 0], { color: L.col("ink2"), width: 1.5 });
+  [-WALL, WALL].forEach((w) => P1.rect(w - (w > 0 ? 0 : 0.06) , 0, w + (w > 0 ? 0.06 : 0), 0.6, { color: L.col("s8"), alpha: 0.7 }));
+  ["lqr", "mpc"].forEach((k) => { const ep = EP[k], s = cartAt(ep, tNow), dead = ep.end && tNow >= ep.end.t; drawCart(s, COL[k], dead ? 0.45 : 1, (k === "lqr" ? "LQR" : "MPC") + (dead ? " ✗" : "")); });
+  P1.text(`t = ${tNow.toFixed(2)} s`, P1.pl + 6, P1.pt + 10, { px: true, align: "left", size: 12.5, weight: 650 });
+  L.legend("#leg", [{ label: "LQR (force clipped at the limit)", color: L.col("s1") }, { label: "MPC (plans with the limits)", color: L.col("s2") }, { label: "walls at ±1 m", color: L.col("s8") }]);
+  const series = (P, get, lim) => {
+    P.clear().axes({ ylabel: P.lab, xlabel: P === P4 ? "time (s)" : "", yfmt: (v) => L.fmt(v, 1) });
+    if (lim) [-lim, lim].forEach((v) => P.hline(v, { color: L.col("s8"), width: 1.2, dash: [5, 4] }));
+    ["lqr", "mpc"].forEach((k) => { const ep = EP[k], ys = get(ep), ts = ys.map((_, i) => i * DT); P.line(ts, ys, { color: L.col(COL[k]), width: 2 });
+      if (ep.end) P.cross(ep.end.t, ys[ys.length - 1], { color: L.col(COL[k]), size: 7 }); });
+    P.vline(tNow, { color: L.col("ink2"), width: 1, alpha: 0.5 });
+  };
+  series(P2, (ep) => ep.xs.map((s) => s[0]), WALL);
+  P3.setLimits(null, [-Math.max(20, ui.v.th0 * 57.3 * 1.3), Math.max(20, ui.v.th0 * 57.3 * 1.3)]);
+  series(P3, (ep) => ep.xs.map((s) => (s[2] * 180) / Math.PI), null);
+  const fm = Math.max(5, Math.min(60, Math.max(EP.lqr.maxU, EP.mpc.maxU) * 1.15)); P4.setLimits(null, [-fm, fm]);
+  series(P4, (ep) => ep.us, ui.v.umax < 50 ? ui.v.umax : null);
+  const out = (ep) => (ep.end ? `${ep.end.why} at ${ep.end.t.toFixed(2)} s` : "balanced 6 s");
+  L.readout("#ro", {
+    "LQR gain K (x, ẋ, θ, θ̇)": EP.R.K.map((v) => L.fmt(v, 1)).join(", "),
+    "LQR": out(EP.lqr), "MPC": out(EP.mpc),
+    "cost J (LQR · MPC)": `${EP.lqr.end ? "–" : L.fmt(EP.lqr.J, 2)} · ${EP.mpc.end ? "–" : L.fmt(EP.mpc.J, 2)}`,
+    "max force (LQR · MPC)": `${L.fmt(EP.lqr.maxU, 1)} · ${L.fmt(EP.mpc.maxU, 1)} N`,
+    "MPC solve per step": `${L.fmt(EP.ms, 2)} ms`,
+  });
+}
+const loop = L.loop((dt) => { tNow += dt; const T = Math.max(EP.lqr.xs.length, EP.mpc.xs.length) * DT; if (tNow >= T) { tNow = T; draw(); return false; } draw(); });
+L.playButton(ui.els.play, loop, ["▶ Play", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (!loop.running && tNow >= (Math.max(EP.lqr.xs.length, EP.mpc.xs.length) - 1) * DT) tNow = 0; }, true);
+function init() { compute(); tNow = 0; }
+init(); draw();
+// ---- mechanism flow: model, cost, Riccati backward pass, LQR feedback, one MPC plan, re-planning (the lab's run at load) ----
+(() => {
+  const E = EP, A = E.A, B = E.B, Q = Qm(), r = RS[ui.v.ri], M = E.M, N = M.N, RH = riccati(A, B, Q, r, 400), K = E.R.K;
+  const show = [0, 1, 2, 5, 20, 100, 399].filter((k) => k < RH.hist.length), s0 = E.lqr.xs[0], u0 = -L.dot(K, s0);
+  const predict = (s, U) => M.Pp.map((row, k) => L.dot(row, s) + L.dot(M.Gp[k], U));
+  const Ufree = L.range(N).map((i) => -L.sum(L.range(4).map((c) => M.Gu[c][i] * s0[c]))), pFree = predict(s0, Ufree);
+  const plans = E.mpc.plans.slice(0, 4).map((o) => ({ t: o.t, U: o.U, p: predict(E.mpc.xs[o.t], o.U) })), p0 = plans[0];
+  const f1 = (v, d = 1) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(d), Kt = K.map((v) => f1(v, 1)).join(", ");
+  const tLqr = E.lqr.end ? E.lqr.end.t : null, names = ["x", "x speed", "θ", "θ speed"];
+  function cart(g, x0, y0, sc, s, tone) {   // little cart-pole sketch: track, walls, cart, pole
+    const X = (x) => x0 + (x + 1.2) * sc; g.line([[X(-1.2), y0], [X(1.2), y0]], { color: "ink2", lw: 1.5 });
+    [-1, 1].forEach((w) => g.box(X(w) - (w > 0 ? 0 : 5), y0 - 0.55 * sc, 5, 0.55 * sc, { tone: "s8", r: 1, lw: 1 }));
+    const [x, , th] = s, cx = X(x), tip = [cx + Math.sin(th) * sc, y0 - 0.1 * sc - Math.cos(th) * sc];
+    g.box(cx - 0.12 * sc, y0 - 0.1 * sc, 0.24 * sc, 0.1 * sc, { tone, r: 2 }); g.line([[cx, y0 - 0.1 * sc], tip], { color: tone, lw: 3 }); g.dot(tip[0], tip[1], 4, { tone });
+  }
+  function axes(g, x0, y0, w, h, xr, yr, xl, yl) {
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+    g.text(x0 + w, y0 + h + 12, xl, { size: 10.5, color: "ink2", align: "right" }); g.text(x0 + 4, y0 - 8, yl, { size: 10.5, color: "ink2", align: "left" });
+    return { X: (v) => x0 + ((v - xr[0]) / (xr[1] - xr[0])) * w, Y: (v) => y0 + h - ((L.clamp(v, yr[0], yr[1]) - yr[0]) / (yr[1] - yr[0])) * h };
+  }
+  const steps = [
+    { how: 0, title: "The model: one step of linearised physics", dur: 4,
+      text: `The state has four numbers: cart position $x$, cart speed $\\dot x$, pole angle $\\theta$ and its rate $\\dot\\theta$. Linearised around the upright pole, one step of 0.02 s is $x_{t+1}=Ax_t+Bu_t$. The entry $A_{\\dot\\theta,\\theta}=${A[3][2].toFixed(3)}$ is gravity: an extra radian of tilt adds that much angular speed per step. $B$ says how a newton of force changes each component.`,
+      draw(g, p) {
+        cart(g, 14, g.H * 0.62, Math.min(80, g.W * 0.15), [X0, 0, 0.3, 0], "s2");
+        g.text(14 + 1.2 * Math.min(80, g.W * 0.15), g.H * 0.62 + 22, "start: x = 0.5 m, θ = 0.3 rad", { size: 11, color: "ink2" });
+        const x0 = g.W * 0.5, w = Math.min(230, g.W * 0.34), u = g.seg(p, 0.1, 0.6);
+        g.text(x0 + w / 2, 24, "A (4 × 4)", { size: 12, bold: true });
+        g.matrix(x0, 36, w, 120, A, { lo: -0.1, hi: 1.1, labels: true, digits: 3, alpha: u });
+        names.forEach((nm, i) => { g.text(x0 - 6, 36 + (i + 0.5) * 30, nm, { size: 10.5, align: "right", color: "ink2" }); });
+        const v = g.seg(p, 0.5, 0.9); g.text(x0 + w + 34, 24, "B", { size: 12, bold: true, alpha: v });
+        g.matrix(x0 + w + 12, 36, 46, 120, B.map((b) => [b]), { lo: -0.03, hi: 0.03, labels: false, alpha: v, diverge: true });
+        B.forEach((b, i) => g.text(x0 + w + 64, 36 + (i + 0.5) * 30, b.toExponential(1), { size: 10.5, mono: true, align: "left", alpha: v }));
+      } },
+    { how: 1, title: "The cost: what counts as bad", dur: 3.5,
+      text: `Every step costs $x^\\top Qx+r\\,u^2$ (times 0.02 s). Here $Q=\\operatorname{diag}(1,\\,0.1,\\,10,\\,0.1)$: a tilt is ten times worse than the same number of metres off centre. The force price is $r=${r}$. At the start the state alone costs ${(L.dot(s0, L.matvec(Q, s0))).toFixed(2)} per second ($1\\cdot0.5^2+10\\cdot0.3^2$).`,
+      draw(g, p) {
+        const x0 = 40, w = g.W - 80, h = g.H - 110, vals = [...QD, r], labs = ["x", "x speed", "θ", "θ speed", "force r"];
+        g.text(x0, 24, "weights in the cost (log scale)", { size: 12, bold: true, align: "left" });
+        const lg = vals.map((v) => Math.log10(v) + 2.5), u = g.seg(p, 0, 0.8);
+        g.bars(x0, 44, w, h, lg.map((v) => v * u), { max: 4, labels: labs, toneOf: (i) => (i === 4 ? "s4" : "s1") });
+        vals.forEach((v, i) => g.text(x0 + (i + 0.5) * (w / 5), 44 + h - (lg[i] / 4) * h * u - 10, String(v), { size: 12, mono: true, bold: true, alpha: u }));
+      } },
+    { how: 2, title: "Riccati: work backward from the end", dur: 5.5,
+      text: `Start with $P=Q$ (the cost of the last state) and apply the Riccati step again and again, each time one step earlier. The cost-to-go matrix $P$ (left, colour = size) grows and settles; the gain $K$ (right) settles with it. After ${E.R.iters} steps nothing changes any more: $K=(${Kt})$.`,
+      draw(g, p) {
+        const k = Math.min(show.length - 1, Math.floor(g.seg(p, 0, 0.9) * show.length)), it = show[k], H = RH.hist[it], Pend = E.R.P;
+        const x0 = 30, w = Math.min(200, g.W * 0.36), lo = 0, hi = Math.max(...Pend.flat().map(Math.abs));
+        g.text(x0 + w / 2, 22, `P after ${it} backward steps`, { size: 12, bold: true });
+        g.matrix(x0, 36, w, w * 0.8, H.P.map((row) => row.map(Math.abs)), { lo, hi, tone: "s7" });
+        const bx = g.W * 0.5, bw = g.W - bx - 20, mx = Math.max(...K.map(Math.abs));
+        g.text(bx, 22, "gain K (absolute value)", { size: 12, bold: true, align: "left" });
+        H.K.forEach((v, i) => { const y = 40 + i * 34, len = ((bw - 70) * Math.abs(v)) / mx;
+          g.text(bx + 18, y + 10, names[i], { size: 12, align: "right", color: "ink2" });
+          g.box(bx + 24, y, Math.max(2, len), 20, { tone: "s7", r: 3, lw: 1 }); g.text(bx + 30 + len, y + 10, f1(v, 2), { size: 11.5, mono: true, align: "left" });
+          g.line([[bx + 24 + ((bw - 70) * Math.abs(K[i])) / mx, y - 3], [bx + 24 + ((bw - 70) * Math.abs(K[i])) / mx, y + 23]], { color: "ink", lw: 1.5, dash: [3, 3] }); });
+        g.text(bx, 40 + 4 * 34 + 8, "dashed: the converged gain", { size: 11, color: "ink2", align: "left" });
+      } },
+    { how: 3, title: "LQR: force = −K × state", dur: 5,
+      text: `At the start, $u=-Kx=-(${f1(K[0], 2)}\\cdot0.5+${f1(K[2], 2)}\\cdot0.3)=${u0.toFixed(1)}$ N: push right, under the falling pole. The same formula runs at every step. LQR does not know about the walls, so its cart runs into the right wall after ${tLqr ? tLqr.toFixed(2) + " s" : "—"}.`,
+      draw(g, p) {
+        const fr = axes(g, 52, 34, g.W - 90, g.H - 90, [0, 1.5], [-0.2, 1.1], "time (s)", "cart x (m)");
+        g.line([[fr.X(0), fr.Y(1)], [fr.X(1.5), fr.Y(1)]], { color: "s8", lw: 2 }); g.text(fr.X(1.5), fr.Y(1) - 9, "wall", { size: 10.5, color: "s8", align: "right" });
+        [0, 0.5, 1].forEach((v) => g.text(46, fr.Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        [0, 0.5, 1, 1.5].forEach((v) => g.text(fr.X(v), g.H - 44, String(v), { size: 10.5, color: "ink2" }));
+        const xs = E.lqr.xs, n = Math.max(2, Math.floor(g.seg(p, 0.2, 0.9) * xs.length));
+        g.line(xs.slice(0, n).map((s, i) => [fr.X(i * DT), fr.Y(s[0])]), { color: "s1", lw: 2.4 });
+        if (n >= xs.length && E.lqr.end) g.chip(fr.X(E.lqr.end.t) + 8, fr.Y(1) + 16, "crash", { tone: "bad", align: "left" });
+        g.chip(g.W - 44, g.H - 74, `first force u₀ = ${u0.toFixed(1)} N`, { tone: "s1", align: "right", alpha: g.seg(p, 0, 0.2) });
+      } },
+    { how: 4, title: "MPC: plan the next N steps inside the limits", dur: 5,
+      text: `At $t=0$ MPC optimises ${N} forces (0.8 s) through the same model. The unconstrained optimum is LQR's plan (dashed): its predicted cart path crosses the wall. With the wall in the problem (kept at 0.95 m), the planned forces brake the cart earlier and keep the prediction inside. Only the first force, ${p0.U[0].toFixed(1)} N, is applied.`,
+      draw(g, p) {
+        const fr = axes(g, 52, 34, g.W * 0.6 - 60, g.H - 90, [0, N * DT], [0.4, 1.3], "time ahead (s)", "predicted x (m)");
+        g.line([[fr.X(0), fr.Y(1)], [fr.X(N * DT), fr.Y(1)]], { color: "s8", lw: 2 }); g.line([[fr.X(0), fr.Y(PW)], [fr.X(N * DT), fr.Y(PW)]], { color: "s8", lw: 1, dash: [4, 4] });
+        [0.5, 1].forEach((v) => g.text(46, fr.Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        const u = g.seg(p, 0, 0.45), v = g.seg(p, 0.45, 0.9);
+        g.line(pFree.slice(0, Math.max(2, Math.ceil(u * N))).map((q, k) => [fr.X((k + 1) * DT), fr.Y(q)]), { color: "s1", lw: 2, dash: [6, 4] });
+        if (v > 0) g.line(p0.p.slice(0, Math.max(2, Math.ceil(v * N))).map((q, k) => [fr.X((k + 1) * DT), fr.Y(q)]), { color: "s2", lw: 2.6 });
+        const bx = g.W * 0.62, bw = g.W - bx - 14, bh = g.H - 110;
+        g.text(bx, 24, "planned forces (N)", { size: 12, bold: true, align: "left" });
+        const fm = Math.max(...p0.U.map(Math.abs), ...Ufree.map(Math.abs));
+        g.bars(bx, 44, bw, bh / 2, p0.U.map((q) => Math.abs(q) * v), { max: fm, hl: [0], toneOf: (i) => (p0.U[i] >= 0 ? "s2" : "s7") });
+        g.text(bx, 44 + bh / 2 + 50, "height = size; purple = pushing left", { size: 10.5, align: "left", alpha: v, color: "ink2", max: bw });
+        g.text(bx, 44 + bh / 2 + 14, `first force ${p0.U[0].toFixed(1)} N`, { size: 11.5, align: "left", alpha: v, bold: true });
+        g.text(bx, 44 + bh / 2 + 32, `(LQR: ${Ufree[0].toFixed(1)} N)`, { size: 11, align: "left", alpha: v, color: "ink2" });
+      } },
+    { how: 5, title: "Apply the first force, measure, plan again", dur: 6,
+      text: `Every step the window slides forward and the plan is redone from the measured state. Shown: the plans made at ${plans.map((o) => (o.t * DT).toFixed(1) + " s").join(", ")} (thin) and the path actually driven (thick). Each new plan corrects the last one, which is also what lets MPC tolerate a wrong model. The cart stops ${(100 * (1 - E.mpc.maxX)).toFixed(1)} cm short of the wall and the pole is balanced.`,
+      draw(g, p) {
+        const T = 1.6, fr = axes(g, 52, 34, g.W - 90, g.H - 90, [0, T], [0.4, 1.1], "time (s)", "cart x (m)");
+        g.line([[fr.X(0), fr.Y(1)], [fr.X(T), fr.Y(1)]], { color: "s8", lw: 2 });
+        [0.5, 1].forEach((v) => g.text(46, fr.Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        [0, 0.5, 1, 1.5].forEach((v) => g.text(fr.X(v), g.H - 44, String(v), { size: 10.5, color: "ink2" }));
+        const k = Math.min(plans.length - 1, Math.floor(g.seg(p, 0, 0.7) * plans.length));
+        plans.slice(0, k + 1).forEach((o, i) => g.line(o.p.map((q, j) => [fr.X((o.t + j + 1) * DT), fr.Y(q)]), { color: "s2", lw: 1.2, alpha: i === k ? 0.9 : 0.3, dash: [4, 3] }));
+        const tEnd = g.seg(p, 0, 1) * T, xs = E.mpc.xs.slice(0, Math.max(2, Math.round(tEnd / DT)));
+        g.line(xs.map((s, i) => [fr.X(i * DT), fr.Y(s[0])]), { color: "s2", lw: 3 });
+        g.line(E.lqr.xs.map((s, i) => [fr.X(i * DT), fr.Y(s[0])]), { color: "s1", lw: 1.5, alpha: 0.5 });
+        g.chip(g.W - 30, 30, "blue: LQR, orange: MPC", { tone: "ink2", align: "right" });
+      } },
+  ];
+  L.flow({ title: "Watch LQR and MPC work: model, cost, Riccati, feedback, receding horizon", steps, height: (w) => Math.max(310, Math.min(390, w * 0.58)) });
+})();
+</script>
+</body></html>

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spurious correlations &amp; group robustness</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="spurious-correlations" data-noterms="token, watermark">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A classifier learns to tell waterbirds from landbirds, but in the training photos almost every waterbird stands on water and almost every landbird on land. The background is easier to see than the beak, so the model learns "water means waterbird". It scores 97% on data like its training set and fails on a duck on a lawn. This is a <b>spurious correlation</b>: a feature that tracks the label in the data you have, for reasons that will not hold where the model is used. Training that minimises the <i>average</i> loss has every reason to take such a shortcut, because the few examples that contradict it (the minority groups) barely move the average.</p>
+    <p>The fix starts with measuring differently. Split the data into groups (label × shortcut) and report the <b>worst group</b>, not just the average. Then train so that no group is left behind: reweight the rare groups, optimise the worst group directly (group DRO), or, without group labels, upweight the examples a first model got wrong (JTT).</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li>The training data contain a <b>shortcut</b>: a feature (background, watermark, hospital tag) that agrees with the label in most examples but does not define it.</li>
+      <li><b>Empirical risk minimisation</b> (ERM) minimises the average loss, so it leans on the shortcut: it is cleaner than the real feature and wrong only on a small minority.</li>
+      <li>Evaluate <b>per group</b> (label × shortcut value). The minority groups, where the shortcut points the wrong way, expose the failure: <b>worst-group accuracy</b>.</li>
+      <li><b>Group DRO:</b> keep a weight per group, raise the weights of groups whose loss is high, and take gradient steps on the weighted loss.</li>
+      <li>Without group labels, <b>JTT</b> trains ERM briefly, upweights the examples it got wrong (mostly minority) and trains again. With group labels, simple <b>reweighting</b> to balance the groups also works.</li>
+      <li>Test where the shortcut no longer holds: with the groups balanced, or the shortcut reversed.</li>
+    </ol>
+  </div>
+  <h2>Clever Hans (1907) → Clever Hans predictors (2019) → shortcut learning and group DRO (2020) → JTT (2021) → last-layer retraining (2022)</h2>
+  <p>The horse Clever Hans seemed to do arithmetic in 1907 but was reading tiny cues from his questioner. Machine learning rediscovered him many times. Classifiers of pneumonia on chest X-rays learned which hospital a scan came from, from the metal token in the corner (2018). Image classifiers detected horses by a copyright watermark, which <r-n n="Sebastian Lapuschkin">researchers</r-n> (2019) called "Clever Hans predictors". Wolves were recognised by the snow behind them. <r-n n="Robert Geirhos">Researchers</r-n> (2020) collected these under the name <b>shortcut learning</b>: decision rules that work on standard benchmarks but not under the intended conditions. <r-n n="Shiori Sagawa">Researchers</r-n> (2020) built the Waterbirds benchmark, made worst-group accuracy the headline metric and proposed group DRO, adding that it only helps deep networks when they are strongly regularised. <r-n n="Evan Liu">Researchers</r-n> (2021) showed with JTT that a first ERM model's mistakes are a good stand-in for group labels. In 2022 <r-n n="Polina Kirichenko">researchers</r-n> found that a network's features often already contain the core feature, so retraining only the last layer on group-balanced data (deep feature reweighting) recovers most of the worst-group accuracy. The same failure shows up in LLMs, which can use surface cues of benchmark questions instead of solving them.</p>
+  <h3>Average loss versus worst group</h3>
+  $$\hat\theta_{\text{ERM}}=\arg\min_\theta\ \frac1n\sum_{i=1}^n\ell\big(f_\theta(x_i),y_i\big)=\arg\min_\theta\ \sum_g\ \frac{n_g}{n}\,\hat L_g(\theta)$$
+  <span class="fx"><b>In words:</b> The average loss is a sum of group losses weighted by group size. With 95% of examples in the majority groups, the minority groups get 5% of the say. If the shortcut lowers the majority loss a lot and raises the minority loss a lot, ERM still takes the trade.<span class="sym">$\ell$ — loss of one example (here the logistic loss); $g$ — group (label × shortcut value); $n_g$ — its size; $\hat L_g$ — its average loss</span></span>
+  $$\text{worst-group accuracy}=\min_g\ \operatorname{acc}_g,\qquad \hat\theta_{\text{DRO}}=\arg\min_\theta\ \max_g\ \hat L_g(\theta)$$
+  <span class="fx"><b>In words:</b> Report the accuracy of the group the model handles worst; a high average with a low worst group is the signature of a shortcut. Group DRO (distributionally robust optimisation over groups) trains for that criterion directly: it minimises the loss of whichever group is currently worst, so it cannot buy majority accuracy with minority failures.<span class="sym">$\operatorname{acc}_g$ — accuracy within group $g$</span></span>
+  $$q_g\leftarrow\frac{q_g\,e^{\eta\,\hat L_g(\theta)}}{\sum_h q_h\,e^{\eta\,\hat L_h(\theta)}},\qquad \theta\leftarrow\theta-\alpha\sum_g q_g\,\nabla\hat L_g(\theta)$$
+  <span class="fx"><b>In words:</b> The max over groups is solved as a game. An adversary keeps a probability $q_g$ on each group and multiplies it by $e^{\eta\,\text{loss}}$ after every step, so groups that keep failing gain weight smoothly. The model then takes a gradient step on the $q$-weighted loss.<span class="sym">$q_g$ — weight of group $g$; $\eta$ — step size of the group weights; $\alpha$ — learning rate</span></span>
+  $$w_i=\begin{cases}\lambda_{\text{up}}&\text{if the first ERM model misclassified }x_i\\1&\text{otherwise}\end{cases}$$
+  <span class="fx"><b>In words:</b> Just Train Twice (JTT). Train ERM for a short while and collect its errors: when a shortcut exists, these are mostly the minority examples. Train a second model from scratch with those examples counted $\lambda_{\text{up}}$ times. No group labels are needed for training, only a small labelled validation set to choose $\lambda_{\text{up}}$ and the length of the first run.<span class="sym">$\lambda_{\text{up}}$ — upweighting factor (the lab uses 20)</span></span>
+  <h3>How the lab measures the test groups</h3>
+  $$\operatorname{acc}_{y,a}=\Phi\!\left(\frac{y\,\big(w_1\mu_c\,y+w_2\mu_s\,a+b\big)}{\sqrt{w_1^2\sigma_c^2+w_2^2\sigma_s^2}}\right)$$
+  <span class="fx"><b>In words:</b> In the lab's world each group is a Gaussian blob, so the score $w_1x_1+w_2x_2+b$ of a linear classifier is Gaussian within each group, and its accuracy there is a normal probability. The test numbers are therefore exact, with no test-sample noise. Any shift in group proportions only changes how the four group accuracies are averaged; the worst group does not depend on it.<span class="sym">$y,a\in\{-1,+1\}$ — label and shortcut value; $\mu_c,\sigma_c$ — mean and spread of the core feature; $\mu_s,\sigma_s$ — of the shortcut feature; $\Phi$ — standard normal CDF</span></span>
+  <h2>Pitfalls and practice</h2>
+  <ul>
+    <li><b>You need to know the groups,</b> at least on a validation set. Unknown shortcuts are found by error analysis, slicing (<a href="../../15-evaluation-interpretability/slice-evaluation/index.html">slice evaluation</a>, <a href="../../15-evaluation-interpretability/segment-error-analysis/index.html">segment error analysis</a>) and explanation methods such as <a href="../../15-evaluation-interpretability/saliency-maps/index.html">saliency maps</a>.</li>
+    <li><b>Early stopping and regularisation matter.</b> Large networks can fit every training example, minority ones included, so all group losses reach zero and group DRO has nothing to fix; the worst-group gap reappears on test data. Use strong regularisation or early stopping chosen by worst-group validation accuracy.</li>
+    <li><b>JTT's assumption can fail.</b> If the first model's mistakes are mostly label noise or genuinely hard cases rather than a minority group, upweighting them can make things much worse. Tune its two settings on a validation set with group labels.</li>
+    <li><b>Robustness costs some average accuracy</b> when the shortcut does hold. Decide which test distribution you care about.</li>
+    <li><b>Related, not identical:</b> <a href="../../16-fairness-privacy-robustness/domain-adaptation/index.html">domain adaptation</a> uses unlabelled data from the target domain; <a href="../../16-fairness-privacy-robustness/fairness-metrics/index.html">fairness metrics</a> compare groups defined by people's attributes; here the groups are defined by the shortcut. <a href="../../16-fairness-privacy-robustness/bias-mitigation/index.html">Bias mitigation</a> methods overlap with the fixes.</li>
+  </ul>
+  <p><b>About the data.</b> The lab simulates two features. The core feature is the label plus a lot of noise, $x_1\sim N(\pm1, 1)$: alone it can be at most 84% accurate. The shortcut feature is $x_2\sim N(\pm1,\sigma_s^2)$ around the shortcut value $a$, which equals the label in all training examples except the minority share. There are 400 training examples, and the minority is split evenly between the two classes. The model is logistic regression with a small L2 penalty (0.001), trained by 1500 full-batch gradient steps (learning rate 0.5); group DRO uses $\eta=0.05$, JTT a 100-step first run and $\lambda_{\text{up}}=20$. Test accuracies are exact (formula above).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>The page opens with ERM trained on 5% minority examples. Training accuracy is 96.3%, but the worst training group is at 50%. On a balanced test set the average drops to 68% and the worst group (class B with the shortcut up) gets 34%: the boundary is tilted, and the shortcut gets 57% of the weight. Press ▶ Train to watch it tilt.</li>
+      <li>Switch to group DRO: the boundary turns nearly upright (13% weight on the shortcut), the worst test group rises to 78% and the average to 84%, close to the 84% that $x_1$ alone allows. Reweighting gets 71%. JTT, without group labels, flags 16 training examples (10 of them minority) and reaches 53%. With 5 other datasets (New data), the worst group was 28–42% for ERM, 77–82% for reweighting, 73–81% for group DRO and 53–77% for JTT.</li>
+      <li>With ERM, move the minority share: at 1% the worst group collapses to 7%; at 50% the shortcut carries no information, ERM ignores it and the worst group is 81%.</li>
+      <li>Change the test set. "Same mix as training" flatters ERM (95.4% average against 87.1% for group DRO): robustness costs average accuracy when the shortcut keeps working. "Shortcut reversed" shows the other side: ERM 40.5%, group DRO 80.4%.</li>
+      <li>Choose JTT and set the minority share to 50%, so there is no shortcut. The first run's mistakes are now just the noisiest points (53 of them), and counting them 20 times turns the classifier upside down: 22% test accuracy (17–20% on two other datasets), while plain ERM gets 84%. JTT assumes that mistakes mean minority.</li>
+      <li>Make the shortcut noisy (σₛ = 1.5): it is no longer easier than the core feature, ERM puts only 29% of its weight on it, and the worst group improves to 66% without any fix.</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="R. Geirhos et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2004.07780" target="_blank" rel="noopener">Shortcut learning in deep neural networks</a>", <i>Nature Machine Intelligence</i> 2 (2020); <r-n n="S. Sagawa, P. W. Koh, T. B. Hashimoto & P. Liang">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1911.08731" target="_blank" rel="noopener">Distributionally robust neural networks for group shifts</a>", ICLR (2020); <r-n n="E. Z. Liu et al.">researchers</r-n>, "Just train twice: improving group robustness without training group information", ICML (2021); <r-n n="P. Kirichenko, P. Izmailov & A. G. Wilson">researchers</r-n>, "Last layer re-training is sufficient for robustness to spurious correlations", ICLR (2023); <r-n n="S. Lapuschkin et al.">researchers</r-n>, "Unmasking Clever Hans predictors and assessing what machines really learn", <i>Nature Communications</i> 10 (2019); <r-n n="J. R. Zech et al.">researchers</r-n>, "Variable generalization performance of a deep learning model to detect pneumonia in chest radiographs", <i>PLOS Medicine</i> 15 (2018).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NTR = 400, MUC = 1, SC = 1, MUS = 1, LAM = 1e-3, LR = 0.5, STEPS = 1500, ETA = 0.05, JTT1 = 100, UP = 20;
+const GROUPS = [[1, 1], [1, -1], [-1, 1], [-1, -1]], GNAME = (g) => `${g[0] > 0 ? "A" : "B"} · shortcut ${g[1] > 0 ? "up" : "down"}`, GSHORT = (g) => `${g[0] > 0 ? "A" : "B"} · ${g[1] > 0 ? "up" : "down"}`;
+let seed = 1, D = null, T = null;
+const ui = L.controls("#ctl", {
+  method: { type: "select", label: "training method", value: "erm", options: { erm: "ERM (average loss)", rw: "reweight groups to equal size", dro: "group DRO", jtt: "JTT (no group labels)" } },
+  m: { label: "minority share in training", min: 0.01, max: 0.5, step: 0.01, value: 0.05, fmt: (v) => L.pct(v, 0) },
+  ss: { label: "noise of the shortcut feature σₛ", min: 0.05, max: 1.5, step: 0.05, value: 0.3 },
+  test: { type: "select", label: "test set", value: "bal", options: { bal: "groups balanced (shortcut useless)", rev: "shortcut reversed (95% minority)", same: "same mix as training" } },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play", onClick: () => {} }, { label: "New data", onClick: () => { seed++; init(); finish(); draw(); } }] },
+}, (k) => { if (k === "test") return draw(); init(); finish(); draw(); });
+
+function gen(m, ss, R) {   // labels ±1 balanced; the minority (shortcut ≠ label) split evenly between classes
+  const nMin = Math.round(m * NTR), X = [], y = [], a = [], g = [];
+  for (let i = 0; i < NTR; i++) {
+    const yi = i % 2 ? 1 : -1, minority = Math.floor(i / 2) < nMin / 2, ai = minority ? -yi : yi;
+    X.push([MUC * yi + SC * R.n(), MUS * ai + ss * R.n()]); y.push(yi); a.push(ai); g.push(GROUPS.findIndex((q) => q[0] === yi && q[1] === ai));
+  }
+  return { X, y, a, g, n: GROUPS.map((_, k) => g.filter((v) => v === k).length) };
+}
+// per-example logistic losses and the weighted gradient for parameters [w1, w2, b]
+function lossGrad(th, wts) {
+  const gr = [LAM * th[0], LAM * th[1], 0], gl = [0, 0, 0, 0];
+  D.X.forEach((x, i) => {
+    const z = D.y[i] * (th[0] * x[0] + th[1] * x[1] + th[2]), l = z > 0 ? Math.log1p(Math.exp(-z)) : -z + Math.log1p(Math.exp(z)), s = -D.y[i] * L.sigmoid(-z);
+    gl[D.g[i]] += l; if (wts) { gr[0] += wts[i] * s * x[0]; gr[1] += wts[i] * s * x[1]; gr[2] += wts[i] * s; }
+  });
+  return { gr, gL: gl.map((v, k) => (D.n[k] ? v / D.n[k] : 0)) };
+}
+function init() {
+  D = gen(ui.v.m, ui.v.ss, L.Random(seed));
+  T = { th: [0, 0, 0], step: 0, q: GROUPS.map(() => 0.25), stage: 1, err: null, wts: null, hist: [] };
+  const meth = ui.v.method;
+  if (meth === "erm" || meth === "jtt") T.wts = D.X.map(() => 1 / NTR);
+  if (meth === "rw") T.wts = D.g.map((k) => 1 / (4 * D.n[k]));
+}
+function trainStep() {
+  const meth = ui.v.method;
+  if (meth === "dro") {
+    const { gL } = lossGrad(T.th, null), e = T.q.map((q, k) => (D.n[k] ? q * Math.exp(ETA * gL[k]) : 0)), s = L.sum(e); T.q = e.map((v) => v / s);
+    T.wts = D.g.map((k) => T.q[k] / D.n[k]);
+  }
+  const { gr } = lossGrad(T.th, T.wts); T.th = T.th.map((v, j) => v - LR * gr[j]); T.step++;
+  if (meth === "jtt" && T.stage === 1 && T.step === JTT1) {   // stage 2: retrain from scratch with ERM's errors upweighted
+    T.err = D.X.map((x, i) => D.y[i] * (T.th[0] * x[0] + T.th[1] * x[1] + T.th[2]) <= 0);
+    const w = T.err.map((e) => (e ? UP : 1)), s = L.sum(w); T.wts = w.map((v) => v / s); T.th1 = T.th.slice(); T.th = [0, 0, 0]; T.stage = 2;
+  }
+  if (T.step % 25 === 0) T.hist.push(T.th.slice());
+}
+const total = () => (ui.v.method === "jtt" ? JTT1 + STEPS : STEPS);
+function finish() { while (T.step < total()) trainStep(); }
+// exact accuracy of the current linear rule inside each test group
+function groupAcc(th, ss) { return GROUPS.map(([yy, aa]) => L.normCdf((yy * (th[0] * MUC * yy + th[1] * MUS * aa + th[2])) / Math.sqrt(th[0] ** 2 * SC ** 2 + th[1] ** 2 * ss ** 2 || 1e-12))); }
+function trainAcc(th) { const c = [0, 0, 0, 0]; D.X.forEach((x, i) => { if (D.y[i] * (th[0] * x[0] + th[1] * x[1] + th[2]) > 0) c[D.g[i]]++; }); return c.map((v, k) => (D.n[k] ? v / D.n[k] : NaN)); }
+function testMix() { const m = ui.v.test === "bal" ? 0.5 : ui.v.test === "rev" ? 0.95 : ui.v.m; return GROUPS.map(([yy, aa]) => (yy === aa ? (1 - m) / 2 : m / 2)); }
+function metrics(th = T.th) {
+  const ga = groupAcc(th, ui.v.ss), mix = testMix(), ta = trainAcc(th), valid = ta.map((v, k) => D.n[k] > 0);
+  const trAvg = L.sum(ta.map((v, k) => (valid[k] ? v * D.n[k] : 0))) / NTR;
+  return { ga, ta, testAvg: L.sum(ga.map((v, k) => v * mix[k])), testWorst: Math.min(...ga), trAvg, trWorst: Math.min(...ta.filter((_, k) => valid[k])) };
+}
+
+const P = new L.Plot("#c", { height: 330, xlim: [-3.6, 3.6], ylim: [-2.6, 2.6], pad: { l: 44, b: 34 } });
+const PB = new L.Plot("#c2", { height: 190, xlim: [0, 4], ylim: [0, 1], pad: { l: 48, b: 40 } });
+P.ondraw = draw; PB.ondraw = draw;
+function draw() {
+  const th = T.th, M = metrics();
+  P.clear();
+  P.field((x1, x2) => L.classTint([L.sigmoid(th[0] * x1 + th[1] * x2 + th[2]), L.sigmoid(-(th[0] * x1 + th[1] * x2 + th[2]))], 0.35), { res: 6 });
+  P.axes({ xlabel: "x₁ core feature (noisy)", ylabel: "x₂ shortcut", grid: false });
+  P.vline(0, { color: L.col("ink2"), width: 1.2, dash: [5, 4] });
+  const lineAt = (x1) => -(th[0] * x1 + th[2]) / th[1];
+  P.clip(true);
+  if (Math.abs(th[1]) > 1e-9) P.line([-3.6, 3.6], [lineAt(-3.6), lineAt(3.6)], { color: L.col("ink"), width: 2.2 });
+  else if (Math.abs(th[0]) > 1e-9) P.vline(-th[2] / th[0], { color: L.col("ink"), width: 2.2 });
+  const cA = L.col("s1"), cB = L.col("s2");
+  D.X.forEach((x, i) => { const min = D.y[i] !== D.a[i], c = D.y[i] > 0 ? cA : cB, up = T.err && T.err[i] && ui.v.method === "jtt";
+    if (min) P.marker(x[0], x[1], { r: 5.5, color: c, width: 2.2 }); else P.dot(x[0], x[1], { r: 2.4, color: c, alpha: 0.85, ring: false });
+    if (up) P.marker(x[0], x[1], { r: 8.5, color: L.col("s8"), width: 1.2 }); });
+  P.clip(false);
+  L.legend("#leg", [{ label: "class A", color: cA, kind: "dot" }, { label: "class B", color: cB, kind: "dot" }, { label: "ring = minority (shortcut disagrees)", color: L.col("ink2"), kind: "dot" },
+    { label: "decision boundary", color: L.col("ink"), kind: "line" }, { label: "best rule from x₁ alone", color: L.col("ink2"), kind: "dash" }].concat(ui.v.method === "jtt" && T.err ? [{ label: "red ring: upweighted by JTT", color: L.col("s8"), kind: "dot" }] : []));
+  // per-group accuracy: training sample (pale) and exact test (solid)
+  PB.clear().axes({ ylabel: "accuracy", yfmt: (v) => L.pct(v, 0), xticks: [], grid: true });
+  GROUPS.forEach((g, k) => {
+    const x = k + 0.5, col = g[0] > 0 ? cA : cB;
+    PB.rect(x - 0.36, 0, x - 0.02, isNaN(M.ta[k]) ? 0 : M.ta[k], { color: col, alpha: 0.35 });
+    PB.rect(x + 0.02, 0, x + 0.36, M.ga[k], { color: col, alpha: 1 });
+    PB.text(GSHORT(g), PB.X(x), PB.pb + 8, { px: true, size: 11, baseline: "top" });
+    PB.text(`${g[0] === g[1] ? "majority" : "minority"}, n = ${D.n[k]}`, PB.X(x), PB.pb + 22, { px: true, size: 10.5, color: L.col("ink2"), baseline: "top" });
+    PB.text(L.pct(M.ga[k], 0), PB.X(x + 0.19), PB.Y(M.ga[k]) - 8, { px: true, size: 11, weight: 650 });
+  });
+  PB.hline(0.84, { color: L.col("ink2"), width: 1, dash: [4, 4] });
+  L.legend("#leg2", [{ label: "training accuracy (pale)", color: L.rgba(L.col("ink2"), 0.35) }, { label: "test accuracy (exact)", color: L.col("ink2") }, { label: "84%: best possible from x₁ alone", color: L.col("ink2"), kind: "dash" }]);
+  L.readout("#ro", {
+    "step": `${T.step}${ui.v.method === "jtt" ? (T.stage === 1 ? " (stage 1: ERM)" : " (stage 2)") : ""}`,
+    "train: average · worst group": `${L.pct(M.trAvg, 1)} · ${L.pct(M.trWorst, 1)}`,
+    "test: average · worst group": `${L.pct(M.testAvg, 1)} · ${L.pct(M.testWorst, 1)}`,
+    "weight on shortcut": L.pct(Math.abs(th[1]) / (Math.abs(th[0]) + Math.abs(th[1]) || 1), 0),
+    ...(ui.v.method === "dro" ? { "group weights q": T.q.map((v) => v.toFixed(2)).join(" · ") } : {}),
+    ...(ui.v.method === "jtt" && T.err ? { "JTT error set": `${T.err.filter(Boolean).length} examples, ${T.err.filter((e, i) => e && D.y[i] !== D.a[i]).length} of them minority` } : {}),
+  });
+}
+const loop = L.loop(() => { for (let k = 0; k < 15 && T.step < total(); k++) trainStep(); draw(); if (T.step >= total()) return false; });
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+init(); draw();
+L.preview(ui.els.play, finish, () => { init(); return draw(); });
+draw();
+// ---- mechanism flow: the four groups, ERM tilting toward the shortcut, per-group accuracy, group DRO's weights, JTT (the lab's data at load) ----
+(() => {
+  const D0 = D, ss = ui.v.ss, nMin = D0.n[1] + D0.n[2];
+  const fit = (kind) => {   // the lab's training rules, re-run here with snapshots
+    let th = [0, 0, 0], q = [0.25, 0.25, 0.25, 0.25], wts = kind === "rw" ? D0.g.map((k) => 1 / (4 * D0.n[k])) : D0.X.map(() => 1 / NTR), err = null;
+    const snaps = [], qs = [], total = kind === "jtt" ? JTT1 + STEPS : STEPS;
+    for (let t = 0; t < total; t++) {
+      if (kind === "dro") { const { gL } = lossGrad(th, null), e = q.map((v, k) => (D0.n[k] ? v * Math.exp(ETA * gL[k]) : 0)), s = L.sum(e); q = e.map((v) => v / s); wts = D0.g.map((k) => q[k] / D0.n[k]); if (t < 400 && t % 20 === 0) qs.push({ t, q: q.slice(), gL }); }
+      const { gr } = lossGrad(th, wts); th = th.map((v, j) => v - LR * gr[j]);
+      if (kind === "jtt" && t + 1 === JTT1) { err = D0.X.map((x, i) => D0.y[i] * (th[0] * x[0] + th[1] * x[1] + th[2]) <= 0); const w = err.map((e) => (e ? UP : 1)), s = L.sum(w); wts = w.map((v) => v / s); th = [0, 0, 0]; }
+      if ([5, 20, 60, 150, 400, total - 1].includes(t)) snaps.push(th.slice());
+    }
+    return { th, snaps, qs, err, ga: groupAcc(th, ss), ta: trainAcc(th) };
+  };
+  const F = { erm: fit("erm"), rw: fit("rw"), dro: fit("dro"), jtt: fit("jtt") }, q0 = F.dro.qs[1];
+  const box = (g) => ({ x: 40, y: 28, w: g.W * 0.56 - 40, h: g.H - 64 });
+  function scatter(g, th, { ring = null, alpha = 1, thin = [] } = {}) {
+    const b = box(g), X = (v) => b.x + ((v + 3.6) / 7.2) * b.w, Y = (v) => b.y + b.h - ((v + 2.6) / 5.2) * b.h, cx = (v) => X(L.clamp(v, -3.5, 3.5)), cy = (v) => Y(L.clamp(v, -2.5, 2.5));
+    g.box(b.x, b.y, b.w, b.h, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+    g.text(b.x + b.w / 2, b.y + b.h + 14, "x₁ core (noisy) →", { size: 10.5, color: "ink2" }); g.text(b.x - 6, b.y + 10, "x₂", { size: 10.5, color: "ink2", align: "right" });
+    g.line([[X(0), b.y], [X(0), b.y + b.h]], { color: "ink2", lw: 1, dash: [4, 4] });
+    D0.X.forEach((x, i) => { const min = D0.y[i] !== D0.a[i], tone = D0.y[i] > 0 ? "s1" : "s2";
+      if (min) g.ring(cx(x[0]), cy(x[1]), 4.5, { tone, lw: 2, alpha }); else g.dot(cx(x[0]), cy(x[1]), 2, { tone, alpha: 0.45 * alpha });
+      if (ring && ring[i]) g.ring(cx(x[0]), cy(x[1]), 7.5, { tone: "s8", lw: 1.4 }); });
+    const seg = (t, tone, lw, a) => { if (Math.abs(t[1]) < 1e-9) return; const y1 = -(t[0] * -3.6 + t[2]) / t[1], y2 = -(t[0] * 3.6 + t[2]) / t[1];
+      g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(b.x, b.y, b.w, b.h); g.ctx.clip(); g.line([[X(-3.6), Y(y1)], [X(3.6), Y(y2)]], { color: tone, lw, alpha: a }); g.ctx.restore(); };
+    thin.forEach((t) => seg(t, "ink2", 1, 0.35)); if (th) seg(th, "ink", 2.4, 1);
+  }
+  const side = (g) => ({ x: g.W * 0.6, w: g.W * 0.4 - 14 });
+  const wS = (t) => Math.abs(t[1]) / (Math.abs(t[0]) + Math.abs(t[1]));
+  function groupBars(g, accs, y0, h, { pale = null, label = true } = {}) {
+    const S = side(g), bw = S.w / 4;
+    GROUPS.forEach((gr, k) => { const x = S.x + k * bw, tone = gr[0] > 0 ? "s1" : "s2";
+      if (pale) g.box(x + 4, y0 + h - pale[k] * h, bw / 2 - 5, Math.max(1, pale[k] * h), { tone, r: 2, lw: 0.8, alpha: 0.5 });
+      g.box(x + bw / 2, y0 + h - accs[k] * h, bw / 2 - 5, Math.max(1, accs[k] * h), { fill: tone, stroke: tone, r: 2, lw: 0.8 });
+      g.text(x + bw * 0.72, y0 + h - accs[k] * h - 8, L.pct(accs[k], 0), { size: 10.5, bold: true });
+      if (label) { g.text(x + bw / 2, y0 + h + 10, `${gr[0] > 0 ? "A" : "B"}·${gr[1] > 0 ? "up" : "dn"}`, { size: 10.5, color: "ink2" }); g.text(x + bw / 2, y0 + h + 23, gr[0] === gr[1] ? "major." : "minor.", { size: 10, color: "ink2" }); } });
+  }
+  const steps = [
+    { how: 0, title: "Four groups, one shortcut", dur: 3.5,
+      text: `The lab's ${NTR} training points: class A (blue) and B (orange). The vertical feature $x_2$ is the shortcut: it is "up" for almost all of class A and "down" for almost all of B. Only ${nMin} points (rings, ${L.pct(nMin / NTR, 0)}) disagree. The real signal $x_1$ is noisier: the dashed line is the best rule from $x_1$ alone, 84% accurate.`,
+      draw(g, p) { scatter(g, null, { alpha: g.seg(p, 0, 0.5) }); const S = side(g), v = g.seg(p, 0.4, 0.9);
+        GROUPS.forEach((gr, k) => g.chip(S.x, 40 + k * 32, `${GNAME(gr)}: n = ${D0.n[k]}`, { tone: gr[0] > 0 ? "s1" : "s2", align: "left", alpha: v })); } },
+    { how: 1, title: "ERM leans on the shortcut", dur: 5,
+      text: `Gradient descent on the average loss. The boundary (black; grey = earlier steps) settles tilted: ${L.pct(wS(F.erm.th), 0)} of the weight sits on the shortcut. Following $x_2$ costs only the ${nMin} minority points and is nearly noise-free, so the average loss prefers it.`,
+      draw(g, p) { const k = Math.min(F.erm.snaps.length - 1, Math.floor(g.seg(p, 0, 0.85) * F.erm.snaps.length)); scatter(g, F.erm.snaps[k], { thin: F.erm.snaps.slice(0, k) });
+        const S = side(g); g.text(S.x, 40, "weight on the shortcut", { size: 12, bold: true, align: "left" }); g.text(S.x, 66, L.pct(wS(F.erm.snaps[k]), 0), { size: 22, bold: true, align: "left", color: "s8" }); } },
+    { how: 2, title: "Look per group, not on average", dur: 4.5,
+      text: `Training accuracy (pale) and exact test accuracy (solid) of the ERM model in each group. The majority groups are near 98%; the minority groups, where the shortcut points the wrong way, get ${L.pct(F.erm.ga[1], 0)} and ${L.pct(F.erm.ga[2], 0)} on test. The average hides it; the worst group shows it.`,
+      draw(g, p) { scatter(g, F.erm.th); groupBars(g, F.erm.ga.map((v) => v * g.seg(p, 0.1, 0.7)), 40, g.H - 110, { pale: F.erm.ta });
+        const S = side(g); g.chip(S.x, g.H - 18, `worst group ${L.pct(Math.min(...F.erm.ga), 0)}`, { tone: "bad", align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 3, title: "Group DRO: weight goes to the failing groups", dur: 5,
+      text: `Group DRO keeps a weight $q_g$ per group (start: 0.25 each). After every step each weight is multiplied by $e^{\\eta\\,L_g}$ with $\\eta=0.05$ and renormalised. Early in training the group losses are ${q0.gL.map((v) => v.toFixed(2)).join(", ")}; within ${F.dro.qs[F.dro.qs.length - 1].t} steps the weights have moved to ${F.dro.qs[F.dro.qs.length - 1].q.map((v) => v.toFixed(2)).join(", ")}.`,
+      draw(g, p) { const k = Math.min(F.dro.qs.length - 1, Math.floor(g.seg(p, 0, 0.9) * F.dro.qs.length)), o = F.dro.qs[k], x0 = 40, w = g.W - 80, h = g.H - 130;
+        g.text(x0, 24, `group weights q after ${o.t} steps`, { size: 12, bold: true, align: "left" });
+        g.bars(x0, 44, w, h, o.q, { max: 1, labels: GROUPS.map(GNAME), toneOf: (i) => (GROUPS[i][0] > 0 ? "s1" : "s2") });
+        o.q.forEach((v, i) => { g.text(x0 + (i + 0.5) * (w / 4), 44 + h - v * h - 10, v.toFixed(2), { size: 12, mono: true, bold: true }); g.text(x0 + (i + 0.5) * (w / 4), 44 + h + 26, `group loss ${o.gL[i].toFixed(2)}`, { size: 10.5, color: "ink2" }); }); } },
+    { how: 3, title: "…and the weighted steps turn the boundary", dur: 4.5,
+      text: `Each gradient step now follows the $q$-weighted loss, so the minority groups count as much as their loss demands. The boundary turns almost upright: ${L.pct(wS(F.dro.th), 0)} of the weight on the shortcut, worst test group ${L.pct(Math.min(...F.dro.ga), 0)} instead of ${L.pct(Math.min(...F.erm.ga), 0)}.`,
+      draw(g, p) { const k = Math.min(F.dro.snaps.length - 1, Math.floor(g.seg(p, 0, 0.8) * F.dro.snaps.length)); scatter(g, F.dro.snaps[k], { thin: [F.erm.th] });
+        groupBars(g, F.dro.ga.map((v) => v * g.seg(p, 0.6, 0.95)), 40, g.H - 110); } },
+    { how: 4, title: "JTT: train twice, no group labels", dur: 5,
+      text: `JTT first runs ERM for ${JTT1} steps. Its mistakes (red circles, ${F.jtt.err.filter(Boolean).length} points) are mostly minority points: ${F.jtt.err.filter((e, i) => e && D0.y[i] !== D0.a[i]).length} of them. A fresh model is trained with those points counted ${UP} times. Worst test group: ${L.pct(Math.min(...F.jtt.ga), 0)}, partly fixed, since half of the minority was never flagged.`,
+      draw(g, p) { const u = g.seg(p, 0.45, 0.9), k = Math.min(F.jtt.snaps.length - 1, Math.floor(u * F.jtt.snaps.length)); scatter(g, u > 0 ? F.jtt.snaps[k] : null, { ring: g.seg(p, 0.05, 0.3) > 0.5 ? F.jtt.err : null });
+        groupBars(g, F.jtt.ga.map((v) => v * g.seg(p, 0.75, 1)), 40, g.H - 110); } },
+    { how: 5, title: "Test where the shortcut is broken", dur: 4,
+      text: `On a test set where the shortcut carries no information (groups balanced), the worst-group accuracies are: ERM ${L.pct(Math.min(...F.erm.ga), 0)}, reweighting ${L.pct(Math.min(...F.rw.ga), 0)}, group DRO ${L.pct(Math.min(...F.dro.ga), 0)}, JTT ${L.pct(Math.min(...F.jtt.ga), 0)}. None can beat 84%, the limit of the core feature.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, h = g.H - 110, ks = ["erm", "rw", "dro", "jtt"], vals = ks.map((k) => Math.min(...F[k].ga) * g.seg(p, 0, 0.7));
+        g.text(x0, 24, "worst-group test accuracy", { size: 12, bold: true, align: "left" });
+        g.bars(x0, 44, w, h, vals, { max: 1, labels: ["ERM", "reweight", "group DRO", "JTT"], toneOf: (i) => ["s8", "s3", "s3", "s4"][i] });
+        g.line([[x0, 44 + h - 0.84 * h], [x0 + w, 44 + h - 0.84 * h]], { color: "ink2", dash: [4, 4], lw: 1.2 }); g.text(x0 + w, 44 + h - 0.84 * h - 9, "84% limit of x₁", { size: 10.5, color: "ink2", align: "right" });
+        vals.forEach((v, i) => g.text(x0 + (i + 0.5) * (w / 4), 44 + h - v * h - 10, L.pct(v, 0), { size: 12, bold: true })); } },
+  ];
+  L.flow({ title: "Watch a shortcut being learned, measured and removed", steps, height: (w) => Math.max(310, Math.min(390, w * 0.58)) });
+})();
+</script>
+</body></html>
