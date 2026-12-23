@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BART: Bayesian additive regression trees</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<script src="../../../assets/tree.js"></script>
+</head>
+<body data-topic="bart" data-noterms="draw, draws, shrinkage, burn-in">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Gradient boosting builds a strong predictor from many small trees, each fixing what the others got wrong. BART asks the Bayesian version of the same question: which sums of small trees are <i>plausible</i> explanations of the data? A prior keeps every tree small and its leaf values close to zero, so no single tree can explain much; together, 50 or 200 of them can draw almost any curve. Then an MCMC sampler walks through the space of tree ensembles. It takes one tree at a time, looks at what the other trees leave unexplained, and proposes to grow or prune that tree and redraw its leaf values to fit those leftovers, like a committee in which each member keeps revising their part of the answer. The sampler does not stop at one ensemble: it produces thousands of them. Their average is the prediction, and their spread is an honest uncertainty band, wide where data are scarce or noisy and narrow where they agree.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>The model: $y=\sum_{j=1}^m g(x;T_j,M_j)+\varepsilon$, a sum of $m$ regression trees (structures $T_j$, leaf values $M_j$) plus Gaussian noise.</li>
+    <li>The prior keeps each tree weak: a node at depth $d$ splits only with probability $\alpha(1+d)^{-\beta}$, and leaf values are shrunk towards 0 so that the sum, not one tree, fits the data.</li>
+    <li>Bayesian backfitting: for tree $j$, compute the partial residual, the data minus all other trees' predictions.</li>
+    <li>Propose to grow a leaf or prune two leaves of tree $j$; accept or reject with the Metropolis–Hastings rule, using how well the new tree explains the residual (leaf values integrated out).</li>
+    <li>Draw the tree's leaf values from their posterior given the residual, move to the next tree, and after all trees draw the noise level $\sigma$.</li>
+    <li>Repeat for many sweeps. After a burn-in, every sweep is one posterior draw of the whole function: average them for the prediction, take quantiles for credible bands.</li>
+  </ol>
+</div>
+<h2>Bayesian CART (1998) → BART (2010) → causal inference and faster samplers</h2>
+<p><r-n n="Hugh Chipman, Edward George and Robert McCulloch">Researchers</r-n> put a prior on single <a href="../../11-classical-machine-learning/decision-trees/index.html">decision trees</a> in 1998 ("Bayesian CART") and explored them with a Metropolis–Hastings sampler that grows, prunes and changes trees. A single tree was too coarse and the sampler got stuck, so the same group turned to sums of many small trees: BART, circulated in 2006–2008 and published in the <i>Annals of Applied Statistics</i> in 2010. The Gibbs-style "Bayesian backfitting" sampler updates one tree at a time against the residual of the others, borrowed from the backfitting algorithm for additive models. In 2011 <r-n n="Jennifer Hill">a researcher</r-n> showed that BART is an excellent outcome model for causal inference, and BART-based methods did well in the 2016 Atlantic Causal Inference Conference competition; Bayesian causal forests (2020) build on it for <a href="../../07-causal-inference/heterogeneous-treatment-effects/index.html">heterogeneous treatment effects</a>. Faster samplers (XBART, 2019) and smooth variants (SoftBART, 2018) followed. Software: <code>BART</code>, <code>dbarts</code> and <code>bartMachine</code> in R, <code>pymc-bart</code> in Python.</p>
+<h3>The model and its prior</h3>
+$$y_i=\sum_{j=1}^{m}g(x_i;T_j,M_j)+\varepsilon_i,\qquad \varepsilon_i\sim\mathcal N(0,\sigma^2),\qquad P(\text{node at depth } d \text{ splits})=\alpha(1+d)^{-\beta}$$
+<span class="fx"><b>In words:</b> Each $g$ is a small regression tree: $T_j$ is its structure (splits), $M_j$ the values in its leaves. The split probability falls quickly with depth: with the default $\alpha=0.95,\ \beta=2$ a root splits with probability 0.95, a child with 0.24 and a grandchild with 0.11, so most trees have 2 or 3 leaves. Larger $\beta$ means even smaller trees. Unlike <a href="../../11-classical-machine-learning/gradient-boosting/index.html">gradient boosting</a> there is no learning rate and no fixed number of rounds: the prior does the regularising.<span class="sym">$m$ — number of trees; $T_j,M_j$ — structure and leaf values of tree $j$; $\alpha,\beta$ — depth prior; $\sigma$ — noise standard deviation</span></span>
+$$\mu_{j\ell}\sim\mathcal N\big(0,\sigma_\mu^2\big),\qquad \sigma_\mu=\frac{0.5}{k\sqrt m}$$
+<span class="fx"><b>In words:</b> The response is first rescaled to run from −0.5 to 0.5. Each leaf value is a small number around 0. With $m$ trees the sum of $m$ leaf values has standard deviation $\sqrt m\,\sigma_\mu=0.5/k$, so with $k=2$ the prior puts about 95% of the function inside the data's range. More trees means each tree's share shrinks; a larger $k$ shrinks harder and smooths more. The noise variance gets a scaled inverse-chi-squared prior, calibrated so that $\sigma$ is probably smaller than the raw standard deviation of $y$.<span class="sym">$\mu_{j\ell}$ — value of leaf $\ell$ of tree $j$; $\sigma_\mu$ — prior spread of a leaf value; $k$ — shrinkage (default 2)</span></span>
+<h3>One step of Bayesian backfitting</h3>
+$$R_{j}=y-\sum_{h\ne j}g(x;T_h,M_h),\qquad \mu_\ell\mid R_j,\sigma\ \sim\ \mathcal N\!\Big(\frac{\sigma_\mu^2\sum_{i\in\ell}R_{ji}}{\sigma^2+n_\ell\sigma_\mu^2},\ \frac{\sigma^2\sigma_\mu^2}{\sigma^2+n_\ell\sigma_\mu^2}\Big)$$
+<span class="fx"><b>In words:</b> To update tree $j$, subtract all other trees from the data: what remains is the partial residual $R_j$, the part tree $j$ is supposed to explain. First the tree structure is updated by a Metropolis–Hastings proposal (grow a random leaf at a random cut point, or prune two sibling leaves), judged by the marginal likelihood of the residual with the leaf values integrated out. Then each leaf value is drawn from its posterior: the leaf's average residual, shrunk towards 0, the more so the fewer points the leaf holds. After every tree, $\sigma^2$ is drawn from its inverse-gamma posterior given the total residual.<span class="sym">$R_j$ — partial residual for tree $j$; $n_\ell$ — number of points in leaf $\ell$</span></span>
+<h2>Strengths and pitfalls</h2>
+<ul>
+  <li><b>Accuracy without tuning.</b> The defaults ($m=200$, $k=2$, $\alpha=0.95$, $\beta=2$) are competitive with tuned boosting and <a href="../../11-classical-machine-learning/random-forest/index.html">random forests</a> on many problems; cross-validating $m$ and $k$ helps a little.</li>
+  <li><b>Uncertainty for free.</b> Credible bands, posterior probabilities of effects, and partial-dependence plots with bands come from the same draws. They describe uncertainty <i>under the model</i>: the bands assume additive Gaussian noise of constant size.</li>
+  <li><b>MCMC costs.</b> Thousands of sweeps over hundreds of trees are slower than fitting a boosted model, and the tree sampler mixes slowly: run several chains and check them, as on the <a href="../../08-markov-monte-carlo/mcmc-diagnostics/index.html">MCMC diagnostics</a> page. Draws of the function mix well even when individual trees do not.</li>
+  <li><b>Steps and extrapolation.</b> Each draw is piecewise constant, and outside the data the prediction is flat with bands that do not widen as much as they should.</li>
+  <li><b>Classification</b> works through a probit link with latent Gaussian variables (the Albert–Chib trick).</li>
+</ul>
+<p><b>About the data.</b> The lab simulates 100 points with $x$ uniform on $[0,1]$ and $y=f(x)+\varepsilon$, $\varepsilon\sim\mathcal N(0,0.3^2)$, for three shapes of $f$. BART runs 1,000 sweeps (the first 200 are burn-in) with cut points on a grid of 99 values, grow and prune moves only, $\alpha=0.95$, and a noise prior with 3 degrees of freedom whose 90% quantile is the standard deviation of $y$. The band is the 5%–95% range of the posterior draws at each $x$. The gradient-boosting fit uses 100 trees of depth 2 and learning rate 0.1, without tuning.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Press ▶ Run MCMC at the defaults (wave, 50 trees, β = 2, k = 2) and watch the σ trace settle almost at once. At the end the posterior mean is 0.095 away from the true curve (root mean squared), against 0.128 for gradient boosting; the 90% band covers the true curve at 98% of the grid points; the trees have 2.5 leaves on average. BART beat the untuned boosting fit on the wave for all 5 data seeds we tried.</li>
+  <li>Drop to 1 tree: a single Bayesian CART. Its trees grow to 7.7 leaves, the error rises to 0.153 and the band covers only 78% of the true curve, because the sampler stays near a few coarse step functions. With 200 trees the error is 0.093 and the band covers 99%.</li>
+  <li>Change the depth prior: β = 0.5 lets trees grow to 6.3 leaves and the error rises to 0.118; β = 4 keeps them at 2.1 leaves with error 0.092. Many tiny trees work better than fewer big ones, as in boosting.</li>
+  <li>Set the shrinkage k to 5: every leaf value is pulled hard towards 0, the peaks of the wave are flattened, and the band covers only 74% of the true curve (error 0.124). Then try the steps: both methods are close here (0.138 for BART and 0.174 for boosting on this sample, but boosting won on 2 of 4 other seeds), and BART's band widens at the jumps.</li>
+</ul></div>
+<div class="refs">References: <r-n n="H. A. Chipman, E. I. George & R. E. McCulloch">researchers</r-n>, "Bayesian CART model search", <i>JASA</i> 93 (1998); <r-n n="H. A. Chipman, E. I. George & R. E. McCulloch">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/0806.3286" target="_blank" rel="noopener">BART: Bayesian additive regression trees</a>", <i>Annals of Applied Statistics</i> 4 (2010); <r-n n="J. L. Hill">a researcher</r-n>, "Bayesian nonparametric modeling for causal inference", <i>Journal of Computational and Graphical Statistics</i> 20 (2011); <r-n n="P. R. Hahn, J. S. Murray & C. M. Carvalho">researchers</r-n>, "Bayesian regression tree models for causal inference: regularization, confounding, and heterogeneous effects", <i>Bayesian Analysis</i> 15 (2020); <r-n n="A. Kapelner & J. Bleich">researchers</r-n>, "bartMachine: machine learning with Bayesian additive regression trees", <i>Journal of Statistical Software</i> 70 (2016); <r-n n="G. James, D. Witten, T. Hastie & R. Tibshirani">researchers</r-n>, <i>An Introduction to Statistical Learning</i>, 2nd ed., section 8.2.4 (Springer, 2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 100, SIG = 0.3, ITERS = 1000, BURN = 200, THIN = 2, NG = 120, ALPHA = 0.95, NU = 3, Q = 0.9;
+const FUN = { wave: (x) => Math.sin(2 * Math.PI * x), step: (x) => (x < 0.4 ? -0.5 : x < 0.7 ? 1 : 0.2), bump: (x) => 1.5 * Math.exp(-(((x - 0.5) / 0.08) ** 2)) };
+const GX = L.range(NG).map((i) => (i + 0.5) / NG);
+let seed = 1, D = null, S = null, gb = null;
+const ui = L.controls("#ctl", {
+  fun: { type: "select", label: "true function", options: { wave: "wave: sin(2πx)", step: "steps", bump: "narrow bump" }, value: "wave" },
+  m: { label: "number of trees m", min: 1, max: 200, step: 1, value: 50 },
+  beta: { label: "tree-depth prior β (larger = smaller trees)", min: 0.5, max: 4, step: 0.1, value: 2 },
+  k: { label: "leaf shrinkage k", min: 1, max: 5, step: 0.1, value: 2 },
+  btns: { type: "buttons", items: [{ label: "▶ Run MCMC", primary: true, id: "play" }, { label: "New data", onClick: () => { seed++; init(); draw(); } }] },
+}, () => { init(); draw(); });
+
+// ---- trees: nodes cover integer intervals [a, b] of a grid of 100; a cut j (a < j < b) sends x < j/100 left ----
+const ncut = (nd) => nd.b - nd.a - 1;
+const psplit = (nd, beta) => (ncut(nd) > 0 ? ALPHA * (1 + nd.d) ** -beta : 0);
+const leafOf = (nd, x) => { while (nd.l) nd = x < nd.j / 100 ? nd.l : nd.r; return nd; };
+function walk(nd, leaves, nogs) { if (!nd.l) { leaves.push(nd); return; } if (!nd.l.l && !nd.r.l) nogs.push(nd); walk(nd.l, leaves, nogs); walk(nd.r, leaves, nogs); }
+// log marginal likelihood of a leaf's residuals (leaf value integrated out), up to terms that cancel
+const ll = (n, s, s2, sm2) => -0.5 * Math.log(1 + (n * sm2) / s2) + (sm2 * s * s) / (2 * s2 * (s2 + n * sm2));
+
+function init() {
+  const R = L.Random(seed), f = FUN[ui.v.fun], x = [], y = [];
+  for (let i = 0; i < N; i++) { const xi = R.u(); x.push(xi); y.push(f(xi) + SIG * R.n()); }
+  const lo = Math.min(...y), hi = Math.max(...y), ys = y.map((v) => (v - lo) / (hi - lo) - 0.5);
+  D = { x, y, lo, hi, ys, f };
+  S = makeState(ui.v.m, ui.v.beta, ui.v.k, seed + 1000);
+  gb = boost(x, y);
+}
+// sampler state: every tree starts as a single leaf; sigma starts at the standard deviation of y
+function makeState(m, beta, k, rs) {
+  const ys = D.ys, sd = L.std(ys), lam = (sd * sd * L.chi2Inv(1 - Q, NU)) / NU;
+  return { R: L.Random(rs), m, beta, sm2: (0.5 / (k * Math.sqrt(m))) ** 2, lam, s2: sd * sd, it: 0,
+    trees: L.range(m).map(() => ({ a: 0, b: 100, d: 0, mu: L.mean(ys) / m })), pred: L.range(m).map(() => new Float64Array(N).fill(L.mean(ys) / m)),
+    fit: new Float64Array(N).fill(L.mean(ys)), draws: [], sig: [], acc: 0, prop: 0, leaves: 0 };
+}
+// one sweep of Bayesian backfitting over all trees, then sigma
+function sweep() {
+  const { R, m, beta, sm2 } = S, { x, ys } = D;
+  for (let j = 0; j < m; j++) {
+    const T = S.trees[j], old = S.pred[j], res = new Float64Array(N);
+    for (let i = 0; i < N; i++) res[i] = ys[i] - S.fit[i] + old[i];
+    const leaves = [], nogs = []; walk(T, leaves, nogs);
+    const grow = !T.l || R.u() < 0.5, s2 = S.s2;
+    const stats = (nd, filt) => { let n = 0, s = 0; for (let i = 0; i < N; i++) if (leafOf(T, x[i]) === nd && filt(x[i])) { n++; s += res[i]; } return [n, s]; };
+    S.prop++;
+    if (grow) {
+      const G = leaves.filter((l) => ncut(l) > 0); if (G.length) {
+        const e = G[R.int(G.length)], cut = e.a + 1 + R.int(ncut(e)), c = cut / 100;
+        const [nl, sl] = stats(e, (v) => v < c), [nr, sr] = stats(e, (v) => v >= c);
+        const L1 = { a: e.a, b: cut, d: e.d + 1 }, R1 = { a: cut, b: e.b, d: e.d + 1 };
+        const par = e.par, parNog = par && ((par.l === e && !par.r.l) || (par.r === e && !par.l.l)), Wn = nogs.length - (parNog ? 1 : 0) + 1;
+        const lr = ll(nl, sl, s2, sm2) + ll(nr, sr, s2, sm2) - ll(nl + nr, sl + sr, s2, sm2);
+        const pr = Math.log(psplit(e, beta)) + Math.log(1 - psplit(L1, beta)) + Math.log(1 - psplit(R1, beta)) - Math.log(1 - psplit(e, beta));
+        const tr = Math.log(0.5 * G.length) - Math.log((T.l ? 0.5 : 1) * Wn);
+        if (Math.log(R.u()) < lr + pr + tr) { e.j = cut; e.l = L1; e.r = R1; L1.par = e; R1.par = e; S.acc++; }
+      }
+    } else if (nogs.length) {
+      const e = nogs[R.int(nogs.length)], [nl, sl] = stats(e.l, () => true), [nr, sr] = stats(e.r, () => true);
+      const Gs = leaves.filter((l) => ncut(l) > 0).length - (ncut(e.l) > 0) - (ncut(e.r) > 0) + 1;
+      const lr = ll(nl + nr, sl + sr, s2, sm2) - ll(nl, sl, s2, sm2) - ll(nr, sr, s2, sm2);
+      const pr = Math.log(1 - psplit(e, beta)) - Math.log(psplit(e, beta)) - Math.log(1 - psplit(e.l, beta)) - Math.log(1 - psplit(e.r, beta));
+      const tr = Math.log((e === T ? 1 : 0.5) * nogs.length) - Math.log(0.5 * Gs);
+      if (Math.log(R.u()) < lr + pr + tr) { delete e.l; delete e.r; delete e.j; S.acc++; }
+    }
+    // leaf values from their posterior, then the tree's new predictions
+    const lv = []; walk(T, lv, []); lv.forEach((l) => { l.n = 0; l.s = 0; });
+    const lf = new Array(N); for (let i = 0; i < N; i++) { lf[i] = leafOf(T, x[i]); lf[i].n++; lf[i].s += res[i]; }
+    lv.forEach((l) => { const den = s2 + l.n * sm2; l.mu = (sm2 * l.s) / den + Math.sqrt((s2 * sm2) / den) * R.n(); });
+    for (let i = 0; i < N; i++) { const v = lf[i].mu; S.fit[i] += v - old[i]; old[i] = v; }
+  }
+  let sse = 0; for (let i = 0; i < N; i++) sse += (ys[i] - S.fit[i]) ** 2;
+  S.s2 = (NU * S.lam + sse) / (2 * S.R.gamma((NU + N) / 2, 1));
+  S.it++;
+  const sc = D.hi - D.lo; S.sig.push(Math.sqrt(S.s2) * sc);
+  if (S.it > BURN && S.it % THIN === 0) {
+    const g = GX.map((gx) => { let s = 0; for (const T of S.trees) s += leafOf(T, gx).mu; return (s + 0.5) * sc + D.lo; });
+    S.draws.push(g); let nl = 0; for (const T of S.trees) { const lv = []; walk(T, lv, []); nl += lv.length; } S.leaves += nl / m;
+  }
+}
+// gradient boosting for comparison: 100 regression trees of depth 2, learning rate 0.1
+function boost(x, y, rounds = 100, lr = 0.1) {
+  const X = x.map((v) => [v]), F = new Array(N).fill(L.mean(y)), trees = [];
+  for (let r = 0; r < rounds; r++) { const t = Tree.build(X, y.map((v, i) => v - F[i]), { maxDepth: 2, minLeaf: 3, criterion: "mse" }); trees.push(t); for (let i = 0; i < N; i++) F[i] += lr * Tree.predict(t, X[i]); }
+  return GX.map((g) => L.mean(y) + lr * L.sum(trees.map((t) => Tree.predict(t, [g]))));
+}
+function summary() {
+  const nd = S.draws.length; if (!nd) return null;
+  const mean = GX.map((_, i) => L.mean(S.draws.map((d) => d[i])));
+  const lo = GX.map((_, i) => L.quantile(S.draws.map((d) => d[i]).sort((a, b) => a - b), 0.05)), hi = GX.map((_, i) => L.quantile(S.draws.map((d) => d[i]).sort((a, b) => a - b), 0.95));
+  const tr = GX.map(D.f), rmse = (g) => Math.sqrt(L.mean(g.map((v, i) => (v - tr[i]) ** 2)));
+  const post = S.sig.slice(BURN);
+  return { mean, lo, hi, rmse: rmse(mean), rmseG: rmse(gb), cover: L.mean(tr.map((v, i) => +(v >= lo[i] && v <= hi[i]))), sig: L.mean(post), leaves: S.leaves / nd };
+}
+
+const P1 = new L.Plot("#c", { height: 300, xlim: [0, 1], ylim: [-2, 2], pad: { l: 44, b: 34 } });
+const P2 = new L.Plot("#c2", { height: 170, xlim: [0, ITERS], ylim: [0, 1], pad: { l: 44, b: 34 } });
+P1.ondraw = draw; P2.ondraw = draw;
+function draw() {
+  const ymin = Math.min(...D.y) - 0.3, ymax = Math.max(...D.y) + 0.3, sm = summary();
+  P1.setLimits([0, 1], [ymin, ymax]);
+  P1.clear().axes({ xlabel: "x", ylabel: "y" });
+  if (sm) {
+    P1.band(GX, sm.lo, sm.hi, { color: L.col("s1"), alpha: 0.2 });
+    const nd = S.draws.length; for (let k = 0; k < 12 && k < nd; k++) P1.line(GX, S.draws[Math.floor((k * nd) / 12)], { color: L.col("s1"), width: 0.8, alpha: 0.45 });
+    P1.line(GX, sm.mean, { color: L.col("s1"), width: 2.6 });
+  }
+  P1.line(GX, gb, { color: L.col("s2"), width: 2 });
+  P1.line(GX, GX.map(D.f), { color: L.col("ink"), width: 1.6, dash: [5, 4] });
+  P1.points(D.x.map((v, i) => [v, D.y[i]]), { r: 2.6, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "BART posterior mean", color: L.col("s1"), kind: "line" }, { label: "90% credible band", color: L.col("s1"), kind: "box" }, { label: "single posterior draws", color: L.col("s1"), kind: "line" }, { label: "gradient boosting", color: L.col("s2"), kind: "line" }, { label: "true f", color: L.col("ink"), kind: "dash" }]);
+  // trace of sigma: the sampler at work
+  P2.setLimits([0, ITERS], [0, Math.max(0.6, ...S.sig.slice(0, 50)) * 1.05]);
+  P2.clear().axes({ xlabel: "MCMC sweep", ylabel: "σ draw" });
+  P2.rect(0, 0, BURN, P2.ylim[1], { color: L.col("neutral"), alpha: 0.5 });
+  if (S.sig.length > 1) P2.line(L.range(S.sig.length).map((i) => i + 1), S.sig, { color: L.col("s7"), width: 1.2 });
+  P2.hline(SIG, { color: L.col("ink"), dash: [5, 4], width: 1.4 });
+  L.legend("#leg2", [{ label: "σ, one draw per sweep (grey: burn-in)", color: L.col("s7"), kind: "line" }, { label: "true σ = 0.3", color: L.col("ink"), kind: "dash" }]);
+  L.readout("#ro", {
+    sweeps: `${S.it} of ${ITERS}`,
+    "error vs true f: BART · boosting": sm ? `${L.fmt(sm.rmse, 3)} · ${L.fmt(sm.rmseG, 3)}` : "–",
+    "90% band covers true f": sm ? L.pct(sm.cover, 0) : "–",
+    "posterior mean σ (true 0.3)": sm ? L.fmt(sm.sig, 3) : "–",
+    "leaves per tree": sm ? L.fmt(sm.leaves, 2) : "–",
+    "tree moves accepted": L.pct(S.acc / Math.max(1, S.prop), 0),
+  });
+}
+const loop = L.loop(() => { const t0 = performance.now(); while (S.it < ITERS && performance.now() - t0 < 25) sweep(); draw(); if (S.it >= ITERS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run MCMC", "⏸ Pause"]);
+init(); draw();
+L.preview(ui.els.play, () => { if (S.it < ITERS) sweep(); return S.it < ITERS; }, init, { draw });
+// ---- mechanism flow: a 5-tree BART on the lab's default data, one backfitting step in detail ----
+(() => {
+  const keep = S, sc = D.hi - D.lo, f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2), M = 5;
+  S = makeState(M, 2, 2, 4242);
+  for (let i = 0; i < 60; i++) sweep();
+  const evalT = (T) => GX.map((gx) => leafOf(T, gx).mu * sc), G = S.trees.map(evalT), off = 0.5 * sc + D.lo;
+  const sum = GX.map((_, i) => L.sum(G.map((g) => g[i])) + off);
+  // tree 1: its partial residual and one grow proposal, computed with the sampler's own formulas
+  const T0 = S.trees[0], res = D.ys.map((v, i) => v - S.fit[i] + S.pred[0][i]), s2 = S.s2, sm2 = S.sm2;
+  const lv0 = []; walk(T0, lv0, []); const leafStats = lv0.map((l) => { let n = 0, sm = 0; D.x.forEach((x, i) => { if (leafOf(T0, x) === l) { n++; sm += res[i]; } }); return { l, n, s: sm }; });
+  const Rq = L.Random(9), Gl = lv0.filter((l) => ncut(l) > 0), e = Gl.reduce((a, b) => (b.b - b.a > a.b - a.a ? b : a)), cut = e.a + 1 + Rq.int(ncut(e)), c = cut / 100;
+  let nl = 0, sl = 0, nr = 0, sr = 0; D.x.forEach((x, i) => { if (leafOf(T0, x) === e) { if (x < c) { nl++; sl += res[i]; } else { nr++; sr += res[i]; } } });
+  const nogs0 = []; walk(T0, [], nogs0);
+  const L1 = { a: e.a, b: cut, d: e.d + 1 }, R1 = { a: cut, b: e.b, d: e.d + 1 }, par = e.par, parNog = par && ((par.l === e && !par.r.l) || (par.r === e && !par.l.l));
+  const lr = ll(nl, sl, s2, sm2) + ll(nr, sr, s2, sm2) - ll(nl + nr, sl + sr, s2, sm2);
+  const pr = Math.log(psplit(e, 2)) + Math.log(1 - psplit(L1, 2)) + Math.log(1 - psplit(R1, 2)) - Math.log(1 - psplit(e, 2));
+  const tr = Math.log(0.5 * Gl.length) - Math.log((T0.l ? 0.5 : 1) * (nogs0.length - (parNog ? 1 : 0) + 1)), acc = Math.min(1, Math.exp(lr + pr + tr));
+  const pm = (n, s) => (sm2 * s) / (s2 + n * sm2), fac = leafStats.map(({ n }) => (n * sm2) / (s2 + n * sm2)), shr = [Math.min(...fac), Math.max(...fac)];
+  let sse = 0; for (let i = 0; i < N; i++) sse += (D.ys[i] - S.fit[i]) ** 2;
+  const sigNow = Math.sqrt(s2) * sc;
+  for (let i = 60; i < ITERS; i++) sweep();
+  const sm = summary(), dr = L.range(8).map((k) => S.draws[Math.floor((k * S.draws.length) / 8)]);
+  S = keep;
+  const ylo = Math.min(...D.y) - 0.2, yhi = Math.max(...D.y) + 0.2;
+  const frame = (g, x0, y0, w, h, lo, hi) => { const X = (v) => x0 + v * w, Y = (v) => y0 + h - ((v - lo) / (hi - lo)) * h; g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); return { X, Y }; };
+  const curve = (g, F, ys, o) => g.line(GX.map((x, i) => [F.X(x), F.Y(ys[i])]), o);
+  const pts = (g, F, ys, o = {}) => D.x.forEach((x, i) => g.dot(F.X(x), F.Y(ys[i]), o.r || 2.2, { tone: o.tone || "ink2", alpha: o.alpha ?? 0.8 }));
+  const resY = res.map((v) => v * sc), big = (g) => ({ x0: 50, y0: 20, w: g.W - 70, h: g.H - 56 });
+  const steps = [
+    { how: 0, title: "A sum of small trees", dur: 4.5,
+      text: `The lab's wave data, fitted by a 5-tree BART (after 60 sweeps). Each tree (top) is a step function with only a few leaves and a small height; added together, plus a constant, they draw the blue curve through the data (bottom). With 50 or 200 trees the steps become fine enough to look smooth.`,
+      draw(g, p) { const w = (g.W - 60) / M - 8, h = (g.H - 60) * 0.32, ymx = Math.max(...G.flat().map(Math.abs), 0.3);
+        G.forEach((gj, j) => { const a = g.seg(p, j * 0.1, j * 0.1 + 0.25), F = frame(g, 40 + j * (w + 8), 14, w, h, -ymx, ymx); g.line([[F.X(0), F.Y(0)], [F.X(1), F.Y(0)]], { color: "grid", lw: 1, alpha: a }); curve(g, F, gj, { color: "s1", lw: 2, alpha: a }); g.text(F.X(0.5), 14 + h + 12, `tree ${j + 1}`, { size: 10.5, color: "ink2", alpha: a }); });
+        const v = g.seg(p, 0.55, 0.95), F = frame(g, 40, 14 + h + 34, g.W - 60, g.H - h - 70, ylo, yhi); pts(g, F, D.y, { alpha: 0.6 * v + 0.01 }); curve(g, F, sum, { color: "s1", lw: 2.6, alpha: v }); g.text(g.W - 24, 14 + h + 40, "sum of the 5 trees", { size: 11, color: "s1", align: "right", alpha: v, bold: true }); } },
+    { how: 1, title: "The prior keeps every tree weak", dur: 4.5,
+      text: `A node at depth $d$ splits with probability $0.95(1+d)^{-2}$: 0.95 at the root, 0.24 below it, 0.11 one level further. Leaf values are drawn around 0 with standard deviation $0.5/(k\\sqrt m)$ on the rescaled response, here ${(0.5 / (2 * Math.sqrt(M)) * sc).toFixed(2)} in units of $y$, while $y$ spans ${sc.toFixed(1)}. No single tree can fit the data; only their sum can.`,
+      draw(g, p) { const x0 = 40, w = Math.min(260, g.W * 0.42), h = g.H - 90, ps = [0, 1, 2, 3].map((d) => 0.95 * (1 + d) ** -2), u = g.seg(p, 0, 0.5);
+        g.text(x0, 18, "P(split) at depth d", { size: 12, bold: true, align: "left" }); g.bars(x0, 34, w, h, ps.map((v) => v * u), { tone: "s7", max: 1, labels: ["d = 0", "1", "2", "3"] });
+        ps.forEach((v, d) => g.text(x0 + (d + 0.5) * (w / 4), 34 + h - v * u * h - 9, v.toFixed(2), { size: 10.5, mono: true, alpha: u }));
+        const x1 = x0 + w + 50, w1 = g.W - x1 - 20, v = g.seg(p, 0.45, 0.95), sdv = (0.5 / (2 * Math.sqrt(M))) * sc, F = frame(g, x1, 34, w1, h, 0, 1), xs = L.linspace(-sc / 2, sc / 2, 120);
+        g.text(x1, 18, "prior of one leaf value (y units)", { size: 12, bold: true, align: "left", alpha: v, max: w1 });
+        g.line(xs.map((t) => [x1 + ((t + sc / 2) / sc) * w1, F.Y(v * Math.exp(-0.5 * (t / sdv) ** 2))]), { color: "s1", lw: 2.2, alpha: v });
+        g.text(x1, 34 + h + 12, (-sc / 2).toFixed(1), { size: 10.5, color: "ink2", align: "left" }); g.text(x1 + w1, 34 + h + 12, (sc / 2).toFixed(1), { size: 10.5, color: "ink2", align: "right" }); g.text(x1 + w1 / 2, 34 + h + 12, "0", { size: 10.5, color: "ink2" }); } },
+    { how: 2, title: "Backfitting: what is left for tree 1", dur: 4,
+      text: `To update tree 1, subtract the other four trees from the data. The grey points are this partial residual $R_1$: the part of $y$ that only tree 1 is supposed to explain. Tree 1 currently has ${lv0.length} leaves (blue steps).`,
+      draw(g, p) { const B = big(g), lo = Math.min(...resY) - 0.1, hi = Math.max(...resY) + 0.1, F = frame(g, B.x0, B.y0, B.w, B.h, lo, hi), u = g.seg(p, 0, 0.7);
+        D.x.forEach((x, i) => { const yy = g.lerp(D.y[i] - off, resY[i], u); g.dot(F.X(x), F.Y(L.clamp(yy, lo, hi)), 2.4, { tone: "ink2" }); });
+        g.line([[F.X(0), F.Y(0)], [F.X(1), F.Y(0)]], { color: "grid" }); curve(g, F, G[0], { color: "s1", lw: 2.6, alpha: g.seg(p, 0.6, 1) }); g.text(B.x0 + B.w, B.y0 + 6, "residual R₁ and tree 1", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 3, title: "Propose a change: grow a leaf", dur: 5.5,
+      text: `Proposal: split the leaf covering $x\\in[${(e.a / 100).toFixed(2)}, ${(e.b / 100).toFixed(2)})$ at $x=${c.toFixed(2)}$ (${nl} points left, ${nr} right). Log marginal likelihood gain ${f2(lr)}, log prior ratio ${f2(pr)} (a deeper tree is less likely a priori), log proposal ratio ${f2(tr)}. Acceptance probability $\\min(1, e^{${f2(lr + pr + tr)}})=${acc.toFixed(2)}$${acc < 0.2 ? ": this split explains too little to pay for the extra depth, so it is almost always rejected" : ""}. A pruning proposal works the same way in reverse.`,
+      draw(g, p) { const B = big(g), lo = Math.min(...resY) - 0.1, hi = Math.max(...resY) + 0.1, F = frame(g, B.x0, B.y0, B.w, B.h, lo, hi);
+        g.ctx.save(); g.ctx.fillStyle = g.a("s4", 0.12); g.ctx.fillRect(F.X(e.a / 100), B.y0, F.X(e.b / 100) - F.X(e.a / 100), B.h); g.ctx.restore();
+        D.x.forEach((x, i) => g.dot(F.X(x), F.Y(resY[i]), 2.4, { tone: "ink2" })); curve(g, F, G[0], { color: "s1", lw: 2.2, alpha: 0.6 });
+        const u = g.seg(p, 0.1, 0.4); g.line([[F.X(c), B.y0], [F.X(c), g.lerp(B.y0, B.y0 + B.h, u)]], { color: "s4", lw: 2, dash: [5, 3] });
+        const v = g.seg(p, 0.4, 0.65); g.line([[F.X(e.a / 100), F.Y(pm(nl, sl) * sc)], [F.X(c), F.Y(pm(nl, sl) * sc)]], { color: "s4", lw: 3, alpha: v }); g.line([[F.X(c), F.Y(pm(nr, sr) * sc)], [F.X(e.b / 100), F.Y(pm(nr, sr) * sc)]], { color: "s4", lw: 3, alpha: v });
+        const w2 = g.seg(p, 0.65, 1); g.chip(B.x0 + B.w, B.y0 + 10, `accept with probability ${acc.toFixed(2)}`, { tone: "s4", align: "right", alpha: w2 }); } },
+    { how: 4, title: "Draw the leaf values, then σ", dur: 5,
+      text: `Each leaf of tree 1 gets a new value from its posterior: the leaf's average residual (dashed) times the shrinkage factor $n\\sigma_\\mu^2/(\\sigma^2+n\\sigma_\\mu^2)$, plus noise. Here the factor is between ${shr[0].toFixed(2)} and ${shr[1].toFixed(2)}, so the pull towards 0 is small: each leaf holds many points; small leaves, more trees or a larger $k$ pull harder. Then the next tree is updated, and after all ${M}, $\\sigma$ is drawn from its posterior given the total residual (sum of squares ${(sse * sc * sc).toFixed(1)} over ${N} points): here σ = ${sigNow.toFixed(3)}.`,
+      draw(g, p) { const B = big(g), lo = Math.min(...resY) - 0.1, hi = Math.max(...resY) + 0.1, F = frame(g, B.x0, B.y0, B.w, B.h, lo, hi), u = g.seg(p, 0.2, 0.8);
+        D.x.forEach((x, i) => g.dot(F.X(x), F.Y(resY[i]), 2.2, { tone: "ink2", alpha: 0.5 })); g.line([[F.X(0), F.Y(0)], [F.X(1), F.Y(0)]], { color: "grid" });
+        leafStats.forEach(({ l, n, s }) => { const raw = n ? (s / n) * sc : 0, sh = pm(n, s) * sc, y = g.lerp(raw, sh, u), x0 = F.X(l.a / 100), x1 = F.X(l.b / 100);
+          g.line([[x0, F.Y(raw)], [x1, F.Y(raw)]], { color: "ink2", lw: 2, dash: [4, 3] }); g.line([[x0, F.Y(y)], [x1, F.Y(y)]], { color: "s1", lw: 3 });
+          if (Math.abs(F.Y(raw) - F.Y(sh)) > 6) g.arrow((x0 + x1) / 2, F.Y(raw), (x0 + x1) / 2, F.Y(sh), { p: u, color: "s2" }); g.text((x0 + x1) / 2, F.Y(raw) - 10, `n = ${n}`, { size: 10.5, color: "ink2" }); });
+        g.chip(B.x0 + B.w, B.y0 + 10, `σ draw = ${sigNow.toFixed(3)}`, { tone: "s7", align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 5, title: "Many sweeps: a posterior over functions", dur: 5,
+      text: `Repeat for ${ITERS} sweeps and keep every second one after ${BURN} burn-in sweeps: each kept sweep is a whole function (thin lines, 8 shown). Their average is the prediction (thick) and their 5%–95% range the credible band. Even this 5-tree BART is ${sm.rmse.toFixed(3)} from the true curve on average; the lab's 50-tree default does better.`,
+      draw(g, p) { const B = big(g), F = frame(g, B.x0, B.y0, B.w, B.h, ylo, yhi), u = g.seg(p, 0, 0.5), v = g.seg(p, 0.5, 0.9);
+        pts(g, F, D.y, { alpha: 0.5 }); dr.forEach((d, k) => { if (k / dr.length <= u) curve(g, F, d, { color: "s1", lw: 1, alpha: 0.5 }); });
+        g.line(GX.map((x, i) => [F.X(x), F.Y(sm.hi[i])]).concat(GX.map((x, i) => [F.X(x), F.Y(sm.lo[i])]).reverse()), { color: "s1", lw: 0.5, alpha: v, fill: g.a("s1", 0.18), close: true });
+        curve(g, F, sm.mean, { color: "s1", lw: 2.8, alpha: v }); curve(g, F, GX.map(D.f), { color: "ink", lw: 1.4, dash: [5, 4], alpha: v }); } },
+  ];
+  L.flow({ title: "Watch BART sample: sum of trees, prior, backfitting, grow proposal, leaf draws, posterior", steps, height: (w) => Math.max(300, Math.min(380, w * 0.58)) });
+})();
+</script>
+</body></html>

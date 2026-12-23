@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tabular foundation models (TabPFN)</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.g4{display:grid;grid-template-columns:1fr 1fr;gap:4px}.g4 .cap{font-size:12.5px;font-weight:650;text-align:center;margin:2px 0 0}</style>
+</head>
+<body data-topic="tabular-foundation-models" data-noterms="context, prior, query">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A usual model starts from zero on every new dataset: it is fitted, tuned and cross-validated. A <b>tabular foundation model</b> such as TabPFN does something else. Before it ever sees your data, a transformer practises on millions of small made-up tables. Each made-up table comes from a random generator (the <b>prior</b>): random relationships between columns, random noise, random numbers of rows. In every practice round the network sees some labelled rows and has to predict the labels of other rows of the same table. To score well across millions of such tables, the best possible strategy is the Bayesian one: weigh every explanation the generator could have produced by how well it fits the rows shown, and average their predictions. So the network learns to <i>approximate Bayesian inference</i>. On your real table it does that in a single forward pass: you put the training rows and the test rows into its input, and the predictions come out. There is no training step and nothing to tune. It is like an experienced doctor who has seen so many cases that a few test results are enough for a sensible diagnosis, as long as the new patient resembles the ones seen in training.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Write the prior as a program that generates random datasets: random causal graphs or functions, noise, feature types and sizes.</li>
+    <li>Pre-train: sample millions of datasets, split each into labelled context rows and query rows with hidden labels, and train a transformer to predict the hidden labels (cross-entropy).</li>
+    <li>The loss is minimised by the posterior predictive distribution under the prior, so the trained network approximates Bayesian inference for any dataset the prior could produce.</li>
+    <li>Use it: feed a new table's training rows (features and labels) and its test rows into the network; one forward pass gives class probabilities for every test row. No gradient steps, no tuning.</li>
+    <li>Know the limits: it is only as good as the prior's match to your data, and its cost grows with the rows in the context. Big tables, many features or structure the prior never produced favour <a href="../../11-classical-machine-learning/gradient-boosting/index.html">gradient-boosted trees</a>.</li>
+  </ol>
+</div>
+<h2>Prior-data fitted networks (2022) → TabPFN (2023) → TabPFN v2 in Nature (2025)</h2>
+<p>For decades the best recipe for small and medium tables was the same: <a href="../../11-classical-machine-learning/gradient-boosting/index.html">gradient-boosted trees</a> (<a href="../../11-classical-machine-learning/xgboost-lightgbm-catboost/index.html">XGBoost, LightGBM, CatBoost</a>) plus hyper-parameter search, or a full <a href="../../33-scientific-specialized-ml/automl/index.html">AutoML</a> system. Deep networks trained from scratch rarely beat them on tables. In 2022 <r-n n="Samuel Müller, Noah Hollmann, Sebastian Pineda Arango, Josif Grabocka and Frank Hutter">researchers</r-n> showed that a transformer trained only on data sampled from a prior learns to approximate the posterior predictive of that prior ("Transformers can do Bayesian inference"); they called such models prior-data fitted networks (PFNs). <r-n n="Noah Hollmann, Samuel Müller, Katharina Eggensperger and Frank Hutter">The same group</r-n> built TabPFN on it (ICLR 2023), with a prior made of random structural causal models and random networks. It classified small tables (up to about 1,000 rows and 100 features) in about a second and matched strong AutoML systems that searched for much longer. TabPFN v2 (<i>Nature</i>, 2025) handles classification and regression with up to 10,000 rows and 500 features; in the paper's benchmark it beat an ensemble of the strongest baselines tuned for 4 hours, in 2.8 seconds. Since then several other tabular foundation models have followed, and benchmarks keep testing where they beat tuned trees.</p>
+<h3>What the network learns to output</h3>
+$$p(y^\ast\mid x^\ast,D)=\int p(y^\ast\mid x^\ast,\phi)\,p(\phi\mid D)\,d\phi,\qquad p(\phi\mid D)\propto p(D\mid\phi)\,p(\phi)$$
+<span class="fx"><b>In words:</b> The posterior predictive distribution. Every possible "explanation" $\phi$ of the data (a function, a causal graph, a noise level) predicts the query label in its own way. Bayes' rule gives each explanation a weight: how probable it was before seeing data, times how well it explains the training rows $D$. The prediction is the weighted average. Computing this integral directly is hopeless for rich priors; a PFN learns to output it.<span class="sym">$D$ — the training rows (features and labels); $x^\ast,y^\ast$ — a query row and its label; $\phi$ — a latent explanation drawn from the prior $p(\phi)$</span></span>
+<h3>The pre-training loss</h3>
+$$\ell(\theta)=\mathbb E_{\phi\sim p(\phi),\ D\cup\{(x^\ast,y^\ast)\}\sim p(\cdot\mid\phi)}\big[-\log q_\theta(y^\ast\mid x^\ast,D)\big]$$
+<span class="fx"><b>In words:</b> Draw an explanation from the prior, draw a dataset and a query row from it, show the network the dataset and the query, and penalise it by the log loss on the hidden label. Averaged over the prior, this loss equals the expected KL divergence between the network's output and the true posterior predictive, plus a constant. So the best network outputs exactly the posterior predictive. Training never uses real data; the prior is the only knowledge. The network's inputs are sets of rows, which a transformer with attention between rows handles naturally, in any order and of any size up to its limit.<span class="sym">$q_\theta$ — the network's predicted distribution; $\theta$ — its weights, trained once</span></span>
+<h3>The toy prior in the lab</h3>
+$$P(y=1\mid x)=\varepsilon+(1-2\varepsilon)\,\sigma\big(w^\top\varphi(x)\big),\qquad w\sim\mathcal N(0,s_0^2I)$$
+<span class="fx"><b>In words:</b> Each 2-D task gets a random boundary: random weights on a fixed set of features, smooth (a constant, $x_1$, $x_2$, squares and the product: quadratic boundaries) or wiggly (eight cosine waves with fixed random frequencies). A share $\varepsilon$ of the labels is flipped at random. The real TabPFN prior is much richer (random causal graphs, categorical features, missing values), but the principle is the same.<span class="sym">$\varphi(x)$ — the family's features; $w$ — random weights; $s_0$ — their prior scale; $\sigma$ — the logistic function; $\varepsilon$ — label noise</span></span>
+<h2>Where it shines, and where trees still win</h2>
+<ul>
+  <li><b>Small data.</b> With tens to thousands of rows, averaging over explanations beats fitting a single one, and the predictions come with calibrated probabilities. That is the lab's in-prior case.</li>
+  <li><b>No tuning.</b> One forward pass replaces model selection and hyper-parameter search. TabPFN v2 also gives regression distributions, and the same network can be used for density estimation or data generation.</li>
+  <li><b>Cost grows with the context.</b> All training rows are in the network's input, and attention between rows costs more than linear time in their number. Prediction is slower than a fitted tree ensemble, and memory limits the table size. With large tables, a fitted model is cheaper and usually as good.</li>
+  <li><b>Outside the prior, the guarantee is gone.</b> The network is Bayes-optimal only for data the generator could have produced. Sharp axis-aligned rules, very many features, long text columns or time order can be out of prior; gradient-boosted trees, which make no such assumption, then catch up or win, especially as the number of rows grows (the lab's "axis-aligned blocks").</li>
+  <li><b>It is not an LLM.</b> <a href="../../25-llm-pretraining-alignment/in-context-learning/index.html">In-context learning</a> in language models is the same idea (learning from examples in the input, with frozen weights), but TabPFN reads numbers, not text, and its "pre-training corpus" is entirely synthetic.</li>
+</ul>
+<p><b>About the data.</b> Everything in the lab is simulated. Each task draws a random weight vector from the chosen prior family and labels 2,000 test points and $n$ training points with it, with a share $\varepsilon$ of flipped labels. With "axis-aligned blocks" the task is instead a random 3 × 3 grid of rectangles with random labels, which no smooth boundary can draw. The lab cannot run a transformer in your browser. Instead the "prior-fitted" panel computes what a perfectly trained PFN would output: the exact posterior predictive of the same prior, by importance sampling 1,000 weight vectors (300 in the benchmark) around the Laplace approximation of the posterior. The boosted trees have 100 trees of depth 3 (learning rate 0.1); k-NN uses the $k$ closest training points with $k\approx\sqrt n$ (odd, at least 3). The benchmark repeats this for 20 tasks per training-set size.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>At the defaults (smooth prior, 40 training points, 10% label noise) the prior-fitted predictor scores 69.7% on this task's 2,000 test points, the boosted trees 64.6% and k-NN 66.0%; the best possible (knowing the true probabilities) is 79.4%. Its map draws the two curved arms of the true boundary, while the trees draw boxes. In the benchmark at n = 40 the averages are 80.6%, 75.0% and 78.8% (best possible 83.6%).</li>
+  <li>Follow the benchmark curves to the right. Every method improves with more data, but the prior-fitted predictor stays on top and ends close to the best possible (82.4% with 200 points against 83.1%), while the trees reach 79.2%. With 200 points on this task the three score 75.7%, 73.0% and 73.9%.</li>
+  <li>Switch to "axis-aligned blocks": the data now come from outside the prior. With few points the methods are close, but with 200 points the boosted trees win clearly, 85.5% against 78.2% for the prior-fitted predictor, which keeps drawing smooth curves where the truth has corners.</li>
+  <li>Choose the wiggly prior. With 40 points the prior-fitted predictor averages 75.3%, k-NN 71.3% and the trees 69.2%. Knowing the prior helps most when the data are few and the functions are complex.</li>
+</ul></div>
+<div class="refs">References: <r-n n="S. Müller, N. Hollmann, S. Pineda Arango, J. Grabocka & F. Hutter">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2112.10510" target="_blank" rel="noopener">Transformers can do Bayesian inference</a>" (ICLR 2022); <r-n n="N. Hollmann, S. Müller, K. Eggensperger & F. Hutter">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2207.01848" target="_blank" rel="noopener">TabPFN: A transformer that solves small tabular classification problems in a second</a>" (ICLR 2023); <r-n n="N. Hollmann, S. Müller, L. Purucker, A. Krishnakumar, M. Körfer, S. B. Hoo, R. T. Schirrmeister & F. Hutter">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1038/s41586-024-08328-6" target="_blank" rel="noopener">Accurate predictions on small data with a tabular foundation model</a>", <i>Nature</i> 637 (2025); <r-n n="L. Grinsztajn, E. Oyallon & G. Varoquaux">researchers</r-n>, "Why do tree-based models still outperform deep learning on typical tabular data?" (NeurIPS Datasets and Benchmarks, 2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><div class="g4"><div><canvas id="m0"></canvas><div class="cap">truth P(y = 1 | x)</div></div><div><canvas id="m1"></canvas><div class="cap">prior-fitted (what a PFN outputs)</div></div><div><canvas id="m2"></canvas><div class="cap">boosted trees</div></div><div><canvas id="m3"></canvas><div class="cap">k-nearest neighbours</div></div></div><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const FAM = { smooth: 5, wiggly: 3 };   // prior scale s0 of the weights for each family
+const FR = (() => { const R = L.Random(99); return L.range(8).map(() => [3 * R.n(), 3 * R.n(), 2 * Math.PI * R.u()]); })();   // fixed frequencies (part of the wiggly prior)
+const feats = (fam, a, b) => fam === "smooth" ? [1, a, b, a * a, b * b, a * b] : [1, a, b, ...FR.map(([u, v, c]) => Math.cos(u * a + v * b + c))];
+const SIZES = [10, 20, 40, 100, 200], TASKS = 20, NTEST = 2000, GRID = 40;
+let seed = 1, task = null, fit = null, maps = null, bench = null;
+const ui = L.controls("#ctl", {
+  n: { label: "training points n", min: 5, max: 200, step: 1, value: 40 },
+  eps: { label: "label noise ε", min: 0, max: 0.3, step: 0.01, value: 0.1 },
+  fam: { type: "select", label: "prior family", options: { smooth: "smooth: quadratic boundaries", wiggly: "wiggly: random cosine features" }, value: "smooth" },
+  shift: { type: "select", label: "where the task comes from", options: { none: "from the prior", blocks: "axis-aligned blocks (outside the prior)" }, value: "none" },
+  btns: { type: "buttons", items: [{ label: "New task", primary: true, onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { init(); draw(); if (k !== "n") startBench(); });
+
+// ---- a task: a true P(y=1|x) on [-1,1]^2, then noisy labels ----
+function makeTask(R, o) {
+  let p;
+  if (o.shift === "blocks") {   // a 3x3 grid of rectangles with random labels: easy for trees, impossible for a smooth boundary
+    const cx = [R.u() * 0.8 - 0.8, R.u() * 0.8], cy = [R.u() * 0.8 - 0.8, R.u() * 0.8], lab = L.range(9).map(() => +(R.u() < 0.5));
+    p = (a, b) => lab[(a > cx[0]) + (a > cx[1]) + 3 * ((b > cy[0]) + (b > cy[1]))];
+  } else {
+    const w = feats(o.fam, 0, 0).map(() => FAM[o.fam] * R.n());
+    p = (a, b) => L.sigmoid(L.dot(w, feats(o.fam, a, b)));
+  }
+  const prob = (a, b) => o.eps + (1 - 2 * o.eps) * p(a, b);
+  const draw = (m) => { const X = [], y = []; for (let i = 0; i < m; i++) { const a = 2 * R.u() - 1, b = 2 * R.u() - 1; X.push([a, b]); y.push(+(R.u() < prob(a, b))); } return { X, y }; };
+  return { prob, draw };
+}
+// ---- 1. prior-fitted: the posterior predictive of the same prior (Laplace approximation + importance sampling) ----
+function bayes(X, y, o, R, S = 300, INF = 1.3) {
+  const s0 = FAM[o.fam], e = o.eps, Phi = X.map(([a, b]) => feats(o.fam, a, b)), d = Phi[0].length;
+  const lp = (w) => { let s = -L.dot(w, w) / (2 * s0 * s0); for (let i = 0; i < Phi.length; i++) { const q = Math.min(1 - 1e-12, Math.max(1e-12, e + (1 - 2 * e) * L.sigmoid(L.dot(w, Phi[i])))); s += y[i] ? Math.log(q) : Math.log(1 - q); } return s; };
+  const fisher = (w) => {   // gradient and Fisher information of the log posterior
+    const g = w.map((v) => -v / (s0 * s0)), F = L.range(d).map((i) => L.range(d).map((j) => (i === j ? 1 / (s0 * s0) : 0)));
+    Phi.forEach((ph, i) => { const s = L.sigmoid(L.dot(w, ph)), q = Math.min(1 - 1e-9, Math.max(1e-9, e + (1 - 2 * e) * s)), dq = (1 - 2 * e) * s * (1 - s);
+      const gi = dq * (y[i] / q - (1 - y[i]) / (1 - q)), fi = dq * dq / (q * (1 - q));
+      for (let a = 0; a < d; a++) { g[a] += gi * ph[a]; for (let b = 0; b < d; b++) F[a][b] += fi * ph[a] * ph[b]; } });
+    return { g, F };
+  };
+  let w = new Array(d).fill(0), cur = lp(w);
+  for (let it = 0; it < 50; it++) {   // Fisher scoring with step halving
+    const { g, F } = fisher(w), st = L.solve(F, g); let t = 1, nw, nv;
+    do { nw = w.map((v, k) => v + t * st[k]); nv = lp(nw); t /= 2; } while (nv < cur - 1e-10 && t > 1e-4);
+    const moved = Math.abs(nv - cur); w = nw; cur = nv; if (moved < 1e-9) break;
+  }
+  const Lc = L.cholesky(fisher(w).F, 1e-9), back = (z) => { const v = z.slice(); for (let i = d - 1; i >= 0; i--) { let s = v[i]; for (let k = i + 1; k < d; k++) s -= Lc[k][i] * v[k]; v[i] = s / Lc[i][i]; } return v; };
+  const W = [], lw = [];
+  for (let s = 0; s < S; s++) { const z = L.range(d).map(() => R.n()), ws = back(z).map((v, k) => INF * v + w[k]); W.push(ws); lw.push(lp(ws) + 0.5 * L.dot(z, z)); }   // proposal N(MAP, INF² × Laplace covariance)
+  const m = Math.max(...lw), wt = lw.map((v) => Math.exp(v - m)), sw = L.sum(wt); wt.forEach((v, k) => (wt[k] = v / sw));
+  const ess = 1 / L.sum(wt.map((v) => v * v));
+  return { ess, W, wt, pred: (a, b) => { const ph = feats(o.fam, a, b); let s = 0; for (let k = 0; k < S; k++) if (wt[k] > 1e-8) s += wt[k] * L.sigmoid(L.dot(W[k], ph)); return e + (1 - 2 * e) * s; } };
+}
+// ---- 2. gradient-boosted trees (log loss, Newton leaves, depth 3) ----
+function gbt(X, y, { rounds = 100, depth = 3, lr = 0.1, lam = 1, minLeaf = 2 } = {}) {
+  const n = X.length, F = new Float64Array(n), trees = [];
+  const grow = (idx, dep, g, h) => {
+    let G = 0, H = 0; for (const i of idx) { G += g[i]; H += h[i]; }
+    const leaf = { v: -G / (H + lam) };
+    if (dep >= depth || idx.length < 2 * minLeaf) return leaf;
+    let best = { gain: 1e-9 };
+    for (let f = 0; f < 2; f++) {
+      const s = idx.slice().sort((a, b) => X[a][f] - X[b][f]); let gl = 0, hl = 0;
+      for (let k = 0; k < s.length - 1; k++) { gl += g[s[k]]; hl += h[s[k]];
+        if (k + 1 < minLeaf || s.length - k - 1 < minLeaf || X[s[k]][f] === X[s[k + 1]][f]) continue;
+        const gain = gl * gl / (hl + lam) + (G - gl) ** 2 / (H - hl + lam) - G * G / (H + lam);
+        if (gain > best.gain) best = { gain, f, t: (X[s[k]][f] + X[s[k + 1]][f]) / 2 }; }
+    }
+    if (best.f === undefined) return leaf;
+    return { f: best.f, t: best.t, l: grow(idx.filter((i) => X[i][best.f] <= best.t), dep + 1, g, h), r: grow(idx.filter((i) => X[i][best.f] > best.t), dep + 1, g, h) };
+  };
+  const val = (T, x) => { while (T.f !== undefined) T = x[T.f] <= T.t ? T.l : T.r; return T.v; };
+  const all = L.range(n);
+  for (let r = 0; r < rounds; r++) {
+    const g = new Float64Array(n), h = new Float64Array(n);
+    for (let i = 0; i < n; i++) { const p = L.sigmoid(F[i]); g[i] = p - y[i]; h[i] = Math.max(p * (1 - p), 1e-6); }
+    const T = grow(all, 0, g, h); trees.push(T); for (let i = 0; i < n; i++) F[i] += lr * val(T, X[i]);
+  }
+  return { pred: (a, b) => { let s = 0; for (const T of trees) s += lr * val(T, [a, b]); return L.sigmoid(s); } };
+}
+// ---- 3. k nearest neighbours ----
+function knn(X, y) {
+  const k = Math.max(3, 2 * Math.floor(Math.sqrt(X.length) / 2) + 1);
+  return { k, pred: (a, b) => { const d = X.map(([u, v], i) => [(u - a) ** 2 + (v - b) ** 2, y[i]]).sort((p, q) => p[0] - q[0]); let s = 0; for (let i = 0; i < Math.min(k, d.length); i++) s += d[i][1]; return s / Math.min(k, d.length); } };
+}
+function fitAll(tr, o, R, S = 300) { return [bayes(tr.X, tr.y, o, R, S), gbt(tr.X, tr.y), knn(tr.X, tr.y)]; }
+const acc = (m, te) => { let c = 0; te.X.forEach(([a, b], i) => { if ((m.pred(a, b) > 0.5) === (te.y[i] === 1)) c++; }); return c / te.y.length; };
+function init() {
+  const o = ui.v, R = L.Random(seed), T = makeTask(R, o);
+  const te = T.draw(NTEST), tr = T.draw(o.n);
+  const ms = fitAll(tr, o, L.Random(seed + 500), 1000);
+  task = { T, tr, te }; fit = { ms, acc: ms.map((m) => acc(m, te)), best: acc({ pred: T.prob }, te) };
+  const g = (f) => L.range(GRID).map((r) => L.range(GRID).map((c) => f(-1 + (2 * (c + 0.5)) / GRID, 1 - (2 * (r + 0.5)) / GRID)));
+  maps = [g(T.prob), ...ms.map((m) => g(m.pred))];
+}
+// ---- benchmark: average test accuracy over TASKS tasks per training size, computed in the background ----
+function benchTask(o, t, n) {
+  const R = L.Random(7000 + 131 * t + n), T = makeTask(R, o), te = T.draw(500), tr = T.draw(n);
+  return [...fitAll(tr, o, L.Random(9000 + t)).map((m) => acc(m, te)), acc({ pred: T.prob }, te)];
+}
+function benchSync(o) {   // used by the probe and the companion check
+  return SIZES.map((n) => { const r = L.range(TASKS).map((t) => benchTask(o, t, n)); return L.range(4).map((j) => L.mean(r.map((v) => v[j]))); });
+}
+function startBench() {
+  const o = { ...ui.v }, gen = (bench = { gen: (bench ? bench.gen : 0) + 1, res: SIZES.map(() => []), o }).gen, queue = [];
+  for (let t = 0; t < TASKS; t++) SIZES.forEach((n, j) => queue.push([t, j]));
+  const slice = () => {
+    if (!bench || bench.gen !== gen) return;
+    const t0 = performance.now();
+    while (queue.length && performance.now() - t0 < 30) { const [t, j] = queue.shift(); bench.res[j].push(benchTask(o, t, SIZES[j])); }
+    drawBench(); if (queue.length) setTimeout(slice, 0);
+  };
+  setTimeout(slice, 60);
+}
+
+const MP = ["#m0", "#m1", "#m2", "#m3"].map((s) => new L.Plot(s, { height: 230, xlim: [-1, 1], ylim: [-1, 1], pad: { l: 26, b: 22, t: 6, r: 6 }, aspect: 0.8 }));
+const P2 = new L.Plot("#c2", { height: 250, xlim: [Math.log(8), Math.log(250)], ylim: [0.5, 1], pad: { l: 50, b: 36 } });
+MP.forEach((P) => (P.ondraw = draw)); P2.ondraw = drawBench;
+const COLS = ["s3", "s7", "s4"], NAMES = ["prior-fitted (PFN target)", "boosted trees", "k-NN"];
+function draw() {
+  MP.forEach((P, k) => {
+    P.clear(); P.matrix(maps[k], (v) => L.classTint([1 - v, v], 0.7), [-1, -1, 1, 1], { smooth: true });
+    P.axes({ xticks: [-1, 0, 1], yticks: [-1, 0, 1], grid: false });
+    P.contour((a, b) => (k === 0 ? task.T.prob(a, b) : maps[k][Math.min(GRID - 1, Math.floor((1 - b) / 2 * GRID))][Math.min(GRID - 1, Math.floor((a + 1) / 2 * GRID))]) - 0.5, [0], { step: 6, color: L.col("ink"), width: 1.2 });
+    P.points(task.tr.X, { r: 3.6, colors: task.tr.y.map((v) => L.col(v ? "s2" : "s1")), stroke: L.col("surface") });
+    P.text(k === 0 ? `best possible ${L.pct(fit.best, 1)}` : `test accuracy ${L.pct(fit.acc[k - 1], 1)}`, P.pl + 6, P.pt + 12, { px: true, align: "left", size: 11.5, weight: 650 });
+  });
+  L.legend("#leg", [{ label: "class 0 (training point / region)", color: L.col("s1"), kind: "dot" }, { label: "class 1", color: L.col("s2"), kind: "dot" }, { label: "P = 0.5 boundary", color: L.col("ink"), kind: "line" }]);
+  L.readout("#ro", {
+    "test accuracy: prior-fitted": L.pct(fit.acc[0], 1), "boosted trees": L.pct(fit.acc[1], 1), [`k-NN (k = ${fit.ms[2].k})`]: L.pct(fit.acc[2], 1),
+    "best possible (true P)": L.pct(fit.best, 1), "importance-sampling ESS": `${Math.round(fit.ms[0].ess)} of 1000`,
+  });
+  drawBench();
+}
+function drawBench() {
+  if (!bench) return;
+  P2.clear().axes({ xlabel: "training points n (log scale)", ylabel: "average test accuracy", xticks: SIZES.map(Math.log), xfmt: (v) => Math.round(Math.exp(v)), yfmt: (v) => L.pct(v, 0) });
+  const done = bench.res.map((r) => r.length), m = (j) => bench.res.map((r) => (r.length ? L.mean(r.map((v) => v[j])) : NaN));
+  const xs = SIZES.map(Math.log), ok = done.map((c) => c > 0);
+  [3, 0, 1, 2].forEach((j) => { const ys = m(j), pts = xs.map((x, i) => [x, ys[i]]).filter((_, i) => ok[i]);
+    if (pts.length > 1) P2.polyline(pts, { color: L.col(j === 3 ? "ink2" : COLS[j]), width: 2.2, dash: j === 3 ? [5, 4] : null });
+    P2.points(pts, { r: 3.5, color: L.col(j === 3 ? "ink2" : COLS[j]) }); });
+  P2.text(`${L.sum(done)} of ${SIZES.length * TASKS} tasks · ${bench.o.fam}${bench.o.shift === "blocks" ? ", blocks" : ""}, ε = ${bench.o.eps}`, P2.pl + 6, P2.pt + 10, { px: true, align: "left", size: 11, color: L.col("ink2") });
+  L.legend("#leg2", [...NAMES.map((s, j) => ({ label: s, color: L.col(COLS[j]), kind: "line" })), { label: "best possible", color: L.col("ink2"), kind: "dash" }]);
+}
+init(); draw(); startBench();
+// ---- mechanism flow: the prior makes tasks, a toy PFN is trained on them, then predicts on a new table in one pass ----
+(() => {
+  const o = { n: 40, eps: 0.1, fam: "smooth", shift: "none" }, G = 30;
+  const grid = (f, n = G) => L.range(n).map((r) => L.range(n).map((c) => f(-1 + (2 * (c + 0.5)) / n, 1 - (2 * (r + 0.5)) / n)));
+  // 1. four tasks drawn from the prior
+  const thumbs = L.range(4).map((k) => { const T = makeTask(L.Random(300 + k), o), tr = T.draw(25); return { M: grid(T.prob, 24), tr }; });
+  // 2. a toy PFN: one attention layer over the context rows with two learned numbers (width tau, gain a)
+  //    q(y=1 | x*, D) = sigmoid(a * sum_i softmax_i(-|x* - x_i|^2 / tau) * (2 y_i - 1)), trained on 150 prior tasks
+  const NT = 150, NC = 40, NQ = 10, data = L.range(NT).map((t) => { const T = makeTask(L.Random(4000 + t), o), c = T.draw(NC), q = T.draw(NQ); return { c, q }; });
+  const D2 = data.map(({ c, q }) => q.X.map(([a, b]) => c.X.map(([u, v]) => (u - a) ** 2 + (v - b) ** 2)));
+  const toyQ = (d2, ys, lt, la) => { const tau = Math.exp(lt); let m = Infinity; for (const v of d2) m = Math.min(m, v); let z = 0, s = 0;
+    for (let i = 0; i < d2.length; i++) { const e = Math.exp(-(d2[i] - m) / tau); z += e; s += e * (2 * ys[i] - 1); } return L.sigmoid(Math.exp(la) * s / z); };
+  const loss = (lt, la) => { let s = 0; data.forEach(({ c, q }, t) => q.y.forEach((y, j) => { const p = Math.min(1 - 1e-9, Math.max(1e-9, toyQ(D2[t][j], c.y, lt, la))); s -= y ? Math.log(p) : Math.log(1 - p); })); return s / (NT * NQ); };
+  let th = [Math.log(1), Math.log(0.5)]; const hist = [{ lt: th[0], la: th[1], l: loss(...th) }];
+  for (let it = 0; it < 30; it++) { const h = 1e-3, g = [0, 1].map((k) => { const a = th.slice(), b = th.slice(); a[k] += h; b[k] -= h; return (loss(...a) - loss(...b)) / (2 * h); });
+    th = th.map((v, k) => v - 1.5 * g[k]); hist.push({ lt: th[0], la: th[1], l: loss(...th) }); }
+  const fin = hist[hist.length - 1], tauF = Math.exp(fin.lt), aF = Math.exp(fin.la);
+  // 3. the lab's default task: true map, exact posterior predictive (with weighted boundary samples), toy PFN, trees
+  const R = L.Random(1), T = makeTask(R, o), te = T.draw(NTEST), tr = T.draw(o.n), B = bayes(tr.X, tr.y, o, L.Random(501), 1000), GB = gbt(tr.X, tr.y);
+  const toyPred = (a, b) => toyQ(tr.X.map(([u, v]) => (u - a) ** 2 + (v - b) ** 2), tr.y, fin.lt, fin.la);
+  const accB = acc(B, te), accToy = acc({ pred: toyPred }, te), accG = acc(GB, te), best = acc({ pred: T.prob }, te);
+  const mTrue = grid(T.prob), mB = grid(B.pred), mToy = grid(toyPred);
+  const top = L.range(B.wt.length).sort((i, j) => B.wt[j] - B.wt[i]).slice(0, 10), NB = 48;
+  const bnd = top.map((k) => { const w = B.W[k], f = (a, b) => L.dot(w, feats(o.fam, a, b)), pts = [], h = 2 / NB;
+    for (let r = 0; r < NB; r++) for (let c = 0; c < NB; c++) { const a = -1 + (c + 0.5) * h, b = -1 + (r + 0.5) * h, v = f(a, b); if (c < NB - 1 && Math.sign(v) !== Math.sign(f(a + h, b))) pts.push([a + h / 2, b]); if (r < NB - 1 && Math.sign(v) !== Math.sign(f(a, b + h))) pts.push([a, b + h / 2]); }
+    return { pts, w: B.wt[k] }; });
+  const wsum = L.sum(top.map((k) => B.wt[k]));
+  // 4. outside the prior: a blocks task with 200 points
+  const ob = { ...o, n: 200, shift: "blocks" }, R2 = L.Random(1), T2 = makeTask(R2, ob), te2 = T2.draw(NTEST), tr2 = T2.draw(200);
+  const B2 = bayes(tr2.X, tr2.y, ob, L.Random(501), 300), G2 = gbt(tr2.X, tr2.y), accB2 = acc(B2, te2), accG2 = acc(G2, te2), m2B = grid(B2.pred), m2G = grid(G2.pred), m2T = grid(T2.prob);
+
+  const img = (g, M, x, y, w, h, alpha = 1) => { const n = M.length, cv = document.createElement("canvas"); cv.width = n; cv.height = n; const c = cv.getContext("2d"), im = c.createImageData(n, n);
+    for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) { const col = L.classTint([1 - M[r][k], M[r][k]], 0.7), q = 4 * (r * n + k); im.data[q] = col[0]; im.data[q + 1] = col[1]; im.data[q + 2] = col[2]; im.data[q + 3] = 255; }
+    c.putImageData(im, 0, 0); g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.imageSmoothingEnabled = true; g.ctx.drawImage(cv, x, y, w, h); g.ctx.restore(); g.line([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { color: "axis", lw: 1, close: true, alpha }); };
+  const pts = (g, P, x, y, s, { alpha = 1, r = 3, hide = null } = {}) => P.X.forEach(([a, b], i) => { const px = x + ((a + 1) / 2) * s, py = y + ((1 - b) / 2) * s;
+    if (hide && hide(i)) { g.dot(px, py, r + 1.5, { fill: "surface", stroke: "ink", alpha }); g.text(px, py, "?", { size: 9, bold: true, alpha }); } else g.dot(px, py, r, { tone: P.y[i] ? "s2" : "s1", stroke: "surface", lw: 1, alpha }); });
+  const panel = (g, k, n) => { const gap = 14, s = Math.min((g.W - 20 - gap * (n - 1)) / n, g.H - 70); return { s, x: 10 + k * (s + gap) + (g.W - 20 - n * s - gap * (n - 1)) / 2, y: 30 }; };
+  const pct = (v) => (100 * v).toFixed(1) + "%";
+  const steps = [
+    { how: 0, title: "The prior writes random tasks", dur: 3.5,
+      text: "The prior is a program. Here it draws random weights for a quadratic boundary, labels points with it and flips 10% of the labels. Four of its tasks are shown: each has its own truth (the shading) and its own data. TabPFN's real prior draws random causal graphs instead, and many more kinds of tables.",
+      draw(g, p) { thumbs.forEach((t, k) => { const P = panel(g, k, 4), u = g.seg(p, k * 0.2, k * 0.2 + 0.3); img(g, t.M, P.x, P.y, P.s, P.s, u); pts(g, t.tr, P.x, P.y, P.s, { alpha: u, r: 2.6 }); g.text(P.x + P.s / 2, P.y + P.s + 14, `task ${k + 1}`, { size: 11, color: "ink2", alpha: u }); }); } },
+    { how: 1, title: "One practice round: context and hidden queries", dur: 4,
+      text: `Each practice task is split: ${NC} rows with labels form the context, ${NQ} more rows have their labels hidden (question marks). The network sees all of them at once and must give the probability of class 1 for each hidden row. It is scored by the log loss on the true hidden labels.`,
+      draw(g, p) { const d = data[0], s = Math.min(g.H - 70, g.W * 0.45), x = 20, y = 30, both = { X: d.c.X.concat(d.q.X), y: d.c.y.concat(d.q.y) };
+        g.line([[x, y], [x + s, y], [x + s, y + s], [x, y + s]], { color: "axis", lw: 1, close: true });
+        pts(g, both, x, y, s, { hide: (i) => i >= NC });
+        const bx = x + s + 30, bw = g.W - bx - 16, u = g.seg(p, 0.3, 0.6);
+        g.box(bx, y + 10, bw, 46, { tone: "s7", text: "network", sub: "sees context + queries", alpha: u });
+        g.arrow(x + s + 4, y + s / 2, bx, y + 33, { p: u, color: "ink2" });
+        const v = g.seg(p, 0.6, 1); g.text(bx, y + 72, "untrained network, first 5 queries:", { size: 11, bold: true, align: "left", alpha: v, max: bw });
+        d.q.y.slice(0, 5).forEach((yy, j) => { const q = toyQ(D2[0][j], d.c.y, hist[0].lt, hist[0].la), l = -(yy ? Math.log(q) : Math.log(1 - q));
+          g.text(bx, y + 92 + j * 20, `query ${j + 1}: P(1) = ${q.toFixed(2)}, truth ${yy} → loss ${l.toFixed(2)}`, { size: 11, mono: true, align: "left", alpha: v, max: bw }); }); } },
+    { how: 1, title: "Pre-training: many rounds, one network", dur: 4.5,
+      text: `In this toy the transformer is replaced by one attention layer with two learned numbers: how far it looks (a width τ) and how confidently it votes (a gain). Training on ${NT} prior tasks by gradient descent lowers the average log loss on hidden labels from ${hist[0].l.toFixed(3)} to ${fin.l.toFixed(3)}; the width settles at τ = ${tauF.toFixed(3)}. TabPFN does the same with millions of tasks and millions of weights.`,
+      draw(g, p) { const x0 = 56, x1 = g.W - 24, y0 = 30, y1 = g.H - 40, n = hist.length, lo = Math.min(...hist.map((h) => h.l)), hi = hist[0].l, X = (k) => x0 + (k / (n - 1)) * (x1 - x0), Y = (v) => y1 - ((v - lo) / (hi - lo || 1)) * (y1 - y0) * 0.9;
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" }); g.text((x0 + x1) / 2, y1 + 16, "gradient step", { size: 11, color: "ink2" });
+        g.text(x0 - 6, Y(hi), hi.toFixed(2), { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 6, Y(lo), lo.toFixed(2), { size: 10.5, color: "ink2", align: "right" }); g.text(x0, y0 - 12, "average log loss on hidden labels", { size: 10.5, color: "ink2", align: "left" });
+        const m = Math.max(1, Math.round(g.seg(p, 0, 0.85) * (n - 1))); g.line(hist.slice(0, m + 1).map((h, k) => [X(k), Y(h.l)]), { color: "s7", lw: 2.4 });
+        const h = hist[m]; g.dot(X(m), Y(h.l), 4.5, { tone: "s7" }); g.chip(x1, y0 + 6, `τ = ${Math.exp(h.lt).toFixed(3)}, gain = ${Math.exp(h.la).toFixed(1)}`, { tone: "s7", align: "right", mono: true }); } },
+    { how: 2, title: "What a perfect network would output", dur: 5,
+      text: `The best possible answer to "predict the hidden label" is the posterior predictive: every boundary the prior allows, weighted by how well it explains the context rows. Here are the 10 heaviest of 1,000 sampled boundaries for the lab's task (together ${(100 * wsum).toFixed(0)}% of the weight; thicker = more weight). Their weighted vote is the shading on the right.`,
+      draw(g, p) { const P0 = panel(g, 0, 2), P1 = panel(g, 1, 2), s = P0.s, u = g.seg(p, 0, 0.6), wmax = Math.max(...bnd.map((b) => b.w));
+        g.line([[P0.x, P0.y], [P0.x + s, P0.y], [P0.x + s, P0.y + s], [P0.x, P0.y + s]], { color: "axis", lw: 1, close: true });
+        bnd.forEach((b, k) => { if (k / bnd.length > u) return; g.ctx.save(); g.ctx.fillStyle = g.a("s7", 0.25 + 0.75 * b.w / wmax); const r = 0.6 + 1.6 * b.w / wmax;
+          b.pts.forEach(([a, bb]) => { g.ctx.beginPath(); g.ctx.arc(P0.x + ((a + 1) / 2) * s, P0.y + ((1 - bb) / 2) * s, r, 0, 7); g.ctx.fill(); }); g.ctx.restore(); });
+        pts(g, tr, P0.x, P0.y, s, { r: 2.8 });
+        const v = g.seg(p, 0.6, 1); img(g, mB, P1.x, P1.y, s, s, v); pts(g, tr, P1.x, P1.y, s, { r: 2.8, alpha: v });
+        g.text(P0.x + s / 2, P0.y + s + 14, "sampled boundaries", { size: 11, color: "ink2" }); g.text(P1.x + s / 2, P1.y + s + 14, `posterior predictive: ${pct(accB)} on test`, { size: 11, color: "ink2", alpha: v }); } },
+    { how: 3, title: "A new table, one forward pass", dur: 4.5,
+      text: `The lab's task is the "real" table: ${o.n} labelled rows. The trained toy network reads them as context and answers every test point at once, with no fitting: ${pct(accToy)} test accuracy, against ${pct(accB)} for the exact posterior predictive and ${pct(accG)} for boosted trees trained on the same rows (best possible ${pct(best)}). A two-number toy is no better than a nearest-neighbour vote; a real PFN, with millions of weights, gets close to the posterior predictive.`,
+      draw(g, p) { const ps = [0, 1, 2].map((k) => panel(g, k, 3)), s = ps[0].s, u = g.seg(p, 0, 0.35);
+        const L3 = [["truth", mTrue, best], ["toy PFN, one pass", mToy, accToy], ["posterior predictive", mB, accB]];
+        L3.forEach(([nm, M, a], k) => { const P = ps[k], al = k === 0 ? 1 : g.seg(p, 0.3 + 0.25 * (k - 1), 0.55 + 0.25 * (k - 1)); img(g, M, P.x, P.y, s, s, al); pts(g, tr, P.x, P.y, s, { r: 2.4, alpha: k === 0 ? u : al });
+          g.text(P.x + s / 2, P.y + s + 14, `${nm}: ${pct(a)}`, { size: 11, color: "ink2", alpha: al, max: s + 10 }); }); } },
+    { how: 4, title: "Outside the prior, trees catch up", dur: 4.5,
+      text: `A task the prior cannot produce: a 3 × 3 grid of blocks with random labels, 200 rows. The posterior predictive of the smooth prior draws the best curved boundary it knows (${pct(accB2)} on test); boosted trees, which assume nothing smooth, find the edges (${pct(accG2)}). A PFN is only Bayes-optimal for data that look like its prior.`,
+      draw(g, p) { const ps = [0, 1, 2].map((k) => panel(g, k, 3)), s = ps[0].s;
+        [["truth", m2T, ""], ["smooth-prior PFN", m2B, pct(accB2)], ["boosted trees", m2G, pct(accG2)]].forEach(([nm, M, a], k) => { const P = ps[k], al = k === 0 ? 1 : g.seg(p, 0.2 + 0.3 * (k - 1), 0.5 + 0.3 * (k - 1));
+          img(g, M, P.x, P.y, s, s, al); pts(g, tr2, P.x, P.y, s, { r: 1.8, alpha: al }); g.text(P.x + s / 2, P.y + s + 14, a ? `${nm}: ${a}` : nm, { size: 11, color: "ink2", alpha: al, max: s + 10 }); }); } },
+  ];
+  L.flow({ title: "Watch a prior-fitted network: tasks from a prior, pre-training, one-pass prediction", steps, height: (w) => Math.max(300, Math.min(380, w * 0.58)) });
+})();
+</script>
+</body></html>

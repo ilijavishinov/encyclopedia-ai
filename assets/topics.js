@@ -2536,6 +2536,21 @@ window.TOPICS = [
   { slug: "scm-counterfactuals", cat: "causal", year: 2000, title: "Structural causal models & counterfactuals",
     who: "Lewis (1973); Balke & Pearl (1994); Pearl (2000); Tian & Pearl (2000)", paper: "Causality: Models, Reasoning, and Inference (2000)",
     blurb: "The third rung of the ladder of causation: \"what would have happened to this patient?\", answered by abduction, action and prediction, and why experiments alone cannot settle it." },
+  { slug: "prediction-powered-inference", cat: "inference", year: 2023, title: "Prediction-powered inference",
+    who: "Angelopoulos, Bates, Fannjiang, Jordan & Zrnic (2023)", paper: "Prediction-powered inference (Science, 2023)",
+    blurb: "Valid confidence intervals from a few gold labels plus many cheap model or LLM predictions: measure the predictions' bias on the labelled items and subtract it." },
+  { slug: "tabular-foundation-models", cat: "ml", year: 2023, title: "Tabular foundation models (TabPFN)",
+    who: "Müller, Hollmann, Pineda Arango, Grabocka & Hutter (2022); Hollmann, Müller, Eggensperger & Hutter (2023)", paper: "TabPFN: A transformer that solves small tabular classification problems in a second (ICLR 2023); Accurate predictions on small data with a tabular foundation model (Nature, 2025)",
+    blurb: "A transformer pre-trained on millions of synthetic tables predicts on a new small table in one forward pass, approximating Bayesian inference without any training or tuning." },
+  { slug: "gradient-estimators", cat: "nn", year: 2014, title: "Gradient estimators: score function, reparameterisation & Gumbel-softmax",
+    who: "Williams (1992); Kingma & Welling, Rezende, Mohamed & Wierstra (2014); Jang, Gu & Poole, Maddison, Mnih & Teh (2017)", paper: "Monte Carlo gradient estimation in machine learning (JMLR, 2020)",
+    blurb: "How to differentiate an average over random choices: the score function (unbiased but noisy), the reparameterisation trick (precise, continuous only) and Gumbel-softmax or straight-through for discrete choices (biased)." },
+  { slug: "e-values", cat: "inference", year: 2019, title: "E-values & anytime-valid inference",
+    who: "Ville (1939); Vovk & Wang, Shafer, Grünwald, de Heide & Koolen (2019–2021); Ramdas, Grünwald, Vovk & Shafer (2023)", paper: "Game-theoretic statistics and safe anytime-valid inference (Statistical Science, 2023)",
+    blurb: "Testing by betting: the wealth of a gambler who bets against the null hypothesis is evidence you may check after every observation, stop at any time and multiply across studies." },
+  { slug: "bart", cat: "ml", year: 2010, title: "BART: Bayesian additive regression trees",
+    who: "Chipman, George & McCulloch (1998, 2010)", paper: "BART: Bayesian additive regression trees (Annals of Applied Statistics, 2010)",
+    blurb: "A sum of many small trees with a prior that keeps each tree weak, fitted by MCMC (Bayesian backfitting): boosting-like accuracy with honest uncertainty bands." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

@@ -406,7 +406,7 @@
   // ---------------- generative models ----------------
   G("generative model", "A model of the data distribution you can sample new examples from.", "vae");
   G("variational autoencoder|VAE", "Autoencoder with a probabilistic latent space regularized toward a Gaussian prior, so you can sample from it.", "vae");
-  G("reparameterization trick", "Writing a random sample as μ + σ·ε so gradients can flow through μ and σ.", "vae");
+  G("reparameterization trick", "Writing a random sample as μ + σ·ε so gradients can flow through μ and σ.", "gradient-estimators");
   G("generative adversarial network|GAN|generator|discriminator", "A generator makes fakes, a discriminator tries to spot them; they train against each other.", "gan");
   G("mode collapse", "A generator producing only a few kinds of output, ignoring parts of the data distribution.", "gan");
   G("diffusion model|denoising diffusion|DDPM", "Generates data by learning to reverse a gradual noising process, starting from pure noise.", "diffusion");
@@ -430,7 +430,7 @@
   G("Jacobian", "The matrix of all first partial derivatives of a vector-valued function; its determinant measures local volume change.", "normalizing-flows");
   G("velocity field", "A function assigning a direction and speed to every point (and time); following it moves samples along a flow.", "flow-matching");
   G("FSQ|finite scalar quantization", "Quantising each latent dimension to a few fixed levels; the implicit codebook is the grid of all combinations, so nothing can collapse.", "vq-vae");
-  G("straight-through estimator", "A trick for backpropagating through a non-differentiable step (like rounding or nearest-code lookup) by pretending it was the identity in the backward pass.", "vq-vae");
+  G("straight-through estimator", "A trick for backpropagating through a non-differentiable step (like rounding or nearest-code lookup) by pretending it was the identity in the backward pass.", "gradient-estimators");
   G("codebook collapse|dead code", "When only a few codebook entries are ever chosen, so the rest never update and stay unused.", "vq-vae");
   G("perplexity", "exp(entropy): the effective number of equally likely choices. For language models, lower is better; for codebook usage, higher means more codes in use.", "vq-vae");
   G("FGSM|PGD attack|projected gradient descent attack", "Adversarial attacks that nudge an input in the direction of the loss gradient's sign (FGSM: one step; PGD: several steps projected back into the allowed ε-ball).", "adversarial-examples");
@@ -1117,7 +1117,7 @@
   G("Fréchet distribution", "The limiting distribution of maxima of heavy-tailed (power-law) data; records can be far larger than anything seen before.", "extreme-value-theory");
   G("return level|return period", "The T-year return level is the value an annual maximum exceeds with probability 1/T per year, i.e. on average once every T years (the return period).", "extreme-value-theory");
   G("block maxima", "The maximum of each block of data (e.g. each year), the raw material of classical extreme value analysis.", "extreme-value-theory");
-  G("Gumbel-max trick|Gumbel-softmax", "Sampling from a categorical distribution by adding Gumbel noise to the logits and taking the argmax; its smooth relaxation (Gumbel-softmax) lets gradients flow through discrete choices.", "extreme-value-theory");
+  G("Gumbel-max trick|Gumbel-softmax", "Sampling from a categorical distribution by adding Gumbel noise to the logits and taking the argmax; its smooth relaxation (Gumbel-softmax) lets gradients flow through discrete choices.", "gradient-estimators");
   G("tail index|tail exponent", "A number describing how fast a distribution's tail decays; for power laws P(X > x) ~ x^(−α), smaller α means heavier tails.", "extreme-value-theory");
   G("copula|copulas", "A joint distribution on the unit square with uniform marginals; combined with any marginal distributions it gives a joint distribution, so it isolates the dependence.", "copulas");
   G("Sklar's theorem", "Every joint distribution can be written as a copula applied to its marginal CDFs; the copula carries all the dependence.", "copulas");
@@ -1467,7 +1467,7 @@
   G("group sequential design|group sequential", "A study with a few planned interim looks and boundaries computed so that all looks together keep the false-alarm rate at the chosen level.", "sequential-testing");
   G("Pocock boundary|Pocock", "Group sequential rule using the same stricter critical value at every look (2.41 instead of 1.96 for five looks).", "sequential-testing");
   G("alpha spending|alpha-spending function", "A schedule for how much of the allowed false-alarm rate may be used up by each point in a study, so interim looks need not be fixed in advance.", "sequential-testing");
-  G("always-valid p-value|anytime-valid", "A p-value that keeps its guarantee no matter when you look or stop; used in online experiments with live dashboards.", "sequential-testing");
+  G("always-valid p-value|anytime-valid", "A p-value that keeps its guarantee no matter when you look or stop; used in online experiments with live dashboards.", "e-values");
 
   G("interleaving|team-draft interleaving|interleaved evaluation", "Comparing two rankers by mixing their results into one list and counting whose results users click; far more sensitive than an A/B test.", "interleaving");
   G("multileaving|multileaved", "Interleaving with more than two rankers in the same result list.", "interleaving");
@@ -3729,5 +3729,23 @@
   G("probabilities of causation|probability of necessity and sufficiency", "Counterfactual probabilities that a treatment was necessary, sufficient, or both for an outcome; in general only bounds follow from experiments and observations.", "scm-counterfactuals");
   G("ladder of causation", "Three levels of causal questions: association (seeing), intervention (doing) and counterfactuals (imagining what would have happened); each needs more assumptions than the one below.", "scm-counterfactuals");
   G("twin network|twin networks", "A way to compute counterfactuals: one copy of the causal model for the actual world and one for the hypothetical world, sharing the same noise terms.", "scm-counterfactuals");
+  G("prediction-powered inference|PPI", "Combining a few gold labels with many model predictions: average the predictions, then subtract the model's average error measured on the labelled items. Valid confidence intervals for any model.", "prediction-powered-inference");
+  G("PPI++|power tuning", "Prediction-powered inference with a data-chosen weight on the predictions (a control-variate coefficient), so a poor model never widens the interval beyond what the labels alone give.", "prediction-powered-inference");
+  G("gold label|gold labels", "A label from the most trusted source available (expert or careful human grading), used as the truth when checking or correcting cheaper labels or predictions.", "prediction-powered-inference");
+  G("cross-prediction-powered inference|cross-PPI", "Prediction-powered inference when the model is trained on the labelled data itself: cross-fitting keeps each item's prediction from a model that never saw it.", "prediction-powered-inference");
+  G("tabular foundation model|tabular foundation models", "A network pre-trained once (usually on synthetic tables) that predicts on a new table from its rows given as input, with no fitting or tuning; TabPFN is the best-known example.", "tabular-foundation-models");
+  G("prior-data fitted network|prior-fitted network|prior-fitted networks|PFN|PFNs", "A network trained only on datasets sampled from a prior, to predict held-out labels from the rest of each dataset; it learns to approximate the posterior predictive of that prior.", "tabular-foundation-models");
+  G("TabPFN", "A prior-data fitted transformer for small tables: it reads the training rows and test rows together and outputs predictions in one forward pass.", "tabular-foundation-models");
+  G("score function estimator|score-function estimator|likelihood-ratio gradient|likelihood-ratio method", "A gradient of an expected value computed as the average of f(z) times the gradient of log p(z): works for any f, even a black box, and for discrete z, but is noisy. REINFORCE is its use in reinforcement learning.", "gradient-estimators");
+  G("reparameterisation trick|pathwise gradient|pathwise estimator", "Writing a random sample as a smooth function of parameter-free noise (z = μ + σε) so that ordinary backpropagation gives the gradient of an expected value.", "gradient-estimators");
+  G("Concrete distribution|binary Concrete", "The continuous relaxation of a categorical (or Bernoulli) sample: a softmax of logits plus Gumbel noise at temperature τ, the same idea as Gumbel-softmax.", "gradient-estimators");
+  G("e-process|e-processes", "A running measure of evidence, like a gambler's wealth when betting against the null hypothesis: its value at any stopping time is an e-value, so it may be monitored continuously.", "e-values");
+  G("testing by betting", "Testing a hypothesis by betting against it at odds that are fair if it is true: the wealth multiplies with each bet, and large wealth is evidence against the hypothesis.", "e-values");
+  G("confidence sequence|confidence sequences", "A sequence of intervals that contains the true value at all times simultaneously with the stated probability, so it can be watched as data arrive and stopped at any time.", "e-values");
+  G("Ville's inequality", "A nonnegative martingale (or supermartingale) that starts at 1 ever reaches 1/α with probability at most α: the basis of anytime-valid tests.", "e-values");
+  G("safe anytime-valid inference|SAVI", "Tests and intervals built from e-values and confidence sequences, valid under continuous monitoring, optional stopping and optional continuation.", "e-values");
+  G("Bayesian additive regression trees", "A sum of many small regression trees with a prior that keeps each tree weak, fitted by MCMC; the posterior draws give predictions with credible bands (BART).", "bart");
+  G("Bayesian backfitting", "The MCMC scheme of BART: update one tree at a time against the residual left by all the other trees, then the noise level, and repeat.", "bart");
+  G("Bayesian CART", "A single decision tree with a prior over its structure, explored by Metropolis–Hastings moves that grow, prune or change the tree.", "bart");
   window.GLOSSARY = out;
 })();

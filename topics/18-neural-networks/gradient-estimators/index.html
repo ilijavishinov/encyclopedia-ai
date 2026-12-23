@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gradient estimators: score function, reparameterisation &amp; Gumbel-softmax</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="gradient-estimators" data-noterms="baseline, score function, leave-one-out">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Many models make a random choice in the middle: a VAE samples a latent code, a policy samples an action, a model picks one of several discrete options. Training needs the gradient of an <i>average</i> over these random choices, $\mathbb E_{z\sim p_\theta}[f(z)]$, with respect to the parameters $\theta$ of the distribution. Backpropagation cannot go through "draw a sample". There are three ways around it. The <b>score function</b> estimator (REINFORCE) never differentiates $f$: it nudges the probabilities of the outcomes that scored well, like a coach who only sees final scores. It is unbiased but noisy. The <b>reparameterisation trick</b> moves the randomness into a fixed noise source, so that the sample becomes a smooth function of $\theta$ and ordinary backpropagation works, like adjusting a cannon's aim when the wind is drawn separately. It is far less noisy, but needs a continuous $z$. For discrete choices, <b>Gumbel-softmax</b> replaces the hard choice by a soft, differentiable one, and the <b>straight-through</b> estimator uses the hard choice going forward and the soft one going backward. Both are biased: they follow the gradient of a slightly different problem.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>The goal: the gradient of $\mathbb E_{z\sim p_\theta}[f(z)]$ with respect to $\theta$, estimated from a few samples $z$.</li>
+    <li>Score function: sample $z$, score it with $f(z)$, multiply by $\nabla_\theta\log p_\theta(z)$. Subtracting a baseline $b$ from $f(z)$ keeps it unbiased and cuts the noise.</li>
+    <li>Reparameterisation: write $z=g_\theta(\varepsilon)$ with fixed noise, e.g. $z=\mu+\sigma\varepsilon$, and backpropagate through $f(g_\theta(\varepsilon))$. It uses the slope of $f$, so it needs $z$ continuous and $f$ differentiable.</li>
+    <li>Gumbel-max: a categorical sample is the argmax of logits plus Gumbel noise. Gumbel-softmax replaces the argmax by a softmax with temperature $\tau$, a smooth "almost one-hot" vector.</li>
+    <li>Straight-through: use the hard one-hot sample in the forward pass but the soft sample's gradient in the backward pass. Low noise, but biased, and the bias depends on $\tau$.</li>
+    <li>Compare them by bias (is the average right?) and variance (how much does one estimate jump?), and by how fast they make stochastic gradient descent converge.</li>
+  </ol>
+</div>
+<h2>Likelihood ratios (1990) → REINFORCE (1992) → reparameterisation (2014) → Gumbel-softmax (2017)</h2>
+<p>The score-function or likelihood-ratio method came from simulation and operations research: <r-n n="Peter Glynn">a researcher</r-n> described it in 1990 for estimating sensitivities of stochastic systems. <r-n n="Ronald Williams">A researcher</r-n> brought it to neural networks in 1992 as REINFORCE, the basis of <a href="../../17-reinforcement-learning/policy-gradient/index.html">policy gradients</a>. In 2014 <r-n n="Diederik Kingma and Max Welling">two groups</r-n> (and <r-n n="Danilo Rezende, Shakir Mohamed and Daan Wierstra">independently</r-n>) used the reparameterisation trick to train <a href="../../30-generative-models/vae/index.html">variational autoencoders</a>; it is now the default whenever a latent variable is continuous. Discrete choices remained hard. In 2013 <r-n n="Yoshua Bengio, Nicholas Léonard and Aaron Courville">researchers</r-n> studied the straight-through estimator, still the workhorse for quantisation and for the codebook lookup of a <a href="../../30-generative-models/vq-vae/index.html">VQ-VAE</a>. In 2017 two groups (<r-n n="Eric Jang, Shixiang Gu and Ben Poole">Gumbel-softmax</r-n>; <r-n n="Chris Maddison, Andriy Mnih and Yee Whye Teh">the Concrete distribution</r-n>) proposed the same continuous relaxation of the Gumbel-max trick from <a href="../../01-probability-statistics/extreme-value-theory/index.html">extreme value theory</a>. Later work combined the estimators to get unbiased, low-variance gradients (REBAR in 2017, RELAX in 2018). A 2020 review by <r-n n="Shakir Mohamed, Mihaela Rosca, Michael Figurnov and Andriy Mnih">researchers at DeepMind</r-n> puts all of them in one framework.</p>
+<h3>Score function (REINFORCE)</h3>
+$$\nabla_\theta\,\mathbb E_{z\sim p_\theta}[f(z)]=\mathbb E_{z\sim p_\theta}\big[\big(f(z)-b\big)\,\nabla_\theta\log p_\theta(z)\big]$$
+<span class="fx"><b>In words:</b> Differentiate the probabilities, not the outcome. Since $\nabla p=p\,\nabla\log p$, the gradient is an average again, which samples can estimate. Each sample pushes up the probability of what it drew, in proportion to how good it was. It works for any $f$, even a black box or a reward that is not differentiable, and for discrete $z$. The price is variance: $f(z)$ is often large and nearly the same for all samples, so most of each estimate is noise. A baseline $b$ that does not depend on the sample keeps the average unchanged (because $\mathbb E[\nabla\log p]=0$) and removes much of that noise; with several samples, the average of the <i>other</i> samples is a good baseline (leave-one-out). This is a <a href="../../08-markov-monte-carlo/variance-reduction/index.html">control variate</a>.<span class="sym">$z$ — the random choice; $p_\theta$ — its distribution; $f$ — the objective; $b$ — a baseline</span></span>
+<h3>Reparameterisation (pathwise)</h3>
+$$z=g_\theta(\varepsilon),\ \varepsilon\sim p(\varepsilon)\quad\Rightarrow\quad\nabla_\theta\,\mathbb E[f(z)]=\mathbb E_\varepsilon\big[\nabla_z f(z)\;\nabla_\theta g_\theta(\varepsilon)\big]$$
+<span class="fx"><b>In words:</b> Draw the noise first, from a distribution that does not depend on $\theta$; then the sample is a deterministic, differentiable function of $\theta$, and the chain rule applies. For a Gaussian, $z=\mu+\sigma\varepsilon$, so $\partial z/\partial\mu=1$ and $\partial z/\partial\sigma=\varepsilon$. It uses the slope of $f$, which carries much more information than its value alone, so the variance is usually far lower. It needs $f$ to be differentiable in $z$ and $z$ to be continuous: a coin flip cannot be written as a smooth function of noise.<span class="sym">$\varepsilon$ — parameter-free noise; $g_\theta$ — the map from noise to sample; $\mu,\sigma$ — Gaussian mean and standard deviation</span></span>
+<h3>Gumbel-max and Gumbel-softmax</h3>
+$$z=\operatorname{onehot}\Big(\arg\max_k\,(\theta_k+G_k)\Big),\qquad y=\operatorname{softmax}\Big(\frac{\theta+G}{\tau}\Big),\qquad G_k=-\log(-\log U_k)$$
+<span class="fx"><b>In words:</b> Add independent Gumbel noise to the logits and take the largest: that is an exact sample from the categorical distribution $\operatorname{softmax}(\theta)$ (the Gumbel-max trick). The argmax has zero gradient almost everywhere, so replace it by a softmax with temperature $\tau$. The result $y$ is a point inside the simplex, close to a corner when $\tau$ is small. Now $f(y)$ is reparameterised and differentiable. But $f$ is evaluated at a soft vector that the model will never produce at test time, so the gradient is biased. Small $\tau$ means less bias but larger, spikier gradients; large $\tau$ means smooth gradients of the wrong function.<span class="sym">$\theta_k$ — logits; $U_k$ — uniform noise; $G_k$ — Gumbel noise; $\tau$ — temperature; $y$ — relaxed one-hot vector</span></span>
+<h3>Straight-through</h3>
+$$\text{forward: } f(z)\ \text{with the hard one-hot } z,\qquad\text{backward: }\ \frac{\partial z}{\partial\theta}:=\frac{\partial y}{\partial\theta}$$
+<span class="fx"><b>In words:</b> Pretend, in the backward pass only, that the hard sample was the soft one. The network sees real discrete choices, which is why straight-through is popular for quantisation, hard attention and codebooks. The gradient is not the gradient of any objective, so it is biased; in practice it is often good enough, and its variance is low. With a temperature of 1 and the plain softmax probabilities in place of $y$, it is the version in the <a href="../../30-generative-models/vq-vae/index.html">VQ-VAE</a>.<span class="sym">$z$ — the hard sample; $y$ — its Gumbel-softmax relaxation</span></span>
+<h2>Which one to use</h2>
+<ul>
+  <li><b>Continuous $z$ and differentiable $f$:</b> reparameterise. This is why VAEs, diffusion models and SAC policies use it.</li>
+  <li><b>Black-box or non-differentiable $f$</b> (a reward from the environment, a BLEU score, a judge's grade): only the score function works. Use a baseline and many samples, as in <a href="../../17-reinforcement-learning/policy-gradient/index.html">policy gradients</a> and <a href="../../25-llm-pretraining-alignment/grpo/index.html">GRPO</a>.</li>
+  <li><b>Discrete $z$ inside a differentiable model:</b> Gumbel-softmax or straight-through for speed, accepting bias; anneal $\tau$ downwards during training. If unbiasedness matters, use score function estimators with strong baselines, or combinations such as REBAR and RELAX.</li>
+  <li><b>Pitfall:</b> a gradient estimator can be unbiased and still useless, if its variance is so large that the learning rate must be tiny. Always look at both numbers.</li>
+</ul>
+<p><b>About the data.</b> The lab uses three textbook toy objectives. Gaussian: $z\sim\mathcal N(\mu,1)$ with $f(z)=(z-2)^2$. Bernoulli: $z\sim\text{Bernoulli}(\sigma(\theta))$ with $f(z)=(z-0.45)^2$, a classic hard case because the two outcomes differ by only 0.1. Categorical: four choices with logits $\theta$ and $f(z)=\lVert z-t\rVert^2$ for $t=(0.05,0.15,0.3,0.5)$, so choice 4 is best. The histograms show 2,000 independent estimates of the gradient with respect to $\mu$, $\theta$ or the logit of choice 4, each averaged over $S$ samples, at the current parameter value. The exact gradient is computed in closed form. "▶ Optimise" runs 300 steps of stochastic gradient descent with each estimator from the same start.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Gaussian, one sample, no baseline: the exact gradient at $\mu=0$ is −4. Both estimators average about −4 (unbiased), but the score function's standard deviation is 10.1 against 2.0 for reparameterisation. With $S=8$ samples it is 3.3 against 0.69; turning on the baseline brings the score function down to 2.5, still more than three times the reparameterised spread.</li>
+  <li>Bernoulli, one sample, $\tau=0.5$: the exact gradient is only 0.025, and the score function's standard deviation is 0.126, five times the signal. Gumbel-softmax and straight-through have spreads of 0.12 and 0.28 and average about 0.02 (their exact expectation here is 0.021, 14% too small). Raise $\tau$ to 2: both now average 0.010 (exactly 0.011, 57% too small), but Gumbel-softmax's spread falls to 0.032. Lower $\tau$ to 0.1: the expectation is right (0.0248), but the spread grows to 0.28 (Gumbel-softmax) and 0.63 (straight-through). The temperature trades bias for noise.</li>
+  <li>Categorical, $S=4$, baseline on, $\tau=0.5$: the exact gradient for the best choice's logit is −0.125; the score function averages −0.125 with spread 0.095, Gumbel-softmax −0.113 and straight-through −0.114 (about 10% too small).</li>
+  <li>Same settings, press ▶ Optimise. After 300 steps the score function with baseline reaches an expected loss of 0.367 (the best possible is 0.365), but Gumbel-softmax stalls at 0.531 and straight-through at 0.674. The relaxed objective is happiest with soft vectors near $t$, not with the best single choice; the same happened for seeds 2–5 (0.40–0.52). At $\tau=0.1$ Gumbel-softmax reaches 0.367.</li>
+</ul></div>
+<div class="refs">References: <r-n n="P. W. Glynn">a researcher</r-n>, "Likelihood ratio gradient estimation for stochastic systems", <i>Communications of the ACM</i> 33 (1990); <r-n n="R. J. Williams">a researcher</r-n>, "Simple statistical gradient-following algorithms for connectionist reinforcement learning", <i>Machine Learning</i> 8 (1992); <r-n n="D. P. Kingma & M. Welling">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1312.6114" target="_blank" rel="noopener">Auto-encoding variational Bayes</a>" (ICLR 2014); <r-n n="D. J. Rezende, S. Mohamed & D. Wierstra">researchers</r-n>, "Stochastic backpropagation and approximate inference in deep generative models" (ICML 2014); <r-n n="Y. Bengio, N. Léonard & A. Courville">researchers</r-n>, "Estimating or propagating gradients through stochastic neurons for conditional computation" (arXiv, 2013); <r-n n="E. Jang, S. Gu & B. Poole">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1611.01144" target="_blank" rel="noopener">Categorical reparameterization with Gumbel-softmax</a>" (ICLR 2017); <r-n n="C. J. Maddison, A. Mnih & Y. W. Teh">researchers</r-n>, "The Concrete distribution: a continuous relaxation of discrete random variables" (ICLR 2017); <r-n n="G. Tucker et al.">researchers</r-n>, "REBAR: low-variance, unbiased gradient estimates for discrete latent variable models" (NeurIPS 2017); <r-n n="S. Mohamed, M. Rosca, M. Figurnov & A. Mnih">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1906.10652" target="_blank" rel="noopener">Monte Carlo gradient estimation in machine learning</a>", <i>JMLR</i> 21 (2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const REP = 2000, STEPS = 300, T4 = [0.05, 0.15, 0.3, 0.5], JC = 3;   // categorical target; the histogram shows the logit of choice 4
+const EST = { score: ["score function", "s1"], reparam: ["reparameterisation", "s7"], gs: ["Gumbel-softmax (relaxed)", "s2"], st: ["straight-through Gumbel", "s4"] };
+const LR = { gauss: 0.05, bern: 1, cat: 1 };
+let seed = 1, hist = null, run = null;
+const ui = L.controls("#ctl", {
+  dist: { type: "select", label: "random choice z", options: { gauss: "Gaussian z ~ N(μ, 1), f = (z − 2)²", bern: "Bernoulli, f = (z − 0.45)²", cat: "categorical (4 choices), f = ‖z − t‖²" }, value: "gauss" },
+  S: { label: "samples per estimate S", min: 1, max: 64, step: 1, value: 1 },
+  tau: { label: "temperature τ (Gumbel)", min: 0.1, max: 3, step: 0.05, value: 0.5 },
+  base: { type: "check", label: "baseline: average of the other samples", value: false },
+  btns: { type: "buttons", items: [{ label: "▶ Optimise", primary: true, id: "play" }, { label: "Reset", onClick: () => { reset(); draw(); } }] },
+}, () => { reset(); draw(); });
+const kinds = (d) => (d === "gauss" ? ["score", "reparam"] : ["score", "gs", "st"]);
+const fC = (y) => L.sum(y.map((v, k) => (v - T4[k]) ** 2));
+const gumbel = (R) => -Math.log(-Math.log(Math.max(1e-300, R.u())));
+// exact objective and exact gradient (closed form)
+function exact(d, th) {
+  if (d === "gauss") return { J: (th - 2) ** 2 + 1, g: [2 * (th - 2)] };
+  if (d === "bern") { const p = L.sigmoid(th), f1 = 0.55 ** 2, f0 = 0.45 ** 2; return { J: p * f1 + (1 - p) * f0, g: [p * (1 - p) * (f1 - f0)] }; }
+  const p = L.softmax(th), f = T4.map((_, k) => 1 - 2 * T4[k] + L.sum(T4.map((v) => v * v))), J = L.dot(p, f);
+  return { J, g: p.map((pk, k) => pk * (f[k] - J)) };
+}
+// one sample's contribution to each estimator; returns per-sample gradient vectors and f values
+function sample(d, th, R, tau) {
+  if (d === "gauss") { const e = R.n(), z = th + e; return { f: (z - 2) ** 2, sc: [z - th], rp: [2 * (z - 2)] }; }
+  if (d === "bern") {
+    const p = L.sigmoid(th), u = Math.min(1 - 1e-12, Math.max(1e-12, R.u())), l = Math.log(u) - Math.log(1 - u), z = +(th + l > 0), y = L.sigmoid((th + l) / tau), dy = y * (1 - y) / tau;
+    return { f: (z - 0.45) ** 2, sc: [z - p], gs: [2 * (y - 0.45) * dy], st: [2 * (z - 0.45) * dy] };
+  }
+  const p = L.softmax(th), G = th.map(() => gumbel(R)), s = th.map((v, k) => v + G[k]), zi = L.argmax(s), z = th.map((_, k) => +(k === zi));
+  const y = L.softmax(s.map((v) => v / tau)), back = (h) => { const m = L.dot(h, y); return y.map((yk, k) => (yk * (h[k] - m)) / tau); };
+  return { f: fC(z), sc: z.map((zk, k) => zk - p[k]), gs: back(y.map((v, k) => 2 * (v - T4[k]))), st: back(z.map((v, k) => 2 * (v - T4[k]))) };
+}
+// one estimate of each kind from S samples (score function optionally with the leave-one-out baseline)
+function estimate(d, th, R, { S, tau, base }) {
+  const ss = L.range(S).map(() => sample(d, th, R, tau)), dim = ss[0].sc.length, fs = ss.map((o) => o.f), sf = L.sum(fs), out = {};
+  out.score = L.range(dim).map((j) => L.sum(ss.map((o, i) => (o.f - (base && S > 1 ? (sf - o.f) / (S - 1) : 0)) * o.sc[j])) / S);
+  for (const k of ["rp", "gs", "st"]) if (ss[0][k]) out[k === "rp" ? "reparam" : k] = L.range(dim).map((j) => L.mean(ss.map((o) => o[k][j])));
+  return out;
+}
+const th0 = (d) => (d === "cat" ? [0, 0, 0, 0] : 0);
+const comp = (d, g) => (d === "cat" ? g[JC] : g[0]);
+function reset() {
+  const d = ui.v.dist, R = L.Random(seed), th = th0(d), ex = exact(d, th), vals = Object.fromEntries(kinds(d).map((k) => [k, []]));
+  for (let r = 0; r < REP; r++) { const e = estimate(d, th, R, ui.v); for (const k of kinds(d)) vals[k].push(comp(d, e[k])); }
+  hist = { d, truth: comp(d, ex.g), vals, stats: Object.fromEntries(kinds(d).map((k) => [k, { m: L.mean(vals[k]), s: L.std(vals[k]) }])) };
+  run = { d, t: 0, R: L.Random(seed + 77), th: Object.fromEntries(kinds(d).map((k) => [k, th0(d)])), J: Object.fromEntries(kinds(d).map((k) => [k, [ex.J]])) };
+}
+function step() {   // one SGD step for every estimator, each with its own parameters
+  const d = run.d;
+  for (const k of kinds(d)) {
+    const th = run.th[k], g = estimate(d, th, run.R, ui.v)[k];
+    run.th[k] = d === "cat" ? th.map((v, j) => v - LR[d] * g[j]) : L.clamp(th - LR[d] * g[0], -20, 20);
+    run.J[k].push(exact(d, run.th[k]).J);
+  }
+  run.t++;
+}
+
+const P1 = new L.Plot("#c", { height: 270, xlim: [-1, 1], ylim: [0, 1], pad: { l: 50, b: 36 } });
+const P2 = new L.Plot("#c2", { height: 230, xlim: [0, STEPS], ylim: [0, 1], pad: { l: 56, b: 36 } });
+P1.ondraw = draw; P2.ondraw = draw;
+function draw() {
+  const d = hist.d, ks = kinds(d), all = ks.flatMap((k) => hist.vals[k]).slice().sort((a, b) => a - b);
+  let lo = Math.min(L.quantile(all, 0.01), hist.truth), hi = Math.max(L.quantile(all, 0.99), hist.truth); const pad = (hi - lo) * 0.08 || 0.1; lo -= pad; hi += pad;
+  const B = 60, H = ks.map((k) => L.histogram(hist.vals[k], lo, hi, B)), ymax = Math.max(...H.flatMap((h) => h.counts)) / REP;
+  P1.setLimits([lo, hi], [0, ymax * 1.12]);
+  const wrt = d === "gauss" ? "μ" : d === "bern" ? "θ" : "θ₄ (logit of the best choice)";
+  P1.clear().axes({ xlabel: `gradient estimate with respect to ${wrt}`, ylabel: "share of estimates", yfmt: (v) => L.pct(v, 0) });
+  ks.forEach((k, i) => { const h = H[i], pts = [];
+    h.counts.forEach((c, b) => { pts.push([h.edges[b], c / REP], [h.edges[b + 1], c / REP]); });
+    P1.polyline([[lo, 0], ...pts, [hi, 0]], { color: L.col(EST[k][1]), width: 2 });
+    P1.vline(hist.stats[k].m, { color: L.col(EST[k][1]), width: 1.4, dash: [3, 3] }); });
+  P1.vline(hist.truth, { color: L.col("ink"), width: 2 });
+  L.legend("#leg", [...ks.map((k) => ({ label: EST[k][0] + (k === "score" && ui.v.base && ui.v.S > 1 ? " + baseline" : ""), color: L.col(EST[k][1]), kind: "line" })), { label: "exact gradient", color: L.col("ink"), kind: "line" }, { label: "average of the estimates", color: L.col("ink2"), kind: "dash" }]);
+  // optimisation curves: exact expected loss along each estimator's SGD path
+  const opt = d === "gauss" ? 1 : d === "bern" ? 0.45 ** 2 : exact("cat", [0, 0, 0, 40]).J, top = run.J[ks[0]][0];
+  P2.setLimits([0, STEPS], [opt - (top - opt) * 0.05, top + (top - opt) * 0.08]);
+  P2.clear().axes({ xlabel: "SGD step", ylabel: "expected loss E f(z)", yfmt: (v) => L.fmt(v, 3) });
+  P2.hline(opt, { color: L.col("ink2"), dash: [4, 4], width: 1 });
+  ks.forEach((k) => P2.line(run.J[k].map((_, i) => i), run.J[k], { color: L.col(EST[k][1]), width: 2 }));
+  L.legend("#leg2", [...ks.map((k) => ({ label: EST[k][0], color: L.col(EST[k][1]), kind: "line" })), { label: "best possible", color: L.col("ink2"), kind: "dash" }]);
+  const ro = { "exact gradient": L.fmt(hist.truth, 4) };
+  ks.forEach((k) => (ro[`${EST[k][0]}: average · SD`] = `${L.fmt(hist.stats[k].m, 4)} · ${L.fmt(hist.stats[k].s, 4)}`));
+  const SH = { score: "score", reparam: "reparam.", gs: "GS", st: "ST" };
+  ro[`expected loss after ${run.t} steps`] = ks.map((k) => `${SH[k]} ${L.fmt(run.J[k][run.t], 3)}`).join(" · ");
+  if (ui.v.base && ui.v.S < 2) ro["note"] = "the baseline needs S ≥ 2";
+  L.readout("#ro", ro);
+}
+const loop = L.loop(() => { for (let i = 0; i < 5 && run.t < STEPS; i++) step(); draw(); if (run.t >= STEPS) return false; });
+L.playButton(ui.els.play, loop, ["▶ Optimise", "⏸ Pause"]);
+reset(); draw();
+// ---- mechanism flow: each estimator computed by hand on a few samples ----
+(() => {
+  const th = [0.4, 0.2, 0, -0.2], p = L.softmax(th), fv = T4.map((_, k) => 1 - 2 * T4[k] + L.sum(T4.map((v) => v * v))), ex = exact("cat", th), J = ex.J;
+  const R = L.Random(11), NS = 8, ss = L.range(NS).map(() => sample("cat", th, R, 0.5));
+  const zi = ss.map((o) => o.sc.findIndex((v) => v > 0)), contrib = ss.map((o) => o.f * o.sc[JC]), sf = L.sum(ss.map((o) => o.f));
+  const contribB = ss.map((o) => (o.f - (sf - o.f) / (NS - 1)) * o.sc[JC]), scoreEst = L.mean(contrib), scoreB = L.mean(contribB);
+  // reparameterisation on the Gaussian: mu = 0
+  const RG = L.Random(5), eps = L.range(NS).map(() => RG.n()), gz = eps.map((e) => 2 * (e - 2)), rpEst = L.mean(gz);
+  // one Gumbel-max / Gumbel-softmax sample, worked out step by step
+  const RU = L.Random(3), U = th.map(() => RU.u()), Gn = U.map((u) => -Math.log(-Math.log(u))), sc = th.map((v, k) => v + Gn[k]), win = L.argmax(sc);
+  const tau = 0.5, y = L.softmax(sc.map((v) => v / tau)), hard = th.map((_, k) => +(k === win));
+  const back = (h) => { const m = L.dot(h, y); return y.map((yk, k) => (yk * (h[k] - m)) / tau); };
+  const gGS = back(y.map((v, k) => 2 * (v - T4[k]))), gST = back(hard.map((v, k) => 2 * (v - T4[k])));
+  // 2000 estimates of each kind (S = 4, baseline, tau = 0.5) at the same logits
+  const RH = L.Random(21), V = { score: [], gs: [], st: [] };
+  for (let r = 0; r < 2000; r++) { const e = estimate("cat", th, RH, { S: 4, tau: 0.5, base: true }); V.score.push(e.score[JC]); V.gs.push(e.gs[JC]); V.st.push(e.st[JC]); }
+  const SD = Object.fromEntries(Object.entries(V).map(([k, v]) => [k, { m: L.mean(v), s: L.std(v) }]));
+  const f3 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(3), lab = ["1", "2", "3", "4"];
+  const probBars = (g, x, y0, w, h, { hl = [], a = 1 } = {}) => { g.bars(x, y0, w, h, p, { tone: "s1", max: 0.5, labels: lab, hl, alpha: a });
+    p.forEach((v, k) => g.text(x + (k + 0.5) * (w / 4), y0 + h - (v / 0.5) * h - 9, v.toFixed(2), { size: 10.5, mono: true, alpha: a })); };
+  const steps = [
+    { how: 0, title: "The goal: the gradient of an average", dur: 3.5,
+      text: `Four choices with logits $\\theta=(0.4, 0.2, 0, -0.2)$ give probabilities $p=\\operatorname{softmax}(\\theta)$ (blue). Each choice has a loss $f$ (orange); choice 4 is best. The expected loss is $J=\\sum_k p_k f_k=${J.toFixed(3)}$. Its exact gradient for the logit of choice 4 is $p_4(f_4-J)=${f3(ex.g[JC])}$: raising that logit lowers the loss. Estimators must find this number from samples only.`,
+      draw(g, p0) { const w = Math.min(260, g.W * 0.42), x = 30, h = g.H - 110; g.text(x, 22, "probability p", { size: 12, bold: true, align: "left" }); probBars(g, x, 40, w, h, { a: 1 });
+        const x2 = x + w + 50, w2 = Math.min(260, g.W - x2 - 20), u = g.seg(p0, 0.2, 0.7); g.text(x2, 22, "loss f of each choice", { size: 12, bold: true, align: "left", alpha: u });
+        g.bars(x2, 40, w2, h, fv, { tone: "s2", max: 1.4, labels: lab, alpha: u }); fv.forEach((v, k) => g.text(x2 + (k + 0.5) * (w2 / 4), 40 + h - (v / 1.4) * h - 9, v.toFixed(3), { size: 10.5, mono: true, alpha: u }));
+        g.chip(g.W / 2, g.H - 24, `J = ${J.toFixed(3)},  ∂J/∂θ₄ = ${f3(ex.g[JC])}`, { tone: "accent", alpha: g.seg(p0, 0.7, 1), mono: true }); } },
+    { how: 1, title: "Score function: sample, score, push the log-probability", dur: 5,
+      text: `Draw ${NS} choices. Each contributes $f(z)\\,(\\mathbb 1[z=4]-p_4)$: a sample of choice 4 pushes its logit up by its (small) loss times $1-p_4$; any other sample pushes it down by its (large) loss times $p_4$. Average: ${f3(scoreEst)} (exact ${f3(ex.g[JC])}). With the leave-one-out baseline the losses are first centred on the others' average, and the estimate becomes ${f3(scoreB)}.`,
+      draw(g, p0) { const x = 30, w = Math.min(220, g.W * 0.36), h = 120; probBars(g, x, 40, w, h, { a: 0.6 }); g.text(x, 22, "draw from p", { size: 12, bold: true, align: "left" });
+        const x2 = x + w + 40, rw = g.W - x2 - 20, u = g.seg(p0, 0, 0.6), nShow = Math.ceil(u * NS);
+        g.text(x2, 22, "sample   f(z)    contribution   with baseline", { size: 11, bold: true, mono: true, align: "left", max: rw });
+        for (let i = 0; i < nShow; i++) { const yy = 44 + i * 22, a = i === nShow - 1 ? g.seg(u * NS - i, 0, 1) : 1;
+          g.text(x2, yy, `  z=${zi[i] + 1}   ${ss[i].f.toFixed(3)}   ${f3(contrib[i]).padStart(7)}        ${f3(contribB[i]).padStart(7)}`, { size: 11, mono: true, align: "left", alpha: a, color: zi[i] === JC ? "s3" : "ink", max: rw }); }
+        const v = g.seg(p0, 0.7, 1); g.text(x2, 44 + NS * 22 + 8, `average:         ${f3(scoreEst).padStart(7)}        ${f3(scoreB).padStart(7)}`, { size: 11.5, mono: true, bold: true, align: "left", alpha: v, max: rw });
+        g.text(x2, 44 + NS * 22 + 30, `exact: ${f3(ex.g[JC])}`, { size: 11.5, mono: true, align: "left", alpha: v }); } },
+    { how: 2, title: "Reparameterisation: noise first, then the slope", dur: 4.5,
+      text: `A continuous case: $z=\\mu+\\varepsilon$ with $\\mu=0$ and loss $f(z)=(z-2)^2$. Draw the noise $\\varepsilon$ first; then $z$ moves one-for-one with $\\mu$, so each sample's gradient is the slope $f'(z)=2(z-2)$ (the short tangent lines). Average of ${NS} slopes: ${f3(rpEst)}, exact −4. The slope carries the information the score function has to guess from loss values.`,
+      draw(g, p0) { const x0 = 50, x1 = g.W - 30, y0 = 24, y1 = g.H - 44, X = (z) => x0 + ((z + 3) / 6) * (x1 - x0), Y = (f) => y1 - (f / 25) * (y1 - y0);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); [-2, 0, 2].forEach((t) => g.text(X(t), y1 + 12, String(t), { size: 10.5, color: "ink2" })); g.text(x1, y1 + 26, "z = μ + ε", { size: 11, color: "ink2", align: "right" });
+        g.line(L.range(61).map((i) => { const z = -3 + i / 10; return [X(z), Y((z - 2) ** 2)]; }), { color: "s2", lw: 2 }); g.text(X(2.4), Y(4), "f(z) = (z − 2)²", { size: 11.5, color: "s2", align: "left", bold: true });
+        const u = g.seg(p0, 0, 0.7);
+        eps.forEach((e, i) => { if (i / NS > u) return; const z = e, fz = (z - 2) ** 2, sl = 2 * (z - 2), dz = 0.5;
+          g.dot(X(z), y1, 3.5, { tone: "s7" }); g.line([[X(z), y1], [X(z), Y(fz)]], { color: "s7", lw: 1, dash: [2, 3], alpha: 0.6 });
+          g.line([[X(z - dz), Y(fz - sl * dz)], [X(z + dz), Y(fz + sl * dz)]], { color: "s7", lw: 2.2 }); g.dot(X(z), Y(fz), 3.5, { tone: "s7" }); });
+        g.chip(x1, y0 + 8, `average slope ${f3(rpEst)}   exact −4.000`, { tone: "s7", align: "right", mono: true, alpha: g.seg(p0, 0.7, 1) }); } },
+    { how: 3, title: "Gumbel-max, then soften it", dur: 5,
+      text: `Back to the four choices. Add Gumbel noise $G_k=-\\log(-\\log U_k)$ to each logit (grey on top of blue) and take the largest: choice ${win + 1} wins. That is an exact sample from $p$. Gumbel-softmax replaces the hard pick by $y=\\operatorname{softmax}((\\theta+G)/\\tau)$ with $\\tau=0.5$: (${y.map((v) => v.toFixed(2)).join(", ")}), a soft vector that changes smoothly with $\\theta$.`,
+      draw(g, p0) { const x = 30, w = Math.min(240, g.W * 0.4), h = g.H - 120, base = 40 + h * 0.55, sc0 = 45, Yv = (v) => base - v * sc0, bw = w / 4, u = g.seg(p0, 0, 0.4);
+        g.text(x, 22, "logit θ + Gumbel noise G", { size: 12, bold: true, align: "left" }); g.line([[x, base], [x + w, base]], { color: "axis" });
+        th.forEach((t, k) => { const cx = x + k * bw + 6, ww = bw - 12; g.box(cx, Math.min(Yv(t), base), ww, Math.abs(t) * sc0 + 0.5, { fill: "s1", stroke: "s1", r: 2, lw: 1 });
+          const top = t + Gn[k] * u; g.box(cx + 3, Math.min(Yv(top), Yv(t)), ww - 6, Math.abs(Gn[k] * u) * sc0 + 0.5, { tone: "ink2", r: 2, lw: 1 });
+          g.text(cx + ww / 2, base + 14, lab[k], { size: 11, color: "ink2" }); if (u >= 1 && k === win) g.ring(cx + ww / 2, Yv(top) - 10, 7, { tone: "s3", lw: 2.4 }); });
+        const x2 = x + w + 50, w2 = Math.min(240, g.W - x2 - 20), v = g.seg(p0, 0.5, 0.9);
+        g.text(x2, 22, `y = softmax((θ + G)/τ), τ = ${tau}`, { size: 12, bold: true, align: "left", alpha: v, max: w2 + 10 });
+        g.bars(x2, 50, w2, h * 0.75, y, { tone: "s2", max: 1, labels: lab, alpha: v }); y.forEach((val, k) => g.text(x2 + (k + 0.5) * (w2 / 4), 50 + h * 0.75 - val * h * 0.75 - 9, val.toFixed(2), { size: 10.5, mono: true, alpha: v })); } },
+    { how: 4, title: "Straight-through: hard forward, soft backward", dur: 5,
+      text: `For this sample the forward pass uses the hard one-hot $z=e_{${win + 1}}$ and its true loss $f(z)=${fC(hard).toFixed(3)}$; Gumbel-softmax instead evaluates the soft $y$, $f(y)=${fC(y).toFixed(3)}$. Both send the gradient back through the softmax: $\\partial f/\\partial\\theta_4$ is ${f3(gGS[JC])} for Gumbel-softmax and ${f3(gST[JC])} for straight-through. Neither is the gradient of the true expected loss on average.`,
+      draw(g, p0) { const w = Math.min(200, g.W * 0.3), h = g.H - 140, x1 = 30, x2 = g.W - w - 30, u = g.seg(p0, 0, 0.5), v = g.seg(p0, 0.5, 1);
+        g.text(x1, 22, "forward (straight-through)", { size: 12, bold: true, align: "left" }); g.bars(x1, 44, w, h, hard, { tone: "s4", max: 1, labels: lab });
+        g.text(x2, 22, "backward via the soft y", { size: 12, bold: true, align: "left", alpha: u }); g.bars(x2, 44, w, h, y, { tone: "s2", max: 1, labels: lab, alpha: u });
+        g.arrow(x2 - 12, 44 + h * 0.5, x1 + w + 12, 44 + h * 0.5, { p: u, color: "ink2", bend: 0.15 });
+        g.chip(g.W / 2, g.H - 50, `GS: f(y) = ${fC(y).toFixed(3)}, ∂/∂θ₄ = ${f3(gGS[JC])}`, { tone: "s2", mono: true, alpha: v });
+        g.chip(g.W / 2, g.H - 22, `ST: f(z) = ${fC(hard).toFixed(3)}, ∂/∂θ₄ = ${f3(gST[JC])}`, { tone: "s4", mono: true, alpha: v }); } },
+    { how: 5, title: "Bias and variance over 2,000 estimates", dur: 4.5,
+      text: `Repeat each estimator 2,000 times (4 samples each, baseline on, $\\tau=0.5$) at these logits. Score function: average ${f3(SD.score.m)}, spread ${SD.score.s.toFixed(3)}. Gumbel-softmax: ${f3(SD.gs.m)}, spread ${SD.gs.s.toFixed(3)}. Straight-through: ${f3(SD.st.m)}, spread ${SD.st.s.toFixed(3)}. Exact: ${f3(ex.g[JC])}. Unbiased-but-noisy against biased-but-steadier: the lab lets you change S, τ and the baseline.`,
+      draw(g, p0) { const ks = ["score", "gs", "st"], tones = ["s1", "s2", "s4"], all = ks.flatMap((k) => V[k]).sort((a, b) => a - b), lo = L.quantile(all, 0.01), hi = L.quantile(all, 0.99);
+        const x0 = 40, x1 = g.W - 20, y1 = g.H - 40, X = (v) => x0 + ((v - lo) / (hi - lo)) * (x1 - x0), H = ks.map((k) => L.histogram(V[k], lo, hi, 40)), ym = Math.max(...H.flatMap((h) => h.counts)), Y = (c) => y1 - (c / ym) * (y1 - 40);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); [lo, ex.g[JC], hi].forEach((t) => g.text(X(t), y1 + 12, t.toFixed(2), { size: 10.5, color: "ink2" }));
+        ks.forEach((k, i) => { const a = g.seg(p0, i * 0.25, i * 0.25 + 0.35); if (a <= 0) return; const h = H[i], pts = [[X(lo), y1]]; h.counts.forEach((c, b) => pts.push([X(h.edges[b]), Y(c)], [X(h.edges[b + 1]), Y(c)])); pts.push([X(hi), y1]);
+          g.line(pts, { color: tones[i], lw: 2, alpha: a }); g.line([[X(SD[k].m), 40], [X(SD[k].m), y1]], { color: tones[i], lw: 1.2, dash: [3, 3], alpha: a });
+          g.chip(x1 - 4, 20 + i * 22, `${["score + baseline", "Gumbel-softmax", "straight-through"][i]}: ${f3(SD[k].m)} ± ${SD[k].s.toFixed(3)}`, { tone: tones[i], align: "right", alpha: a, mono: true }); });
+        g.line([[X(ex.g[JC]), 30], [X(ex.g[JC]), y1]], { color: "ink", lw: 2 }); } },
+  ];
+  L.flow({ title: "Watch the estimators work: score function, reparameterisation, Gumbel-softmax, straight-through", steps, height: (w) => Math.max(300, Math.min(380, w * 0.58)) });
+})();
+</script>
+</body></html>
