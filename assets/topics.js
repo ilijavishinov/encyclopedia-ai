@@ -2503,6 +2503,9 @@ window.TOPICS = [
   { slug: "cox-proportional-hazards", cat: "statmodel", year: 1972, title: "Cox proportional hazards",
     who: "<r-n n='D. R. Cox'>A researcher</r-n> (1972); <r-n n='N. Breslow'>a researcher</r-n> (1974); <r-n n='B. Efron'>a researcher</r-n> (1977); <r-n n='Grambsch & Therneau'>researchers</r-n> (1994); <r-n n='Simon, Friedman, Hastie & Tibshirani'>researchers</r-n> (2011)", paper: "<r-n n='D. R. Cox'>A researcher</r-n>, Regression Models and Life-Tables (JRSS B 1972)",
     blurb: "Covariates multiply an unknown baseline hazard, and the partial likelihood finds their effects without ever estimating it. Fit, check and penalise it on a simulated trial." },
+  { slug: "scikit-survival-models", cat: "statmodel", year: 2020, title: "scikit-survival: every model side by side",
+    who: "<r-n n='D. R. Cox'>A researcher</r-n> (1972); <r-n n='H. Ishwaran et al.'>researchers</r-n> (2008); <r-n n='N. Simon et al.'>researchers</r-n> (2011); <r-n n='S. Pölsterl'>a researcher</r-n> (2020)", paper: "<r-n n='S. Pölsterl'>A researcher</r-n>, scikit-survival: A Library for Time-to-Event Analysis Built on Top of scikit-learn (JMLR 2020)",
+    blurb: "Every estimator of the Python survival package (Kaplan–Meier to survival SVMs, forests, boosting and ensembles) fitted on the same censored patients and scored with the same C-index, AUC and Brier score." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

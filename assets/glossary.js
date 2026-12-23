@@ -3670,5 +3670,14 @@
   G("Coxnet|penalised Cox|penalized Cox", "A Cox model fitted with a lasso, ridge or elastic-net penalty on the coefficients, usually along a whole path of penalty strengths.", "cox-proportional-hazards");
   G("log-minus-log plot|log(−log S) plot", "log(−log S(t)) of two survival curves against log time; parallel curves suggest proportional hazards.", "cox-proportional-hazards");
   G("Wald interval", "A confidence interval of estimate ± 1.96 standard errors; for hazard ratios it is built on the log scale and then exponentiated.", "lr-wald-score");
+  G("Kaplan–Meier estimator|Kaplan–Meier|Kaplan-Meier", "A survival curve estimated from censored data: at every death, multiply by the fraction of the patients still at risk who survived it. Censored patients count as at risk until they leave.", "survival-analysis");
+  G("IPCW|inverse probability of censoring weighting|IPC weights", "Let each observed event count 1/Ĝ(t) times, where Ĝ(t) is the probability of still being under observation at t, so that the events stand in for similar patients who were censored.", "scikit-survival-models");
+  G("integrated Brier score|IBS", "The Brier score of predicted survival probabilities, with censoring weights, averaged over a range of times. Lower is better; a covariate-free Kaplan–Meier curve sets the bar to beat.", "scikit-survival-models");
+  G("time-dependent AUC|cumulative/dynamic AUC", "The ROC area at one time t: how well a risk score separates patients who died before t from those still alive at t, with censoring weights for the deaths.", "scikit-survival-models");
+  G("clinical kernel", "A similarity for mixed clinical data that respects column types: 1 − |x − z| / range for numbers and ordered levels, 1 or 0 for categories, averaged over the features.", "scikit-survival-models");
+  G("componentwise gradient boosting|componentwise boosting", "Boosting whose base learner is a least-squares fit on a single feature, chosen anew at every step; after many small steps the result is a sparse linear model.", "scikit-survival-models");
+  G("MINLIP|minimal Lipschitz survival model", "A ranking model for survival in which the gap between two patients' scores must be at least the gap between their survival times; it learns a monotone transform of time with the smallest slope.", "scikit-survival-models");
+  G("martingale residual", "For a survival model: observed events minus the expected number so far, δ − Ĥ(t)·e^f. It is the negative gradient of the Cox partial likelihood, which boosting fits its trees to.", "scikit-survival-models");
+  G("comparable pair|comparable pairs", "Two patients whose order of death is known: the one with the shorter time died (was not censored). The C-index and the survival SVMs work on these pairs.", "scikit-survival-models");
   window.GLOSSARY = out;
 })();

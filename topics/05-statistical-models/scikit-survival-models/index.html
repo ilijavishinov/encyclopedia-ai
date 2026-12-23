@@ -1,0 +1,1091 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scikit-survival: every model side by side</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.mt{width:100%;border-collapse:collapse;font-size:13px;margin:10px 0}.mt td,.mt th{padding:4px 6px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}.mt th{font-size:12.5px;color:var(--ink2)}.lbt{width:100%;border-collapse:collapse;font-size:12.5px}.lbt td,.lbt th{padding:2px 5px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap}.lbt td:first-child,.lbt th:first-child{text-align:left}.lbt th{color:var(--ink2);font-weight:600}.lbt tr[data-k]{cursor:pointer}.lbt tr.sel td{background:var(--soft);font-weight:650}.lbt tr.truth td{color:var(--ink2);font-style:italic}#det{min-height:1.2em;font-size:12.5px;color:var(--ink2);margin:6px 0}</style>
+</head>
+<body data-topic="scikit-survival-models" data-noterms="risk score">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>scikit-survival puts about twenty survival models behind the familiar scikit-learn interface: <code>fit(X, y)</code>, then <code>predict(X)</code>. They all eat the same food — a table of patient features and, for every patient, a pair (did the event happen?, when?) — but they cook it very differently, and they do not even serve the same dish. Some return a <b>risk score</b> that is only good for ranking patients, some return a <b>predicted time</b>, and some return a whole <b>survival curve</b> $S(t \mid x)$ for each patient.</p>
+  <p>Think of a tasting panel for twenty chefs: to be fair, everyone cooks with the same ingredients, and the judges score with the same rules. Here the ingredients are censored patients and the rules are the C-index (are patients put in the right order?) and the Brier score (are the curves calibrated?), both corrected for the patients we lost sight of.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Store each patient as features plus <code>(event, time)</code>. A censored patient only tells us "alive at least until this time".</li>
+    <li>Find who can be compared: at every death the <b>risk set</b> is everyone still under observation, and a pair of patients is <b>comparable</b> when the one with the shorter time died.</li>
+    <li>Each family optimises its own objective on these sets: the Cox partial likelihood (plain, penalized or boosted), log-rank splits (trees and forests), ranking constraints between comparable pairs (survival SVMs), or regression on log time with censoring weights.</li>
+    <li>Predict on new patients: a risk score, a time, or a survival curve, depending on the model.</li>
+    <li>Score on held-out patients: the C-index counts correctly ordered comparable pairs; the time-dependent AUC asks the same at one time point; the integrated Brier score compares curves with what happened, weighting the known outcomes by the inverse probability of not being censored.</li>
+  </ol>
+</div>
+<h2>A Cox model (1972) → a scikit-learn toolbox (2020)</h2>
+<p><r-n n="Edward Kaplan and Paul Meier">Researchers</r-n> showed in 1958 how to estimate a survival curve when some patients are censored, and <r-n n="David Cox">a researcher</r-n> added covariates in 1972 with the proportional-hazards model (its own page is <a href="../../05-statistical-models/cox-proportional-hazards/index.html">Cox proportional hazards</a>). Machine learning arrived later: survival trees and the log-rank splitting rule in the late 1980s and early 1990s, <a href="../../05-statistical-models/random-survival-forest/index.html">random survival forests</a> in 2008, boosting with censoring weights in 2006, ranking support vector machines for survival from 2007, and the elastic-net Cox model fitted along a whole path of penalties in 2011. <r-n n="Sebastian Pölsterl">A researcher</r-n> collected all of these in scikit-survival (paper 2020), which reuses scikit-learn's trees, pipelines, cross-validation and grid search. The lab fits every estimator of version 0.28 on the same simulated patients.</p>
+<p>The first thing to know is what <code>predict</code> gives back, because the evaluation code does not check it for you:</p>
+<table class="mt">
+  <tr><th>module · estimator</th><th>what it optimises</th><th><code>predict</code> returns</th><th>curves?</th><th>key parameters</th></tr>
+  <tr><td>nonparametric · <code>kaplan_meier_estimator</code>, <code>SurvivalFunctionEstimator</code></td><td>product of (1 − deaths ÷ at risk)</td><td>one curve for everybody</td><td>yes</td><td><code>conf_type="log-log"</code>, <code>reverse</code></td></tr>
+  <tr><td>nonparametric · <code>nelson_aalen_estimator</code></td><td>sum of deaths ÷ at risk</td><td>cumulative hazard</td><td>yes</td><td>–</td></tr>
+  <tr><td>nonparametric · <code>CensoringDistributionEstimator</code>, <code>ipc_weights</code></td><td>Kaplan–Meier of the censoring times</td><td>$\hat G(t)$, weights $1/\hat G(t_i)$</td><td>–</td><td>–</td></tr>
+  <tr><td>nonparametric · <code>cumulative_incidence_competing_risks</code></td><td>Aalen–Johansen</td><td>one curve per cause</td><td>yes</td><td>event codes 0, 1, 2, …</td></tr>
+  <tr><td>linear_model · <code>CoxPHSurvivalAnalysis</code></td><td>partial likelihood + ridge, by Newton steps</td><td>risk $x^\top\beta$</td><td>yes (Breslow)</td><td><code>alpha</code>, <code>ties</code></td></tr>
+  <tr><td>linear_model · <code>CoxnetSurvivalAnalysis</code></td><td>partial likelihood + elastic net, over a path of penalties</td><td>risk</td><td>with <code>fit_baseline_model=True</code></td><td><code>l1_ratio</code>, <code>alphas</code></td></tr>
+  <tr><td>linear_model · <code>IPCRidge</code></td><td>ridge regression of log time, deaths weighted by $1/\hat G$</td><td><b>time</b></td><td>–</td><td><code>alpha</code></td></tr>
+  <tr><td>tree · <code>SurvivalTree</code>, <code>ExtraSurvivalTree</code></td><td>best (or random) log-rank split</td><td>risk = sum of the leaf's cumulative hazard</td><td>yes (leaf Kaplan–Meier)</td><td><code>max_depth</code>, <code>min_samples_leaf</code></td></tr>
+  <tr><td>ensemble · <code>RandomSurvivalForest</code>, <code>ExtraSurvivalTrees</code></td><td>many log-rank trees on bootstrap samples</td><td>risk (average)</td><td>yes (average)</td><td><code>n_estimators</code>, <code>max_features</code>, <code>min_samples_leaf</code></td></tr>
+  <tr><td>ensemble · <code>GradientBoostingSurvivalAnalysis</code></td><td>regression trees on the gradient of a loss</td><td>risk (<code>coxph</code>) or <b>time</b> (<code>squared</code>, <code>ipcwls</code>)</td><td><code>coxph</code> only</td><td><code>loss</code>, <code>learning_rate</code>, <code>max_depth</code>, <code>dropout_rate</code></td></tr>
+  <tr><td>ensemble · <code>ComponentwiseGradientBoostingSurvivalAnalysis</code></td><td>the same with one feature at a time (a sparse linear model)</td><td>risk or <b>time</b></td><td><code>coxph</code> only</td><td><code>loss</code>, <code>learning_rate</code>, <code>n_estimators</code></td></tr>
+  <tr><td>svm · <code>NaiveSurvivalSVM</code></td><td>squared hinge on every comparable pair (<code>LinearSVC</code>)</td><td>risk</td><td>–</td><td><code>alpha</code></td></tr>
+  <tr><td>svm · <code>FastSurvivalSVM</code></td><td>the same objective without building the pairs, plus optional regression</td><td>risk, or <b>time</b> if <code>rank_ratio</code> &lt; 1</td><td>–</td><td><code>alpha</code>, <code>rank_ratio</code></td></tr>
+  <tr><td>svm · <code>FastKernelSurvivalSVM</code></td><td>the same in a kernel space</td><td>risk</td><td>–</td><td><code>kernel</code> (incl. the clinical kernel), <code>alpha</code></td></tr>
+  <tr><td>svm · <code>HingeLossSurvivalSVM</code></td><td>plain hinge on pairs, solved as a quadratic program</td><td>risk</td><td>–</td><td><code>pairs</code>, <code>alpha</code>, <code>kernel</code></td></tr>
+  <tr><td>svm · <code>MinlipSurvivalAnalysis</code></td><td>score differences at least as large as time differences</td><td>risk</td><td>–</td><td><code>pairs</code>, <code>alpha</code>, <code>kernel</code></td></tr>
+  <tr><td>meta · <code>Stacking</code></td><td>a meta model on the base models' predictions</td><td>what the meta model returns</td><td>if the meta model has them</td><td><code>meta_estimator</code>, <code>base_estimators</code></td></tr>
+  <tr><td>meta · <code>EnsembleSelection</code>, <code>EnsembleSelectionRegressor</code></td><td>keep accurate and diverse models from a library (cross-validated)</td><td>mean rank / mean <b>time</b></td><td>–</td><td><code>scorer</code>, <code>n_estimators</code>, <code>min_correlation</code></td></tr>
+</table>
+<p>A higher risk score means an earlier death; a higher predicted time means a later one. Every metric in <code>sksurv.metrics</code> expects risk, so negate the predictions of the models marked <b>time</b> first (the lab and the Python code do).</p>
+<h2>Linear models: the Cox partial likelihood</h2>
+$$\ell(\beta)=\sum_{i:\,\delta_i=1}\Big[x_i^\top\beta-\log\!\!\sum_{j\in R(t_i)}\! e^{x_j^\top\beta}\Big],\qquad \text{Coxnet: }\min_\beta\; -\tfrac1n\ell(\beta)+\alpha\Big(r\,\lVert\beta\rVert_1+\tfrac{1-r}{2}\lVert\beta\rVert_2^2\Big)$$
+<span class="fx"><b>In words:</b> every death asks "how surprising is it that this patient, and not one of the others still at risk, died now?". The partial likelihood rewards a β that gives the dead patient a large share of the risk set's total $e^{x^\top\beta}$. <code>CoxPHSurvivalAnalysis</code> maximises it with Newton steps (with an optional ridge term $\tfrac{\alpha}{2}\lVert\beta\rVert^2$; <code>ties="efron"</code> treats tied deaths more carefully than the default Breslow rule). <code>CoxnetSurvivalAnalysis</code> adds the elastic-net penalty, which sets some coefficients exactly to zero.<span class="sym">$\delta_i$ — 1 if patient $i$ died, 0 if censored; $R(t_i)$ — the patients still at risk at $t_i$; $\alpha$ — penalty strength; $r$ — <code>l1_ratio</code></span></span>
+<p>The partial likelihood never mentions the baseline hazard, so a Cox model first gives only a risk score. A survival curve needs the <b>Breslow estimator</b> of the baseline cumulative hazard on top: $\hat S(t\mid x)=\exp(-\hat H_0(t)\,e^{x^\top\beta})$. The boosted models with <code>loss="coxph"</code> do the same with $f(x)$ in place of $x^\top\beta$. Their trees are fitted to the negative gradient of the partial likelihood, the <b>martingale residual</b> $\delta_i - e^{f(x_i)}\hat H_0(t_i)$: observed deaths minus expected deaths so far. Componentwise boosting fits that residual with one feature at a time, so after a hundred small steps it is a sparse linear Cox model.</p>
+<h2>Trees and forests: split where the survival curves differ</h2>
+<p>A <code>SurvivalTree</code> tries every threshold of every feature and keeps the split with the largest log-rank statistic (the test that compares two Kaplan–Meier curves; the formula is on the <a href="../../05-statistical-models/random-survival-forest/index.html">random survival forest</a> page). A leaf predicts the Kaplan–Meier curve and the Nelson–Aalen cumulative hazard of its training patients; <code>predict</code> adds that cumulative hazard up over the training event times, which is a risk score. <code>ExtraSurvivalTree</code> draws one random threshold per feature instead of searching. The forests average a hundred such trees grown on bootstrap samples with two random features per split.</p>
+<h2>Survival SVMs: put comparable pairs in the right order</h2>
+$$\min_{w,b}\;\tfrac12\lVert w\rVert^2+\tfrac{\alpha}{2}\Big[r\!\!\sum_{(i,j)\in P}\!\!\max\big(0,\,1-w^\top(x_i-x_j)\big)^2+(1-r)\sum_{i}\zeta_i^2\Big],\qquad \zeta_i=\log t_i-b-w^\top x_i$$
+<span class="fx"><b>In words:</b> for every comparable pair — patient $i$ outlived patient $j$, who died — the score $w^\top x$ of the survivor should beat the other by a margin of 1, and violations cost their square. This is a ranking support vector machine on pairs. With <code>rank_ratio</code> $r$ &lt; 1 part of the budget goes to predicting log time instead (censored patients only count when predicted too early), and <code>predict</code> returns a time. <code>NaiveSurvivalSVM</code> builds all pairs explicitly and hands them to <code>LinearSVC</code> (the same optimum as <code>FastSurvivalSVM</code> with twice the alpha); <code>FastSurvivalSVM</code> gets the same sums without listing the pairs; <code>FastKernelSurvivalSVM</code> replaces $w^\top x$ by a kernel expansion.<span class="sym">$P$ — comparable pairs $(i,j)$ with $t_i>t_j$ and $\delta_j=1$; $w$ — weights; $\alpha$ — how much violations cost; $r$ — <code>rank_ratio</code></span></span>
+$$\text{MINLIP: }\min_{w,\varepsilon}\;\tfrac12\lVert w\rVert^2+\alpha\lVert\varepsilon\rVert_1\quad\text{s.t.}\quad \big(f(x_i)+\varepsilon_i\big)-\big(f(x_j)+\varepsilon_j\big)\ \ge\ t_i-t_j\ \ \text{for all pairs}$$
+<span class="fx"><b>In words:</b> instead of a fixed margin of 1, the gap between two scores must be at least the gap between the two survival times, so the model learns a monotone transformation of time with the smallest slope (the smallest Lipschitz constant). Each patient may move by a correction $\varepsilon$, which costs α per unit. <code>HingeLossSurvivalSVM</code> is the plain-hinge version $\tfrac12\lVert w\rVert^2+\alpha\sum\max(0,1-(f(x_i)-f(x_j)))$. Both are solved as quadratic programs over the chosen pairs: <code>pairs="nearest"</code> pairs each patient with the last death before it, <code>"next"</code> with its neighbour in time, <code>"all"</code> with every earlier death.<span class="sym">$f(x)$ — score, linear or kernel; $\varepsilon_i$ — correction of patient $i$; $t$ — survival time as given (days here)</span></span>
+<p>The <b>clinical kernel</b> (<code>sksurv.kernels</code>) measures similarity feature by feature in a way that respects the type of each column: $1-|x-z|/\text{range}$ for numbers and ordered grades, 1 or 0 for categories such as "treated". On mixed clinical data it often beats the RBF kernel, which treats a 0/1 treatment flag like a continuous measurement.</p>
+<h2>Censoring weights: IPCRidge and the metrics</h2>
+$$\omega_i=\frac{\delta_i}{\hat G(t_i)},\qquad \text{IPCRidge: }\min_{b,\beta}\ \sum_i \omega_i\big(\log t_i-b-x_i^\top\beta\big)^2+\alpha\lVert\beta\rVert^2$$
+<span class="fx"><b>In words:</b> we only know the true time of the patients who died. Dropping the censored ones would favour short times, because long times are more likely to be cut off. The fix is <b>inverse probability of censoring weighting</b>: estimate the probability $\hat G(t)$ of still being under observation at $t$ (a Kaplan–Meier curve with the roles of deaths and censorings swapped), and let each death count $1/\hat G(t_i)$ times, standing in for the censored patients like it. <code>IPCRidge</code> is weighted ridge regression of log time; <code>loss="ipcwls"</code> in the boosting models is meant to be the same with trees.<span class="sym">$\hat G(t)$ — estimated probability of not being censored by $t$; $\omega_i$ — weight of patient $i$ (0 if censored)</span></span>
+$$C=\frac{\sum_{i,j}\omega_i^2\,\mathbb 1[t_i&lt;t_j]\,\delta_i\,\mathbb 1[\eta_i>\eta_j]}{\sum_{i,j}\omega_i^2\,\mathbb 1[t_i&lt;t_j]\,\delta_i},\qquad \mathrm{BS}(t)=\frac1n\sum_i\Big[\frac{\hat S(t\mid x_i)^2\,\mathbb 1[t_i\le t,\delta_i=1]}{\hat G(t_i)}+\frac{\big(1-\hat S(t\mid x_i)\big)^2\,\mathbb 1[t_i>t]}{\hat G(t)}\Big]$$
+<span class="fx"><b>In words:</b> the <b>C-index</b> is the share of comparable pairs in which the patient who died first got the higher risk score $\eta$ (ties count one half). With $\omega=1$ it is <code>concordance_index_censored</code>; with $\omega_i=1/\hat G(t_i)$ and only deaths before a horizon τ it is <code>concordance_index_ipcw</code>, which does not drift with the amount of censoring. The <b>Brier score</b> at time $t$ is the mean squared error of the predicted survival probability against what happened, counting only patients whose status at $t$ is known, reweighted; <code>integrated_brier_score</code> averages it over a range of times. <code>cumulative_dynamic_auc</code> is the ROC area at time $t$: deaths before $t$ against patients still alive at $t$. <code>compare_survival</code> is the log-rank test between groups.<span class="sym">$\eta_i$ — risk score of patient $i$; $\hat S$ — predicted survival curve; $\hat G$ — censoring survival estimated on the training data</span></span>
+<p>The C-index rewards ordering, the Brier score rewards calibrated curves, and they can disagree: a single deep tree ranks well but predicts jumpy curves from three patients per leaf. Models without curves (the SVMs, IPCRidge, the ensembles of rankers) cannot get a Brier score at all.</p>
+<div class="callout"><b>Pitfalls found while building this page (version 0.28)</b>
+  <ul>
+    <li><code>loss="ipcwls"</code> in both boosting models fits the trees <i>unweighted</i>; the IPC weights only enter the reported training loss. Pass <code>sample_weight=ipc_weights(event, time)</code> to <code>fit</code> yourself. The same loss also stops with "observed time contains values smaller zero" when some times are below 1, because it computes the weights on log time: measure time in days, not years.</li>
+    <li><code>HingeLossSurvivalSVM</code> defaults to <code>pairs="all"</code> and builds a dense matrix with one row and one column per comparable pair: 300 patients give about 30 000 pairs, a 7 GB matrix. Use <code>pairs="nearest"</code> (the Python code does).</li>
+    <li><code>Stacking</code> fits the meta model on the base models' predictions for the same training patients, without cross-validation, so a base model that overfits looks better than it is.</li>
+    <li><code>EnsembleSelection</code> with <code>cv=None</code> uses 5 folds (the docstring says 3). Its diversity bonus, between 0 and 1, is added to the relative cross-validated score, which is at most 1: here it keeps a depth-4 tree and the Cox model over three boosting models with better scores. The selection is redone on whatever data you pass to <code>predict</code>.</li>
+  </ul>
+</div>
+<p><b>About the data.</b> The lab simulates patients with six features: age, marker A and marker B (standard normal), treated (yes/no), grade (1–3) and a feature of pure noise. The true log-hazard is $0.6\,\text{age}+0.5A-0.6\,\text{treated}+0.4(\text{grade}-2)$ plus ν times three bends that no linear model can follow: a U-shaped effect of marker B, $0.9(B^2-1)$; a treatment that helps much more when marker A is negative, $0.5\,\text{treated}\cdot\text{sign}(A)$; and a step of 0.8 above age +0.8 SD. Death times are Weibull with this hazard; drop-out happens at the chosen rate per year (half of the drop-outs are labelled deaths from another cause, for the competing-risks estimator), and follow-up ends after 5 years. 300 training and 400 test patients; every model sees the features standardized. At ν = 0 the Cox model is exactly right; at ν = 1 the flexible models should win. The Python code below draws the same patients with the same random numbers and gets the same leaderboard up to the random parts (forest bootstraps, tie-breaking).</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li>Read the leaderboard as it fills in. With the bent risk (nonlinearity 1) boosting, the stacked model and the forest reach a C-index of about 0.78–0.79, close to the 0.81 of the true log-hazard, while CoxPH and the linear SVMs sit near 0.70. Set the nonlinearity to 0: now CoxPH, Coxnet and the linear SVMs lead (about 0.70–0.71), the single trees fall to about 0.62, and Stacking drops to 0.63, because its meta-Cox trusts the forest's and the boosting's overfitted in-sample scores. Seeds 2–5 tell the same story.</li>
+  <li>Choose FastKernelSurvivalSVM and switch the kernel from rbf to the clinical kernel: the C-index jumps from about 0.71 to 0.77, because the clinical kernel compares "treated" and "grade" as categories and ordered levels.</li>
+  <li>Choose SurvivalTree. Its C-index (0.74) is good, but its integrated Brier score (0.20) is no better than the Kaplan–Meier curve that ignores every feature (0.21): three patients per leaf make jumpy curves. Raise min_samples_leaf to 20: the Brier score improves to about 0.15 while the C-index stays near 0.73.</li>
+  <li>Choose EnsembleSelection: it keeps a depth-4 tree and the Cox model (C-index 0.76) although three boosting models had better cross-validated scores. Set min_correlation to 1 so that no model loses its diversity bonus: it keeps the depth-2 and depth-3 boosting models and reaches 0.80.</li>
+  <li>Choose GradientBoosting, set loss to ipcwls and tick "pass sample_weight": the trees now really use the censoring weights, and the C-index moves from 0.729 to 0.738. Choose HingeLossSurvivalSVM and switch pairs from nearest to all: 0.673 becomes 0.701, the value of the other linear SVMs.</li>
+</ul></div>
+<div class="refs">References: <r-n n="E. Kaplan & P. Meier">researchers</r-n>, "Nonparametric estimation from incomplete observations", <i>JASA</i> (1958); <r-n n="D. R. Cox">a researcher</r-n>, "<a class="paper" href="https://doi.org/10.1111/j.2517-6161.1972.tb00899.x" target="_blank" rel="noopener">Regression models and life-tables</a>", <i>JRSS B</i> (1972); <r-n n="F. Harrell et al.">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1001/jama.1982.03320430047030" target="_blank" rel="noopener">Evaluating the yield of medical tests</a>", <i>JAMA</i> (1982); <r-n n="E. Graf, C. Schmoor, W. Sauerbrei & M. Schumacher">researchers</r-n>, "Assessment and comparison of prognostic classification schemes for survival data", <i>Statistics in Medicine</i> (1999); <r-n n="R. Caruana, A. Niculescu-Mizil, G. Crew & A. Ksikes">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1145/1015330.1015432" target="_blank" rel="noopener">Ensemble selection from libraries of models</a>", <i>ICML</i> (2004); <r-n n="T. Hothorn, P. Bühlmann, S. Dudoit, A. Molinaro & M. van der Laan">researchers</r-n>, "Survival ensembles", <i>Biostatistics</i> (2006); <r-n n="H. Ishwaran, U. Kogalur, E. Blackstone & M. Lauer">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/0811.1645" target="_blank" rel="noopener">Random survival forests</a>", <i>Annals of Applied Statistics</i> (2008); <r-n n="N. Simon, J. Friedman, T. Hastie & R. Tibshirani">researchers</r-n>, "<a class="paper" href="https://doi.org/10.18637/jss.v039.i05" target="_blank" rel="noopener">Regularization paths for Cox's proportional hazards model via coordinate descent</a>", <i>Journal of Statistical Software</i> (2011); <r-n n="V. Van Belle, K. Pelckmans, J. Suykens & S. Van Huffel">researchers</r-n>, "Learning transformation models for ranking and survival analysis", <i>JMLR</i> (2011); <r-n n="H. Uno, T. Cai, M. Pencina, R. D'Agostino & L. J. Wei">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1002/sim.4154" target="_blank" rel="noopener">On the C-statistics for evaluating overall adequacy of risk prediction procedures with censored survival data</a>", <i>Statistics in Medicine</i> (2011); <r-n n="A. Daemen et al.">researchers</r-n>, "Improved modeling of clinical data with kernel methods", <i>Artificial Intelligence in Medicine</i> (2012); <r-n n="S. Pölsterl, N. Navab & A. Katouzian">researchers</r-n>, "Fast training of support vector machines for survival analysis", <i>ECML PKDD</i> (2015); <r-n n="S. Pölsterl">a researcher</r-n>, "<a class="paper" href="https://jmlr.org/papers/v21/20-729.html" target="_blank" rel="noopener">scikit-survival: a library for time-to-event analysis built on top of scikit-learn</a>", <i>JMLR</i> (2020).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="a"></canvas><div id="leg1"></div><div class="cap" id="capA"></div></div>
+  <div class="viz"><canvas id="b"></canvas><div id="leg2"></div><div class="cap" id="capB"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+  <div id="det"></div>
+  <div class="viz" id="lb"></div>
+</aside>
+</div>
+<script>
+// ===================== data =====================
+const KW = 1.3, LAM = 0.21, END = 5, DEND = 1826, TAU = 1460;
+const GRID = L.range(16).map((k) => (365 * (k + 1)) / 4);           // Brier-score grid: every quarter year, 0.25 to 4 years
+const CG = L.range(93).map((k) => k * 20);                           // curve grid in days, 0 .. 1840
+const FEAT = ["age", "marker A", "marker B", "treated", "grade", "noise"];
+function logHaz(x, nu) {
+  const [age, a, b, tr, gr] = x;
+  return 0.6 * age + 0.5 * a - 0.6 * tr + 0.4 * (gr - 2) + nu * (0.9 * (b * b - 1) + 0.5 * tr * Math.sign(a) + 0.8 * (age > 0.8 ? 1 : 0));
+}
+function trueS(h, d) { return Math.exp(-LAM * Math.exp(h) * Math.pow(d / 365, KW)); }
+function makeData(seed, n, cens, nu) {
+  const R = L.Random(seed), X = [], t = [], e = [], cause = [], eta = [];
+  for (let i = 0; i < n; i++) {
+    const x = [R.n(), R.n(), R.n(), R.u() < 0.5 ? 1 : 0, 1 + Math.floor(3 * R.u()), R.n()];
+    const u1 = R.u(), u2 = R.u(), u3 = R.u(), h = logHaz(x, nu);
+    const T = Math.pow(-Math.log(u1) / (LAM * Math.exp(h)), 1 / KW), C = cens > 0 ? -Math.log(u2) / cens : Infinity;
+    const ev = T <= Math.min(C, END);
+    X.push(x); eta.push(h); e.push(ev ? 1 : 0);
+    t.push(ev ? Math.ceil(365 * T) : C < END ? Math.ceil(365 * C) : DEND);
+    cause.push(ev ? 1 : C < END && u3 < 0.5 ? 2 : 0);
+  }
+  return { X, t, e, cause, eta, n };
+}
+function standardize(tr, te) {
+  const p = 6, mu = [], sd = [];
+  for (let j = 0; j < p; j++) {
+    const col = tr.X.map((x) => x[j]), m = L.mean(col);
+    mu.push(m); sd.push(Math.sqrt(L.mean(col.map((v) => (v - m) ** 2))) || 1);
+  }
+  for (const D of [tr, te]) D.Z = D.X.map((x) => x.map((v, j) => (v - mu[j]) / sd[j]));
+}
+
+// ===================== survival basics =====================
+function bsr(a, q) { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= q) lo = m + 1; else hi = m; } return lo; }
+function stepAt(ts, vs, q, init) { const k = bsr(ts, q) - 1; return k < 0 ? init : vs[k]; }
+// Kaplan-Meier, Nelson-Aalen, Greenwood variance and the reverse KM of the censoring times, over all unique times
+function lifeTable(t, e, w) {
+  const ut = [...new Set(t)].sort((a, b) => a - b), K = ut.length, d = new Float64Array(K), c = new Float64Array(K);
+  t.forEach((v, i) => { const k = bsr(ut, v) - 1, wi = w ? w[i] : 1; c[k] += wi; if (e[i]) d[k] += wi; });
+  const S = new Float64Array(K), H = new Float64Array(K), V = new Float64Array(K), G = new Float64Array(K), nr = new Float64Array(K);
+  let n = c.reduce((a, b) => a + b, 0), s = 1, h = 0, v = 0, g = 1;
+  for (let k = 0; k < K; k++) {
+    nr[k] = n;
+    if (d[k] > 0) { s *= 1 - d[k] / n; h += d[k] / n; if (n > d[k]) v += d[k] / (n * (n - d[k])); }
+    const left = n - d[k], cens = c[k] - d[k];
+    if (left > 0 && cens > 0) g *= 1 - cens / left;
+    S[k] = s; H[k] = h; V[k] = v; G[k] = g; n -= c[k];
+  }
+  return { ut, d, c, nr, S, H, V, G };
+}
+function Gfun(lt) { return (q) => stepAt(lt.ut, lt.G, q, 1); }
+
+// ===================== metrics (as in sksurv.metrics) =====================
+function cIndex(risk, t, e, w) {           // w = null: Harrell; else weights per test sample (Uno)
+  const n = t.length, ord = L.range(n).sort((a, b) => t[a] - t[b]);
+  let num = 0, den = 0;
+  for (let a = 0; a < n; a++) {
+    const i = ord[a]; if (!e[i]) continue;
+    const wi = w ? w[i] : 1; if (!wi && w) { /* weight 0: contributes nothing */ }
+    let c = 0, tie = 0, m = 0;
+    for (let j = 0; j < n; j++) {
+      if (t[j] > t[i] || (t[j] === t[i] && !e[j])) { m++; const df = risk[j] - risk[i]; if (Math.abs(df) <= 1e-8) tie++; else if (df < 0) c++; }
+    }
+    num += wi * (c + 0.5 * tie); den += wi * m;
+  }
+  return num / den;
+}
+function unoC(risk, te, Gt) {
+  const w = te.t.map((v, i) => (te.e[i] && v < TAU ? 1 / Gt(v) ** 2 : 0));
+  return cIndex(risk, te.t, te.e, w);
+}
+function dynAUC(risk, te, Gt, tt) {
+  let num = 0, den = 0, nc = 0;
+  const ctrl = []; te.t.forEach((v, j) => { if (v > tt) ctrl.push(j); }); nc = ctrl.length;
+  te.t.forEach((v, i) => {
+    if (!(te.e[i] && v <= tt)) return;
+    const w = 1 / Gt(v); let s = 0;
+    for (const j of ctrl) { const df = risk[i] - risk[j]; s += Math.abs(df) <= 1e-8 ? 0.5 : df > 0 ? 1 : 0; }
+    num += w * s; den += w * nc;
+  });
+  return num / den;
+}
+function intBrier(Sg, te, Gt) {
+  const bs = GRID.map((g, k) => {
+    const Gg = Gt(g); let s = 0;
+    te.t.forEach((v, i) => {
+      const p = Sg[i][k];
+      if (v <= g && te.e[i]) { const G = Gt(v); if (G > 0) s += (p * p) / G; }
+      else if (v > g && Gg > 0) s += ((1 - p) * (1 - p)) / Gg;
+    });
+    return s / te.t.length;
+  });
+  let area = 0; for (let k = 1; k < GRID.length; k++) area += 0.5 * (bs[k] + bs[k - 1]) * (GRID[k] - GRID[k - 1]);
+  return area / (GRID[GRID.length - 1] - GRID[0]);
+}
+function logrank2(t, e, g) {                 // two-group log-rank chi-square (compare_survival)
+  const ut = [...new Set(t.filter((v, i) => e[i]))].sort((a, b) => a - b);
+  let U = 0, V = 0;
+  for (const u of ut) {
+    let n = 0, n1 = 0, d = 0, d1 = 0;
+    t.forEach((v, i) => { if (v >= u) { n++; if (g[i]) n1++; if (v === u && e[i]) { d++; if (g[i]) d1++; } } });
+    U += d1 - (d * n1) / n; if (n > 1) V += ((d * n1) / n) * (1 - n1 / n) * ((n - d) / (n - 1));
+  }
+  return V > 0 ? (U * U) / V : 0;
+}
+
+// ===================== Cox partial likelihood =====================
+function coxPL(Z, t, e, beta, ties) {
+  const n = Z.length, p = beta.length, ord = L.range(n).sort((a, b) => t[b] - t[a]);
+  const eta = Z.map((z) => L.dot(z, beta)), c = Math.max(...eta);
+  let S0 = 0, ll = 0; const S1 = new Float64Array(p), S2 = L.zeros(p, p), g = new Float64Array(p), H = L.zeros(p, p);
+  for (let k = 0; k < n; ) {
+    let m = k; while (m < n && t[ord[m]] === t[ord[k]]) m++;
+    let D0 = 0, d = 0; const D1 = new Float64Array(p), D2 = L.zeros(p, p);
+    for (let q = k; q < m; q++) {
+      const i = ord[q], r = Math.exp(eta[i] - c), z = Z[i];
+      S0 += r; for (let a = 0; a < p; a++) { S1[a] += r * z[a]; for (let b = 0; b < p; b++) S2[a][b] += r * z[a] * z[b]; }
+      if (e[i]) { d++; D0 += r; ll += eta[i] - c; for (let a = 0; a < p; a++) { g[a] += z[a]; D1[a] += r * z[a]; for (let b = 0; b < p; b++) D2[a][b] += r * z[a] * z[b]; } }
+    }
+    const efron = ties === "efron" && d > 1;
+    for (let l = 0; l < d; l++) {
+      const f = efron ? l / d : 0, s0 = S0 - f * D0;
+      ll -= Math.log(s0);
+      for (let a = 0; a < p; a++) {
+        const s1a = S1[a] - f * D1[a]; g[a] -= s1a / s0;
+        for (let b = 0; b < p; b++) H[a][b] += (S2[a][b] - f * D2[a][b]) / s0 - (s1a * (S1[b] - f * D1[b])) / (s0 * s0);
+      }
+    }
+    k = m;
+  }
+  return { ll, g, H };
+}
+function breslow(f, t, e) {                  // baseline cumulative hazard at all unique training times
+  const lt = [...new Set(t)].sort((a, b) => a - b), K = lt.length, rs = new Float64Array(K), d = new Float64Array(K);
+  const c = Math.max(...f);
+  t.forEach((v, i) => { const k = bsr(lt, v) - 1; rs[k] += Math.exp(f[i] - c); if (e[i]) d[k]++; });
+  const H = new Float64Array(K); let acc = 0, h = 0;
+  for (let k = K - 1; k >= 0; k--) { acc += rs[k]; rs[k] = acc; }
+  for (let k = 0; k < K; k++) { h += d[k] / rs[k]; H[k] = h * Math.exp(-c); }
+  return (fx, times) => times.map((q) => Math.exp(-stepAt(lt, H, q, 0) * Math.exp(fx)));
+}
+function fitCox(Z, t, e, alpha, ties) {
+  const p = Z[0].length; let beta = new Array(p).fill(0);
+  const obj = (b) => { const r = coxPL(Z, t, e, b, ties); return { r, v: -r.ll + 0.5 * alpha * L.dot(b, b) }; };
+  let cur = obj(beta), it = 0;
+  for (; it < 100; it++) {
+    const gr = beta.map((b, a) => -cur.r.g[a] + alpha * b), Hm = cur.r.H.map((row, a) => row.map((v, b) => v + (a === b ? alpha : 0)));
+    const step = L.solve(Hm, gr); let s = 1, nb, nx;
+    for (let h = 0; h < 30; h++, s /= 2) { nb = beta.map((b, a) => b - s * step[a]); nx = obj(nb); if (nx.v <= cur.v + 1e-12) break; }
+    const done = Math.abs(1 - nx.v / cur.v) < 1e-9; beta = nb; cur = nx; if (done) break;
+  }
+  const f = Z.map((z) => L.dot(z, beta)), S = breslow(f, t, e);
+  return { kind: "risk", beta, iters: it + 1, score: (z) => L.dot(z, beta), curve: (z, x, times) => S(L.dot(z, beta), times) };
+}
+function fitCoxnet(Z, t, e, l1, alpha) {
+  const n = Z.length, p = Z[0].length; let beta = new Array(p).fill(0);
+  const pen = (b) => alpha * (l1 * b.reduce((s, v) => s + Math.abs(v), 0) + ((1 - l1) / 2) * L.dot(b, b));
+  const F = (b) => -coxPL(Z, t, e, b, "breslow").ll / n + pen(b);
+  const g0 = coxPL(Z, t, e, beta, "breslow").g, amax = Math.max(...g0.map((v) => Math.abs(v / n))) / l1;
+  let fv = F(beta);
+  for (let it = 0; it < 100; it++) {
+    const r = coxPL(Z, t, e, beta, "breslow"), gr = Array.from(r.g, (v) => -v / n), Hs = r.H.map((row) => row.map((v) => v / n));
+    const b = beta.slice();
+    for (let sw = 0; sw < 500; sw++) {
+      let mx = 0;
+      for (let j = 0; j < p; j++) {
+        let q = gr[j]; for (let k = 0; k < p; k++) if (k !== j) q += Hs[j][k] * (b[k] - beta[k]);
+        const zz = Hs[j][j] * beta[j] - q, nv = Math.sign(zz) * Math.max(0, Math.abs(zz) - alpha * l1) / (Hs[j][j] + alpha * (1 - l1));
+        mx = Math.max(mx, Math.abs(nv - b[j])); b[j] = nv;
+      }
+      if (mx < 1e-12) break;
+    }
+    let s = 1, nb, nf;
+    for (let h = 0; h < 40; h++, s /= 2) { nb = beta.map((v, j) => v + s * (b[j] - v)); nf = F(nb); if (nf <= fv + 1e-15) break; }
+    const ch = Math.max(...nb.map((v, j) => Math.abs(v - beta[j]))); beta = nb; fv = nf; if (ch < 1e-10) break;
+  }
+  const f = Z.map((z) => L.dot(z, beta)), S = breslow(f, t, e);
+  return { kind: "risk", beta, amax, score: (z) => L.dot(z, beta), curve: (z, x, times) => S(L.dot(z, beta), times) };
+}
+function ipcw(t, e) { const G = Gfun(lifeTable(t, e)); return t.map((v, i) => (e[i] ? 1 / G(v) : 0)); }
+function wridge(Z, y, w, alpha) {             // sklearn Ridge(alpha) with sample weights and an intercept
+  const n = Z.length, p = Z[0].length, W = L.sum(w), mx = new Array(p).fill(0); let my = 0;
+  for (let i = 0; i < n; i++) { my += (w[i] * y[i]) / W; for (let j = 0; j < p; j++) mx[j] += (w[i] * Z[i][j]) / W; }
+  const A = L.zeros(p, p), b = new Array(p).fill(0);
+  for (let i = 0; i < n; i++) { if (!w[i]) continue; const zc = Z[i].map((v, j) => v - mx[j]), yc = y[i] - my;
+    for (let j = 0; j < p; j++) { b[j] += w[i] * zc[j] * yc; for (let k = 0; k < p; k++) A[j][k] += w[i] * zc[j] * zc[k]; } }
+  for (let j = 0; j < p; j++) A[j][j] += alpha;
+  const beta = L.solve(A, b); return { beta, b0: my - L.dot(mx, beta) };
+}
+function fitIPCRidge(Z, t, e, alpha) {
+  const m = wridge(Z, t.map(Math.log), ipcw(t, e), alpha);
+  return { kind: "time", beta: m.beta, score: (z) => Math.exp(m.b0 + L.dot(z, m.beta)) };
+}
+
+// ===================== log-rank survival trees and forests =====================
+function treeCtx(t, e) {
+  const ut = [...new Set(t)].sort((a, b) => a - b), tk = t.map((v) => bsr(ut, v) - 1), K = ut.length;
+  const evGE = new Int32Array(K + 1); const isEv = new Uint8Array(K); t.forEach((v, i) => { if (e[i]) isEv[tk[i]] = 1; });
+  for (let k = K - 1; k >= 0; k--) evGE[k] = evGE[k + 1] + isEv[k];
+  return { ut, tk, evGE, K };
+}
+function leafOf(idx, w, ctx, e) {             // leaf KM / Nelson-Aalen; risk = sum of the CHF over all training event times
+  const ks = [...new Set(idx.map((i) => ctx.tk[i]))].sort((a, b) => a - b), m = ks.length, d = new Float64Array(m), c = new Float64Array(m);
+  for (const i of idx) { const q = bsr(ks, ctx.tk[i]) - 1; c[q] += w[i]; if (e[i]) d[q] += w[i]; }
+  let n = c.reduce((a, b) => a + b, 0), s = 1, risk = 0; const ts = [], Ss = [];
+  for (let q = 0; q < m; q++) {
+    if (d[q] > 0) { s *= 1 - d[q] / n; risk += (d[q] / n) * ctx.evGE[ks[q]]; ts.push(ctx.ut[ks[q]]); Ss.push(s); }
+    n -= c[q];
+  }
+  return { leaf: true, risk, Sg: GRID.map((g) => stepAt(ts, Ss, g, 1)), Sc: CG.map((g) => stepAt(ts, Ss, g, 1)), n: idx.length };
+}
+function sortedOrders(Z) { return L.range(Z[0].length).map((f) => Int32Array.from(L.range(Z.length).sort((a, b) => Z[a][f] - Z[b][f]))); }
+function shuffled(p, R) { const fs = L.range(p); for (let i = p - 1; i > 0; i--) { const j = Math.floor(R.u() * (i + 1)); [fs[i], fs[j]] = [fs[j], fs[i]]; } return fs; }
+function growSurvTree(Z, e, w, idx0, ctx, o, R, ords) {
+  const p = Z[0].length, n = Z.length, mark = new Int32Array(n).fill(-1), bkS = new Int32Array(n), qs = new Int32Array(n);
+  let leaves = 0, depthMax = 0, nid = 0;
+  function node(idx, depth) {
+    depthMax = Math.max(depthMax, depth);
+    const m = idx.length; let dsum = 0; for (const i of idx) if (e[i]) dsum += w[i];
+    if (depth >= o.maxDepth || m < o.minSplit || m < 2 * o.minLeaf || dsum === 0) { leaves++; return leafOf(idx, w, ctx, e); }
+    const id = nid++; for (const i of idx) mark[i] = id;
+    const evT = [...new Set(idx.filter((i) => e[i]).map((i) => ctx.tk[i]))].sort((a, b) => a - b), E = evT.length;
+    const Nt = new Float64Array(E), Dt = new Float64Array(E), cntL = new Float64Array(E), dL = new Float64Array(E);
+    for (const i of idx) { const b = bsr(evT, ctx.tk[i]) - 1; bkS[i] = b; if (b >= 0) Nt[b] += w[i]; if (e[i]) Dt[b] += w[i]; }
+    for (let l = E - 2; l >= 0; l--) Nt[l] += Nt[l + 1];
+    const add = (i) => { const b = bkS[i]; if (b >= 0) cntL[b] += w[i]; if (e[i]) dL[b] += w[i]; };
+    const stat = () => {          // standardized log-rank statistic |U| / sqrt(V) of left vs right
+      let nl = 0, U = 0, V = 0;
+      for (let l = E - 1; l >= 0; l--) { nl += cntL[l]; const N = Nt[l], D = Dt[l]; U += dL[l] - (D * nl) / N; if (N > 1) { const q = nl / N; V += ((q * (1 - q) * (N - D)) / (N - 1)) * D; } }
+      return V > 0 ? Math.abs(U) / Math.sqrt(V) : 0;
+    };
+    let best = -1, bf = -1, bt = 0, visited = 0;
+    for (const f of shuffled(p, R)) {
+      if (visited >= o.maxFeat) break;
+      let lo = Infinity, hi = -Infinity; for (const i of idx) { const v = Z[i][f]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo <= 1e-7) continue;
+      visited++; cntL.fill(0); dL.fill(0);
+      if (o.random) {               // extremely randomized: one uniform threshold per feature
+        let thr = lo + R.u() * (hi - lo), nl = 0; if (thr === hi) thr = lo;
+        for (const i of idx) if (Z[i][f] <= thr) { nl++; add(i); }
+        if (nl < o.minLeaf || m - nl < o.minLeaf) continue;
+        const s = stat(); if (s > best) { best = s; bf = f; bt = thr; }
+        continue;
+      }
+      let k = 0; for (const i of ords[f]) if (mark[i] === id) qs[k++] = i;
+      for (let r = 0; r < m - 1; r++) {
+        const i = qs[r]; add(i);
+        const x0 = Z[i][f], x1 = Z[qs[r + 1]][f];
+        if (x1 <= x0 + 1e-7 || r + 1 < o.minLeaf || m - r - 1 < o.minLeaf) continue;
+        const s = stat(); if (s > best) { best = s; bf = f; bt = x0 / 2 + x1 / 2; }
+      }
+    }
+    if (bf < 0) { leaves++; return leafOf(idx, w, ctx, e); }
+    const li = idx.filter((i) => Z[i][bf] <= bt), ri = idx.filter((i) => Z[i][bf] > bt);
+    return { f: bf, thr: bt, l: node(li, depth + 1), r: node(ri, depth + 1) };
+  }
+  const root = node(idx0, 0); return { root, leaves, depth: depthMax };
+}
+function findLeaf(nd, z) { while (!nd.leaf) nd = z[nd.f] <= nd.thr ? nd.l : nd.r; return nd; }
+function fitSurvForest(Z, t, e, o, R) {       // o: {B, bootstrap, maxDepth, minSplit, minLeaf, maxFeat, random}
+  const n = Z.length, ctx = treeCtx(t, e), trees = [], ords = sortedOrders(Z);
+  for (let b = 0; b < o.B; b++) {
+    const w = new Float64Array(n);
+    if (o.bootstrap) for (let k = 0; k < n; k++) w[Math.floor(R.u() * n)]++; else w.fill(1);
+    trees.push(growSurvTree(Z, e, w, L.range(n).filter((i) => w[i] > 0), ctx, o, R, ords));
+  }
+  const avg = (z, key) => { const ls = trees.map((tr) => findLeaf(tr.root, z)); if (key === "risk") return L.mean(ls.map((l) => l.risk)); const k = ls[0][key].length, out = new Array(k).fill(0); for (const l of ls) for (let j = 0; j < k; j++) out[j] += l[key][j] / ls.length; return out; };
+  return { kind: "risk", trees, score: (z) => avg(z, "risk"), curve: (z, x, times) => avg(z, times === GRID ? "Sg" : "Sc") };
+}
+
+// ===================== gradient boosting =====================
+function cart(Z, r, w, maxDepth, R, ords) {   // sklearn DecisionTreeRegressor(squared_error, min_samples_leaf=1)
+  const p = Z[0].length, n = Z.length, mark = new Int32Array(n).fill(-1); let nid = 0;
+  function node(idx, depth) {
+    let sw = 0, sr = 0; for (const i of idx) { sw += w[i]; sr += w[i] * r[i]; }
+    const val = sw > 0 ? sr / sw : 0, m = idx.length;
+    if (depth >= maxDepth || m < 2) return { leaf: true, v: val };
+    const id = nid++; for (const i of idx) mark[i] = id;
+    let best = -Infinity, bf = -1, bt = 0;
+    for (const f of shuffled(p, R)) {
+      let lw = 0, lr = 0, prev = -1;
+      for (const i of ords[f]) {
+        if (mark[i] !== id) continue;
+        if (prev >= 0 && Z[i][f] > Z[prev][f] + 1e-7) {
+          const rw = sw - lw, rr = sr - lr;
+          if (lw > 0 && rw > 0) { const s = (lr * lr) / lw + (rr * rr) / rw; if (s > best) { best = s; bf = f; bt = Z[prev][f] / 2 + Z[i][f] / 2; } }
+        }
+        lw += w[i]; lr += w[i] * r[i]; prev = i;
+      }
+    }
+    if (bf < 0) return { leaf: true, v: val };
+    return { f: bf, thr: bt, l: node(idx.filter((i) => Z[i][bf] <= bt), depth + 1), r: node(idx.filter((i) => Z[i][bf] > bt), depth + 1) };
+  }
+  return node(L.range(n).filter((i) => w[i] > 0), 0);
+}
+function cartPred(nd, z) { while (!nd.leaf) nd = z[nd.f] <= nd.thr ? nd.l : nd.r; return nd.v; }
+function negGrad(loss, f, t, e, lt) {           // lt = log times
+  const n = f.length;
+  if (loss === "coxph") {
+    const ord = L.range(n).sort((a, b) => t[a] - t[b]), c = Math.max(...f), ex = f.map((v) => Math.exp(v - c));
+    const rs = new Float64Array(n); let acc = 0;
+    for (let q = n - 1; q >= 0; ) { let m = q; while (m >= 0 && t[ord[m]] === t[ord[q]]) { acc += ex[ord[m]]; m--; } for (let k = q; k > m; k--) rs[k] = acc; q = m; }
+    const out = new Float64Array(n); let cum = 0;
+    for (let q = 0; q < n; ) { let m = q, d = 0; while (m < n && t[ord[m]] === t[ord[q]]) { d += e[ord[m]]; m++; } cum += d / rs[q]; for (let k = q; k < m; k++) { const i = ord[k]; out[i] = e[i] - ex[i] * cum; } q = m; }
+    return out;
+  }
+  if (loss === "squared") return Float64Array.from(f, (v, i) => (lt[i] - v > 0 || e[i] ? lt[i] - v : 0));
+  return Float64Array.from(f, (v, i) => lt[i] - v);
+}
+function binomPlusOne(p, size, R) { const d = L.range(size).map(() => (R.u() < p ? 1 : 0)); let nd = L.sum(d); if (!nd) { d[Math.floor(R.u() * size)] = 1; nd = 1; } return { d, nd }; }
+function fitGB(Z, t, e, o, R) {                // o: {loss, lr, B, depth, drop, weighted}
+  const n = Z.length, lt = t.map(Math.log), w = o.loss === "ipcwls" && o.weighted ? ipcw(t, e) : new Array(n).fill(1);
+  let raw = new Float64Array(n); const ords = sortedOrders(Z), trees = [], scale = new Array(o.B).fill(1), preds = [];
+  for (let i = 0; i < o.B; i++) {
+    const r = negGrad(o.loss, raw, t, e, lt), tr = cart(Z, r, w, o.depth, R, ords); trees.push(tr);
+    const pr = Float64Array.from(Z, (z) => cartPred(tr, z)); preds.push(pr);
+    if (o.drop > 0 && i < o.B - 1) {
+      const { d, nd } = binomPlusOne(o.drop, i + 1, R); scale[i + 1] = 1 / (nd + 1); raw = new Float64Array(n);
+      for (let m = 0; m <= i; m++) { if (d[m]) scale[m] *= nd / (nd + 1); else for (let k = 0; k < n; k++) raw[k] += o.lr * scale[m] * preds[m][k]; }
+    } else for (let k = 0; k < n; k++) raw[k] += o.lr * pr[k];
+  }
+  const F = (z) => { let s = 0; for (let m = 0; m < trees.length; m++) s += o.lr * scale[m] * cartPred(trees[m], z); return s; };
+  if (o.loss !== "coxph") return { kind: "time", score: (z) => Math.exp(F(z)) };
+  const S = breslow(Z.map(F), t, e);
+  return { kind: "risk", score: F, curve: (z, x, times) => S(F(z), times) };
+}
+function fitCGB(Z, t, e, o) {                  // componentwise least squares, intercept column first
+  const n = Z.length, p = Z[0].length + 1, X1 = Z.map((z) => [1, ...z]), lt = t.map(Math.log);
+  const w = o.loss === "ipcwls" && o.weighted ? ipcw(t, e) : new Array(n).fill(1);
+  const coef = new Array(p).fill(0); let f = new Float64Array(n); const picks = new Array(p).fill(0);
+  for (let it = 0; it < o.B; it++) {
+    const r = negGrad(o.loss, f, t, e, lt); let bestE = Infinity, bj = 0, bc = 0;
+    for (let j = 0; j < p; j++) {
+      let a = 0, b = 0; for (let i = 0; i < n; i++) { const xw = X1[i][j] * w[i]; a += xw * xw; b += xw * r[i]; }
+      const cj = a > 0 ? b / a : 0; let err = 0; for (let i = 0; i < n; i++) err += (r[i] - cj * X1[i][j]) ** 2;
+      if (err < bestE) { bestE = err; bj = j; bc = cj; }
+    }
+    coef[bj] += o.lr * bc; picks[bj]++; for (let i = 0; i < n; i++) f[i] += o.lr * bc * X1[i][bj];
+  }
+  const F = (z) => coef[0] + L.dot(coef.slice(1), z);
+  if (o.loss !== "coxph") return { kind: "time", coef, picks, score: (z) => Math.exp(F(z)) };
+  const S = breslow(Z.map(F), t, e);
+  return { kind: "risk", coef, picks, score: F, curve: (z, x, times) => S(F(z), times) };
+}
+
+// ===================== survival SVMs =====================
+function rankPairs(t, e, R) {                  // FastSurvivalSVM: sort by time, break ties at random; pair each sample with every earlier event
+  const n = t.length, ord = L.range(n).sort((a, b) => t[a] - t[b]);
+  for (let k = 0; k < n; ) { let m = k; while (m < n && t[ord[m]] === t[ord[k]]) m++; for (let q = m - 1; q > k; q--) { const j = k + Math.floor(R.u() * (q - k + 1)); [ord[q], ord[j]] = [ord[j], ord[q]]; } k = m; }
+  const I = [], J = [];
+  for (let a = 0; a < n; a++) for (let b = 0; b < a; b++) if (e[ord[b]]) { I.push(ord[a]); J.push(ord[b]); }
+  return { I, J };
+}
+function naivePairs(t, e, R) {                 // NaiveSurvivalSVM: all comparable pairs, ties with at least one event included
+  const n = t.length, idx = L.range(n); for (let i = n - 1; i > 0; i--) { const j = Math.floor(R.u() * (i + 1)); [idx[i], idx[j]] = [idx[j], idx[i]]; }
+  const I = [], J = [];
+  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) {
+    const xi = idx[a], xj = idx[b];
+    if (t[xi] > t[xj] && e[xj]) { I.push(xi); J.push(xj); }
+    else if (t[xi] < t[xj] && e[xi]) { I.push(xj); J.push(xi); }
+    else if (t[xi] === t[xj] && (e[xi] || e[xj])) { if (e[xj]) { I.push(xi); J.push(xj); } else { I.push(xj); J.push(xi); } }
+  }
+  return { I, J };
+}
+function orderPairs(t, e, kind) {              // Minlip / HingeLoss: stable order by time; all | nearest | next
+  const n = t.length, ord = L.range(n).sort((a, b) => t[a] - t[b]), I = [], J = [];
+  let lastEv = -1;
+  for (let k = 0; k < n; k++) {
+    const i = ord[k];
+    if (kind === "all") { for (let l = 0; l < k; l++) if (e[ord[l]]) { I.push(i); J.push(ord[l]); } }
+    else if (kind === "nearest") { if (lastEv >= 0) { I.push(i); J.push(ord[lastEv]); } }
+    else if (k > 0 && e[ord[k - 1]]) { I.push(i); J.push(ord[k - 1]); }
+    if (e[i]) lastEv = k;
+  }
+  return { I, J };
+}
+// min 1/2|w|^2 + c/2 sum_pairs max(0, 1 - w'(z_i - z_j))^2 + c2/2 sum_mask (log t - b - w'z)^2  (Newton with line search)
+function linRankSVM(Z, t, e, P, c, c2, icpt) {
+  const n = Z.length, p = Z[0].length, q = p + (icpt ? 1 : 0), lt = t.map(Math.log), m = P.I.length;
+  let w = new Array(q).fill(0); if (icpt) w[p] = L.mean(lt);
+  const D = P.I.map((i, k) => Z[i].map((v, a) => v - Z[P.J[k]][a]));
+  const ev = (w) => {
+    let v = 0; const g = new Array(q).fill(0), H = L.zeros(q, q);
+    for (let a = 0; a < p; a++) { v += 0.5 * w[a] * w[a]; g[a] = w[a]; H[a][a] = 1; }
+    if (c > 0) for (let k = 0; k < m; k++) {
+      const d = D[k]; let s = 0; for (let a = 0; a < p; a++) s += w[a] * d[a];
+      const mg = 1 - s; if (mg <= 0) continue;
+      v += 0.5 * c * mg * mg; for (let a = 0; a < p; a++) { g[a] -= c * mg * d[a]; for (let b = 0; b < p; b++) H[a][b] += c * d[a] * d[b]; }
+    }
+    if (c2 > 0) for (let i = 0; i < n; i++) {
+      const x = icpt ? [...Z[i], 1] : Z[i]; let s = 0; for (let a = 0; a < q; a++) s += w[a] * x[a];
+      const res = lt[i] - s; if (!(res > 0 || e[i])) continue;
+      v += 0.5 * c2 * res * res; for (let a = 0; a < q; a++) { g[a] -= c2 * res * x[a]; for (let b = 0; b < q; b++) H[a][b] += c2 * x[a] * x[b]; }
+    }
+    return { v, g, H };
+  };
+  let cur = ev(w), it = 0;
+  for (; it < 60; it++) {
+    const st = L.solve(cur.H.map((r, a) => r.map((v, b) => v + (a === b ? 1e-12 : 0))), cur.g); let s = 1, nw, nx;
+    for (let h = 0; h < 30; h++, s /= 2) { nw = w.map((v, a) => v - s * st[a]); nx = ev(nw); if (nx.v <= cur.v + 1e-12) break; }
+    const ch = st.reduce((a, v) => a + Math.abs(s * v), 0); w = nw; cur = nx; if (ch < 1e-9) break;
+  }
+  let act = 0; for (let k = 0; k < m; k++) if (1 - L.dot(w.slice(0, p), D[k]) > 0) act++;
+  return { w: w.slice(0, p), b: icpt ? w[p] : 0, pairs: m, active: act, iters: it + 1 };
+}
+function fitFastSVM(Z, t, e, alpha, r, R) {
+  const P = r > 0 ? rankPairs(t, e, R) : { I: [], J: [] }, icpt = r < 1, m = linRankSVM(Z, t, e, P, r * alpha, (1 - r) * alpha, icpt);
+  if (r === 1) return { kind: "risk", ...m, score: (z) => -L.dot(m.w, z) };
+  return { kind: "time", ...m, score: (z) => Math.exp(m.b + L.dot(m.w, z)) };
+}
+function fitNaiveSVM(Z, t, e, alpha, R) {      // LinearSVC(C = alpha, squared hinge) on pair differences
+  const m = linRankSVM(Z, t, e, naivePairs(t, e, R), 2 * alpha, 0, false);
+  return { kind: "risk", ...m, score: (z) => -L.dot(m.w, z) };
+}
+
+function fitHinge(Z, t, e, alpha, kind, R) {   // dual coordinate descent with shrinking (as in liblinear): min 1/2 a'Qa - sum a, 0 <= a <= alpha
+  const P = orderPairs(t, e, kind), m = P.I.length, p = Z[0].length;
+  const D = P.I.map((i, k) => Z[i].map((v, a) => v - Z[P.J[k]][a])), Qd = D.map((d) => L.dot(d, d));
+  const a = new Float64Array(m), w = new Array(p).fill(0); let act = L.range(m).filter((k) => Qd[k] > 0), all = act.length, ep = 0;
+  let PGmaxOld = Infinity, PGminOld = -Infinity;
+  for (; ep < 3000; ep++) {
+    for (let i = act.length - 1; i > 0; i--) { const j = Math.floor(R.u() * (i + 1)); [act[i], act[j]] = [act[j], act[i]]; }
+    let mx = -Infinity, mn = Infinity; const keep = [];
+    for (const k of act) {
+      const d = D[k]; let G = -1; for (let j = 0; j < p; j++) G += w[j] * d[j];
+      let PG = 0;
+      if (a[k] === 0) { if (G > PGmaxOld) continue; if (G < 0) PG = G; }
+      else if (a[k] === alpha) { if (G < PGminOld) continue; if (G > 0) PG = G; }
+      else PG = G;
+      keep.push(k); mx = Math.max(mx, PG); mn = Math.min(mn, PG);
+      if (Math.abs(PG) > 1e-12) { const na = Math.min(Math.max(a[k] - G / Qd[k], 0), alpha), dl = na - a[k]; a[k] = na; for (let j = 0; j < p; j++) w[j] += dl * d[j]; }
+    }
+    act = keep;
+    if (mx - mn <= 1e-5) {
+      if (act.length === all) break;
+      act = L.range(m).filter((k) => Qd[k] > 0); PGmaxOld = Infinity; PGminOld = -Infinity; continue;
+    }
+    PGmaxOld = mx <= 0 ? Infinity : mx; PGminOld = mn >= 0 ? -Infinity : mn;
+  }
+  let sv = 0; for (let k = 0; k < m; k++) if (a[k] > 1e-5) sv++;
+  return { kind: "risk", w, pairs: m, sv, epochs: ep + 1, score: (z) => -L.dot(w, z) };
+}
+// MINLIP dual: min 1/2 a'(D K D')a - (D y)'a  s.t. a >= 0, |D'a| <= alpha  (OSQP-style ADMM, adaptive rho, dense Cholesky)
+let MLTOL = 1e-5;
+function fitMinlip(Z, t, e, alpha, kind) {
+  const P = orderPairs(t, e, kind), m = P.I.length, n = Z.length, p = Z[0].length, nc = m + n;
+  const M = P.I.map((i, k) => Z[i].map((v, a) => v - Z[P.J[k]][a])), q = P.I.map((i, k) => -(t[i] - t[P.J[k]]));
+  const sig = 1e-6, ar = 1.6; let rho = 0.1;
+  const Lf = new Float64Array(m * m);
+  const factor = () => {          // dense Cholesky of P + sigma I + rho A'A, stored row-major
+    for (let k = 0; k < m; k++) for (let l = 0; l <= k; l++) {
+      let o = 0; if (P.I[k] === P.I[l]) o++; if (P.J[k] === P.J[l]) o++; if (P.I[k] === P.J[l]) o--; if (P.J[k] === P.I[l]) o--;
+      Lf[k * m + l] = L.dot(M[k], M[l]) + rho * o + (k === l ? sig + rho : 0);
+    }
+    for (let j = 0; j < m; j++) {
+      let d = Lf[j * m + j]; for (let k = 0; k < j; k++) d -= Lf[j * m + k] ** 2; d = Math.sqrt(d); Lf[j * m + j] = d;
+      for (let i = j + 1; i < m; i++) { let s = Lf[i * m + j]; for (let k = 0; k < j; k++) s -= Lf[i * m + k] * Lf[j * m + k]; Lf[i * m + j] = s / d; }
+    }
+  };
+  const solve = (b) => {
+    const x = Float64Array.from(b);
+    for (let i = 0; i < m; i++) { let s = x[i]; const r = i * m; for (let k = 0; k < i; k++) s -= Lf[r + k] * x[k]; x[i] = s / Lf[r + i]; }
+    for (let i = m - 1; i >= 0; i--) { let s = x[i]; for (let k = i + 1; k < m; k++) s -= Lf[k * m + i] * x[k]; x[i] = s / Lf[i * m + i]; }
+    return x;
+  };
+  const Ax = (x) => { const z = new Float64Array(nc); for (let k = 0; k < m; k++) { z[k] = x[k]; z[m + P.I[k]] += x[k]; z[m + P.J[k]] -= x[k]; } return z; };
+  const ATy = (y) => { const o = new Float64Array(m); for (let k = 0; k < m; k++) o[k] = y[k] + y[m + P.I[k]] - y[m + P.J[k]]; return o; };
+  const Px = (x) => { const v = new Array(p).fill(0); for (let k = 0; k < m; k++) for (let a = 0; a < p; a++) v[a] += M[k][a] * x[k]; return M.map((r) => L.dot(r, v)); };
+  const inf = (v) => v.reduce((s, x) => Math.max(s, Math.abs(x)), 0), qn = inf(q);
+  factor();
+  let x = new Float64Array(m), z = new Float64Array(nc), y = new Float64Array(nc), it = 0;
+  for (; it < 4000; it++) {
+    const ry = new Float64Array(nc); for (let r = 0; r < nc; r++) ry[r] = rho * z[r] - y[r];
+    const aty = ATy(ry), rhs = new Array(m); for (let k = 0; k < m; k++) rhs[k] = sig * x[k] - q[k] + aty[k];
+    const xt = solve(rhs), zt = Ax(xt);
+    for (let k = 0; k < m; k++) x[k] = ar * xt[k] + (1 - ar) * x[k];
+    for (let r = 0; r < nc; r++) {
+      const v = ar * zt[r] + (1 - ar) * z[r], lo = r < m ? 0 : -alpha, hi = r < m ? Infinity : alpha;
+      const zn = Math.min(Math.max(v + y[r] / rho, lo), hi); y[r] += rho * (v - zn); z[r] = zn;
+    }
+    if (it % 25 === 24) {
+      const ax = Ax(x), px = Px(x), aty2 = ATy(y);
+      let rp = 0; for (let r = 0; r < nc; r++) rp = Math.max(rp, Math.abs(ax[r] - z[r]));
+      let rd = 0; for (let k = 0; k < m; k++) rd = Math.max(rd, Math.abs(px[k] + q[k] + aty2[k]));
+      const sp = Math.max(inf(ax), inf(z)), sd = Math.max(inf(px), inf(aty2), qn);
+      if (rp <= MLTOL * (1 + sp) && rd <= MLTOL * (1 + sd)) break;
+      const nr = Math.min(1e6, Math.max(1e-6, rho * Math.sqrt((rp / (sp + 1e-12)) / (rd / (sd + 1e-12) + 1e-30))));
+      if (nr > 5 * rho || nr < rho / 5) { for (let r = 0; r < nc; r++) { /* keep y; z is fine */ } rho = nr; factor(); }
+    }
+  }
+  const coef = new Float64Array(n); for (let k = 0; k < m; k++) { coef[P.I[k]] += x[k]; coef[P.J[k]] -= x[k]; }
+  const w = new Array(p).fill(0); for (let i = 0; i < n; i++) for (let a = 0; a < p; a++) w[a] += coef[i] * Z[i][a];
+  return { kind: "risk", w, pairs: m, iters: it + 1, score: (zz) => -L.dot(w, zz) };
+}
+
+// ===================== kernel survival SVM =====================
+function makeKernel(kind, trZ, trX) {
+  const p = trZ[0].length;
+  if (kind === "clinical") {      // continuous and ordinal: (r - |x - z|) / r with training ranges; nominal: 1 if equal
+    const types = ["c", "c", "c", "n", "o", "c"], rng = L.range(p).map((j) => { const col = trX.map((x) => x[j]); return Math.max(...col) - Math.min(...col) || 1; });
+    const k = (a, b) => { let s = 0; for (let j = 0; j < p; j++) s += types[j] === "n" ? (a[j] === b[j] ? 1 : 0) : (rng[j] - Math.abs(a[j] - b[j])) / rng[j]; return s / p; };
+    return { row: (z, x) => Float64Array.from(trX, (xt) => k(x, xt)), K: trX.map((a) => Float64Array.from(trX, (b) => k(a, b))) };
+  }
+  const g = 1 / p, k = kind === "linear" ? (a, b) => L.dot(a, b) : (a, b) => { let s = 0; for (let j = 0; j < p; j++) s += (a[j] - b[j]) ** 2; return Math.exp(-g * s); };
+  return { row: (z) => Float64Array.from(trZ, (zt) => k(z, zt)), K: trZ.map((a) => Float64Array.from(trZ, (b) => k(a, b))) };
+}
+// min 1/2 b'Kb + alpha/2 sum_pairs max(0, 1 - f_i + f_j)^2, f = Kb  (truncated Newton-CG as in scipy, at most 20 Newton steps)
+function fitKernelSVM(Z, X, t, e, alpha, kind, R) {
+  const kern = makeKernel(kind, Z, X), K = kern.K, n = Z.length, P = rankPairs(t, e, R), m = P.I.length;
+  const mv = (v) => Float64Array.from(K, (row) => { let s = 0; for (let j = 0; j < n; j++) s += row[j] * v[j]; return s; });
+  const J = (b, f) => { let v = 0; for (let i = 0; i < n; i++) v += 0.5 * b[i] * f[i]; for (let k = 0; k < m; k++) { const g = 1 - f[P.I[k]] + f[P.J[k]]; if (g > 0) v += 0.5 * alpha * g * g; } return v; };
+  let b = new Float64Array(n), f = new Float64Array(n), it = 0, cgTot = 0;
+  for (; it < 20; it++) {
+    const zz = new Float64Array(n), act = [];
+    for (let k = 0; k < m; k++) { const g = 1 - f[P.I[k]] + f[P.J[k]]; if (g > 0) { zz[P.I[k]] -= g; zz[P.J[k]] += g; act.push(k); } }
+    const grad = mv(Float64Array.from(b, (v, i) => v + alpha * zz[i]));
+    const Hv = (v) => { const kv = mv(v), u = new Float64Array(n); for (const k of act) { const d = kv[P.I[k]] - kv[P.J[k]]; u[P.I[k]] += d; u[P.J[k]] -= d; } const ku = mv(u); return Float64Array.from(kv, (x, i) => x + alpha * ku[i]); };
+    const mag = grad.reduce((s, v) => s + Math.abs(v), 0), term = Math.min(0.5, Math.sqrt(mag)) * mag;
+    let xs = new Float64Array(n), ri = Float64Array.from(grad), ps = Float64Array.from(grad, (v) => -v), d0 = L.dot(ri, ri);
+    for (let c = 0; c < 200; c++) {
+      if (ri.reduce((s, v) => s + Math.abs(v), 0) <= term) break;
+      const Ap = Hv(ps), curv = L.dot(ps, Ap); cgTot++;
+      if (curv <= 3e-16 * L.dot(ps, ps)) { if (c === 0) xs = Float64Array.from(grad, (v) => (-d0 / Math.max(curv, 1e-30)) * v * 0 - v); break; }
+      const al = d0 / curv; for (let i = 0; i < n; i++) { xs[i] += al * ps[i]; ri[i] += al * Ap[i]; }
+      const d1 = L.dot(ri, ri), be = d1 / d0; for (let i = 0; i < n; i++) ps[i] = -ri[i] + be * ps[i]; d0 = d1;
+    }
+    const j0 = J(b, f), slope = L.dot(grad, xs), kx = mv(xs); let s = 1, nb, nf;
+    for (let h = 0; h < 30; h++, s /= 2) { nb = Float64Array.from(b, (v, i) => v + s * xs[i]); nf = Float64Array.from(f, (v, i) => v + s * kx[i]); if (J(nb, nf) <= j0 + 1e-4 * s * slope) break; }
+    b = nb; f = nf;
+    if (xs.reduce((a, v) => a + Math.abs(s * v), 0) <= n * 1e-5) break;
+  }
+  return { kind: "risk", pairs: m, iters: it + 1, cg: cgTot, score: (z, x) => -L.dot(kern.row(z, x), b) };
+}
+
+// ===================== meta-estimators =====================
+function rankdata(a) {           // average ranks, 1-based (scipy.stats.rankdata)
+  const o = L.range(a.length).sort((i, j) => a[i] - a[j]), r = new Array(a.length);
+  for (let k = 0; k < o.length; ) { let m = k; while (m + 1 < o.length && a[o[m + 1]] === a[o[k]]) m++; for (let q = k; q <= m; q++) r[o[q]] = (k + m) / 2 + 1; k = m + 1; }
+  return r;
+}
+function pearson(a, b) { const ma = L.mean(a), mb = L.mean(b); let sab = 0, saa = 0, sbb = 0; for (let i = 0; i < a.length; i++) { sab += (a[i] - ma) * (b[i] - mb); saa += (a[i] - ma) ** 2; sbb += (b[i] - mb) ** 2; } return sab / Math.sqrt(saa * sbb); }
+function kfold(n, k) { const out = []; let s = 0; for (let f = 0; f < k; f++) { const sz = Math.floor(n / k) + (f < n % k ? 1 : 0); out.push([s, s + sz]); s += sz; } return out; }
+function diversity(cols, minCorr) {   // (models - #other models correlated >= minCorr) / models
+  const M = cols.length; return cols.map((c, a) => (M - cols.filter((d, b) => b !== a && pearson(c, d) >= minCorr).length) / M);
+}
+// library entries: {name, fit(Z, X, t, e, R) -> model}; risk library for EnsembleSelection, time library for the regressor
+function fitEnsemble(Z, X, t, e, lib, frac, minCorr, R, regressor) {
+  const n = Z.length, folds = kfold(n, 5), kept = [];
+  lib.forEach((spec) => {
+    const fms = [], sc = [];
+    for (const [a, b] of folds) {
+      const tr = L.range(n).filter((i) => i < a || i >= b), ho = L.range(a, b);
+      const m = spec.fit(tr.map((i) => Z[i]), tr.map((i) => X[i]), tr.map((i) => t[i]), tr.map((i) => e[i]), R); fms.push(m);
+      const pr = ho.map((i) => m.score(Z[i], X[i]));
+      if (regressor) { const ev = ho.filter((i) => e[i]); sc.push(Math.sqrt(L.mean(ev.map((i) => (Math.log(m.score(Z[i], X[i])) - Math.log(t[i])) ** 2)))); }
+      else sc.push(cIndex(pr, ho.map((i) => t[i]), ho.map((i) => e[i]), null));
+    }
+    kept.push({ name: spec.name, fms, cv: L.mean(sc), pred: (z, x) => L.mean(fms.map((m) => m.score(z, x))) });
+  });
+  const nEst = Math.max(1, Math.floor(frac * lib.length + 1e-9));
+  let pool;
+  if (regressor) {
+    const best = Math.min(...kept.map((k) => k.cv)); kept.forEach((k) => (k.rel = best / k.cv)); pool = kept.filter((k) => k.rel >= 0.66);
+    if (pool.length > nEst) {
+      const errs = pool.map((k) => Z.map((z, i) => (k.pred(z, X[i]) - t[i]) ** 2)), dv = diversity(errs, minCorr);
+      pool.forEach((k, i) => (k.final = k.rel + dv[i])); pool = pool.map((k, i) => i).sort((a, b) => pool[b].final - pool[a].final || a - b).slice(0, nEst).map((i) => pool[i]);
+    }
+    return { kind: "time", lib: kept, chosen: pool.map((k) => k.name), score: (z, x) => L.mean(pool.map((k) => k.pred(z, x))) };
+  }
+  pool = kept.filter((k) => k.cv >= 0.2); const mx = Math.max(...pool.map((k) => k.cv)); pool.forEach((k) => (k.rel = k.cv / mx));
+  return {
+    kind: "risk", lib: kept, nEst, batch: true,
+    scores(Zs, Xs) {               // the selection depends on the correlations of the predictions on the samples being predicted
+      const cols = pool.map((k) => Zs.map((z, i) => k.pred(z, Xs[i])));
+      let pick = L.range(pool.length);
+      if (pool.length > nEst) { const dv = diversity(cols, minCorr); pick = pick.sort((a, b) => pool[b].rel + dv[b] - (pool[a].rel + dv[a]) || a - b).slice(0, nEst); }
+      this.chosen = pick.map((i) => pool[i].name);
+      const rk = pick.map((i) => rankdata(cols[i]));
+      return Zs.map((z, i) => L.mean(rk.map((r) => r[i])));
+    },
+  };
+}
+const RISK_LIB = [
+  { name: "Cox", fit: (Z, X, t, e) => fitCox(Z, t, e, 0, "breslow") },
+  { name: "Coxnet", fit: (Z, X, t, e) => fitCoxnet(Z, t, e, 0.9, 0.05) },
+  { name: "boosting depth 1", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "coxph", lr: 0.1, B: 100, depth: 1, drop: 0 }, R) },
+  { name: "boosting depth 2", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "coxph", lr: 0.1, B: 100, depth: 2, drop: 0 }, R) },
+  { name: "boosting depth 3", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "coxph", lr: 0.1, B: 100, depth: 3, drop: 0 }, R) },
+  { name: "componentwise boosting", fit: (Z, X, t, e) => fitCGB(Z, t, e, { loss: "coxph", lr: 0.1, B: 100 }) },
+  { name: "tree depth 4", fit: (Z, X, t, e, R) => fitSurvForest(Z, t, e, { B: 1, bootstrap: false, maxDepth: 4, minSplit: 6, minLeaf: 3, maxFeat: 6, random: false }, R) },
+  { name: "forest 50", fit: (Z, X, t, e, R) => fitSurvForest(Z, t, e, { B: 50, bootstrap: true, maxDepth: 1e9, minSplit: 6, minLeaf: 10, maxFeat: 2, random: false }, R) },
+  { name: "extra trees 50", fit: (Z, X, t, e, R) => fitSurvForest(Z, t, e, { B: 50, bootstrap: true, maxDepth: 1e9, minSplit: 6, minLeaf: 10, maxFeat: 2, random: true }, R) },
+  { name: "fast SVM", fit: (Z, X, t, e, R) => fitFastSVM(Z, t, e, 1, 1, R) },
+];
+const TIME_LIB = [
+  { name: "IPCRidge α=1", fit: (Z, X, t, e) => fitIPCRidge(Z, t, e, 1) },
+  { name: "IPCRidge α=10", fit: (Z, X, t, e) => fitIPCRidge(Z, t, e, 10) },
+  { name: "IPCRidge α=100", fit: (Z, X, t, e) => fitIPCRidge(Z, t, e, 100) },
+  { name: "SVM regression", fit: (Z, X, t, e, R) => fitFastSVM(Z, t, e, 1, 0, R) },
+  { name: "SVM rank+regression", fit: (Z, X, t, e, R) => fitFastSVM(Z, t, e, 1, 0.5, R) },
+  { name: "boosting squared d3", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "squared", lr: 0.1, B: 100, depth: 3, drop: 0 }, R) },
+  { name: "boosting squared d1", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "squared", lr: 0.1, B: 100, depth: 1, drop: 0 }, R) },
+  { name: "boosting ipcwls", fit: (Z, X, t, e, R) => fitGB(Z, t, e, { loss: "ipcwls", lr: 0.1, B: 100, depth: 3, drop: 0 }, R) },
+  { name: "componentwise squared", fit: (Z, X, t, e) => fitCGB(Z, t, e, { loss: "squared", lr: 0.1, B: 100 }) },
+  { name: "componentwise ipcwls", fit: (Z, X, t, e) => fitCGB(Z, t, e, { loss: "ipcwls", lr: 0.1, B: 100 }) },
+];
+function fitStacking(Z, t, e, bases) {        // meta Cox on the bases' in-sample risk scores (no cross-fitting, as in sksurv)
+  const F = (z, x) => bases.map((m) => m.score(z, x)), meta = fitCox(Z.map((z) => F(z)), t, e, 0, "breslow");
+  return { kind: "risk", beta: meta.beta, score: (z, x) => meta.score(F(z, x)), curve: (z, x, times) => meta.curve(F(z, x), null, times) };
+}
+
+// ===================== the lab =====================
+const MODELS = [
+  { key: "km", group: "nonparametric", name: "Kaplan–Meier", label: "kaplan_meier_estimator / SurvivalFunctionEstimator", knobs: ["kmCI"], cheap: true },
+  { key: "na", group: "nonparametric", name: "Nelson–Aalen", label: "nelson_aalen_estimator", knobs: [], cheap: true },
+  { key: "cens", group: "nonparametric", name: "censoring distribution", label: "CensoringDistributionEstimator + ipc_weights", knobs: [], board: false },
+  { key: "cif", group: "nonparametric", name: "cumulative incidence", label: "cumulative_incidence_competing_risks", knobs: [], board: false },
+  { key: "cox", group: "linear_model", name: "CoxPH", label: "CoxPHSurvivalAnalysis", knobs: ["coxA", "coxT"], cheap: true },
+  { key: "coxnet", group: "linear_model", name: "Coxnet", label: "CoxnetSurvivalAnalysis", knobs: ["cnR", "cnA"], cheap: true },
+  { key: "ipcr", group: "linear_model", name: "IPCRidge", label: "IPCRidge", knobs: ["ipA"], cheap: true },
+  { key: "st", group: "tree", name: "SurvivalTree", label: "SurvivalTree", knobs: ["stD", "stL"], cheap: true },
+  { key: "et", group: "tree", name: "ExtraSurvivalTree", label: "ExtraSurvivalTree", knobs: ["etD", "etL"], cheap: true },
+  { key: "rsf", group: "ensemble", name: "RandomSurvivalForest", label: "RandomSurvivalForest", knobs: ["rfB", "rfL", "rfF"] },
+  { key: "ests", group: "ensemble", name: "ExtraSurvivalTrees", label: "ExtraSurvivalTrees", knobs: ["xsB", "xsL", "xsF"] },
+  { key: "gb", group: "ensemble", name: "GradientBoosting", label: "GradientBoostingSurvivalAnalysis", knobs: ["gbL", "gbR", "gbB", "gbD", "gbP", "gbW"] },
+  { key: "cgb", group: "ensemble", name: "ComponentwiseGB", label: "ComponentwiseGradientBoostingSurvivalAnalysis", knobs: ["cgL", "cgR", "cgB", "cgW"], cheap: true },
+  { key: "naive", group: "svm", name: "NaiveSurvivalSVM", label: "NaiveSurvivalSVM", knobs: ["nvA"] },
+  { key: "hinge", group: "svm", name: "HingeLossSurvivalSVM", label: "HingeLossSurvivalSVM", knobs: ["hgA", "hgP"] },
+  { key: "fast", group: "svm", name: "FastSurvivalSVM", label: "FastSurvivalSVM", knobs: ["fsA", "fsR"] },
+  { key: "kfast", group: "svm", name: "FastKernelSurvivalSVM", label: "FastKernelSurvivalSVM", knobs: ["kfA", "kfK"] },
+  { key: "minlip", group: "svm", name: "Minlip", label: "MinlipSurvivalAnalysis", knobs: ["mlA", "mlP"] },
+  { key: "stack", group: "meta", name: "Stacking", label: "Stacking (meta Cox on CoxPH + forest + boosting)", knobs: [] },
+  { key: "es", group: "meta", name: "EnsembleSelection", label: "EnsembleSelection (10 risk models)", knobs: ["enN", "enC"] },
+  { key: "esr", group: "meta", name: "EnsembleSelectionRegressor", label: "EnsembleSelectionRegressor (10 time models)", knobs: ["erN", "erC"] },
+];
+const BY = Object.fromEntries(MODELS.map((m, i) => [m.key, { ...m, i }]));
+const lg = (s) => ({ min: -3, max: 2, step: 0.5, value: 0, fmt: (v) => L.fmt(10 ** v, v < 0 ? 3 : 0), ...s });
+const depthFmt = (v) => (v >= 16 ? "None" : v);
+const ui = L.controls("#ctl", {
+  seed: { label: "data seed", min: 1, max: 20, step: 1, value: 1 },
+  ntr: { label: "training patients", min: 100, max: 600, step: 50, value: 300 },
+  cens: { label: "drop-out per year (censoring)", min: 0, max: 0.6, step: 0.05, value: 0.15 },
+  nu: { label: "nonlinearity of the true risk", min: 0, max: 1, step: 0.1, value: 1 },
+  auct: { label: "AUC at time t (years)", min: 0.5, max: 4, step: 0.25, value: 2 },
+  model: { type: "select", label: "model", value: "cox", wide: true, options: Object.fromEntries(MODELS.map((m) => [m.key, m.group + " · " + m.label])) },
+  kmCI: { type: "check", label: "log-log 95% band (conf_type)", value: true },
+  coxA: { label: "alpha (ridge penalty)", min: 0, max: 5, step: 1, value: 0, fmt: (v) => [0, 0.1, 1, 10, 100, 1000][v] },
+  coxT: { type: "select", label: "ties", options: { breslow: "breslow", efron: "efron" }, value: "breslow" },
+  cnR: { label: "l1_ratio", min: 0.1, max: 1, step: 0.1, value: 0.5 },
+  cnA: { label: "alpha", min: -3, max: -0.3, step: 0.1, value: -1.7, fmt: (v) => L.fmt(10 ** v, 3) },
+  ipA: lg({ label: "alpha (ridge)", min: -2, max: 3 }),
+  stD: { label: "max_depth", min: 1, max: 16, step: 1, value: 16, fmt: depthFmt },
+  stL: { label: "min_samples_leaf", min: 1, max: 50, step: 1, value: 3 },
+  etD: { label: "max_depth", min: 1, max: 16, step: 1, value: 16, fmt: depthFmt },
+  etL: { label: "min_samples_leaf", min: 1, max: 50, step: 1, value: 3 },
+  rfB: { label: "n_estimators", min: 10, max: 200, step: 10, value: 100 },
+  rfL: { label: "min_samples_leaf", min: 1, max: 50, step: 1, value: 3 },
+  rfF: { type: "select", label: "max_features", options: { sqrt: "sqrt (2 of 6)", all: "None (all 6)" }, value: "sqrt" },
+  xsB: { label: "n_estimators", min: 10, max: 200, step: 10, value: 100 },
+  xsL: { label: "min_samples_leaf", min: 1, max: 50, step: 1, value: 3 },
+  xsF: { type: "select", label: "max_features", options: { sqrt: "sqrt (2 of 6)", all: "None (all 6)" }, value: "sqrt" },
+  gbL: { type: "select", label: "loss", options: { coxph: "coxph (risk + curves)", squared: "squared (log time)", ipcwls: "ipcwls (log time)" }, value: "coxph" },
+  gbR: { label: "learning_rate", min: 0.05, max: 1, step: 0.05, value: 0.1 },
+  gbB: { label: "n_estimators", min: 10, max: 300, step: 10, value: 100 },
+  gbD: { label: "max_depth", min: 1, max: 6, step: 1, value: 3 },
+  gbP: { label: "dropout_rate", min: 0, max: 0.5, step: 0.05, value: 0 },
+  gbW: { type: "check", label: "ipcwls: pass sample_weight = ipc_weights", value: false },
+  cgL: { type: "select", label: "loss", options: { coxph: "coxph (risk + curves)", squared: "squared (log time)", ipcwls: "ipcwls (log time)" }, value: "coxph" },
+  cgR: { label: "learning_rate", min: 0.05, max: 1, step: 0.05, value: 0.1 },
+  cgB: { label: "n_estimators", min: 10, max: 500, step: 10, value: 100 },
+  cgW: { type: "check", label: "ipcwls: pass sample_weight = ipc_weights", value: false },
+  nvA: lg({ label: "alpha (= C of LinearSVC)" }),
+  hgA: lg({ label: "alpha (box bound)" }),
+  hgP: { type: "select", label: "pairs", options: { nearest: "nearest", next: "next", all: "all (sksurv default)" }, value: "nearest" },
+  fsA: lg({ label: "alpha" }),
+  fsR: { label: "rank_ratio (1 = ranking only)", min: 0, max: 1, step: 0.1, value: 1 },
+  kfA: lg({ label: "alpha" }),
+  kfK: { type: "select", label: "kernel", options: { rbf: "rbf (γ = 1/6)", clinical: "clinical kernel", linear: "linear" }, value: "rbf" },
+  mlA: lg({ label: "alpha", min: -2, max: 2 }),
+  mlP: { type: "select", label: "pairs", options: { nearest: "nearest (default)", next: "next" }, value: "nearest" },
+  enN: { label: "n_estimators (share of 10 kept)", min: 0.1, max: 1, step: 0.1, value: 0.2 },
+  enC: { label: "min_correlation", min: 0, max: 1, step: 0.05, value: 0.6 },
+  erN: { label: "n_estimators (share of 10 kept)", min: 0.1, max: 1, step: 0.1, value: 0.2 },
+  erC: { label: "min_correlation", min: 0, max: 1, step: 0.05, value: 0.6 },
+}, onKnob);
+const pa = new L.Plot("#a", { height: 230, pad: { l: 50, b: 34 } }), pb = new L.Plot("#b", { height: 230, xlim: [0, 5], ylim: [0, 1.02], pad: { l: 50, b: 34 } });
+pa.ondraw = draw; pb.ondraw = draw;
+let tr, te, lt, Gt, fits = {}, gen = 0, pick = -1, base = {};
+function knobOwner(k) { return MODELS.find((m) => m.knobs.includes(k)); }
+function rng(key) { return L.Random(1000 * ui.v.seed + 17 * BY[key].i + 3); }
+function ten(v) { return 10 ** v; }
+function treeOpts(D, Lf, extra) { return { B: 1, bootstrap: false, maxDepth: D >= 16 ? 1e9 : D, minSplit: 6, minLeaf: Lf, maxFeat: 6, random: false, ...extra }; }
+function build(key) {                       // returns a fitted model: { kind: risk|time, score(z, x), curve? }
+  const v = ui.v, Z = tr.Z, t = tr.t, e = tr.e, R = rng(key);
+  switch (key) {
+    case "km": return { kind: "risk", score: () => 0, curve: (z, x, times) => times.map((d) => stepAt(lt.ut, lt.S, d, 1)) };
+    case "na": return { kind: "risk", score: () => 0, curve: (z, x, times) => times.map((d) => Math.exp(-stepAt(lt.ut, lt.H, d, 0))) };
+    case "cox": return fitCox(Z, t, e, [0, 0.1, 1, 10, 100, 1000][v.coxA], v.coxT);
+    case "coxnet": return fitCoxnet(Z, t, e, v.cnR, ten(v.cnA));
+    case "ipcr": return fitIPCRidge(Z, t, e, ten(v.ipA));
+    case "st": return fitSurvForest(Z, t, e, treeOpts(v.stD, v.stL), R);
+    case "et": return fitSurvForest(Z, t, e, treeOpts(v.etD, v.etL, { random: true }), R);
+    case "rsf": return fitSurvForest(Z, t, e, treeOpts(16, v.rfL, { B: v.rfB, bootstrap: true, maxFeat: v.rfF === "sqrt" ? 2 : 6 }), R);
+    case "ests": return fitSurvForest(Z, t, e, treeOpts(16, v.xsL, { B: v.xsB, bootstrap: true, maxFeat: v.xsF === "sqrt" ? 2 : 6, random: true }), R);
+    case "gb": return fitGB(Z, t, e, { loss: v.gbL, lr: v.gbR, B: v.gbB, depth: v.gbD, drop: v.gbP, weighted: v.gbW }, R);
+    case "cgb": return fitCGB(Z, t, e, { loss: v.cgL, lr: v.cgR, B: v.cgB, weighted: v.cgW });
+    case "naive": return fitNaiveSVM(Z, t, e, ten(v.nvA), R);
+    case "hinge": return fitHinge(Z, t, e, ten(v.hgA), v.hgP, R);
+    case "fast": return fitFastSVM(Z, t, e, ten(v.fsA), v.fsR, R);
+    case "kfast": return fitKernelSVM(Z, tr.X, t, e, ten(v.kfA), v.kfK, R);
+    case "minlip": return fitMinlip(Z, t, e, ten(v.mlA), v.mlP);
+    case "stack": return fitStacking(Z, t, e, ["cox", "rsf", "gb"].map((k) => ensure(k).m));
+    case "es": return fitEnsemble(Z, tr.X, t, e, RISK_LIB, v.enN, v.enC, R, false);
+    case "esr": return fitEnsemble(Z, tr.X, t, e, TIME_LIB, v.erN, v.erC, R, true);
+  }
+  return null;
+}
+function evaluate(m) {                      // test-set predictions, curves and the four scores
+  const raw = m.batch ? m.scores(te.Z, te.X) : te.Z.map((z, i) => m.score(z, te.X[i]));
+  const risk = raw.map((s) => (m.kind === "time" ? -s : s));
+  const f = { m, raw, risk, Sg: null, Sc: null };
+  if (m.curve) { f.Sg = te.Z.map((z, i) => m.curve(z, te.X[i], GRID)); f.Sc = te.Z.map((z, i) => m.curve(z, te.X[i], CG)); f.ibs = intBrier(f.Sg, te, Gt); }
+  f.c = cIndex(risk, te.t, te.e, null); f.uno = unoC(risk, te, Gt); f.auc = dynAUC(risk, te, Gt, 365 * ui.v.auct);
+  const med = [...risk].sort((a, b) => a - b)[Math.floor(risk.length / 2)];
+  f.lr = logrank2(te.t, te.e, risk.map((r) => r > med));
+  return f;
+}
+function ensure(key) {
+  if (!fits[key] && BY[key].board !== false) { const t0 = performance.now(), m = build(key); fits[key] = evaluate(m); fits[key].ms = performance.now() - t0; }
+  return fits[key];
+}
+function fitAll() { for (const m of MODELS) ensure(m.key); }
+function schedule() {                       // fit the rest in the background, cheap models first
+  const g = ++gen, todo = MODELS.filter((m) => m.board !== false).sort((a, b) => (b.cheap ? 1 : 0) - (a.cheap ? 1 : 0)).map((m) => m.key);
+  const pump = () => { if (g !== gen) return; const k = todo.find((q) => !fits[q]); if (!k) { board(); return; } ensure(k); board(); if (fits[k].Sc) draw(); setTimeout(pump, 0); };
+  setTimeout(pump, 0);
+}
+function init() {
+  const v = ui.v;
+  tr = makeData(v.seed, v.ntr, v.cens, v.nu); te = makeData(v.seed + 500, 400, v.cens, v.nu); standardize(tr, te);
+  lt = lifeTable(tr.t, tr.e); Gt = Gfun(lt); fits = {};
+  const tm = { kind: "risk", score: (z, x) => logHaz(x, v.nu), curve: (z, x, times) => times.map((d) => trueS(logHaz(x, v.nu), d)) };
+  base.truth = evaluate(tm);
+  if (pick < 0) { const md = [...te.eta].sort((a, b) => a - b)[te.n >> 1]; pick = L.argmin(te.eta.map((h, i) => Math.abs(h - md) + (te.e[i] ? 0 : 9))); }
+  showKnobs(); ensure(v.model === "stack" ? "cox" : v.model); if (v.model === "stack") ensure("stack");
+  schedule();
+}
+function showKnobs() {
+  const cur = BY[ui.v.model];
+  for (const m of MODELS) for (const k of m.knobs) ui.els[k].closest(".ctl").style.display = m.key === cur.key ? "" : "none";
+  if (cur.key === "gb") ui.els.gbW.closest(".ctl").style.display = ui.v.gbL === "ipcwls" ? "" : "none";
+  if (cur.key === "cgb") ui.els.cgW.closest(".ctl").style.display = ui.v.cgL === "ipcwls" ? "" : "none";
+}
+function onKnob(k, v) {
+  if (["seed", "ntr", "cens", "nu"].includes(k)) { init(); draw(); return; }
+  if (k === "auct") { for (const f of [base.truth, ...Object.values(fits)]) f.auc = dynAUC(f.risk, te, Gt, 365 * v.auct); draw(); return; }
+  if (k === "model") { showKnobs(); if (BY[v.model].board !== false) ensure(v.model); draw(); return; }
+  if (k === "kmCI") { draw(); return; }
+  const own = knobOwner(k); if (!own) return;
+  delete fits[own.key]; if (["cox", "rsf", "gb"].includes(own.key)) delete fits.stack;
+  showKnobs(); ensure(own.key); draw(); schedule();
+}
+// ---------- drawing ----------
+const yrs = (d) => d / 365;
+function rowsSorted() {
+  const rows = MODELS.filter((m) => m.board !== false).map((m) => ({ key: m.key, name: m.name, f: fits[m.key] }));
+  rows.sort((a, b) => (b.f ? b.f.c : -1) - (a.f ? a.f.c : -1));
+  return [{ key: "truth", name: "truth (true log-hazard)", f: base.truth }, ...rows];
+}
+function board() {
+  const sel = ui.v.model, cell = (f, k, d = 3) => (f && f[k] != null ? L.fmt(f[k], d) : f ? "–" : "…");
+  document.getElementById("lb").innerHTML = `<table class="lbt"><tr><th>model (400 test patients)</th><th>C-index</th><th>IPCW C</th><th>AUC ${ui.v.auct} y</th><th>IBS</th><th>fit ms</th></tr>` +
+    rowsSorted().map((r) => `<tr data-k="${r.key}" class="${r.key === sel ? "sel" : ""} ${r.key === "truth" ? "truth" : ""}"><td>${r.name}</td><td>${cell(r.f, "c")}</td><td>${cell(r.f, "uno")}</td><td>${cell(r.f, "auc")}</td><td>${cell(r.f, "ibs")}</td><td>${r.f && r.f.ms != null ? Math.round(r.f.ms) : r.key === "truth" ? "" : "…"}</td></tr>`).join("") + "</table>";
+}
+document.getElementById("lb").addEventListener("click", (ev) => { const tr_ = ev.target.closest("tr[data-k]"); if (!tr_ || tr_.dataset.k === "truth") return; ui.set("model", tr_.dataset.k); onKnob("model", ui.v); });
+function patientText(i) {
+  const x = te.X[i], f = (v) => { const r = Math.round(v * 10) / 10; return (r >= 0 ? "+" : "−") + Math.abs(r).toFixed(1); };
+  return `test patient ${i}: age ${f(x[0])} SD, marker A ${f(x[1])}, marker B ${f(x[2])}, ${x[3] ? "treated" : "untreated"}, grade ${x[4]}; ${te.e[i] ? "died" : te.cause[i] === 2 ? "died of another cause" : "censored"} at ${(te.t[i] / 365).toFixed(2)} y`;
+}
+function detail(key, f) {
+  const m = f && f.m, nm = (b) => b.map((v, j) => `${FEAT[j]} ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`).join(", ");
+  switch (key) {
+    case "km": return "No covariates: every patient gets the same curve. The band is the log-log 95% interval from the Greenwood variance.";
+    case "na": return "Nelson–Aalen adds up deaths ÷ number at risk; exp(−H) is almost the Kaplan–Meier curve.";
+    case "cox": case "coxnet": return `β per SD: ${nm(m.beta)}` + (key === "coxnet" ? ` · ${m.beta.filter((b) => b !== 0).length} of 6 non-zero (alpha_max = ${L.fmt(m.amax, 3)})` : ` · ${m.iters} Newton steps`);
+    case "ipcr": return `log-time coefficients: ${nm(m.beta)} · censored patients get weight 0, events 1/Ĝ(t)`;
+    case "st": case "et": return `${m.trees[0].leaves} leaves, depth ${m.trees[0].depth}; each leaf predicts its Kaplan–Meier curve`;
+    case "rsf": case "ests": return `${m.trees.length} trees, on average ${L.fmt(L.mean(m.trees.map((q) => q.leaves)), 0)} leaves each`;
+    case "gb": return ui.v.gbL === "coxph" ? "Each tree fits the martingale residuals of the current Cox-type score; curves use a Breslow baseline." : "Trees fit the residuals of log time; predict() returns exp(score), a time.";
+    case "cgb": return `coefficients (intercept, ${FEAT.join(", ")}): ${m.coef.map((c) => c.toFixed(2)).join(", ")}`;
+    case "naive": case "fast": return `w: ${nm(m.w)} · ${m.pairs} comparable pairs, ${m.active} inside the margin` + (key === "fast" && ui.v.fsR < 1 ? `, intercept ${m.b.toFixed(2)}` : "");
+    case "hinge": return `w: ${nm(m.w)} · ${m.pairs} pairs, ${m.sv} support pairs`;
+    case "kfast": return `${m.pairs} comparable pairs, ${m.iters} Newton steps (${m.cg} conjugate-gradient steps)`;
+    case "minlip": return `w: ${nm(m.w)} · ${m.pairs} pairs (time in days), ${m.iters} ADMM steps`;
+    case "stack": return `meta-Cox weights on the in-sample risk of CoxPH, forest, boosting: ${m.beta.map((b) => b.toFixed(3)).join(", ")}`;
+    case "es": return `CV C-index: ${m.lib.map((k) => k.name + " " + k.cv.toFixed(3)).join(", ")} · keeps ${m.nEst}: ${(m.chosen || []).join(" + ")}`;
+    case "esr": return `CV error (RMSE of log time): ${m.lib.map((k) => k.name + " " + k.cv.toFixed(2)).join(", ")} · keeps: ${m.chosen.join(" + ")}`;
+  }
+  return "";
+}
+function draw() {
+  const key = ui.v.model, cur = BY[key], f = fits[key], col = L.col;
+  pa.clear();
+  const leg1 = [];
+  let capA = "";
+  if (key === "km" || key === "na") {
+    pa.setLimits([0, 5], [0, 1.02]); pa.axes({ xlabel: "years", ylabel: "survival (training data)" });
+    const xs = lt.ut.map(yrs);
+    if (ui.v.kmCI && key === "km") {
+      const lo = [], hi = []; lt.S.forEach((s, k) => { const se = Math.sqrt(lt.V[k]) / Math.abs(Math.log(s)), ll = Math.log(-Math.log(s)); lo.push(s > 0 && s < 1 ? Math.exp(-Math.exp(ll + 1.96 * se)) : s); hi.push(s > 0 && s < 1 ? Math.exp(-Math.exp(ll - 1.96 * se)) : s); });
+      pa.band(xs, lo, hi, { color: col("s1"), alpha: 0.18 }); leg1.push({ label: "95% band", color: col("s1"), kind: "box" });
+    }
+    const avg = CG.map((d) => L.mean(tr.X.map((x) => trueS(logHaz(x, ui.v.nu), d))));
+    pa.line(CG.map(yrs), avg, { color: col("ink"), width: 2, dash: [5, 4] });
+    pa.line(xs, Array.from(lt.H, (h) => Math.exp(-h)), { color: col("s2"), width: 1.6 });
+    pa.line(xs, Array.from(lt.S), { color: col("s1"), width: 2 });
+    leg1.unshift({ label: "Kaplan–Meier", color: col("s1"), kind: "line" }, { label: "exp(−Nelson–Aalen)", color: col("s2"), kind: "line" }, { label: "true average survival", color: col("ink"), kind: "dash" });
+    capA = `${tr.n} training patients, ${L.sum(tr.e)} deaths. Kaplan–Meier at 2 years: ${stepAt(lt.ut, lt.S, 730, 1).toFixed(3)}, exp(−Nelson–Aalen): ${Math.exp(-stepAt(lt.ut, lt.H, 730, 0)).toFixed(3)}.`;
+  } else if (key === "cens") {
+    const w = tr.t.map((d, i) => (tr.e[i] ? 1 / Gt(d) : null)), mx = Math.max(...w.filter((q) => q));
+    pa.setLimits([0, 5], [0, Math.max(2, mx * 1.1)]); pa.axes({ xlabel: "years", ylabel: "IPC weight 1 / Ĝ(t)" });
+    pa.line(CG.filter((d) => d <= 1825).map(yrs), CG.filter((d) => d <= 1825).map((d) => 1 / Math.max(1e-9, Gt(d))), { color: col("s2"), width: 2 });
+    pa.points(tr.t.map((d, i) => [yrs(d), w[i]]).filter((q) => q[1] != null), { r: 3, color: col("s1") });
+    leg1.push({ label: "1 / Ĝ(t)", color: col("s2"), kind: "line" }, { label: "weight of each training death", color: col("s1"), kind: "dot" });
+    capA = `Ĝ(t) is a Kaplan–Meier curve of the censoring times (reverse=True). Ĝ(2 y) = ${Gt(730).toFixed(3)}, Ĝ(4 y) = ${Gt(1460).toFixed(3)}: a death late in follow-up stands in for the censored patients like it, so it counts up to ${mx.toFixed(2)}×.`;
+  } else if (key === "cif") {
+    const ut = lt.ut, K = ut.length, c1 = [], c2 = []; let s = 1, a1 = 0, a2 = 0;
+    for (let k = 0; k < K; k++) { let n = 0, d1 = 0, d2 = 0; tr.t.forEach((d, i) => { if (d >= ut[k]) n++; if (d === ut[k]) { if (tr.cause[i] === 1) d1++; if (tr.cause[i] === 2) d2++; } }); a1 += (s * d1) / n; a2 += (s * d2) / n; s *= 1 - (d1 + d2) / n; c1.push(a1); c2.push(a2); }
+    pa.setLimits([0, 5], [0, 1]); pa.axes({ xlabel: "years", ylabel: "cumulative incidence" });
+    const xs = ut.map(yrs);
+    pa.line(xs, Array.from(lt.S, (q) => 1 - q), { color: col("s1"), width: 1.6, dash: [5, 4] });
+    pa.line(xs, c1, { color: col("s1"), width: 2.2 }); pa.line(xs, c2, { color: col("s2"), width: 2.2 });
+    leg1.push({ label: "disease death (Aalen–Johansen)", color: col("s1"), kind: "line" }, { label: "death from other causes", color: col("s2"), kind: "line" }, { label: "1 − Kaplan–Meier, other causes censored", color: col("s1"), kind: "dash" });
+    const k5 = bsr(ut, 1825) - 1;
+    capA = `At 5 years: disease ${c1[k5].toFixed(3)}, other causes ${c2[k5].toFixed(3)}. 1 − Kaplan–Meier says ${(1 - lt.S[k5]).toFixed(3)}: it pretends the other-cause deaths could still die of the disease.`;
+  } else if (f) {
+    const ys = f.risk.map((r) => (cur && f.m.kind === "time" ? -Math.log(-r) : r)), lo = Math.min(...ys), hi = Math.max(...ys), pd = (hi - lo) * 0.06 || 1;
+    const xs = te.eta, xl = Math.min(...xs), xh = Math.max(...xs);
+    pa.setLimits([xl - 0.2, xh + 0.2], [lo - pd, hi + pd]);
+    pa.axes({ xlabel: "true log-hazard of the test patient", ylabel: f.m.kind === "time" ? "−log predicted time" : "risk score (predict)" });
+    const ev = [], ce = []; xs.forEach((x, i) => (te.e[i] ? ev : ce).push([x, ys[i]]));
+    pa.points(ce, { r: 2.6, color: col("s1"), ring: false, alpha: 0.35 }); pa.points(ev, { r: 2.6, color: col("s1"), alpha: 0.85 });
+    pa.marker(xs[pick], ys[pick], { r: 7 });
+    leg1.push({ label: "died", color: col("s1"), kind: "dot" }, { label: "censored (faint)", color: L.rgba(col("s1"), 0.35), kind: "dot" });
+    capA = `${cur.name}: C-index ${f.c.toFixed(3)} — the share of comparable test pairs it puts in the right order. Click a dot to choose a patient.`;
+  } else capA = "fitting…";
+  L.legend("#leg1", leg1); document.getElementById("capA").textContent = capA;
+  // lower plot: the chosen patient's predicted curves
+  pb.clear(); pb.axes({ xlabel: "years", ylabel: "survival of the chosen patient" });
+  const xc = CG.map(yrs), others = MODELS.filter((m) => m.key !== key && fits[m.key] && fits[m.key].Sc);
+  for (const m of others) pb.line(xc, fits[m.key].Sc[pick], { color: col("ink2"), width: 1.1, alpha: 0.3 });
+  if (fits.km && fits.km.Sc && key !== "km") pb.line(xc, fits.km.Sc[pick], { color: col("ink2"), width: 1.2, dash: [2, 3] });
+  pb.line(xc, CG.map((d) => trueS(te.eta[pick], d)), { color: col("ink"), width: 2.2, dash: [6, 4] });
+  const leg2 = [{ label: "true curve", color: col("ink"), kind: "dash" }, { label: "other models", color: L.rgba(col("ink2"), 0.4), kind: "line" }, { label: "Kaplan–Meier", color: col("ink2"), kind: "dash" }];
+  let capB = patientText(pick) + ". ";
+  if (f && f.Sc) { pb.line(xc, f.Sc[pick], { color: col("s2"), width: 2.6 }); leg2.splice(1, 0, { label: cur.name, color: col("s2"), kind: "line" }); }
+  else if (f && f.m.kind === "time") { const T = yrs(f.raw[pick]); if (T < 5) pb.vline(T, { color: col("s2"), width: 2.2 }); leg2.splice(1, 0, { label: cur.name + ": predicted time", color: col("s2"), kind: "line" }); capB += `${cur.name} predicts a time, not a curve: ${T.toFixed(2)} years.`; }
+  else if (f) capB += `${cur.name} only predicts a risk score (no curve); its rank for this patient: ${1 + f.risk.filter((r) => r > f.risk[pick]).length} of ${te.n}.`;
+  if (te.e[pick] || te.t[pick] < 1826) pb.vline(yrs(te.t[pick]), { color: col(te.e[pick] ? "s8" : "ink2"), width: 1, dash: [3, 3] });
+  L.legend("#leg2", leg2); document.getElementById("capB").textContent = capB;
+  // readouts
+  if (cur.board === false) {
+    const ws = tr.t.map((d, i) => (tr.e[i] ? 1 / Gt(d) : 0)).filter((q) => q);
+    L.readout("#ro", key === "cens" ? { "Ĝ(2 y)": Gt(730).toFixed(3), "smallest event weight": L.fmt(Math.min(...ws), 2), "largest event weight": L.fmt(Math.max(...ws), 2), "censored": L.pct(1 - L.mean(tr.e), 0) }
+      : { "deaths (disease)": L.sum(tr.e), "deaths (other causes)": tr.cause.filter((c) => c === 2).length, "censored": tr.cause.filter((c) => c === 0).length });
+  } else if (f) L.readout("#ro", { "C-index": f.c.toFixed(3), "IPCW C (τ 4 y)": f.uno.toFixed(3), [`AUC at ${ui.v.auct} y`]: f.auc.toFixed(3), "integrated Brier": f.ibs != null ? f.ibs.toFixed(3) : "no curve", "log-rank χ², riskier half": L.fmt(f.lr, 1), "fit": Math.round(f.ms) + " ms" });
+  document.getElementById("det").textContent = cur.board === false ? "" : detail(key, f);
+  board();
+}
+pa.interact({ click(x, y) { const f = fits[ui.v.model]; if (!f) return; const ys = f.risk.map((r) => (f.m.kind === "time" ? -Math.log(-r) : r)); const k = pa.nearest(te.eta.map((q, i) => [q, ys[i]]), x, y, 30); if (k >= 0) { pick = k; draw(); } } });
+init(); draw();
+
+// ---- mechanism flow: eight of the lab's training patients go through risk sets, three objectives, two kinds of prediction and two scores ----
+(() => {
+  const ids = L.range(8).sort((a, b) => tr.t[a] - tr.t[b]), n = 8;
+  const t8 = ids.map((i) => tr.t[i]), e8 = ids.map((i) => tr.e[i]), z8 = ids.map((i) => tr.Z[i]), x8 = ids.map((i) => tr.X[i]);
+  const cox = fitCox(tr.Z, tr.t, tr.e, 0, "breslow"), eta = z8.map((z) => cox.score(z));
+  const comp = L.range(n).map((i) => L.range(n).map((j) => (i !== j && e8[i] && (t8[i] < t8[j] || (t8[i] === t8[j] && !e8[j])) ? 1 : 0)));
+  const nComp = L.sum(comp.map((r) => L.sum(r))), first = e8.indexOf(1), share = L.range(n).map((j) => (t8[j] >= t8[first] ? Math.exp(eta[j]) : 0));
+  const tot = L.sum(share), mart = Array.from(negGrad("coxph", eta, t8, e8));
+  // best log-rank split of the eight (at least 2 patients per side)
+  let best = { z: -1 };
+  for (let f = 0; f < 6; f++) {
+    const vs = [...new Set(z8.map((z) => z[f]))].sort((a, b) => a - b);
+    for (let k = 0; k < vs.length - 1; k++) {
+      const thr = (vs[k] + vs[k + 1]) / 2, g = z8.map((z) => z[f] <= thr), nl = g.filter(Boolean).length;
+      if (nl < 2 || n - nl < 2) continue;
+      const ut = [...new Set(t8.filter((_, i) => e8[i]))]; let U = 0, V = 0;
+      for (const u of ut) { let N = 0, NL = 0, D = 0, DL = 0; t8.forEach((v, i) => { if (v >= u) { N++; if (g[i]) NL++; if (v === u && e8[i]) { D++; if (g[i]) DL++; } } }); U += DL - (D * NL) / N; if (N > 1) V += (NL / N) * (1 - NL / N) * ((N - D) / (N - 1)) * D; }
+      const z = V > 0 ? Math.abs(U) / Math.sqrt(V) : 0; if (z > best.z) best = { z, f, thr, g };
+    }
+  }
+  const raw = best.thr * Math.sqrt(L.variance(tr.X.map((x) => x[best.f]), 0)) + L.mean(tr.X.map((x) => x[best.f]));
+  const svm = fitFastSVM(tr.Z, tr.t, tr.e, 1, 1, L.Random(5)), s8 = z8.map((z) => L.dot(svm.w, z));
+  const pairs = []; comp.forEach((r, i) => r.forEach((c, j) => { if (c) pairs.push([i, j, s8[j] - s8[i]]); }));
+  const viol = pairs.filter((q) => q[2] < 1).length, wts = t8.map((d, i) => (e8[i] ? 1 / Gt(d) : 0));
+  const conc = pairs.filter(([i, j]) => eta[i] > eta[j]).length, TB = 1095;
+  const Sb = z8.map((z) => cox.curve(z, null, [TB])[0]), curves = [0, 3, 7].map((i) => cox.curve(z8[i], null, CG));
+  const bs = L.range(n).map((i) => (t8[i] <= TB && e8[i] ? { w: 1 / Gt(t8[i]), err: Sb[i] ** 2, s: "died" } : t8[i] > TB ? { w: 1 / Gt(TB), err: (1 - Sb[i]) ** 2, s: "alive" } : { w: 0, err: 0, s: "unknown" }));
+  const BS = L.mean(bs.map((b) => b.w * b.err));
+  const lay = (g) => { const x0 = 62, x1 = g.W * 0.55, top = 36, bot = g.H - 30, h = (bot - top) / n; return { x0, x1, top, bot, h, X: (d) => x0 + (Math.min(d, 1826) / 1826) * (x1 - x0), Y: (i) => top + (i + 0.5) * h, RX: g.W * 0.6, RW: g.W * 0.4 - 12 }; };
+  function lanes(g, p, o = {}) {
+    const l = lay(g);
+    for (let k = 0; k <= 5; k++) { g.line([[l.x0 + (k / 5) * (l.x1 - l.x0) * (1825 / 1826), l.bot], [l.x0 + (k / 5) * (l.x1 - l.x0) * (1825 / 1826), l.bot + 4]], { color: "axis", lw: 1 }); g.text(l.x0 + (k / 5) * (l.x1 - l.x0), l.bot + 13, k + " y", { size: 10.5, color: "ink2" }); }
+    for (let i = 0; i < n; i++) {
+      const y = l.Y(i), xe = g.lerp(l.x0, l.X(t8[i]), Math.min(1, p)), on = o.on ? o.on(i) : true, tone = o.tone ? o.tone(i) : "s1";
+      g.text(l.x0 - 8, y, "P" + (i + 1), { size: 11, align: "right", color: on ? "ink" : "ink2", alpha: on ? 1 : 0.5 });
+      g.line([[l.x0, y], [xe, y]], { color: on ? tone : "grid", lw: 4, alpha: on ? 0.8 : 0.6 });
+      if (p >= 1) { if (e8[i]) g.dot(l.X(t8[i]), y, 5, { tone: on ? tone : "ink2" }); else g.ring(l.X(t8[i]), y, 5, { tone: on ? "ink2" : "grid", lw: 2 }); }
+      if (o.tag) { const s = o.tag(i); if (s) g.chip(Math.min(l.X(t8[i]) + 10, l.x1 + 4), y, s, { tone: o.tagTone ? o.tagTone(i) : "s1", align: "left", size: 10.5 }); }
+    }
+    return l;
+  }
+  const yr = (d) => (d / 365).toFixed(2);
+  const steps = [
+    { how: 0, title: "Censored data", dur: 3.5,
+      text: `Eight of the lab's training patients, sorted by time. ${L.sum(e8)} died (filled dot); ${n - L.sum(e8)} were censored (ring): they left the study alive, so we only know that their death comes later. Every estimator gets exactly this: features, an event flag and a time.`,
+      draw(g, p) { lanes(g, g.seg(p, 0, 0.8)); const l = lay(g); g.text(l.RX, l.top + 4, "y = (event, time)", { size: 12, bold: true, align: "left" }); ids.forEach((_, i) => g.text(l.RX, l.Y(i), `(${e8[i] ? "True " : "False"}, ${t8[i]} days)`, { size: 11, mono: true, align: "left", alpha: g.seg(p, 0.5, 1) })); } },
+    { how: 1, title: "Risk sets and comparable pairs", dur: 4.5,
+      text: `At the first death (P${first + 1}, ${yr(t8[first])} y) all eight are at risk. A pair is comparable when the patient with the shorter time died: ${nComp} of the 28 pairs. The pair P${e8.indexOf(1) + 1}–P${n} counts, but no pair whose shorter member was censored does.`,
+      draw(g, p) {
+        const l = lay(g), tc = g.lerp(0, t8[n - 1], g.seg(p, 0, 0.6));
+        lanes(g, 1, { on: (i) => t8[i] >= tc });
+        g.line([[l.X(tc), l.top - 4], [l.X(tc), l.bot]], { color: "s2", lw: 2, dash: [4, 3] });
+        g.text(l.X(tc), l.top - 10, `at risk: ${t8.filter((v) => v >= tc).length}`, { size: 11, color: "s2", bold: true });
+        const m = g.matrix(l.RX, l.top + 18, Math.min(l.RW, l.bot - l.top - 30), Math.min(l.RW, l.bot - l.top - 30), comp, { lo: 0, hi: 1, tone: "s1", alpha: g.seg(p, 0.5, 1) });
+        g.text(l.RX, l.top + 6, "comparable (row died first)", { size: 11, align: "left", bold: true, alpha: g.seg(p, 0.5, 1) });
+        for (let i = 0; i < n; i++) g.text(l.RX - 9, m.cell(i, 0)[1], "P" + (i + 1), { size: 10.5, color: "ink2", alpha: g.seg(p, 0.5, 1) });
+      } },
+    { how: 2, title: "Cox: each death against its risk set", dur: 5,
+      text: `The partial likelihood asks, at every death, what share of the risk set's total $e^{x^\\top\\beta}$ the patient who died holds. At P${first + 1}'s death that share is ${(share[first] / tot).toFixed(2)} (1/8 would mean no information). Boosting with the Cox loss fits its next tree to the martingale residuals on the right: deaths minus expected deaths so far.`,
+      draw(g, p) {
+        const l = lanes(g, 1, { on: (i) => t8[i] >= t8[first], tag: (i) => (share[i] ? "e^η=" + Math.exp(eta[i]).toFixed(2) : null), tagTone: (i) => (i === first ? "s2" : "s1") });
+        const a = g.seg(p, 0.45, 1), bw = l.RW, y0 = l.top + 20, hh = (l.bot - y0) / n;
+        g.text(l.RX, l.top + 4, "martingale residual δ − Ĥ e^f", { size: 11, bold: true, align: "left", alpha: a });
+        const mx = Math.max(...mart.map(Math.abs)), mid = l.RX + bw / 2;
+        g.line([[mid, y0], [mid, l.bot]], { color: "axis", lw: 1, alpha: a });
+        mart.forEach((r, i) => { const w = (r / mx) * (bw / 2 - 6) * a, y = y0 + (i + 0.5) * hh; g.box(Math.min(mid, mid + w), y - hh * 0.3, Math.abs(w), hh * 0.6, { tone: r > 0 ? "s8" : "s3", r: 3, lw: 1 }); g.text(mid + (r > 0 ? -6 : 6), y, r.toFixed(2), { size: 10.5, align: r > 0 ? "right" : "left", alpha: a }); });
+      } },
+    { how: 2, title: "Trees: the log-rank split", dur: 4.5,
+      text: `A survival tree tries every threshold and keeps the one whose two groups have the most different survival. For these eight it is ${FEAT[best.f]} ≤ ${raw.toFixed(2)} with a log-rank statistic of ${best.z.toFixed(2)}. Each side then splits again, and a leaf predicts the Kaplan–Meier curve of its patients.`,
+      draw(g, p) {
+        const a = g.seg(p, 0.3, 1), l = lanes(g, 1, { tone: (i) => (a > 0 ? (best.g[i] ? "s3" : "s2") : "s1") });
+        g.box(l.RX + 10, l.top + 30, l.RW - 20, 44, { tone: "s7", text: `${FEAT[best.f]} ≤ ${raw.toFixed(2)} ?`, sub: `|Z| = ${best.z.toFixed(2)}`, alpha: a });
+        const cy = l.top + 120, lx = l.RX + l.RW * 0.25, rx = l.RX + l.RW * 0.75;
+        g.arrow(l.RX + l.RW / 2, l.top + 74, lx, cy - 22, { p: a, color: "s3" }); g.arrow(l.RX + l.RW / 2, l.top + 74, rx, cy - 22, { p: a, color: "s2" });
+        g.box(lx - 44, cy - 20, 88, 40, { tone: "s3", text: "yes", sub: best.g.filter(Boolean).length + " patients", alpha: a });
+        g.box(rx - 44, cy - 20, 88, 40, { tone: "s2", text: "no", sub: best.g.filter((q) => !q).length + " patients", alpha: a });
+      } },
+    { how: 2, title: "SVM pairs and IPC weights", dur: 5,
+      text: `A survival SVM wants every comparable pair ordered with a margin: the survivor's score $w^\\top x$ at least 1 above the one who died. Here ${viol} of the ${pairs.length} pairs violate the margin and pay their squared shortfall. Regression models instead weight each death by $1/\\hat G(t)$ (chips), from ${Math.min(...wts.filter((q) => q)).toFixed(2)} to ${Math.max(...wts).toFixed(2)}.`,
+      draw(g, p) {
+        const l = lanes(g, 1, { tag: (i) => (e8[i] ? "×" + wts[i].toFixed(2) : null), tagTone: () => "s4" });
+        const a = g.seg(p, 0.2, 1), lo = Math.min(...s8), hi = Math.max(...s8), ax = (s) => l.RX + 14 + ((s - lo) / (hi - lo || 1)) * (l.RW - 28), y = l.top + 90;
+        g.text(l.RX, l.top + 4, "SVM score wᵀx (longer survival →)", { size: 11, bold: true, align: "left", alpha: a });
+        g.line([[l.RX + 8, y], [l.RX + l.RW - 8, y]], { color: "axis", lw: 1.5, alpha: a });
+        pairs.forEach(([i, j, gap], k) => { if (k * 1 > pairs.length * g.seg(p, 0.3, 1)) return; const bad = gap < 1; g.arrow(ax(s8[i]), y - 8, ax(s8[j]), y - 8, { bend: -0.25 - 0.02 * (k % 5), color: bad ? "s8" : "s3", lw: bad ? 1.8 : 1, alpha: bad ? 0.9 : 0.45, head: 5 }); });
+        const ord = L.range(n).sort((i, j) => s8[i] - s8[j]); ord.forEach((i, k) => { g.dot(ax(s8[i]), y, 5, { tone: e8[i] ? "s1" : "ink2", alpha: a }); g.text(ax(s8[i]), y + 14 + (k % 3) * 12, "P" + (i + 1), { size: 10.5, color: e8[i] ? "s1" : "ink2", alpha: a }); });
+        g.text(l.RX, y + 62, "red: pair inside the margin", { size: 10.5, color: "s8", align: "left", alpha: a });
+      } },
+    { how: 3, title: "Two kinds of prediction", dur: 4,
+      text: "Most models only give a risk score: higher means an earlier death, and the unit means nothing. The Cox model with its Breslow baseline, the trees, forests and Cox-type boosting also give a whole survival curve per patient (right: P1, P4 and P8).",
+      draw(g, p) {
+        const l = lanes(g, 1, { tag: (i) => "η=" + eta[i].toFixed(2), tagTone: () => "s7" });
+        const a = g.seg(p, 0.3, 1), x0 = l.RX + 6, y0 = l.top + 14, w = l.RW - 10, h = l.bot - y0 - 14;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1, alpha: a });
+        g.text(x0 + 4, y0 - 6, "S(t | x) from the Cox model", { size: 11, bold: true, align: "left", alpha: a });
+        curves.forEach((c, k) => { const pts = CG.map((d, q) => [x0 + (d / 1840) * w, y0 + h - c[q] * h]).slice(0, Math.max(2, Math.round(CG.length * g.seg(p, 0.3, 1)))); g.line(pts, { color: ["s1", "s2", "s3"][k], lw: 2, alpha: a }); g.text(pts[pts.length - 1][0] - 2, pts[pts.length - 1][1] - 9, "P" + [1, 4, 8][k], { size: 10.5, color: ["s1", "s2", "s3"][k], align: "right", alpha: a }); });
+      } },
+    { how: 4, title: "C-index: count ordered pairs", dur: 4.5,
+      text: `For each comparable pair, did the patient who died first get the higher Cox risk score? Here ${conc} of ${nComp} pairs are in the right order (green), a C-index of ${(conc / nComp).toFixed(2)} on the training patients. The IPCW version weights each pair by $1/\\hat G(t_i)^2$.`,
+      draw(g, p) {
+        const l = lanes(g, 1, { tag: (i) => "η=" + eta[i].toFixed(2), tagTone: () => "s7" });
+        const M = comp.map((r, i) => r.map((c, j) => (c ? (eta[i] > eta[j] ? 1 : -1) : 0))), a = g.seg(p, 0.2, 1), sz = Math.min(l.RW, l.bot - l.top - 40);
+        const mm = g.matrix(l.RX, l.top + 18, sz, sz, M.map((r) => r.map(() => 0)), { lo: 0, hi: 1, tone: "grid", alpha: a });
+        let shown = 0; const lim = Math.round(nComp * g.seg(p, 0.2, 0.9));
+        M.forEach((r, i) => r.forEach((v, j) => { if (v && shown++ < lim) { const [cx, cy] = mm.cell(i, j); g.box(cx - mm.cw / 2 + 1, cy - mm.ch / 2 + 1, mm.cw - 2, mm.ch - 2, { fill: v > 0 ? "s3" : "s8", stroke: v > 0 ? "s3" : "s8", r: 2, lw: 1 }); } }));
+        g.text(l.RX, l.top + 6, `C = ${Math.min(conc, lim)} / ${nComp}`, { size: 12, bold: true, align: "left", alpha: a });
+      } },
+    { how: 4, title: "Brier score with censoring weights", dur: 5,
+      text: `At 3 years the Cox curve predicts a survival probability for each patient. Deaths before 3 years should have predicted 0, survivors past it 1; the squared errors are weighted by $1/\\hat G$, and ${bs.map((b, i) => (b.s === "unknown" ? "P" + (i + 1) : null)).filter(Boolean).join(", ") || "nobody"}, censored before 3 years, has an unknown status and weight 0. The average is a Brier score of ${BS.toFixed(3)}; integrating over time gives the IBS.`,
+      draw(g, p) {
+        const l = lanes(g, 1, { on: (i) => bs[i].s !== "unknown", tag: (i) => "S=" + Sb[i].toFixed(2), tagTone: (i) => (bs[i].s === "died" ? "s8" : bs[i].s === "alive" ? "s3" : "ink2") });
+        const xt = l.X(TB); g.line([[xt, l.top - 4], [xt, l.bot]], { color: "s4", lw: 2, dash: [4, 3] }); g.text(xt, l.top - 10, "t = 3 y", { size: 11, color: "s4", bold: true });
+        const a = g.seg(p, 0.3, 1), y0 = l.top + 20, hh = (l.bot - y0) / n, mx = Math.max(...bs.map((b) => b.w * b.err), 1e-9);
+        g.text(l.RX, l.top + 4, "weight × squared error", { size: 11, bold: true, align: "left", alpha: a });
+        bs.forEach((b, i) => { const y = y0 + (i + 0.5) * hh, w = ((b.w * b.err) / mx) * (l.RW - 70) * a; g.box(l.RX, y - hh * 0.3, Math.max(1, w), hh * 0.6, { tone: b.s === "died" ? "s8" : b.s === "alive" ? "s3" : "grid", r: 3, lw: 1, alpha: a }); g.text(l.RX + w + 6, y, b.s === "unknown" ? "weight 0" : (b.w * b.err).toFixed(3), { size: 10.5, align: "left", alpha: a }); });
+      } },
+  ];
+  L.flow({ title: "Watch eight censored patients go through the toolbox", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
+</script>
+</body></html>
