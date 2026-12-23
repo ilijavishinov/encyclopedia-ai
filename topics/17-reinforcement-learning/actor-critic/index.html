@@ -145,5 +145,63 @@ function noise(pr, V) { // spread of the learning signal at START: full return v
   return `return ±${L.fmt(L.std(g), 2)}, n-step ±${L.fmt(L.std(a), 2)}`;
 }
 curves(); init(); draw();
+// ---- mechanism flow: two A2C updates of an own small run (3 workers, n = 8, other knobs at the lab's start) ----
+(() => {
+  const NW = 3, NS = 8, o = { N: NW, n: NS, la: 0.4, lc: 0.1, beta: 0.01, luck: 0.2 }, sm = new Sim("a2c", o, 7), snaps = [];
+  sm.learn = function (ws, th, V) { const sn = { segs: ws.map((w) => w.seg.slice()), th: th.slice(), V: V.slice() }; Sim.prototype.learn.call(this, ws, th, V); sn.th2 = this.th.slice(); sn.V2 = this.V.slice(); snaps.push(sn); };
+  while (sm.ticks * NW < 1600 || sm.ticks % NS) sm.tick(); snaps.length = 0; while (snaps.length < 2) sm.tick();
+  const U = snaps.map((sn) => ({ ...sn, rows: sn.segs.map((seg) => { let G = 0; const out = []; for (let i = seg.length - 1; i >= 0; i--) { const [s, a, r, s2, end] = seg[i]; if (end) G = 0; else if (i === seg.length - 1) G = sn.V[s2]; G = r + GAMMA * G; out.unshift({ s, a, r, s2, end, G, v: sn.V[s], A: G - sn.V[s] }); } return out; }) }));
+  const u0 = U[0], R0 = u0.rows[0], last = R0[R0.length - 1];
+  const f2 = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2), TW = ["s2", "s5", "s4"];
+  function corridor(g, y, h, { label, vals = null, vals2 = null, u = 1, tone = "s1", max = 1 } = {}) {
+    const x0 = 64, cw = (g.W - x0 - 10) / S;
+    for (let s = 0; s < S; s++) { const x = x0 + s * cw, endc = s === 0 || s === S - 1;
+      g.box(x + 1, y, cw - 2, h, { fill: endc ? g.a(s ? "s3" : "s4", 0.3) : "surface", stroke: "grid", r: 3, lw: 1 });
+      if (vals && !endc) { const v = vals2 ? g.lerp(vals[s], vals2[s], u) : vals[s], bh = (h - 4) * L.clamp(v / max, 0, 1); g.box(x + 4, y + h - 2 - bh, cw - 8, bh, { tone, r: 2 }); } }
+    if (label) g.text(x0 - 6, y + h / 2, label, { size: 10.5, color: "ink2", align: "right" });
+    return (s) => x0 + (s + 0.5) * cw;
+  }
+  const ends = (g, y) => { const x0 = 64, cw = (g.W - x0 - 10) / S; g.text(x0 + cw / 2, y, "+0.3", { size: 10.5, color: "ink2" }); g.text(x0 + (S - 0.5) * cw, y, "+1", { size: 10.5, color: "ink2" }); g.text(x0 + (START + 0.5) * cw, y, "start", { size: 10.5, color: "ink2" }); };
+  function table(g, rows, k, x0, w) {
+    const cols = ["step", "cell", "move", "reward", "target G", "critic V", "advantage"], cw = w / cols.length, y0 = 110, rh = Math.min(24, (g.H - y0 - 8) / (rows.length + 1));
+    cols.forEach((c, j) => g.text(x0 + (j + 0.5) * cw, y0, c, { size: 11, bold: true, color: "ink2" }));
+    rows.forEach((r, i) => { const y = y0 + (i + 1) * rh, vis = [1, 1, 1, 1, k.G(i), k.V, k.A(i)];
+      [String(i + 1), String(r.s), r.a ? "→" : "←", f2(r.r), r.G.toFixed(2), r.v.toFixed(2), f2(r.A)].forEach((t, j) => g.text(x0 + (j + 0.5) * cw, y, t, { size: 11.5, mono: true, alpha: vis[j], color: j === 6 ? (r.A >= 0 ? "good" : "bad") : "ink", bold: j === 6 })); });
+  }
+  const steps = [
+    { how: 0, title: "Three workers play 8 steps each", dur: 4.5,
+      text: "An own small run (3 workers instead of the lab's 8, after 1,600 warm-up steps). The corridor has a snack (+0.3) on the left and a feast (+1) on the right; every step also gets a random ±0.2 of luck. Each worker plays 8 steps with the current actor.",
+      draw(g, p) { const h = 30, gap = (g.H - 40 - NW * h) / NW; ends(g, 14);
+        u0.rows.forEach((rows, w) => { const y = 26 + w * (h + gap), X = corridor(g, y, h, { label: `worker ${w + 1}` }), k = Math.min(rows.length, g.seg(p, 0, 0.9) * rows.length);
+          const pts = [[X(rows[0].s), y + h / 2]]; for (let i = 0; i < Math.floor(k); i++) pts.push([X(rows[i].end ? (rows[i].s2 === 0 ? 0 : S - 1) : rows[i].s2), y + h / 2 + ((i % 2) * 6 - 3)]);
+          g.line(pts, { color: TW[w], lw: 2, alpha: 0.7 }); const q = pts[pts.length - 1]; g.dot(q[0], q[1], 7, { tone: TW[w] }); }); } },
+    { how: 1, title: "Targets: real rewards plus the critic's last guess", dur: 4.5,
+      text: `For worker 1, going backwards: the segment stopped in cell ${last.end ? "an end" : last.s2}, where the critic guesses ${last.end ? "nothing (episode over)" : u0.V[last.s2].toFixed(2)}. Each earlier target is $G_t=r_t+\\gamma G_{t+1}$ with $\\gamma=0.97$.`,
+      draw(g, p) { ends(g, 14); const X = corridor(g, 26, 30, { label: "worker 1" }); R0.forEach((r, i) => g.dot(X(r.s), 41, 4, { tone: "s2", alpha: 0.6 })); g.dot(X(last.end ? (last.s2 ? S - 1 : 0) : last.s2), 41, 8, { tone: "s7" });
+        const n = R0.length; table(g, R0, { G: (i) => g.seg(p, 0.1 + (0.75 * (n - 1 - i)) / n, 0.1 + (0.75 * (n - i)) / n), V: 0.25, A: () => 0 }, 10, g.W - 20); } },
+    { how: 2, title: "Advantage = target − critic's value", dur: 3.5,
+      text: `Subtract what the critic expected in each cell. Positive (green) means the move went better than expected. Worker 1's advantages: ${R0.map((r) => f2(r.A)).join(", ")}.`,
+      draw(g, p) { ends(g, 14); const X = corridor(g, 26, 30, { label: "worker 1" }); R0.forEach((r) => g.dot(X(r.s), 41, 4, { tone: "s2", alpha: 0.6 }));
+        table(g, R0, { G: () => 1, V: g.seg(p, 0, 0.3), A: (i) => g.seg(p, 0.3 + i * 0.06, 0.45 + i * 0.06) }, 10, g.W - 20); } },
+    { how: 3, title: "Actor: make good moves more likely", dur: 4,
+      text: "Using all 24 steps of the three workers, each cell's logit moves by learning rate × advantage × (move − P(right)). The bars are P(go right) per cell, before → after this one update; only visited cells change.",
+      draw(g, p) { ends(g, 14); const u = g.seg(p, 0.2, 0.8), pr = Array.from(u0.th, sig), pr2 = Array.from(u0.th2, sig), X = corridor(g, 26, g.H - 70, { label: "", vals: pr, vals2: pr2, u, tone: "s1" });
+        for (let s = 1; s < S - 1; s++) { const d = pr2[s] - pr[s]; if (Math.abs(d) > 0.003) g.text(X(s), g.H - 32, (d > 0 ? "+" : "−") + Math.abs(100 * d).toFixed(0) + "%", { size: 10.5, bold: true, color: d > 0 ? "good" : "bad", alpha: u }); }
+        g.text(g.W / 2, g.H - 12, "bars: P(go right) in each cell", { size: 11, color: "ink2" }); } },
+    { how: 4, title: "Critic: move each value toward its target", dur: 4,
+      text: "The critic's value of each visited cell moves a step (rate 0.1) toward the average of its targets. Purple bars: the critic's values before → after; dots: this update's targets.",
+      draw(g, p) { ends(g, 14); const u = g.seg(p, 0.25, 0.85), top = 1.05, X = corridor(g, 26, g.H - 60, { vals: u0.V, vals2: u0.V2, u, tone: "s7", max: top });
+        const y0 = 26 + g.H - 60 - 2, hh = g.H - 64; u0.rows.flat().forEach((r) => g.dot(X(r.s), y0 - hh * L.clamp(r.G / top, 0, 1), 3.5, { tone: "ink", alpha: g.seg(p, 0, 0.25) * 0.8 }));
+        g.text(g.W / 2, g.H - 14, "bars: critic V per cell (0 to 1) · dots: targets G", { size: 11, color: "ink2" }); } },
+    { how: 5, title: "Throw the data away and play again", dur: 4.5,
+      text: "The 24 steps came from the old actor, so they are deleted. The workers play the next 8 steps with the new actor, and a second update follows. Over thousands of updates the bars climb towards 'always go right'.",
+      draw(g, p) { const u1 = U[1], h = 26, gap = 10; ends(g, 14);
+        u1.rows.forEach((rows, w) => { const y = 26 + w * (h + gap), X = corridor(g, y, h, { label: `worker ${w + 1}` }), k = g.seg(p, 0, 0.5) * rows.length; const pts = [[X(rows[0].s), y + h / 2]];
+          for (let i = 0; i < Math.floor(k); i++) pts.push([X(rows[i].end ? (rows[i].s2 === 0 ? 0 : S - 1) : rows[i].s2), y + h / 2 + ((i % 2) * 6 - 3)]); g.line(pts, { color: TW[w], lw: 2, alpha: 0.7 }); g.dot(...pts[pts.length - 1], 6, { tone: TW[w] }); });
+        const yb = 26 + NW * (h + gap) + 8, v = g.seg(p, 0.55, 0.95); corridor(g, yb, g.H - yb - 24, { label: "", vals: Array.from(u1.th, sig), vals2: Array.from(u1.th2, sig), u: v, tone: "s1" });
+        g.text(g.W / 2, g.H - 10, "P(go right) after update 1 → update 2", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch A2C run: workers play, the critic judges, the actor adjusts", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

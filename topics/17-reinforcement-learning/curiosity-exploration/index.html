@@ -129,5 +129,48 @@ function draw() {
   L.readout("#ro", { "cells seen": L.pct(A.seen.length / FREE.length, 0), "steps spent at the TV": L.pct(A.tv / A.t, 0), "reward first found": A.first ? "step " + A.first : "not yet", "times reached": A.goals, [`first found, median of ${RUNS}: random / count / curiosity / RND`]: ["eps", "count", "icm", "rnd"].map(med).join(" / ") });
 }
 reset(); curves(); draw();
+// ---- mechanism flow: an own count-bonus agent (lab knobs, TV on, seed 1) exploring the house step by step ----
+(() => {
+  const B = makeAgent("count", 1), REC = []; let first = 0;
+  const snap = () => REC.push({ t: B.t, c: B.c, b: Float32Array.from(B.b), n: Float32Array.from(B.n), V: Float32Array.from(B.V), goals: B.goals, seen: B.seen.length });
+  snap(); while (B.t < 3000) { step(B); if (B.goals && !first) first = B.t; if (B.t <= Math.max(200, first + 20) || B.t === 3000) snap(); }
+  const at2 = (t) => REC.reduce((best, r) => (Math.abs(r.t - t) < Math.abs(best.t - t) ? r : best), REC[0]), T1 = 30, R1 = at2(T1), RF = REC[REC.length - 1];
+  const near = (a, b) => Math.abs((a % W) - (b % W)) + Math.abs(Math.floor(a / W) - Math.floor(b / W)) <= 1;
+  const path = (t0, t1) => { let out = []; REC.filter((r) => r.t >= t0 && r.t <= t1).forEach((r) => { if (out.length && !near(out[out.length - 1], r.c)) out = []; out.push(r.c); }); return out; };
+  const ex = R1.c, nx = R1.n[ex], f2 = (v) => v.toFixed(2);
+  function house(g, val, { tone = "s4", max = 1, trail = null, agent = null, label = null } = {}) {
+    const cs = Math.min((g.W * 0.72) / W, (g.H - 34) / H), x0 = 10, y0 = 24, P = (c) => [x0 + ((c % W) + 0.5) * cs, y0 + (H - 0.5 - Math.floor(c / W)) * cs];
+    for (let c = 0; c < NC; c++) { const [x, y] = P(c), wall = at(c % W, Math.floor(c / W)) === "#";
+      const v = val && !wall ? val(c) : null; g.ctx.fillStyle = wall ? g.c("ink2") : v != null ? g.a(tone, 0.06 + 0.84 * clip(v / max, 0, 1)) : g.c("grid"); g.ctx.fillRect(x - cs / 2 + 1, y - cs / 2 + 1, cs - 2, cs - 2); }
+    g.text(...P(START), "S", { size: 11, bold: true }); g.text(...P(GOAL), "★", { size: 15 }); TV.forEach((c) => g.text(...P(c), "TV", { size: 10, bold: true, color: "ink" }));
+    if (trail && trail.length > 1) g.line(trail.map(P), { color: "s2", lw: 2, alpha: 0.85 }); if (agent != null) g.dot(...P(agent), cs * 0.25, { tone: "s2", stroke: "surface" });
+    if (label) g.text(x0, 12, label, { size: 12, bold: true, align: "left" });
+    return { x1: x0 + W * cs + 14, P, cs };
+  }
+  const side = (g, x, lines, a = 1) => lines.forEach((s, k) => g.wrap(x, 30 + k * 44, s, g.W - x - 8, { size: 11.5, maxLines: 3, alpha: a }));
+  const steps = [
+    { how: 0, title: "A bonus for what is new", dur: 3.5,
+      text: `After ${T1} steps of an own agent (the lab's "count" method, TV on). The bonus of a cell is $1/\\sqrt{n+1}$ for $n$ visits: unseen cells pay 1, the agent's cell (${nx} visits) only ${f2(1 / Math.sqrt(nx + 1))}. The TV pays for each new picture separately.`,
+      draw(g, p) { const r = house(g, (c) => (R1.n[c] ? R1.b[c] : 1) * g.seg(p, 0, 0.7) + (1 - g.seg(p, 0, 0.7)), { agent: R1.c, label: `bonus after ${T1} steps (dark = new)` });
+        side(g, r.x1, [`visited cells: ${R1.seen} of ${FREE.length}`, `bonus here: 1/√(${nx}+1) = ${f2(1 / Math.sqrt(nx + 1))}`, "unseen cells: 1"], g.seg(p, 0.5, 0.9)); } },
+    { how: 1, title: "Values look ahead to the bonus", dur: 4,
+      text: "The bonus ($\\beta=0.1$) is added to the real reward (none yet) and value iteration runs over the cells seen so far; unseen cells (grey) are assumed to stay new. Values (purple) rise toward the unseen cells, so the agent crosses boring rooms to reach them.",
+      draw(g, p) { const sv = FREE.filter((c) => R1.n[c]).map((c) => R1.V[c]), mx = Math.max(...sv), mn = Math.min(...sv), r = house(g, (c) => (R1.n[c] ? (R1.V[c] - mn + 0.05 * (mx - mn)) * g.seg(p, 0.1, 0.7) : null), { tone: "s7", max: 1.05 * (mx - mn), agent: R1.c, label: "value of each seen cell" });
+        side(g, r.x1, [`values of seen cells: ${f2(mn)} to ${f2(mx)}`, `unseen cells assumed: 0.1·1/(1−0.97) = ${f2(0.1 / (1 - GAMMA))}`, "the agent steps to the neighbour with the best bonus + γ·value"], g.seg(p, 0.6, 0.9)); } },
+    { how: 2, title: "Each visit raises the counter, the bonus fades", dur: 4.5,
+      text: `Steps ${T1} to ${T1 + 40}: every cell the agent enters gets $n\\leftarrow n+1$, so its bonus drops (1 → 0.71 → 0.58 …). The map of new things shrinks behind the agent.`,
+      draw(g, p) { const t = Math.round(T1 + 40 * g.seg(p, 0, 0.95)), R = at2(t), r = house(g, (c) => (R.n[c] ? R.b[c] : 1), { trail: path(Math.max(T1, t - 30), t), agent: R.c, label: `bonus at step ${R.t}` });
+        side(g, r.x1, [`step ${R.t}`, `cells seen: ${R.seen}`, `bonus of the agent's cell: ${f2(R.b[R.c])}`]); } },
+    { how: 3, title: "Bored here, it moves on until it finds the star", dur: 4.5,
+      text: first ? `As rooms become familiar the agent pushes into new ones, and at step ${first} it stumbles on the star, the only real reward (+1). Random steps alone never find it in the lab.` : "As rooms become familiar the agent keeps pushing into new ones.",
+      draw(g, p) { const tEnd = first ? first - 1 : 200, t = Math.round(T1 + 40 + (tEnd - T1 - 40) * g.seg(p, 0, 0.9)), R = at2(t), r = house(g, (c) => R.n[c] ? Math.min(1, Math.sqrt(R.n[c]) / 4) : 0, { tone: "s1", trail: path(Math.max(0, t - 40), t), agent: R.c, label: `visits up to step ${R.t}` });
+        side(g, r.x1, [`step ${R.t}`, `cells seen: ${R.seen} of ${FREE.length}`, R.t === first - 1 ? `next step: ★ (step ${first})` : "star not found yet"]); } },
+    { how: 4, title: "When little is new, the real reward takes over", dur: 4,
+      text: `By step ${RF.t} every cell has been seen and the bonuses have faded (at most ${f2(Math.max(...FREE.filter((c) => !TV.has(c)).map((c) => RF.b[c])))} outside the TV, the star pays +1 each time). The values now lead to the star: reached ${RF.goals} times so far.`,
+      draw(g, p) { const mx = Math.max(...FREE.map((c) => RF.V[c])), mn = Math.min(...FREE.map((c) => RF.V[c])), r = house(g, (c) => RF.V[c] - mn + 0.03 * (mx - mn), { tone: "s7", max: 1.03 * (mx - mn), label: `value after ${RF.t} steps: the way to the star` });
+        side(g, r.x1, [`star reached ${RF.goals} times`, `cells seen: ${RF.seen} of ${FREE.length}`], g.seg(p, 0.3, 0.7)); } },
+  ];
+  L.flow({ title: "Watch curiosity run: bonus, values, boredom, discovery", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

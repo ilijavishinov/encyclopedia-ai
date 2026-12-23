@@ -132,5 +132,67 @@ function draw() {
   L.readout("#ro", { "steps": A.t, "return / best possible": L.pct(l[1], 0), "critic − truth now": L.fmt(l[2], 2), "largest critic − truth (after 300 steps)": L.fmt(Math.max(...pk), 2), "a cart started at −0.6 ends at (high hill: 0.6)": (() => { let x = -0.6; for (let i = 0; i < 40; i++) x = clip(x + MOVE * interp(pol.mu, x), -1, 1); return L.fmt(x, 2); })() });
 }
 restart(1200); draw();
+// ---- mechanism flow: one DDPG update, then 200 more (an own copy of the lab's starting run: DDPG, seed 7, after 1,200 steps) ----
+(() => {
+  const keep = A; A = makeAgent(); while (A.t < 1200) step(); const Bg = A;   // same seed and knobs as the lab's run, so the same state
+  const NXg = 41, NAg = 25, GX = L.linspace(-1, 1, NXg), GA = L.linspace(1, -1, NAg);
+  const land = (net) => { const S = new Float64Array(NAg * NXg), Cc = new Float64Array(NAg * NXg); GA.forEach((a, r) => GX.forEach((x, c) => { S[r * NXg + c] = x; Cc[r * NXg + c] = a; })); return Float64Array.from(net.forward(join(S, Cc, NAg * NXg), NAg * NXg)); };
+  const mu = (net) => Float64Array.from(net.forward(Float64Array.from(GX), NXg), Math.tanh);
+  const cl = (n) => { const c = n.clone(); c.g = n.p.map((x) => new Float64Array(x.length)); c.m = n.m.map((x) => x.slice()); c.v = n.v.map((x) => x.slice()); c.t = n.t; return c; };
+  // 1. act once and store
+  const R = L.Random(5), x0 = Bg.x, aMu = Math.tanh(Bg.pi.forward(new Float64Array([x0]), 1)[0]), eps = ui.v.expl * R.n(), a0 = clip(aMu + eps, -1, 1), x1 = clip(x0 + MOVE * a0 + XN * R.n(), -1, 1), r0 = hill(x1) - COST * a0 * a0 + ui.v.noise * R.n();
+  // 2. a batch of 32 old transitions and their targets
+  const idx = L.range(B).map(() => R.int(Bg.t)), s = Float64Array.from(idx, (i) => Bg.D[4 * i]), ac = Float64Array.from(idx, (i) => Bg.D[4 * i + 1]), rw = Float64Array.from(idx, (i) => Bg.D[4 * i + 2]), s2 = Float64Array.from(idx, (i) => Bg.D[4 * i + 3]);
+  const a2 = Float64Array.from(Bg.pt.forward(s2, B), Math.tanh), q2 = Float64Array.from(Bg.qt[0].forward(join(s2, a2, B), B)), y = rw.map((r, k) => r + GAMMA * q2[k]);
+  // 3. one critic step on this batch (on a copy)
+  const qc = cl(Bg.q[0]), pr0 = Float64Array.from(qc.forward(join(s, ac, B), B)); qc.backward(pr0.map((p, k) => (2 * (p - y[k])) / B), B, true); qc.adam(LRQ); const pr1 = Float64Array.from(qc.forward(join(s, ac, B), B));
+  const mse = (p) => L.mean(Array.from(p, (v, k) => (v - y[k]) ** 2));
+  // 4. the actor's uphill direction at a few positions
+  const XP = [-0.8, -0.4, 0, 0.4, 0.8], muP = XP.map((x) => Math.tanh(Bg.pi.forward(new Float64Array([x]), 1)[0])), slope = XP.map((x, k) => { const h = 0.05, f = (a) => Bg.q[0].forward(new Float64Array([x, a]), 1)[0]; return (f(clip(muP[k] + h, -1, 1)) - f(clip(muP[k] - h, -1, 1))) / (2 * h); });
+  const L0 = land(Bg.q[0]), M0 = mu(Bg.pi), T0 = land(Bg.qt[0]);
+  // 5. 200 more steps of the real algorithm
+  const T1 = Bg.t; while (A.t < T1 + 200) step(); const L1 = land(Bg.q[0]), M1 = mu(Bg.pi), T2 = land(Bg.qt[0]); A = keep;
+  const all = [...L0, ...L1], lo = Math.min(...all), hi = Math.max(...all), f2 = (v) => (v >= 0 ? "" : "−") + Math.abs(v).toFixed(2);
+  function heat(g, V, { mu: m = null, mu2 = null, u = 0, pts = null, ptsA = 1, label = "" } = {}) {
+    const w = Math.min(g.W * 0.56, (g.H - 40) * 1.6), h = g.H - 44, x0g = 40, y0 = 14, cw = w / NXg, ch = h / NAg, X = (x) => x0g + ((x + 1) / 2) * w, Y = (a) => y0 + ((1 - a) / 2) * h;
+    for (let r = 0; r < NAg; r++) for (let c = 0; c < NXg; c++) { g.ctx.fillStyle = g.a("s1", 0.05 + 0.85 * clip((V[r * NXg + c] - lo) / (hi - lo), 0, 1)); const xa = Math.round(x0g + c * cw), ya = Math.round(y0 + r * ch); g.ctx.fillRect(xa, ya, Math.round(x0g + (c + 1) * cw) - xa, Math.round(y0 + (r + 1) * ch) - ya); }
+    g.text(x0g + w / 2, y0 + h + 12, "position of the cart", { size: 10.5, color: "ink2" }); g.ctx.save(); g.ctx.translate(x0g - 12, y0 + h / 2); g.ctx.rotate(-Math.PI / 2); g.text(0, 0, "action ← / →", { size: 10.5, color: "ink2" }); g.ctx.restore();
+    if (m) { const pts2 = GX.map((x, i) => [X(x), Y(mu2 ? g.lerp(m[i], mu2[i], u) : m[i])]); g.line(pts2, { color: "surface", lw: 6 }); g.line(pts2, { color: "s2", lw: 3 }); }
+    if (pts) pts.forEach(([x, a, tone]) => g.dot(X(x), Y(a), 3.5, { tone: tone || "ink", alpha: ptsA, stroke: "surface", lw: 1 }));
+    if (label) g.text(x0g + 4, y0 + 10, label, { size: 11.5, align: "left", bold: true, color: "ink" });
+    return { x1: x0g + w + 16, X, Y };
+  }
+  const right = (g, x, lines, a = 1) => lines.forEach(([t, b], k) => g.text(x, 30 + k * 22, t, { size: 12, align: "left", bold: !!b, alpha: a, max: g.W - x - 8 }));
+  const steps = [
+    { how: 0, title: "Act with noise and store the step", dur: 4,
+      text: `An own copy of the lab's starting run (DDPG, seed 7) after 1,200 steps. At position ${f2(x0)} the actor says ${f2(aMu)}; exploration noise adds ${f2(eps)}. The cart moves to ${f2(x1)}, the noisy reward is ${f2(r0)}, and $(s,a,r,s')$ joins the 1,200 stored steps.`,
+      draw(g, p) { const w = g.W - 60, X = (x) => 30 + ((x + 1) / 2) * w, yb = g.H * 0.45;
+        g.line(L.linspace(-1, 1, 120).map((x) => [X(x), yb - 90 * hill(x)]), { color: "s3", lw: 2.2 }); g.line([[30, yb], [30 + w, yb]], { color: "axis" }); g.text(X(0.6), yb - 100, "high hill", { size: 11, color: "ink2" }); g.text(X(-0.6), yb - 56, "low hill", { size: 11, color: "ink2" });
+        const u = g.seg(p, 0.15, 0.6), xc = g.lerp(x0, x1, u); g.box(X(xc) - 14, yb - 8, 28, 16, { tone: "s2", r: 4 }); g.arrow(X(x0), yb + 22, X(x0 + MOVE * aMu), yb + 22, { color: "s2", lw: 2.4, p: g.seg(p, 0, 0.2) }); g.text(X(x0), yb + 36, `actor ${f2(aMu)} + noise ${f2(eps)} = ${f2(a0)}` + (a0 !== aMu + eps ? " (clipped to ±1)" : ""), { size: 11.5, align: x0 > 0 ? "right" : "left" });
+        const v = g.seg(p, 0.65, 0.95), by = g.H - 46, n = 30, cw = (g.W - 60) / n; for (let k = 0; k < n; k++) g.box(30 + k * cw, by, cw - 2, 22, { tone: k === n - 1 ? "s2" : "ink2", alpha: k === n - 1 ? v : 0.35, r: 2 });
+        g.text(30, by - 10, "replay buffer: 1,200 + 1 steps (last 30 shown)", { size: 11, align: "left", color: "ink2" }); g.text(g.W - 30, by - 10, `(${f2(x0)}, ${f2(a0)}, ${f2(r0)}, ${f2(x1)})`, { size: 11, align: "right", mono: true, alpha: v }); } },
+    { how: 1, title: "A random batch and its targets", dur: 4,
+      text: `32 old steps are drawn at random (dots, on the critic's landscape). Each target is $y=r+0.9\\,Q'(s',\\mu'(s'))$, using the slowly moving copies of critic and actor. TD3 would take the lower of two critics here; SAC would also subtract $\\alpha\\log\\pi$.`,
+      draw(g, p) { const k = Math.ceil(g.seg(p, 0, 0.6) * B), hm = heat(g, L0, { mu: M0, pts: L.range(k).map((i) => [s[i], ac[i]]), label: "critic Q(s, a) · orange: actor" });
+        right(g, hm.x1, [["r + 0.9 · Q'(s', μ'(s')) = y", 1], ...L.range(5).map((i) => [`${f2(rw[i])} + 0.9·${f2(q2[i])} = ${f2(y[i])}`])], g.seg(p, 0.5, 0.9)); } },
+    { how: 2, title: "Fit the critic to the targets", dur: 4,
+      text: `The critic's predictions for the 32 pairs move toward their targets by one small gradient step on the squared error (mean ${mse(pr0).toFixed(3)} → ${mse(pr1).toFixed(3)}); thousands of such steps add up. Noisy rewards make the targets noisy too.`,
+      draw(g, p) { const hm = heat(g, L0, { mu: M0, pts: L.range(B).map((i) => [s[i], ac[i]]), ptsA: 0.5 }), u = g.seg(p, 0.3, 0.85), x0r = hm.x1, w = g.W - x0r - 10, rows = 8, rh = (g.H - 50) / rows;
+        const vmin = Math.min(...y.slice(0, rows), ...pr0.slice(0, rows)) - 0.3, vmax = Math.max(...y.slice(0, rows), ...pr0.slice(0, rows)) + 0.3, X = (v) => x0r + ((v - vmin) / (vmax - vmin)) * w;
+        g.text(x0r, 16, "prediction → target (8 of 32)", { size: 11.5, bold: true, align: "left" });
+        for (let i = 0; i < rows; i++) { const yy = 34 + i * rh + rh / 2; g.line([[x0r, yy], [x0r + w, yy]], { color: "grid", lw: 1 }); g.dot(X(y[i]), yy, 4.5, { tone: "s3" }); g.dot(X(g.lerp(pr0[i], pr1[i], u)), yy, 4.5, { tone: "s1" }); }
+        g.text(x0r, g.H - 12, "blue: Q(s, a) · green: target y", { size: 10.5, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Move the actor uphill on the critic", dur: 4,
+      text: `At each position the actor asks which way the critic rises: slope $\\partial Q/\\partial a$ at its action. At ${XP.map((x, k) => `${f2(x)}: ${f2(slope[k])}`).join(", ")}. A positive slope pushes the action to the right, a negative one to the left.`,
+      draw(g, p) { const hm = heat(g, L0, { mu: M0 }), u = g.seg(p, 0.2, 0.8);
+        XP.forEach((x, k) => { const ax = hm.X(x), ay = hm.Y(muP[k]), d = clip(slope[k], -3, 3) * 18; g.dot(ax, ay, 5, { tone: "s2", stroke: "surface" }); g.arrow(ax, ay, ax, ay - d * u, { color: slope[k] > 0 ? "good" : "bad", lw: 2.6, p: u > 0 ? 1 : 0 }); });
+        right(g, hm.x1, [["slope of Q along the action", 1], ...XP.map((x, k) => [`s = ${f2(x)}: ${f2(slope[k])}`])], g.seg(p, 0.5, 0.9)); } },
+    { how: 4, title: "Targets follow slowly; repeat 200 times", dur: 5,
+      text: `The target copies move only $\\tau=2\\%$ toward the trained networks after each update. Then the loop repeats with new steps and new batches: after 200 more updates the critic's landscape and the actor (orange line) have shifted.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.9), V = L0.map((v, i) => g.lerp(v, L1[i], u)), hm = heat(g, V, { mu: M0, mu2: M1, u, label: `step ${Math.round(1200 + 200 * u)}` });
+        right(g, hm.x1, [["after 200 updates", 1], [`actor at −0.6: ${f2(M0[8])} → ${f2(M1[8])}`], [`actor at 0.6: ${f2(M0[32])} → ${f2(M1[32])}`], [`target critic moved ${f2(L.mean(Array.from(T2, (v, i) => Math.abs(v - T0[i]))))} on average`]], g.seg(p, 0.6, 0.95)); } },
+  ];
+  L.flow({ title: "Watch DDPG run: act, replay, fit the critic, climb it, follow slowly", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

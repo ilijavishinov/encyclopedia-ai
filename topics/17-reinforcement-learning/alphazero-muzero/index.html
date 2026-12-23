@@ -146,5 +146,78 @@ function draw() {
   L.readout("#ro", { "games played": A.games, "winning move found: network alone": L.pct(A.now[1], 0), "with search": L.pct(A.now[2], 0), "squares rated correctly": L.pct(A.now[3], 0), "result right after one imagined move": A.mu ? L.pct(im / cnt, 0) : "knows the rules" });
 }
 restart();
+// ---- mechanism flow: one AlphaZero search, one self-play game and one learning step (the lab's network at load, 80 games) ----
+(() => {
+  const C = ui.v.c, SIMS = ui.v.sims, P0 = A.P, V0 = A.v, root = q, R = L.Random(11), NN = n;
+  function mcts(s0, sims, noise, rec) {   // the lab's search (rules known), with a record of every simulation
+    const T = [{ s: s0, P: Float64Array.from(P0[s0]), N: new Float64Array(NA), W: new Float64Array(NA), C: new Int16Array(NA).fill(-1) }], log = [];
+    if (noise) { const g = L.range(NA).map((a) => (NX[s0 * NA + a] >= 0 ? R.n() ** 2 : 0)), t = L.sum(g); for (let a = 0; a < NA; a++) T[0].P[a] = 0.75 * T[0].P[a] + (0.25 * g[a]) / t; }
+    for (let k = 1; k <= sims; k++) { let nd = 0, v; const path = [];
+      for (;;) { const o = T[nd]; let t = 1, best = -1e9, a = 0; for (let i = 0; i < NA; i++) t += o.N[i]; t = C * Math.sqrt(t);
+        for (let i = 0; i < NA; i++) if (o.P[i] > 0) { const m = o.N[i], u = (m ? o.W[i] / m : 0) + (o.P[i] * t) / (1 + m); if (u > best) { best = u; a = i; } }
+        path.push([nd, a]); const ch = o.C[a];
+        if (ch < 0) { const s = NX[o.s * NA + a]; o.C[a] = T.length; T.push({ s, P: s ? Float64Array.from(P0[s]) : null, N: new Float64Array(NA), W: new Float64Array(NA), C: new Int16Array(NA).fill(-1) }); v = V0[s]; break; }
+        if (T[ch].s === 0) { v = -1; break; } nd = ch; }
+      const leafV = v; for (let i = path.length - 1; i >= 0; i--) { v = -v; T[path[i][0]].N[path[i][1]]++; T[path[i][0]].W[path[i][1]] += v; }
+      if (rec) log.push({ states: [s0, ...path.map(([nd2, a]) => NX[T[nd2].s * NA + a])], leafV, rootV: v, N: T[0].N.slice(), W: T[0].W.slice() }); }
+    return { N: T[0].N, W: T[0].W, log };
+  }
+  const S1 = mcts(root, SIMS, false, true), legal = L.range(NA).filter((a) => NX[root * NA + a] >= 0), pi = S1.N.map((v) => v / SIMS), best = argmax(S1.N);
+  // one self-play game from the same square, with root noise and moves drawn by visit counts
+  const GAME = []; { let s = root; while (s) { const r = mcts(s, SIMS, true, false), t = L.sum(r.N), p = r.N.map((v) => v / t); let u = R.u(), a = 0; while (a < NA - 1 && (u -= p[a]) > 0) a++; if (NX[s * NA + a] < 0) a = argmax(p); GAME.push({ s, pi: p, a }); s = NX[s * NA + a]; } GAME.forEach((g, t) => { g.z = (GAME.length - 1 - t) % 2 ? -1 : 1; }); }
+  // a copy of the network learns from this one game (40 Adam steps), the lab's own net stays untouched
+  const cp = new Net(A.f.sz, L.Random(1)); cp.p = A.f.p.map((x) => x.slice()); cp.m = A.f.m.map((x) => x.slice()); cp.v = A.f.v.map((x) => x.slice()); cp.t = A.f.t;
+  const K = GAME.length, X = new Float64Array(K * 2 * NN); GAME.forEach((g, k) => X.set(FE.subarray(g.s * 2 * NN, (g.s + 1) * 2 * NN), k * 2 * NN));
+  for (let it = 0; it < 40; it++) { const o = cp.forward(X, K), D = new Float64Array(K * (NA + 1)); GAME.forEach((g, k) => { const e = k * (NA + 1), p = soft(o, k, NA + 1, g.s), v = Math.tanh(o[e + NA]); for (let a = 0; a < NA; a++) D[e + a] = (p[a] - g.pi[a]) / K; D[e + NA] = (2 * (v - g.z) * (1 - v * v)) / K; }); cp.backward(D, K, true); cp.adam(3e-3); }
+  const o2 = cp.forward(FE.slice(root * 2 * NN, (root + 1) * 2 * NN), 1), P2 = soft(o2, 0, NA + 1, root), v2 = Math.tanh(o2[NA]);
+  const pc = (v) => Math.round(100 * v) + "%", sg = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
+  function board(g, { arrows = [], prior = null, visits = null, star = false, path = null } = {}) {
+    const sz = Math.min(g.H - 30, g.W * 0.42), x0 = 12, y0 = (g.H - sz) / 2, c = sz / NN, ctr = (s) => [x0 + ((s % NN) + 0.5) * c, y0 + sz - (Math.floor(s / NN) + 0.5) * c];
+    for (let s = 0; s < S; s++) { const [x, y] = ctr(s); g.box(x - c / 2 + 1, y - c / 2 + 1, c - 2, c - 2, { fill: s ? "grid" : "s3", stroke: "surface", r: 3, lw: 1, alpha: s ? 0.6 : 1 }); }
+    g.text(...ctr(0), "win", { size: 11, bold: true, color: "#ffffff" });
+    legal.forEach((a) => { const [x, y] = ctr(NX[root * NA + a]); if (visits) g.dot(x, y, (c * 0.46) * Math.sqrt(visits[a]), { tone: "s1" }); if (prior) g.ring(x, y, Math.max(2.5, c * 0.46 * Math.sqrt(prior[a])), { tone: "s2", lw: 2.2 }); if (star && good(root, a)) g.text(x + c * 0.33, y - c * 0.3, "★", { size: 12 }); });
+    if (path) for (let i = 0; i + 1 < path.length; i++) { const a1 = ctr(path[i]), b1 = ctr(path[i + 1]); g.arrow(a1[0], a1[1], b1[0], b1[1], { color: i % 2 ? "s7" : "ink", lw: 2.4, p: path.u == null ? 1 : L.clamp(path.u * (path.length - 1) - i, 0, 1) }); }
+    const [qx, qy] = ctr(root); g.dot(qx, qy, c * 0.24, { tone: "ink" }); g.text(qx, qy + 1, "♛", { size: Math.round(c * 0.32), color: "surface" });
+    return { ctr, x1: x0 + sz + 16 };
+  }
+  function bars(g, x0, rows, { cols, w = g.W - x0 - 10 }) {   // rows: [label, values...]; cols: [{name, tone, max, fmt}]
+    const rh = Math.min(22, (g.H - 34) / rows.length), cw = (w - 56) / cols.length;
+    cols.forEach((cl, j) => g.text(x0 + 56 + j * cw + 2, 14, cl.name, { size: 11, bold: true, align: "left", color: cl.tone === "ink" ? "ink2" : cl.tone }));
+    rows.forEach(([lab, ...vs], i) => { const y = 28 + i * rh; g.text(x0, y + rh / 2, lab, { size: 11.5, align: "left", mono: true });
+      vs.forEach((v, j) => { const cl = cols[j], bx = x0 + 56 + j * cw; if (cl.max) g.box(bx, y + 3, Math.max(1, (cw - 42) * L.clamp(v / cl.max, 0, 1)), rh - 6, { tone: cl.tone, r: 2 }); g.text(cl.max ? bx + (cw - 42) * L.clamp(v / cl.max, 0, 1) + 4 : bx + 4, y + rh / 2, cl.fmt(v), { size: 11, align: "left", mono: true }); }); });
+  }
+  const nm = (a) => "→ " + name(NX[root * NA + a]) + (good(root, a) ? " ★" : "");
+  const steps = [
+    { how: 0, title: "The glance: prior and value from the network", dur: 3.5,
+      text: `The queen is on ${name(root)}, the lab's start square; each turn it moves left, down or diagonally, and whoever reaches the corner wins. After the lab's first 80 games the network rates this square ${sg(V0[root])} for the player to move and spreads its prior (rings) over the ${legal.length} legal moves.`,
+      draw(g, p) { const b = board(g, { prior: P0[root].map((v) => v * g.seg(p, 0.1, 0.7)), star: true }); bars(g, b.x1, legal.map((a) => [nm(a), P0[root][a]]), { cols: [{ name: "prior P", tone: "s2", max: Math.max(...legal.map((a) => P0[root][a])), fmt: pc }] }); } },
+    { how: 1, title: "Simulations 1 to 3: walk down, rate the leaf, back up", dur: 6,
+      text: `Each simulation picks the move with the best value + $c\\cdot$prior/(1+visits), here $c=${C}$, until it reaches a new square. The network rates it and the rating goes back up with its sign flipped at every level (purple arrows are the opponent's moves).`,
+      draw(g, p) { const k = Math.min(2, Math.floor(p * 3)), u = (p * 3) - k, L1 = S1.log[k], path = L1.states.slice(); path.u = g.seg(u, 0, 0.5);
+        const b = board(g, { prior: P0[root], path, visits: (k ? S1.log[k - 1].N : new Float64Array(NA)).map((v) => v / SIMS) });
+        g.text(b.x1, g.H - 28, `simulation ${k + 1}: leaf rated ${sg(L1.leafV)} → root move ${L1.states[1] != null ? name(L1.states[1]) : ""} gets ${sg(L1.rootV)}`, { size: 12, align: "left", bold: true, alpha: g.seg(u, 0.5, 0.8), max: g.W - b.x1 - 8 });
+        const Nn = u > 0.8 ? L1.N : k ? S1.log[k - 1].N : new Float64Array(NA); bars(g, b.x1, legal.map((a) => [nm(a), P0[root][a], Nn[a]]), { cols: [{ name: "prior", tone: "s2", max: 1, fmt: pc }, { name: "visits", tone: "s1", max: 3, fmt: (v) => String(v) }] }); } },
+    { how: 1, title: `All ${SIMS} simulations`, dur: 4.5,
+      text: `After ${SIMS} simulations the visits pile up on ${name(NX[root * NA + best])} (${S1.N[best]} visits, average result ${sg(S1.W[best] / S1.N[best])}). Moves whose consequences look bad lose value and stop being explored; the ★ marks the truly winning moves.`,
+      draw(g, p) { const k = Math.max(0, Math.min(SIMS - 1, Math.floor(g.seg(p, 0, 0.9) * SIMS))), L1 = S1.log[k], b = board(g, { prior: P0[root], visits: L1.N.map((v) => v / SIMS), star: true });
+        g.text(b.x1, g.H - 10, `after simulation ${k + 1}`, { size: 11.5, align: "left", color: "ink2" });
+        bars(g, b.x1, legal.map((a) => [nm(a), L1.N[a], L1.N[a] ? L1.W[a] / L1.N[a] : NaN]), { cols: [{ name: "visits N", tone: "s1", max: Math.max(...S1.N), fmt: (v) => String(v) }, { name: "mean result Q", tone: "ink", fmt: (v) => (isNaN(v) ? "–" : sg(v)) }] }); } },
+    { how: 2, title: "Pick the move by visit counts", dur: 3.5,
+      text: `The move is drawn with probability visits / ${SIMS}: ${name(NX[root * NA + best])} gets ${pc(pi[best])}. In self-play the search also adds a little random noise to the prior at the root, so that other moves get tried now and then.`,
+      draw(g, p) { const b = board(g, { visits: pi, star: true }), [x1, y1] = b.ctr(root), [x2, y2] = b.ctr(NX[root * NA + best]); g.arrow(x1, y1, x2, y2, { color: "ink", lw: 3, p: g.seg(p, 0.5, 0.9) });
+        bars(g, b.x1, legal.map((a) => [nm(a), pi[a]]), { cols: [{ name: "π = N / " + SIMS, tone: "s1", max: Math.max(...pi), fmt: pc }] }); } },
+    { how: 3, title: "A whole game against itself", dur: 4.5,
+      text: `Searching before every move, the program plays from ${name(root)} to the corner in ${GAME.length} moves. Each position is stored with its visit counts $\\pi$ and, once the game ends, the result $z$ from the view of the player to move there.`,
+      draw(g, p) { const path = [...GAME.map((x) => x.s), 0]; path.u = g.seg(p, 0, 0.6); const b = board(g, { path });
+        GAME.forEach((x, i) => { const y = 30 + i * Math.min(26, (g.H - 40) / GAME.length), u = g.seg(p, 0.6 * i / GAME.length, 0.6 * (i + 1) / GAME.length);
+          g.text(b.x1, y, `${i + 1}. ${name(x.s)} → ${name(NX[x.s * NA + x.a])}`, { size: 12, align: "left", mono: true, alpha: u });
+          g.text(b.x1 + 150, y, `π max ${pc(Math.max(...x.pi))}`, { size: 11.5, align: "left", color: "ink2", alpha: u }); g.text(g.W - 14, y, `z = ${x.z > 0 ? "+1" : "−1"}`, { size: 12, align: "right", bold: true, color: x.z > 0 ? "good" : "bad", alpha: g.seg(p, 0.7, 0.9) }); }); } },
+    { how: 4, title: "Learn: prior → visit counts, value → result", dur: 4,
+      text: `The network is trained so its prior moves toward $\\pi$ and its value toward $z$. Here a copy is trained for 40 steps on this one game only (the lab uses batches from many games): on ${name(root)} its value goes ${sg(V0[root])} → ${sg(v2)} (the game's $z=${GAME[0].z > 0 ? "+1" : "-1"}$).`,
+      draw(g, p) { const u = g.seg(p, 0.2, 0.8), mix = P0[root].map((v, a) => g.lerp(v, P2[a], u)), b = board(g, { prior: mix, visits: GAME[0].pi, star: true });
+        bars(g, b.x1, legal.map((a) => [nm(a), GAME[0].pi[a], mix[a]]), { cols: [{ name: "target π", tone: "s1", max: 1, fmt: pc }, { name: "prior before → after", tone: "s2", max: 1, fmt: pc }] }); } },
+  ];
+  L.flow({ title: "Watch AlphaZero run: glance, search, pick, self-play, learn", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

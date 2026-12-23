@@ -142,5 +142,67 @@ function draw() {
   L.readout("#ro", { "accuracy: training / new people": L.pct(S.tr, 0) + " / " + L.pct(S.te, 0), [`members found at ${L.fmt(100 * f, 1)}% false alarms: loss`]: L.pct(l1, 1), "…LiRA": L.pct(l2, 1), "ranking quality (AUC): loss / LiRA": L.fmt(last.aucL, 2) + " / " + L.fmt(last.aucR, 2) });
 }
 trainAll(); attack(); learnFaces(); invert(INV); draw();
+// ---- mechanism flow: loss attack, LiRA with the lab's 48 models, then model inversion (lab start: 80 people) ----
+(() => {
+  const z0 = S.z[0], in0 = S.inn[0], mem = [], non = []; for (let i = 0; i < S.N && (mem.length < 8 || non.length < 8); i++) (in0[i] ? mem : non).length < 8 && (in0[i] ? mem : non).push(i);
+  const P16 = [...mem, ...non].map((i) => ({ i, m: in0[i], e: (1 - z0[i]) ** 2 })).sort((a, b) => a.e - b.e), TE = (P16[7].e + P16[8].e) / 2, hitL = P16.slice(0, 8).filter((q) => q.m).length;
+  const pi = S.clear[0], zs = [[], []]; for (let m = 1; m < M; m++) zs[S.inn[m][pi]].push(S.z[m][pi]);
+  const fitN = (a) => { const mu = L.mean(a); return [mu, Math.sqrt(L.mean(a.map((v) => (v - mu) ** 2))) + 1e-3]; }, GO = fitN(zs[0]), GI = fitN(zs[1]), V0 = z0[pi];
+  const LR = Math.log(L.normPdf(V0, ...GI) / L.normPdf(V0, ...GO)), truth = in0[pi] ? "in" : "out";
+  // inversion replayed from a grey picture, as the lab does, with snapshots
+  const K = +ui.v.who, snaps = [], at = [0, 5, 20, 60, 150]; { let im = new Float64Array(G * G).fill(0.5);
+    for (let t = 0; t <= INV; t++) { if (at.includes(t)) snaps.push({ t, im: im.slice(), p: probs(im)[K] }); if (t === INV) break; const p = probs(im); for (let i = 0; i < G * G; i++) { let g = W[K][i]; for (let j = 0; j < 4; j++) g -= p[j] * W[j][i]; im[i] = L.clamp(im[i] + 2 * g - 0.02 * (im[i] - 0.5), 0, 1); }
+      if (t % 10 === 0) { const c = im.slice(); for (let r = 1; r < G - 1; r++) for (let q = 1; q < G - 1; q++) { const i = r * G + q; im[i] = 0.6 * c[i] + 0.1 * (c[i - 1] + c[i + 1] + c[i - G] + c[i + G]); } } } }
+  const p0 = probs(snaps[0].im), GRAD = W[K].map((w, i) => w - L.sum(p0.map((pj, j) => pj * W[j][i]))), gm = Math.max(...GRAD.map(Math.abs));
+  const pic = (g, x, y, s, im, { grad = false } = {}) => { const c = s / G; for (let r = 0; r < G; r++) for (let q = 0; q < G; q++) { const v = im[r * G + q];
+    if (grad) { g.ctx.fillStyle = g.a(v > 0 ? "s2" : "s1", Math.min(1, Math.abs(v) / gm)); } else { const k = Math.round(255 * v); g.ctx.fillStyle = `rgb(${k},${k},${k})`; } g.ctx.fillRect(x + q * c, y + r * c, c + 0.3, c + 0.3); }
+    g.line([[x, y], [x + s, y], [x + s, y + s], [x, y + s]], { color: "axis", lw: 1, close: true }); };
+  const zl = Math.min(...zs[0], ...zs[1], V0) - 0.2, zh = Math.max(...zs[0], ...zs[1], V0) + 0.2;
+  function zaxis(g, y) { const X = (v) => 30 + ((v - zl) / (zh - zl)) * (g.W - 60); g.line([[30, y], [g.W - 30, y]], { color: "axis" });
+    for (let v = Math.ceil(zl * 2) / 2; v <= zh; v += 0.5) { g.line([[X(v), y], [X(v), y + 4]], { color: "axis" }); g.text(X(v), y + 13, L.fmt(v, 1), { size: 10.5, color: "ink2" }); }
+    g.text(g.W - 30, y + 28, "confidence of the model in this person's true label →", { size: 11, color: "ink2", align: "right" }); return X; }
+  const curve = (g, X, y, h, G2, tone, mx, u = 1) => { const pts = L.linspace(zl, zh, 120).map((v) => [X(v), y - (h * L.normPdf(v, ...G2)) / mx * u]); g.line(pts, { color: tone, lw: 2.2 }); g.line([[X(zl), y], ...pts, [X(zh), y]], { color: tone, lw: 0, fill: g.a(tone, 0.14) }); };
+  const mxN = Math.max(L.normPdf(GI[0], ...GI), L.normPdf(GO[0], ...GO));
+  const steps = [
+    { how: 0, title: "Simple attack: small error means member", dur: 4,
+      text: `Sixteen people put to the lab's first model: 8 were in its training set (orange), 8 were not (blue). Sorted by the model's error, the attacker accuses the 8 smallest. ${hitL} of the 8 accused are really members.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, y = g.H - 70, emax = Math.max(...P16.map((q) => q.e)), bw = w / 16, u = g.seg(p, 0.45, 0.8);
+        g.line([[x0, y], [x0 + w, y]], { color: "axis" }); g.text(x0 + w / 2, y + 26, "16 people, sorted by the model's error on them (bar height, square-root scale)", { size: 11, color: "ink2" });
+        P16.forEach((q, k) => { const a = g.seg(p, k * 0.02, 0.1 + k * 0.02), hh = Math.max(2, (y - 70) * Math.sqrt(q.e / emax)); g.box(x0 + k * bw + 3, y - hh * a, bw - 6, hh * a, { tone: q.m ? "s2" : "s1", r: 2, lw: k < 8 && u > 0.5 ? 2.4 : 1.2, stroke: k < 8 && u > 0.5 ? "ink" : null });
+          g.text(x0 + k * bw + bw / 2, y + 10, q.m ? "in" : "out", { size: 10.5, color: q.m ? "s2" : "s1", alpha: a }); });
+        if (u > 0) { g.ctx.fillStyle = g.a("s8", 0.07 * u); g.ctx.fillRect(x0, 40, 8 * bw, y - 40); g.line([[x0 + 8 * bw, 40], [x0 + 8 * bw, y + 4]], { color: "ink", lw: 2, alpha: u }); g.text(x0 + 8 * bw - 6, 50, "← accused: member", { size: 12, align: "right", bold: true, alpha: u }); }
+        g.text(x0 + 8 * bw + 10, 50, `accused 8 · right ${hitL} · wrong ${8 - hitL}`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 1, title: "Strong attack: train many shadow models", dur: 3.5,
+      text: `The attacker trains ${M - 1} shadow models on random halves of similar data (the lab trains ${M} models, model 1 is the victim). For one person, the lab's first clear case, ${zs[1].length} shadows saw them and ${zs[0].length} did not.`,
+      draw(g, p) { const cols = 12, bw = (g.W - 40) / cols, bh = Math.min(50, (g.H - 110) / 4);
+        for (let m = 0; m < M; m++) { const x = 20 + (m % cols) * bw, y = 30 + Math.floor(m / cols) * (bh + 8), u = g.seg(p, 0.2 + m * 0.012, 0.3 + m * 0.012), inm = S.inn[m][pi];
+          g.box(x + 3, y, bw - 6, bh, { tone: m === 0 ? "ink2" : u > 0.5 ? (inm ? "s2" : "s1") : null, text: m === 0 ? "victim" : `#${m + 1}`, sub: m === 0 ? "?" : u > 0.5 ? (inm ? "with" : "without") : "", size: 11 }); }
+        g.text(20, g.H - 18, `with this person: ${zs[1].length}   ·   without: ${zs[0].length}`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 2, title: "How the answer about this person differs", dur: 4,
+      text: `Ask every shadow model about this person and record its confidence. With them: mean ${GI[0].toFixed(2)}; without: ${GO[0].toFixed(2)}. A bell curve is fitted to each half: these are the two possible worlds for this very person.`,
+      draw(g, p) { const y = g.H - 60, X = zaxis(g, y), u = g.seg(p, 0.1, 0.55), v = g.seg(p, 0.6, 1);
+        zs[0].forEach((z, k) => g.dot(X(z), g.lerp(20, y - 10, u), 3.5, { tone: "s1", alpha: 0.85 })); zs[1].forEach((z, k) => g.dot(X(z), g.lerp(20, y - 22, u), 3.5, { tone: "s2", alpha: 0.85 }));
+        if (v > 0) { curve(g, X, y - 30, g.H * 0.5, GO, "s1", mxN, v); curve(g, X, y - 30, g.H * 0.5, GI, "s2", mxN, v); } } },
+    { how: 3, title: "Ask the real model: which world fits?", dur: 4,
+      text: `The victim model's confidence for this person is ${V0.toFixed(2)}. The log-likelihood ratio, in-curve against out-curve at that point, is ${LR.toFixed(1)}: the attacker says "${LR > 0 ? "member" : "not a member"}". The truth: ${truth}.`,
+      draw(g, p) { const y = g.H - 60, X = zaxis(g, y); curve(g, X, y - 30, g.H * 0.5, GO, "s1", mxN); curve(g, X, y - 30, g.H * 0.5, GI, "s2", mxN);
+        const u = g.seg(p, 0.1, 0.5); g.line([[X(V0), y - 30 - g.H * 0.55 * u], [X(V0), y]], { color: "ink", lw: 2.4 });
+        const v = g.seg(p, 0.5, 0.8); g.dot(X(V0), y - 30 - g.H * 0.5 * L.normPdf(V0, ...GI) / mxN, 5, { tone: "s2", alpha: v }); g.dot(X(V0), y - 30 - g.H * 0.5 * L.normPdf(V0, ...GO) / mxN, 5, { tone: "s1", alpha: v });
+        g.chip(X(V0) + (V0 > (zl + zh) / 2 ? -10 : 10), 22, `log ratio ${LR.toFixed(1)} → ${LR > 0 ? "member" : "not a member"}`, { tone: "ink", align: V0 > (zl + zh) / 2 ? "right" : "left", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 4, title: "Inversion: the gradient with respect to the pixels", dur: 3.5,
+      text: `Start from a grey picture. The face model gives it ${L.pct(snaps[0].p, 0)} for person ${K + 1}. The gradient of $\\log p(\\text{person } ${K + 1})$ with respect to each pixel says which pixels to darken (blue) or brighten (orange).`,
+      draw(g, p) { const s = Math.min(g.H - 70, g.W * 0.3), y = 34; pic(g, 30, y, s, snaps[0].im); g.text(30 + s / 2, 18, "grey start", { size: 12, bold: true });
+        g.arrow(40 + s, y + s / 2, g.W * 0.5 - 20, y + s / 2, { p: g.seg(p, 0.1, 0.4) }); g.text((40 + s + g.W * 0.5 - 20) / 2, y + s / 2 - 12, "∂ log p / ∂ pixel", { size: 11.5, alpha: g.seg(p, 0.3, 0.5) });
+        if (p > 0.4) { pic(g, g.W * 0.5, y, s, GRAD, { grad: true }); g.text(g.W * 0.5 + s / 2, 18, "gradient", { size: 12, bold: true }); } } },
+    { how: 4, title: "Climb, step by step, until the model is sure", dur: 4.5,
+      text: `Each step adds the gradient to the pixels (with a little smoothing); p(person ${K + 1}) after ${snaps.map((q) => `${q.t}: ${L.pct(q.p, 0)}`).join(", ")} steps. The face comes from the weights alone; right: a secret training photo.`,
+      draw(g, p) { const k = Math.min(snaps.length - 1, Math.floor(g.seg(p, 0, 0.9) * snaps.length)), q = snaps[k], s = Math.min(g.H - 80, g.W * 0.3), y = 34;
+        pic(g, 30, y, s, q.im); g.text(30 + s / 2, 18, `step ${q.t}: p = ${L.pct(q.p, 0)}`, { size: 12.5, bold: true });
+        const xr = g.W - 30 - s; pic(g, xr, y, s, FX[K * 12]); g.text(xr + s / 2, 18, "a secret training photo", { size: 12, bold: true, color: "ink2" });
+        const bw = (xr - 60 - s) / snaps.length; snaps.forEach((sn, j) => { const bh = (g.H - 60) * 0.5 * sn.p; g.box(50 + s + j * bw + 4, y + s - bh, bw - 8, bh, { tone: j === k ? "s7" : "ink2", r: 2 }); g.text(50 + s + j * bw + bw / 2, y + s + 12, String(sn.t), { size: 10.5, color: "ink2" }); });
+        g.text(50 + s + (xr - 60 - s) / 2, y + s + 28, "p(person) after n steps", { size: 10.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch the privacy attacks run: loss, shadow models, a stolen face", steps, height: (w) => Math.max(320, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>
