@@ -101,5 +101,59 @@ function draw() {
   const h = hist[hist.length - 1]; L.readout("#ro", { "training step": step, "new images, no augmentation": L.pct(h[1], 1), "new images, with augmentation": L.pct(h[2], 1), "real training images": data.X.length, "images seen so far": `${step * BATCH}${ui.v.geo || ui.v.mix !== "no" ? ", all different" : ""}` });
 }
 init(); draw();
+// ---- mechanism flow: which edits keep the label, fresh random edits per draw, mixing, train-only, and a look at a batch (lab's default images) ----
+(() => {
+  const i0 = data.y.indexOf(0), j0 = data.y.indexOf(1), B0 = data.X[i0], D0 = data.X[j0];
+  const mirror = (im) => { const o = new Float32Array(PX); for (let r = 0; r < S; r++) for (let c = 0; c < S; c++) o[r * S + c] = im[r * S + S - 1 - c]; return o; };
+  const EDITS = [["original", B0, "b", true], ["shifted", moved(B0, 2, -1.5, 0), "b", true], ["rotated", moved(B0, 0, 0, 0.3), "b", true], ["noisier", ((Rn) => B0.map((v) => v + 0.3 * Rn.n()))(L.Random(5)), "b", true], ["mirrored", mirror(B0), "now a d!", false]];
+  const R = L.Random(77), DRAWS = L.range(4).map(() => { const s = ui.v.str, dx = s * (3 * R.u() - 1.5), dy = s * (3 * R.u() - 1.5), a = R.n(0, 0.12 * s); return { dx, dy, a, im: moved(B0, dx, dy, a) }; });
+  const LAM = 0.7, MIXUP = B0.map((v, k) => LAM * v + (1 - LAM) * D0[k]), CUT = B0.map((v, k) => { const r = Math.floor(k / S), c = k % S; return r >= 2 && r < 9 && c >= 6 && c < 13 ? D0[k] : v; }), cutShare = 1 - 49 / PX;
+  const TEST = L.range(4).map((k) => data.T[k]), H0 = hist.find((h) => h[0] === 200) || hist[hist.length - 1];
+  const keepFlip = ui.v.flip; ui.v.flip = true; const GF = L.Random(seed + 7), GAL = L.range(16).map((i) => augment(GF, i % data.X.length)); ui.v.flip = keepFlip;
+  function img(g, x, y, s, im, { stroke = "axis", lw = 1, alpha = 1 } = {}) { const a = L.hex2rgb(L.col("surface")), b = L.hex2rgb(L.col("ink")), c = s / S, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    for (let r = 0; r < S; r++) for (let q = 0; q < S; q++) { ctx.fillStyle = `rgb(${L.mix(a, b, L.clamp(0.06 + 0.94 * im[r * S + q], 0, 1)).map(Math.round)})`; ctx.fillRect(x + q * c, y + r * c, c + 0.4, c + 0.4); } ctx.restore(); g.box(x, y, s, s, { fill: "rgba(0,0,0,0)", stroke, r: 1, lw, alpha }); }
+  const steps = [
+    { how: 0, title: "List the edits that leave the answer alone", dur: 4,
+      text: `One training "b" from the lab. Shifting it, tilting it a little or adding noise leaves a "b": those edits are allowed. Mirroring turns it into a "d": that edit would teach a false label, so it is off the list for this task (for photos of cats it would be fine).`,
+      draw(g, p) { const s = Math.min(120, (g.W - 60) / 5.4), y = 60;
+        EDITS.forEach(([t, im, lab, ok], k) => { const x = 20 + k * (s + 18), u = g.seg(p, 0.1 + 0.15 * k, 0.3 + 0.15 * k);
+          g.text(x + s / 2, y - 16, t, { size: 12, bold: true, alpha: u }); img(g, x, y, s, im, { stroke: k === 0 ? "axis" : ok ? "good" : "bad", lw: k ? 2.5 : 1, alpha: u });
+          g.text(x + s / 2, y + s + 18, lab, { size: 14, bold: true, color: ok ? "ink" : "bad", alpha: u });
+          if (k) g.text(x + s / 2, y + s + 42, ok ? "✓ keep" : "✗ not for letters", { size: 12, bold: true, color: ok ? "good" : "bad", alpha: g.seg(p, 0.85, 1) }); }); } },
+    { how: 1, title: "A fresh random edit every time an image is drawn", dur: 4,
+      text: `With only ${data.X.length / 4} real images per letter, every time this "b" is picked for a batch it gets a new random shift and tilt (strength ${ui.v.str}). Four draws, four different training images, all labelled b. The network never sees the same picture twice.`,
+      draw(g, p) { const s = Math.min(110, (g.W - 160) / 4.6), y = 64; img(g, 16, y, s, B0); g.text(16 + s / 2, y - 16, "real image", { size: 12, bold: true });
+        DRAWS.forEach((d, k) => { const x = 16 + s + 50 + k * (s + 18), u = g.seg(p, 0.1 + 0.2 * k, 0.3 + 0.2 * k);
+          img(g, x, y, s, d.im, { alpha: u, stroke: "good", lw: 2 });
+          g.text(x + s / 2, y - 16, `draw ${k + 1}`, { size: 12, bold: true, alpha: u });
+          g.text(x + s / 2, y + s + 16, `shift ${d.dx.toFixed(1)}, ${d.dy.toFixed(1)}`, { size: 11, mono: true, color: "ink2", alpha: u }); g.text(x + s / 2, y + s + 32, `tilt ${(d.a * 57.3).toFixed(0)}°`, { size: 11, mono: true, color: "ink2", alpha: u }); g.text(x + s / 2, y + s + 52, "b", { size: 14, bold: true, alpha: u }); }); } },
+    { how: 2, title: "Optional: mix two images and their labels", dur: 4,
+      text: `Mixup blends the pixels, $x=\\lambda x_b+(1-\\lambda)x_d$ with $\\lambda=${LAM}$, and the label becomes "70% b + 30% d". CutMix pastes a patch of the "d" into the "b"; the label shares follow the area (${Math.round(100 * cutShare)}% b). Here neither teaches what varies between these letters, position and angle.`,
+      draw(g, p) { const s = Math.min(90, (g.W - 120) / 5.2), y = 70, xs = [16, 16 + (s + 30), 16 + 2 * (s + 30) + 20, 16 + 3 * (s + 30) + 50];
+        img(g, xs[0], y, s, B0); g.text(xs[0] + s / 2, y - 16, "b", { size: 14, bold: true }); img(g, xs[1], y, s, D0); g.text(xs[1] + s / 2, y - 16, "d", { size: 14, bold: true });
+        const u = g.seg(p, 0.15, 0.5), v = g.seg(p, 0.55, 0.9);
+        img(g, xs[2], y, s, MIXUP, { alpha: u }); g.text(xs[2] + s / 2, y - 16, "mixup", { size: 12.5, bold: true, alpha: u }); g.chip(xs[2] + s / 2, y + s + 20, "70% b + 30% d", { tone: "s7", alpha: u, size: 11 });
+        img(g, xs[3], y, s, CUT, { alpha: v }); g.text(xs[3] + s / 2, y - 16, "CutMix", { size: 12.5, bold: true, alpha: v }); g.chip(xs[3] + s / 2, y + s + 20, `${Math.round(100 * cutShare)}% b + ${Math.round(100 * (1 - cutShare))}% d`, { tone: "s7", alpha: v, size: 11 });
+        g.box(xs[3] + (6 / S) * s, y + (2 / S) * s, (7 / S) * s, (7 / S) * s, { fill: "rgba(0,0,0,0)", stroke: "s7", dash: [3, 2], alpha: v, r: 1 }); } },
+    { how: 3, title: "Augment the training data only", dur: 4,
+      text: `Edits are applied on the way into training. The ${NTE} test images go in untouched, because they stand for the real images the model will meet. Measured on them after 200 steps: ${L.pct(H0[1], 0)} correct without augmentation, ${L.pct(H0[2], 0)} with it.`,
+      draw(g, p) { const s = 54, yT = 40, yE = g.H - 130, nx = g.W - 200;
+        g.text(16, yT - 14, "training", { size: 12.5, bold: true, align: "left" }); g.text(16, yE - 14, "test", { size: 12.5, bold: true, align: "left" });
+        [0, 1, 2].forEach((k) => img(g, 16 + k * (s + 8), yT, s, data.X[k]));
+        g.box(16 + 3 * (s + 8) + 20, yT + 6, 110, s - 12, { tone: "s1", text: "random edit", size: 12.5 });
+        const ax = 16 + 3 * (s + 8) + 20 + 110, u = g.seg(p, 0.1, 0.5); g.arrow(16 + 3 * (s + 8) + 2, yT + s / 2, ax - 110 - 4, yT + s / 2, { p: u }); g.arrow(ax + 4, yT + s / 2, nx - 6, yT + s / 2 + 20, { p: u });
+        TEST.forEach((im, k) => img(g, 16 + k * (s + 8), yE, s, im, { alpha: g.seg(p, 0.4, 0.6) })); g.arrow(16 + 4 * (s + 8), yE + s / 2, nx - 6, yE + s / 2 - 20, { p: g.seg(p, 0.5, 0.8) });
+        g.text(16 + 4 * (s + 8) + 20, yE + s / 2 + 22, "no edits", { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.5, 0.8) });
+        g.box(nx, yT + s / 2 + 30, 150, yE - yT - 50, { tone: "s2", text: "network", sub: "196 → 32 → 4", size: 13 });
+        g.text(g.W - 16, g.H - 24, `accuracy on test images: ${L.pct(H0[1], 0)} plain → ${L.pct(H0[2], 0)} augmented`, { size: 12.5, bold: true, align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Look at a batch before training", dur: 4,
+      text: `Sixteen augmented training images as the lab would produce them with "mirror left–right" switched on (it is off by default). Every mirrored b, d, p or q keeps its old label, which is now false (red). In a grid of pictures this jumps out; in a loss curve it would not.`,
+      draw(g, p) { const s = Math.min(84, (g.H - 50) / 2 - 40, (g.W - 40) / 8 - 12);
+        GAL.forEach((e, k) => { const x = 16 + (k % 8) * (s + 12), y = 30 + Math.floor(k / 8) * (s + 40), u = g.seg(p, 0.03 * k, 0.2 + 0.03 * k), red = e.bad && p > 0.6;
+          img(g, x, y, s, e.x, { alpha: u, stroke: red ? "bad" : "axis", lw: red ? 2.5 : 1 }); g.text(x + s / 2, y + s + 14, e.lab, { size: 13, bold: red, color: red ? "bad" : "ink", alpha: u }); });
+        g.text(16, g.H - 14, `false labels in this batch: ${GAL.filter((e) => e.bad).length} of 16`, { size: 12.5, bold: true, color: "bad", align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+  ];
+  L.flow({ title: "Watch augmentation make new training images", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

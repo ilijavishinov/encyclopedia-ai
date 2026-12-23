@@ -130,5 +130,80 @@ function draw() {
   L.readout("#ro", { step, "hit rate@1: attention": L.pct(hist[hist.length - 1][1], 1), "Markov chain": L.pct(s.mk, 1), "order ignored": L.pct(s.bag, 1), "most popular": L.pct(s.pop, 1), "best possible": L.pct(s.best, 1), "suggestion now": `${name(best)} (Markov: ${name(L.argmax(mk))})` });
 }
 gen(); trainAll(); draw();
+// ---- mechanism flow: one forward pass of the trained attention model on the lab's first history, then training replayed ----
+(() => {
+  const X = H.slice(), n = X.length, off = T - n, SNAP = [0, 100, 300, STEPS];
+  const run = (P, f) => { const keep = model.p; model.p = P; try { return f(); } finally { model.p = keep; } };
+  const clone = (p) => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, Float64Array.from(v)]));
+  const saved = { model, step, hist, RB }, snaps = {}; init(); snaps[0] = clone(model.p);
+  while (step < STEPS) { trainStep(); if (SNAP.includes(step)) snaps[step] = clone(model.p); }
+  model = saved.model; step = saved.step; hist = saved.hist; RB = saved.RB;
+  const look = (P) => run(P, () => { const pr = predict(X); const A = Array.from(buf.a.slice(0, T * T)), q = Array.from(buf.q.slice((n - 1) * D, n * D));
+    const raw = L.range(n).map((s) => { let d = 0; for (let j = 0; j < D; j++) d += q[j] * buf.k[s * D + j]; return d / 4; }); return { pr, A, raw, w: A.slice((n - 1) * T, (n - 1) * T + n), hr: score(predict) }; });
+  const SN = SNAP.map((s) => look(snaps[s])), F0 = SN[SN.length - 1], tr = truth(X), nxt = L.argmax(tr), best = L.argmax(F0.pr), top3 = L.range(V).sort((a, b) => F0.pr[b] - F0.pr[a]).slice(0, 3);
+  const lastEp = L.range(n).filter((t) => X[t] < S * E).pop(), wMax = L.argmax(F0.w);
+  const E0 = model.p.E, P0 = model.p.P, vec = (A, i) => Array.from(A.slice(i * D, (i + 1) * D));
+  const pct = (v) => L.pct(v, 0), col = (i) => (i < S * E ? SC[Math.floor(i / E)] : "ink2");
+  const tiles = (g, y, h, { alpha = () => 1 } = {}) => { const w = Math.min(70, (g.W - 120) / n), x0 = 14; X.forEach((it, t) => g.box(x0 + t * w + 3, y, w - 6, h, { tone: col(it), text: name(it), size: 14, alpha: alpha(t) })); return { w, x0, cx: (t) => x0 + (t + 0.5) * w }; };
+  function arcs(g, tl, y, W8, p = 1) { W8.forEach((v, s) => { if (v < 0.02) return; const xe = tl.cx(n - 1), xs = tl.cx(s);
+    if (s === n - 1) g.ring(xe, y - 12, 10, { tone: "s4", lw: 1 + 7 * v, alpha: (0.25 + 0.75 * v) * p }); else { g.arrow(xe, y - 2, xs, y - 2, { bend: 0.32, color: "s4", lw: 1 + 7 * v, alpha: (0.25 + 0.75 * v) * p, p, head: 6 }); }
+    if (v > 0.06 && p > 0.9) g.text(s === n - 1 ? xe : (xe + xs) / 2, s === n - 1 ? y - 32 : y - 12 - 0.16 * (xe - xs), pct(v), { size: 11.5, bold: true }); }); }
+  const steps = [
+    { how: 0, title: "Read the history in order", dur: 3,
+      text: `The lab's first viewer, oldest on the left: ${X.map(name).join(", ")}. Letters are series and numbers are episodes; c1–c6 are random clips. The last episode watched is ${name(X[lastEp])}, so the true next item is ${name(nxt)} with probability ${pct(tr[nxt])}.`,
+      draw(g, p) { const tl = tiles(g, 120, 56, { alpha: (t) => g.seg(p, t / n * 0.8, t / n * 0.8 + 0.2) });
+        L.range(n).forEach((t) => g.text(tl.cx(t), 196, `s${t + 1}`, { size: 11.5, color: "ink2", alpha: g.seg(p, t / n * 0.8, t / n * 0.8 + 0.2) }));
+        g.text(14, 90, "old  →  new", { size: 12, color: "ink2", align: "left" });
+        const x = tl.x0 + n * tl.w + 14; g.text(x + 30, 148, "next?", { size: 14, bold: true, alpha: g.seg(p, 0.85, 1) });
+        g.text(14, 250, `truth (known in the simulation): ${name(nxt)} ${pct(tr[nxt])}, a random clip ${pct(ui.v.noise)}`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1), max: g.W - 28 }); } },
+    { how: 1, title: "Item embedding + position embedding", dur: 4,
+      text: `Each item is looked up in a table of learned vectors (length ${D}). A second table holds one vector per position, and the two are added: $\\mathbf x_t=\\mathbf e_{s_t}+\\mathbf p_t$. The same item at another position gives a different $\\mathbf x_t$.`,
+      draw(g, p) { const tl = tiles(g, 14, 34), ch = Math.min(9, (g.H - 110) / D), sw = Math.min(16, tl.w / 4.2), mx = 1.2;
+        X.forEach((it, t) => { const cx = tl.cx(t), u = g.seg(p, 0.05 + t * 0.06, 0.35 + t * 0.06), y = 64;
+          const e = vec(E0, it), pp = vec(P0, off + t), xs = e.map((v, j) => v + pp[j]);
+          g.matrix(cx - 1.5 * sw - 4, y, sw, ch * D, e.map((v) => [v]), { lo: -mx, hi: mx, diverge: true, alpha: u });
+          g.matrix(cx - 0.5 * sw, y, sw, ch * D, pp.map((v) => [v]), { lo: -mx, hi: mx, diverge: true, alpha: g.seg(p, 0.4, 0.7) });
+          g.matrix(cx + 0.5 * sw + 4, y, sw, ch * D, xs.map((v) => [v * g.seg(p, 0.7, 0.95)]), { lo: -mx, hi: mx, diverge: true, alpha: g.seg(p, 0.7, 0.95) }); });
+        const yb = 64 + ch * D + 14; g.text(tl.cx(0) - 1.5 * sw - 4, yb, "e", { size: 12, bold: true, align: "left" }); g.text(tl.cx(0) - 0.5 * sw, yb, "+p", { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.4, 0.7) }); g.text(tl.cx(0) + 0.5 * sw + 4, yb, "=x", { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.95) });
+        g.text(14, yb + 22, `three columns per position: item vector e, position vector p, their sum x (${D} numbers each)`, { size: 11.5, color: "ink2", align: "left", max: g.W - 28 }); } },
+    { how: 2, title: "The last position attends to the history", dur: 4.5,
+      text: `The last position forms a query, every earlier position a key. Their dot products (divided by $\\sqrt{${D}}=4$) go through a softmax. The biggest weight, ${pct(F0.w[wMax])}, lands on ${name(X[wMax])} at position ${wMax + 1}: the last episode, not the clips after it.`,
+      draw(g, p) { const yT = Math.max(120, g.H * 0.42), tl = tiles(g, yT, 46); arcs(g, tl, yT, F0.w, g.seg(p, 0.45, 0.85));
+        const y2 = yT + 70, bh = g.H - y2 - 40, mxr = Math.max(...F0.raw.map(Math.abs));
+        g.text(tl.x0 + n * tl.w + 8, y2 + 8, "score", { size: 11, color: "ink2", align: "left" }); g.text(tl.x0 + n * tl.w + 8, y2 + 28, "weight", { size: 11, color: "s4", align: "left", bold: true });
+        X.forEach((_, t) => { const u = g.seg(p, 0.05 + t * 0.04, 0.3 + t * 0.04); g.text(tl.cx(t), y2 + 8, F0.raw[t].toFixed(1), { size: 11.5, mono: true, alpha: u });
+          const v = g.seg(p, 0.45, 0.8); g.text(tl.cx(t), y2 + 28, pct(F0.w[t]), { size: 12, bold: true, color: "s4", alpha: v });
+          g.box(tl.cx(t) - tl.w * 0.3, y2 + 40 + bh * (1 - F0.w[t] * v), tl.w * 0.6, Math.max(1, bh * F0.w[t] * v), { tone: "s4", r: 3 }); }); } },
+    { how: 3, title: "A causal mask: every position is a training example", dur: 4,
+      text: `Position $t$ may only look at positions $\\le t$ (grey cells are hidden). So position 1 learns to predict $s_2$, position 2 predicts $s_3$, and so on: one history of ${n} items gives ${n - 1} training targets at once, plus the open question for the last position.`,
+      draw(g, p) { const s = Math.min(g.H - 50, g.W * 0.5), cs = s / n, x0 = 60, y0 = 34;
+        g.text(x0 + s / 2, 16, "attention weights: row = position looking, column = position looked at", { size: 11.5, color: "ink2", max: g.W - 20 });
+        const rows = Math.ceil(g.seg(p, 0, 0.8) * n), M = L.range(n).map((t) => L.range(n).map((s2) => (t < rows && s2 <= t ? F0.A[t * T + s2] : 0)));
+        g.matrix(x0, y0, s, s, M, { lo: 0, hi: 1, tone: "s4" });
+        L.range(n).forEach((t) => { g.text(x0 - 8, y0 + (t + 0.5) * cs, name(X[t]), { size: 11.5, bold: true, align: "right", color: col(X[t]) });
+          for (let s2 = t + 1; s2 < n; s2++) { g.box(x0 + s2 * cs + 1, y0 + t * cs + 1, cs - 2, cs - 2, { fill: "soft", stroke: "soft", r: 0 }); g.text(x0 + (s2 + 0.5) * cs, y0 + (t + 0.5) * cs, "×", { size: 11, color: "ink2" }); }
+          const u = t < rows ? 1 : 0; g.arrow(x0 + s + 8, y0 + (t + 0.5) * cs, x0 + s + 38, y0 + (t + 0.5) * cs, { p: u, alpha: u });
+          g.text(x0 + s + 46, y0 + (t + 0.5) * cs, t < n - 1 ? `predict ${name(X[t + 1])}` : "predict ?", { size: 12, bold: t === n - 1, align: "left", alpha: u }); }); } },
+    { how: 4, title: "Score every item and recommend", dur: 4,
+      text: `The mixed vector of the last position is compared with all ${V} item embeddings by a dot product, and a softmax turns the scores into probabilities. Top suggestion: ${name(best)} (${pct(F0.pr[best])}); the true chance of ${name(nxt)} is ${pct(tr[nxt])} (red marks).`,
+      draw(g, p) { const x = 40, w = g.W - 56, y = 40, h = g.H - 100, bw = w / V, mx = Math.max(...F0.pr, ...tr) * 1.1, u = g.seg(p, 0.1, 0.7);
+        g.text(14, 18, "P(next item) for all items", { size: 12.5, bold: true, align: "left" });
+        L.range(V).forEach((i) => { const hh = (F0.pr[i] / mx) * h * u; g.box(x + i * bw + 2, y + h - hh, bw - 4, Math.max(0.5, hh), { tone: col(i), r: 2, alpha: top3.includes(i) || p < 0.75 ? 1 : 0.45 });
+          if (tr[i] > 0.004) g.line([[x + i * bw, y + h - (tr[i] / mx) * h], [x + (i + 1) * bw, y + h - (tr[i] / mx) * h]], { color: "s8", lw: 2.2, alpha: g.seg(p, 0.6, 0.85) });
+          g.text(x + (i + 0.5) * bw, y + h + 11, name(i), { size: 10.5, color: "ink2", max: bw + 4 }); });
+        top3.forEach((i, k) => g.chip(x + (i + 0.5) * bw, y + h - (F0.pr[i] / mx) * h - 14 - 0 * k, pct(F0.pr[i]), { tone: col(i) === "ink2" ? "ink2" : col(i), size: 10.5, alpha: g.seg(p, 0.7, 0.9) })); } },
+    { how: 3, title: "Training repeats this on many histories", dur: 5,
+      text: `Training (Adam, batches of 16 histories) nudges all embeddings and the query, key and value matrices so the right next items score higher. Replayed: at step ${SNAP[0]}, ${SNAP[1]}, ${SNAP[2]} and ${SNAP[3]} the attention of this history sharpens and the hit rate on 400 test histories goes ${SN.map((s) => pct(s.hr)).join(" → ")}.`,
+      draw(g, p) { const f = g.seg(p, 0, 0.92) * (SN.length - 1), a = Math.floor(f), b = Math.min(SN.length - 1, a + 1), u = f - a, k = Math.round(f);
+        const w8 = SN[a].w.map((v, s) => v + (SN[b].w[s] - v) * u), yT = Math.max(120, g.H * 0.42), tl = tiles(g, yT, 46); arcs(g, tl, yT, w8, 1);
+        g.text(14, 20, `training step ${SNAP[k]}`, { size: 14, bold: true, align: "left" });
+        const y2 = yT + 72, b2 = L.argmax(SN[k].pr);
+        g.text(14, y2, `top suggestion: ${name(b2)} (${pct(SN[k].pr[b2])})`, { size: 13, align: "left", color: col(b2) === "ink2" ? "ink" : col(b2), bold: true });
+        g.text(14, y2 + 24, `P(${name(nxt)}) = ${pct(SN[k].pr[nxt])}`, { size: 12.5, align: "left" });
+        const bx = g.W * 0.55, bw = g.W - bx - 20; g.text(bx, y2, "hit rate@1 on test histories", { size: 11.5, color: "ink2", align: "left" });
+        SN.forEach((s, j) => { const yy = y2 + 14 + j * 20, on = j <= k; g.text(bx, yy + 6, String(SNAP[j]), { size: 11, mono: true, align: "left", alpha: on ? 1 : 0.3 }); g.box(bx + 44, yy, (bw - 90) * s.hr * (on ? 1 : 0) + 1, 13, { tone: "s1", r: 3, alpha: on ? 1 : 0.3 }); if (on) g.text(bx + 50 + (bw - 90) * s.hr, yy + 6, pct(s.hr), { size: 11, align: "left", bold: true }); }); } },
+  ];
+  L.flow({ title: "Watch a self-attention recommender read a history and predict the next item", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

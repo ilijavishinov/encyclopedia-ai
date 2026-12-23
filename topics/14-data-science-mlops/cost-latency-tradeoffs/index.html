@@ -94,5 +94,72 @@ function draw() {
   L.readout("#ro", { "promise (99% within 100 ms)": over ? "broken: overloaded" : good ? "kept" : "broken", "99% latency": over ? "grows without end" : L.fmt(p99, 0) + " ms", "middle latency": L.fmt(p50, 0) + " ms", "cost per million": "€" + euro(c).toFixed(2), "load ρ (with full batches)": L.pct(rho, 0), "average batch": L.fmt(r.size, 1), "cheapest setting": g.best ? `${g.best.c} server${g.best.c > 1 ? "s" : ""}, batch ${g.best.b}: €${euro(g.best.c).toFixed(2)}` : "none keeps the promise" });
 }
 draw();
+// ---- mechanism flow: the lab's default traffic (300 requests/s); promise, batch timing, arrivals, two queue runs, the grid search, a cache ----
+(() => {
+  const a = arrivals(), LAM = ui.v.lam, G = grid(), best = G.best, i0 = 1500, t0 = a[i0], TW = 240;
+  function sim(B, c) { const free = new Float64Array(c), out = []; let i = 0;   // the lab's queue, keeping which server ran which batch
+    while (i < NR && a[i] < t0 + TW + 400) { let s = 0; for (let j = 1; j < c; j++) if (free[j] < free[s]) s = j; const t = Math.max(free[s], a[i]); let k = 1; while (k < B && i + k < NR && a[i + k] <= t) k++;
+      const e = t + svc(k); if (i + k > i0 && t < t0 + TW) out.push({ s, t: t - t0, e: e - t0, k, ids: L.range(k).map((q) => i + q) }); free[s] = e; i += k; } return out; }
+  const R1 = sim(1, 8), RB = best ? sim(best.b, best.c) : sim(32, 1), p99 = (b, c) => at(lat(a, simulate(a, b, c)), 0.99);
+  const P1 = p99(1, 8), PB = best ? best.p : p99(32, 1), arr = L.range(NR).filter((i) => a[i] >= t0 && a[i] < t0 + TW);
+  const eur = (c) => "€" + euro(c).toFixed(2);
+  function lanes(g, runs, c, B, p, title) {
+    const x0 = 80, x1 = g.W - 16, X = (t) => x0 + (t / TW) * (x1 - x0), yA = 44, lh = Math.min(30, (g.H - 120) / c), y0 = yA + 30, now = p * TW;
+    g.text(12, 18, title, { size: 12.5, bold: true, align: "left" });
+    g.text(x0 - 8, yA, "arrivals", { size: 11, align: "right", color: "ink2" }); arr.forEach((i) => { const t = a[i] - t0; if (t <= now) g.line([[X(t), yA - 8], [X(t), yA + 8]], { color: "s4", lw: 2 }); });
+    for (let s = 0; s < c; s++) { g.text(x0 - 8, y0 + (s + 0.5) * lh, `server ${s + 1}`, { size: 10.5, align: "right", color: "ink2" }); g.line([[x0, y0 + (s + 1) * lh], [x1, y0 + (s + 1) * lh]], { color: "grid", lw: 1 }); }
+    runs.forEach((r) => { if (r.t > now || r.e < 0) return; const xa = X(Math.max(0, r.t)), xb = X(Math.min(TW, Math.min(r.e, now))); if (xb <= xa) return;
+      g.box(xa, y0 + r.s * lh + 3, xb - xa, lh - 6, { tone: "s1", r: 3, text: B > 1 && xb - xa > 18 ? String(r.k) : null, size: 11 }); });
+    if (B > 1) { const st = new Map(); runs.forEach((r) => r.ids.forEach((i) => st.set(i, r.t))); const yq = y0 + c * lh + 34, hq = 50, pts = [];
+      for (let k = 0; k <= 160; k++) { const t = (k / 160) * Math.min(now, TW); let q = 0; st.forEach((s0, i) => { const ta = a[i] - t0; if (ta <= t && s0 > t) q++; }); pts.push([X(t), yq + hq - Math.min(hq, q * 3)]); }
+      g.text(x0 - 8, yq + hq / 2, "waiting", { size: 10.5, align: "right", color: "s4" }); g.line([[x0, yq + hq], [x1, yq + hq]], { color: "axis", lw: 1 });
+      if (pts.length > 1) g.line([[pts[0][0], yq + hq], ...pts, [pts[pts.length - 1][0], yq + hq]], { color: "s4", lw: 1.5, fill: g.a("s4", 0.3) }); }
+    g.line([[X(now), yA - 12], [X(now), y0 + c * lh]], { color: "ink", lw: 1, alpha: p < 1 ? 0.6 : 0 });
+    L.range(5).forEach((k) => g.text(X(k * 60), y0 + c * lh + 12, `${k * 60} ms`, { size: 10.5, color: "ink2" }));
+    return y0 + c * lh + 30; }
+  const steps = [
+    { how: 0, title: "Write down the promise", dur: 2.5,
+      text: `The promise (SLO): 99 of 100 answers within ${SLO} ms. The average is not enough; the slowest 1% decide whether the promise is kept. Everything below is measured against this line.`,
+      draw(g, p) { const x0 = 40, x1 = g.W - 40, X = (t) => x0 + (t / 150) * (x1 - x0), y = g.H / 2;
+        g.line([[x0, y], [x1, y]], { color: "axis", lw: 1.5 }); [0, 50, 100, 150].forEach((t) => g.text(X(t), y + 16, `${t} ms`, { size: 11, color: "ink2" }));
+        g.box(X(0), y - 50, (X(SLO) - X(0)) * g.seg(p, 0, 0.6), 40, { tone: "s3", r: 4 }); g.box(X(SLO), y - 50, (X(150) - X(SLO)) * g.seg(p, 0.3, 0.8), 40, { tone: "s8", r: 4, alpha: 0.6 });
+        g.text(X(SLO / 2), y - 30, "99 of 100 answers here", { size: 13, bold: true, alpha: g.seg(p, 0.5, 0.8) }); g.text(X(125), y - 30, "at most 1 in 100", { size: 12, alpha: g.seg(p, 0.6, 0.9) });
+        g.line([[X(SLO), y - 70], [X(SLO), y + 6]], { color: "ink", lw: 2, dash: [5, 4] }); g.text(X(SLO), y - 80, `promise: p99 ≤ ${SLO} ms`, { size: 12.5, bold: true }); } },
+    { how: 1, title: "Measure how long one batch takes", dur: 3.5,
+      text: `On this toy graphics card a batch of $b$ requests takes $${S0}+${S1}\\,b$ ms: 1 request ${svc(1)} ms, 32 requests ${svc(32)} ms. Per request that falls from ${svc(1)} ms to ${(svc(32) / 32).toFixed(1)} ms: the card computes them side by side.`,
+      draw(g, p) { const x = 70, w = g.W - 100, y = 40, h = g.H - 120, bw = w / BS.length, mx = svc(32);
+        g.text(12, 18, "time for one batch (bar) and per request (dot)", { size: 12.5, bold: true, align: "left" });
+        BS.forEach((b, k) => { const u = g.seg(p, 0.1 * k, 0.3 + 0.1 * k), hh = (svc(b) / mx) * h * u, per = svc(b) / b;
+          g.box(x + k * bw + bw * 0.2, y + h - hh, bw * 0.6, Math.max(1, hh), { tone: "s1", r: 3 }); g.text(x + (k + 0.5) * bw, y + h - hh - 10, u > 0.9 ? `${svc(b)} ms` : "", { size: 11.5, bold: true });
+          g.dot(x + (k + 0.5) * bw, y + h - (per / mx) * h, 5, { tone: "s2", alpha: g.seg(p, 0.7, 0.9) }); g.text(x + (k + 0.5) * bw + 8, y + h - (per / mx) * h - 2, `${per.toFixed(1)}`, { size: 10.5, color: "s2", align: "left", alpha: g.seg(p, 0.7, 0.9) });
+          g.text(x + (k + 0.5) * bw, y + h + 14, `batch ${b}`, { size: 11, color: "ink2" }); }); } },
+    { how: 2, title: "Find the expected load", dur: 3,
+      text: `The lab sends ${LAM} requests per second at random moments, so they come in clumps: in these ${TW} ms, ${arr.length} arrive (on average ${(LAM * TW / 1000).toFixed(0)}). The servers must cope with the clumps, not only with the average.`,
+      draw(g, p) { const x0 = 40, x1 = g.W - 20, X = (t) => x0 + (t / TW) * (x1 - x0), y = g.H * 0.45, now = p * TW;
+        g.line([[x0, y], [x1, y]], { color: "axis", lw: 1 }); arr.forEach((i) => { const t = a[i] - t0; if (t <= now) g.line([[X(t), y - 26], [X(t), y + 4]], { color: "s4", lw: 2.2 }); });
+        L.range(5).forEach((k) => g.text(X(k * 60), y + 18, `${k * 60} ms`, { size: 10.5, color: "ink2" }));
+        const bins = L.range(12).map((k) => arr.filter((i) => a[i] - t0 >= k * 20 && a[i] - t0 < (k + 1) * 20).length);
+        bins.forEach((v, k) => { const u = g.seg(p, 0.75, 1); g.text(X(k * 20 + 10), y + 50, String(v), { size: 12, bold: true, alpha: u, color: v >= 9 ? "s8" : "ink" }); });
+        g.text(x0, y + 74, "requests per 20 ms (6 expected)", { size: 11, color: "ink2", align: "left", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 3, title: "Try a setting: 8 servers, no batching (taxis)", dur: 4.5,
+      text: `The lab's start: every request is computed alone on the first free server, so nobody waits long. 99% of answers come within ${P1.toFixed(0)} ms, but 8 servers cost ${eur(8)} per million requests.`,
+      draw(g, p) { lanes(g, R1, 8, 1, p, "8 servers, batch 1"); g.text(g.W - 16, 18, `p99 ${P1.toFixed(0)} ms · ${eur(8)} per million`, { size: 12.5, bold: true, align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: `Try another: ${best ? best.c : 1} server${best && best.c > 1 ? "s" : ""}, batches up to ${best ? best.b : 32} (buses)`, dur: 5,
+      text: `Now a server, when free, takes everybody who is waiting, up to ${best ? best.b : 32} at once. Requests wait (orange: how many are waiting) for the next bus, then ride together (the number is the batch size). p99 ${PB.toFixed(0)} ms: slower, but within the promise, for ${eur(best ? best.c : 1)}.`,
+      draw(g, p) { lanes(g, RB, best ? best.c : 1, best ? best.b : 32, p, `${best ? best.c : 1} server(s), batch up to ${best ? best.b : 32}`); g.text(g.W - 16, 18, `p99 ${PB.toFixed(0)} ms · ${eur(best ? best.c : 1)} per million`, { size: 12.5, bold: true, align: "right", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Throw away what breaks the promise, keep the cheapest", dur: 5,
+      text: `The lab simulates every batch size with 1–${CMAX} servers (6,000 requests each). Red: p99 above ${SLO} ms or overloaded. Of the green ones the cheapest is ${best ? `${best.c} server${best.c > 1 ? "s" : ""} with batch ${best.b}: ${eur(best.c)}` : "none"} per million, an eighth of ${eur(8)}.`,
+      draw(g, p) { const x0 = 80, y0 = 50, cw = (g.W - x0 - 12) / CMAX, ch = Math.min(40, (g.H - 90) / BS.length), u = g.seg(p, 0, 0.55), v = g.seg(p, 0.55, 0.75);
+        L.range(CMAX).forEach((c) => { g.text(x0 + (c + 0.5) * cw, y0 - 26, String(c + 1), { size: 11, bold: true }); g.text(x0 + (c + 0.5) * cw, y0 - 12, eur(c + 1).replace(".00", ""), { size: 9.5, color: "ink2", max: cw }); });
+        g.text(x0 - 8, y0 - 26, "servers", { size: 11, align: "right", color: "ink2" }); g.text(x0 - 8, y0 - 12, "cost", { size: 10.5, align: "right", color: "ink2" });
+        BS.forEach((b, r) => { g.text(x0 - 8, y0 + (r + 0.5) * ch, `batch ${b}`, { size: 11, align: "right" });
+          L.range(CMAX).forEach((c) => { const k = r * CMAX + c, on = k / (BS.length * CMAX) < u, z = G.K.find((q) => q.b === b && q.c === c + 1), ok = z && z.p <= SLO, x = x0 + c * cw, y = y0 + r * ch;
+            if (!on) return; g.box(x + 1, y + 1, cw - 2, ch - 2, { fill: v > 0 ? (ok ? g.a("good", 0.35) : g.a("bad", 0.25)) : "soft", stroke: "grid", r: 2, lw: 0.5, alpha: ok ? 1 : 1 - 0.5 * v });
+            g.text(x + cw / 2, y + ch / 2, z ? (z.p > 999 ? ">1 s" : z.p.toFixed(0)) : "∞", { size: 10.5, mono: true, alpha: ok ? 1 : 1 - 0.5 * v }); }); });
+        if (best) { const r = BS.indexOf(best.b), c = best.c - 1, w = g.seg(p, 0.8, 1); g.ring(x0 + (c + 0.5) * cw, y0 + (r + 0.5) * ch, Math.min(cw, ch) * 0.62, { tone: "ink", lw: 2.5, alpha: w }); }
+        g.text(12, g.H - 14, "cells: p99 latency in ms (∞ = overloaded)", { size: 11, color: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch a serving setting being chosen: promise, batch timing, queue runs, search", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

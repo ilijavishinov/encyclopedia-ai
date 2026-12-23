@@ -106,5 +106,90 @@ function draw() {
   L.readout("#ro", { [`precision@${k}`]: `${m.hits}/${k} = ${L.fmt(m.prec, 2)}`, [`recall@${k}`]: `${m.hits}/${m.R} = ${L.fmt(m.rec, 2)}`, [`AP@${k}`]: L.fmt(m.ap, 3), "reciprocal rank": L.fmt(m.rr, 2), [`NDCG@${k}`]: L.fmt(m.ndcg, 3), "diversity (ILD)": L.fmt(m.ild, 2), "genres in the list": m.genres });
 }
 user = makeUser(seed); rerank(); draw();
+// ---- mechanism flow: how each number is computed for the lab's first user (λ = 1, model errors 1, k = 10), then averaged over the 80 users ----
+(() => {
+  const U = makeUser(seed), K = KM, it = U.it, gr = U.grade, sc = it.map((x) => x.lat + 1 * x.e), list = mmr(it, 1, 1), M = metrics(list, U, K);
+  const rel = L.range(N).filter((i) => gr[i] > 0), missed = rel.filter((i) => !list.includes(i)), ideal = gr.slice().sort((a, b) => b - a).slice(0, K);
+  const dcgT = list.map((i, r) => gain(gr[i]) / disc(r)), idT = ideal.map((v, r) => gain(v) / disc(r)), cum = (a) => a.map((_, r) => L.sum(a.slice(0, r + 1)));
+  const hitPos = list.map((i, r) => (gr[i] > 0 ? r : -1)).filter((r) => r >= 0), precAt = hitPos.map((r, h) => (h + 1) / (r + 1));
+  const SIM = list.map((a) => list.map((b) => (a === b ? 0 : 1 - sim(it[a], it[b]))));
+  const crowd = CROWD.map((u) => metrics(mmr(u.it, 1, 1), u, K)), nd = crowd.map((m) => m.ndcg).sort((a, b) => b - a);
+  const f2 = (v) => v.toFixed(2);
+  function tile(g, x, y, w, h, i, { alpha = 1, glow = 0, grade = true, sub } = {}) {
+    g.box(x, y, w, h, { tone: GC[it[i].g], alpha, r: 5, glow, lw: gr[i] > 0 ? 2 : 1, stroke: gr[i] > 0 ? GC[it[i].g] : "axis" });
+    if (grade) g.text(x + w / 2, y + h / 2 - (sub ? 6 : 0), String(gr[i]), { size: Math.min(17, h * 0.45), bold: true, color: gr[i] ? "ink" : "ink2", alpha });
+    if (sub) g.text(x + w / 2, y + h - 8, sub, { size: 10.5, color: "ink2", alpha, max: w - 4 });
+  }
+  const grid = (g) => { const cw = (g.W - 24) / 12, ch = Math.min(34, (g.H * 0.5 - 30) / 5); return { cw, ch, at: (i) => [12 + (i % 12) * cw, 28 + Math.floor(i / 12) * ch] }; };
+  const row = (g, y) => { const w = (g.W - 24) / K; return { w, at: (r) => [12 + r * w, y] }; };
+  const steps = [
+    { how: 0, title: "Hide the user's later interactions: the relevant items", dur: 3.5,
+      text: `One user and 60 candidate films. The number on each tile is the hidden truth: 0 = not interested, up to 3 = loved it. ${rel.length} films have a grade above 0; they are the <b>relevant</b> items the list should find.`,
+      draw(g, p) { const G2 = grid(g);
+        L.range(N).forEach((i) => { const [x, y] = G2.at(i), u = g.seg(p, 0.1 + 0.4 * (i / N), 0.3 + 0.4 * (i / N)); tile(g, x + 2, y + 2, G2.cw - 4, G2.ch - 4, i, { alpha: gr[i] > 0 ? 1 : 0.35 + 0.3 * (1 - u), grade: u > 0 }); });
+        const y = 28 + 5 * G2.ch + 26; g.text(12, y, `relevant: ${rel.length} of 60`, { size: 13, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.9) });
+        GN.forEach((n, k) => g.chip(150 + k * ((g.W - 160) / 5), y, n, { tone: GC[k], align: "left", size: 10.5 }));
+        g.text(12, y + 30, `grades: ${[3, 2, 1].map((v) => `${gr.filter((x) => x === v).length} × grade ${v}`).join(", ")}`, { size: 12, color: "ink2", align: "left", alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 1, title: "The model ranks all 60 and keeps the top 10", dur: 4,
+      text: `The model scores every film (its own guess, with errors) and sorts. The ten best scores form the list; slot 1 is what the user sees first. The model never sees the grades.`,
+      draw(g, p) { const G2 = grid(g), Rw = row(g, g.H - 92);
+        L.range(N).forEach((i) => { if (list.includes(i)) return; const [x, y] = G2.at(i); tile(g, x + 2, y + 2, G2.cw - 4, G2.ch - 4, i, { alpha: 0.3, grade: false }); });
+        list.forEach((i, r) => { const u = g.seg(p, 0.08 * r, 0.25 + 0.08 * r), [x0, y0] = G2.at(i), [x1, y1] = Rw.at(r), w = g.lerp(G2.cw - 4, Rw.w - 6, u), h = g.lerp(G2.ch - 4, 52, u);
+          tile(g, g.lerp(x0 + 2, x1 + 3, u), g.lerp(y0 + 2, y1, u), w, h, i, { grade: false, sub: u > 0.9 ? `score ${sc[i].toFixed(1)}` : null });
+          g.text(x1 + Rw.w / 2, y1 - 10, `#${r + 1}`, { size: 11, color: "ink2", alpha: u }); }); } },
+    { how: 2, title: "Count the hits: precision and recall", dur: 3.5,
+      text: `Now the grades are revealed. ${M.hits} of the 10 slots hold a relevant film: precision@10 $=${M.hits}/10=${f2(M.prec)}$. But ${rel.length} relevant films exist, and ${missed.length} were left out: recall@10 $=${M.hits}/${rel.length}=${f2(M.rec)}$.`,
+      draw(g, p) { const Rw = row(g, 34);
+        list.forEach((i, r) => { const [x, y] = Rw.at(r), u = g.seg(p, 0.05 * r, 0.2 + 0.05 * r); tile(g, x + 3, y, Rw.w - 6, 52, i, { grade: u > 0, alpha: gr[i] > 0 || u < 1 ? 1 : 0.4 }); g.text(x + Rw.w / 2, y - 10, `#${r + 1}`, { size: 11, color: "ink2" });
+          if (u > 0.9 && gr[i] > 0) g.chip(x + Rw.w / 2, y + 66, "hit", { tone: "good", size: 10.5 }); });
+        const v = g.seg(p, 0.55, 0.8), y2 = 132, mw = Math.min(46, (g.W - 24) / Math.max(1, missed.length));
+        g.text(12, y2, `relevant but not in the list (${missed.length}):`, { size: 12, align: "left", alpha: v });
+        missed.forEach((i, k) => tile(g, 12 + k * mw, y2 + 12, mw - 4, 34, i, { alpha: v }));
+        const t = g.seg(p, 0.75, 1), y3 = y2 + 80;
+        g.text(12, y3, `precision@10 = hits / k = ${M.hits} / 10 = ${f2(M.prec)}`, { size: 14, bold: true, align: "left", color: "s2", alpha: t });
+        g.text(12, y3 + 26, `recall@10 = hits / relevant = ${M.hits} / ${rel.length} = ${f2(M.rec)}`, { size: 14, bold: true, align: "left", color: "s3", alpha: t });
+        g.text(12, y3 + 50, `even a perfect list could reach at most 10 / ${rel.length} = ${f2(10 / rel.length)} recall`, { size: 11.5, color: "ink2", align: "left", alpha: t }); } },
+    { how: 3, title: "Discount each hit by its rank: DCG and NDCG", dur: 4.5,
+      text: `Each slot earns gain $2^{g}-1$ divided by $\\log_2(\\text{rank}+1)$, so the top counts most. The list scores DCG $=${M.dcg.toFixed(2)}$; the perfect order of the same user's grades would score ${L.sum(idT).toFixed(2)}. NDCG@10 is the ratio: ${f2(M.ndcg)}.`,
+      draw(g, p) { const Rw = row(g, 44), bh = (g.H - 200) / 2, mx = Math.max(...idT);
+        [[list.map((i) => gr[i]), dcgT, "this list", 36, "s1"], [ideal, idT, "perfect order", 36 + bh + 66, "s3"]].forEach(([gs, T, lab, y, c], q) => {
+          const C = cum(T), u = g.seg(p, 0.05 + q * 0.4, 0.45 + q * 0.4), shown = Math.floor(u * K + 0.999);
+          g.text(12, y - 14, lab, { size: 12, bold: true, align: "left" });
+          gs.forEach((v, r) => { const x = 12 + r * Rw.w, on = r < shown, hh = (T[r] / mx) * (bh - 18);
+            g.box(x + 6, y + bh - hh * (on ? 1 : 0), Rw.w - 12, Math.max(1, hh * (on ? 1 : 0)), { tone: c, r: 3 });
+            g.text(x + Rw.w / 2, y + bh + 11, `${gain(v)}/${disc(r).toFixed(2)}`, { size: 10.5, color: "ink2", mono: true, alpha: on ? 1 : 0.3 });
+            g.text(x + Rw.w / 2, y + bh - hh - 8, on && T[r] > 0 ? T[r].toFixed(2) : "", { size: 10.5, bold: true }); });
+          g.text(g.W - 12, y - 14, `DCG = ${C[Math.max(0, shown - 1)].toFixed(2)}`, { size: 12.5, bold: true, align: "right", color: c, alpha: u > 0 ? 1 : 0.3 }); });
+        g.text(g.W / 2, g.H - 14, `NDCG@10 = ${M.dcg.toFixed(2)} / ${L.sum(idT).toFixed(2)} = ${f2(M.ndcg)}`, { size: 14, bold: true, alpha: g.seg(p, 0.88, 1) }); } },
+    { how: 3, title: "Average precision and reciprocal rank", dur: 3.5,
+      text: `Two more rank-aware numbers. At each hit, take the precision of the list up to there, add them up and divide by $\\min(k,R)=10$: AP@10 $=${f2(M.ap)}$. The reciprocal rank only looks at the first hit: $1/${hitPos[0] + 1}=${f2(M.rr)}$.`,
+      draw(g, p) { const Rw = row(g, 34);
+        list.forEach((i, r) => { const [x, y] = Rw.at(r); tile(g, x + 3, y, Rw.w - 6, 46, i, { alpha: gr[i] > 0 ? 1 : 0.4 }); g.text(x + Rw.w / 2, y - 10, `#${r + 1}`, { size: 11, color: "ink2" }); });
+        hitPos.forEach((r, h) => { const u = g.seg(p, 0.08 * h, 0.2 + 0.08 * h), x = 12 + (r + 0.5) * Rw.w;
+          g.text(x, 104, `${h + 1}/${r + 1}`, { size: 12, mono: true, alpha: u }); g.text(x, 124, precAt[h].toFixed(2), { size: 12, bold: true, color: "s4", alpha: u }); });
+        const t = g.seg(p, 0.75, 1);
+        g.text(12, 164, `AP@10 = (${precAt.map((v) => v.toFixed(2)).join(" + ")}) / 10 = ${f2(M.ap)}`, { size: 13, bold: true, align: "left", color: "s4", alpha: t, max: g.W - 24 });
+        g.text(12, 194, `reciprocal rank = 1 / rank of first hit = 1/${hitPos[0] + 1} = ${f2(M.rr)}`, { size: 13, bold: true, align: "left", alpha: t }); } },
+    { how: 4, title: "Diversity: how different are the ten films?", dur: 3.5,
+      text: `Accuracy is not the whole story. For every pair of films in the list, $1-\\text{sim}$ measures how different they are (same genre ≈ 0). The mean over all 45 pairs is the intra-list diversity: ILD $=${f2(M.ild)}$, with ${M.genres} genres in the list.`,
+      draw(g, p) { const s = Math.min(g.H - 70, g.W * 0.5), cs = s / K, x0 = 40, y0 = 40, u = g.seg(p, 0.05, 0.7), n = Math.floor(u * 45);
+        list.forEach((i, r) => { g.box(x0 - 24, y0 + r * cs + 2, 18, cs - 4, { tone: GC[it[i].g], r: 3 }); g.box(x0 + r * cs + 2, y0 - 24, cs - 4, 18, { tone: GC[it[i].g], r: 3 }); });
+        let k = 0; const Mx = SIM.map((rw, a) => rw.map((v, b) => (b < a ? (k++ < n ? v : 0) : 0)));
+        g.matrix(x0, y0, s, s, Mx, { lo: 0, hi: 1, tone: "s7" });
+        k = 0; if (cs > 26) SIM.forEach((rw, a) => rw.forEach((v, b) => { if (b < a && k++ < n) g.text(x0 + (b + 0.5) * cs, y0 + (a + 0.5) * cs, v.toFixed(2), { size: Math.min(11, cs * 0.34), mono: true }); }));
+        const rx = x0 + s + 24; g.text(rx, y0 + 10, `pairs counted: ${n} of 45`, { size: 12.5, align: "left" });
+        g.text(rx, y0 + 40, `ILD = mean = ${f2(M.ild)}`, { size: 15, bold: true, align: "left", color: "s7", alpha: g.seg(p, 0.75, 1) });
+        g.wrap(rx, y0 + 70, "the lab's λ slider (MMR) trades some NDCG for a higher ILD", g.W - rx - 10, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Average over users", dur: 3.5,
+      text: `The same computation is repeated for each of the lab's ${crowd.length} simulated users and the numbers are averaged: mean NDCG@10 $=${f2(L.mean(nd))}$, mean precision@10 $=${f2(L.mean(crowd.map((m) => m.prec)))}$, mean ILD $=${f2(L.mean(crowd.map((m) => m.ild)))}$. Single users vary a lot.`,
+      draw(g, p) { const x = 50, w = g.W - 70, y = 40, h = g.H - 110, mn = L.mean(nd), n = Math.ceil(g.seg(p, 0, 0.7) * nd.length);
+        g.text(12, 20, `NDCG@10 of each user, sorted`, { size: 12.5, bold: true, align: "left" });
+        g.bars(x, y, w, h, nd.map((v, k) => (k < n ? v : 0)), { max: 1, tone: "s1", gap: 1 });
+        [0, 0.5, 1].forEach((v) => g.text(x - 6, y + h - v * h, v.toFixed(1), { size: 10.5, align: "right", color: "ink2" }));
+        const t = g.seg(p, 0.75, 1); g.line([[x, y + h - mn * h], [x + w, y + h - mn * h]], { color: "s8", lw: 2, dash: [6, 4], alpha: t });
+        g.text(x + w, y + h - mn * h - 10, `mean ${f2(mn)}`, { size: 12.5, bold: true, color: "s8", align: "right", alpha: t }); } },
+  ];
+  L.flow({ title: "Watch the metrics being computed for one ranked list", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

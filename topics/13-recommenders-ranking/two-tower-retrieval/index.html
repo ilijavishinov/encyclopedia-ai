@@ -122,5 +122,94 @@ function draw() {
   L.readout("#ro", { "training step": step, "hit rate@10": L.pct(now, 1), "best possible": L.pct(IDEAL, 1), "10 most popular": L.pct(POPULAR, 1), "items scored, this user": `${cand.length} of ${M}`, "top 10 found, this user": `${exact.filter((i) => found.includes(i)).length} of 10`, "average popularity of the top 10": L.fmt(L.mean(exact.map((i) => Q[i])) * M, 1) + "× mean" });
 }
 trainAll(); draw();
+// ---- mechanism flow: the two towers, an in-batch softmax with log Q correction, training replayed, then the index query ----
+(() => {
+  const SNAP = [0, 30, 100, STEPS], snI = {}, snU = {};
+  init(); snI[0] = it.map((v) => v.slice()); snU[0] = ue.map((v) => v.slice());          // replays the lab's own (seeded) training run
+  while (step < STEPS) { trainStep(); if (step % 10 === 0) { embed(); hist.push([step, hitRate()]); } if (SNAP.includes(step)) { embed(); snI[step] = it.map((v) => v.slice()); snU[step] = ue.map((v) => v.slice()); } }
+  index();
+  const U0 = Math.round(ui.v.th / 5), q = ue[U0], sc = scores(U0), exact = topk(sc, TOP), o = cellOrder(U0), open = new Set(o.slice(0, ui.v.probe));
+  const cand = L.range(M).filter((i) => open.has(cells[i])), found = topk(cand.map((i) => sc[i]), TOP).map((j) => cand[j]), nFound = exact.filter((i) => found.includes(i)).length;
+  const HR = SNAP.map((s) => L.mean(P.map((p, u) => { const s2 = snI[s].map((v) => snU[s][u][0] * v[0] + snU[s][u][1] * v[1]); return L.sum(topk(s2, TOP).map((i) => p[i])); })));
+  // a small illustrative batch of 6 (user, clicked item) pairs, drawn the way training draws them
+  const RB2 = L.Random(21), BU = [], BI = [];
+  while (BU.length < 6) { const u = RB2.int(NU), r = RB2.u(), c = cum[u]; let i = c.findIndex((v) => v >= r); if (i < 0) i = M - 1; if (BI.includes(i)) continue; BU.push(u); BI.push(i); }
+  const Z = BU.map((u) => BI.map((i) => ue[u][0] * it[i][0] + ue[u][1] * it[i][1])), LQ = BI.map((i) => Math.log(Q[i])), Zc = Z.map((r) => r.map((v, b) => v - LQ[b]));
+  const SM = (M2) => M2.map((r) => L.softmax(r)), P0 = SM(Z), P1 = SM(Zc), ce = (Pm) => L.mean(Pm.map((r, a) => -Math.log(r[a])));
+  const EX = [exact[0], exact[5], L.range(M).sort((a, b) => sc[a] - sc[b])[0]];       // two retrieved items and the worst one for this user
+  const f2 = (v) => v.toFixed(2), deg = (u) => u * 5, popx = (i) => Q[i] * M;
+  function scatter(g, x0, y0, w, h, I, Uv, { alpha = () => 1, arrow = true, rings = [], red = [] } = {}) {
+    const r = Math.max(1, ...I.flat().map(Math.abs)) * 1.08, s = Math.min(w, h) / (2 * r), cx = x0 + w / 2, cy = y0 + h / 2, X = (v) => [cx + v[0] * s, cy - v[1] * s];
+    g.line([[x0 + 4, cy], [x0 + w - 4, cy]], { color: "grid", lw: 1 }); g.line([[cx, y0 + 4], [cx, y0 + h - 4]], { color: "grid", lw: 1 });
+    I.forEach((v, i) => { const [a, b] = X(v); g.dot(a, b, L.clamp(2 * Math.exp(logpop[i] * 0.45), 1.2, 6.5), { tone: GC[i % 5], alpha: alpha(i) }); });
+    rings.forEach((i) => g.ring(...X(I[i]), 8, { tone: red.includes(i) ? "s8" : "ink", lw: 1.6 }));
+    if (arrow && Uv) { const n = Math.hypot(...Uv) || 1, a = r * 0.7; g.arrow(cx, cy, cx + (Uv[0] / n) * a * s, cy - (Uv[1] / n) * a * s, { color: "ink", lw: 2.6 }); }
+    return { X, cx, cy, s };
+  }
+  function tower(g, x, y, w, h, label, ins, out, tone, u) {
+    g.box(x, y, w * 0.24, h, { fill: "surface", stroke: "axis", r: 6 }); ins.forEach((s, k) => g.text(x + w * 0.12, y + 14 + k * 16, s, { size: 11, mono: true }));
+    g.arrow(x + w * 0.25, y + h / 2, x + w * 0.33, y + h / 2, { p: g.seg(u, 0, 0.3) });
+    g.box(x + w * 0.34, y + 4, w * 0.3, h - 8, { tone, text: label, sub: "2 → 16 → 2 net", size: 12.5, alpha: g.seg(u, 0.1, 0.4) });
+    g.arrow(x + w * 0.65, y + h / 2, x + w * 0.73, y + h / 2, { p: g.seg(u, 0.4, 0.7) });
+    g.chip(x + w * 0.74, y + h / 2, `(${out.map(f2).join(", ")})`, { tone, align: "left", mono: true, alpha: g.seg(u, 0.6, 0.9), size: 11 });
+  }
+  const steps = [
+    { how: 0, title: "Two towers turn a user and an item into vectors", dur: 4,
+      text: `The user tower reads the user's features (here just a taste angle of ${deg(U0)}°, as cos and sin). The item tower reads an item's features: its genre angle and log popularity. Both end in a vector of length 2, so they live in the same plane. (Trained lab model.)`,
+      draw(g, p) { const w = g.W - 24, h = 58, ua = ux(U0);
+        g.text(12, 16, `user (taste ${deg(U0)}°)`, { size: 12, bold: true, align: "left" });
+        tower(g, 12, 26, w, h, "user tower", [`cos ${f2(ua[0])}`, `sin ${f2(ua[1])}`], q, "s6", g.seg(p, 0, 0.45));
+        EX.forEach((i, k) => { const y = 120 + k * (h + 16), a = ix(i);
+          g.text(12, y - 8, `item ${i}: ${GN[i % 5]}, ${popx(i).toFixed(1)}× mean popularity`, { size: 11.5, bold: true, align: "left", color: GC[i % 5], alpha: g.seg(p, 0.35 + 0.15 * k, 0.5 + 0.15 * k) });
+          tower(g, 12, y, w, h - 8, "item tower", [`cos ${f2(a[0])}`, `sin ${f2(a[1])}`, `logpop ${f2(a[2])}`], it[i], GC[i % 5], g.seg(p, 0.35 + 0.15 * k, 0.85 + 0.15 * k)); }); } },
+    { how: 1, title: "Score = dot product of the two vectors", dur: 3.5,
+      text: `The score of item $i$ for the user is $\\mathbf u\\cdot\\mathbf v_i$: how far the item's point lies along the user's arrow. Item ${EX[0]} scores ${f2(sc[EX[0]])}, item ${EX[1]} ${f2(sc[EX[1]])}, item ${EX[2]} only ${f2(sc[EX[2]])}. All ${M} items are shown; dot size is popularity.`,
+      draw(g, p) { const S2 = scatter(g, 10, 10, g.H - 20, g.H - 20, it, q, { alpha: (i) => (EX.includes(i) ? 1 : 0.3) }), rx = g.H + 10, n = Math.hypot(...q);
+        EX.forEach((i, k) => { const [a, b] = S2.X(it[i]), u = g.seg(p, 0.15 + 0.2 * k, 0.4 + 0.2 * k), t = sc[i] / (n * n), px = S2.cx + q[0] * t * S2.s, py = S2.cy - q[1] * t * S2.s;
+          g.ring(a, b, 8, { tone: "ink", alpha: u }); g.line([[a, b], [px, py]], { color: GC[i % 5], lw: 1.4, dash: [3, 3], alpha: u }); g.dot(px, py, 3, { tone: GC[i % 5], alpha: u });
+          g.text(rx, 40 + k * 46, `item ${i}`, { size: 12.5, bold: true, align: "left", color: GC[i % 5], alpha: u });
+          g.text(rx, 58 + k * 46, `u·v = ${f2(q[0])}·${f2(it[i][0])} + ${f2(q[1])}·${f2(it[i][1])} = ${f2(sc[i])}`, { size: 11.5, mono: true, align: "left", alpha: u, max: g.W - rx - 8 }); });
+        g.wrap(rx, 190, "the towers never see each other's input: item vectors can be computed overnight", g.W - rx - 10, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 2, title: "Train on a batch: other users' clicks are the negatives", dur: 4.5,
+      text: `A batch of real (user, clicked item) pairs; 6 are shown here, the lab uses ${2 ** ui.v.lb}. Each row is a softmax over the batch's items: the user's own click (diagonal) should win, the others' clicks act as negatives. Mean loss $-\\log p_{\\text{own}}$ = ${f2(ce(P0))}.`,
+      draw(g, p) { const s = Math.min(g.H - 80, g.W * 0.42), cs = s / 6, x0 = 92, y0 = 44;
+        g.text(x0 + s / 2, 16, "logits u·v (rows: users, columns: their clicked items)", { size: 11.5, color: "ink2", max: g.W - 20 });
+        BU.forEach((u, a) => g.text(x0 - 8, y0 + (a + 0.5) * cs, `user ${deg(u)}°`, { size: 11, align: "right" }));
+        BI.forEach((i, b) => g.dot(x0 + (b + 0.5) * cs, y0 - 10, 5, { tone: GC[i % 5] }));
+        const R = Math.ceil(g.seg(p, 0, 0.5) * 6), Mz = Z.map((r, a) => r.map((v) => (a < R ? v : 0)));
+        g.matrix(x0, y0, s, s, Mz, { diverge: true, lo: -3, hi: 3, labels: true, digits: 1, hl: L.range(R).map((a) => [a, a]) });
+        const x1 = x0 + s + 40, w1 = g.W - x1 - 12, v = g.seg(p, 0.5, 0.9);
+        g.text(x1, y0 - 18, "softmax per row: p(own click)", { size: 11.5, bold: true, align: "left", alpha: v, max: w1 });
+        P0.forEach((r, a) => { g.box(x1, y0 + a * cs + cs * 0.2, Math.max(1, (w1 - 40) * r[a] * v), cs * 0.6, { tone: "s1", r: 3, alpha: v }); g.text(x1 + (w1 - 40) * r[a] * v + 6, y0 + (a + 0.5) * cs, L.pct(r[a], 0), { size: 11.5, bold: true, align: "left", alpha: v }); }); } },
+    { how: 3, title: "Correct for popular negatives: subtract log Q", dur: 4.5,
+      text: `Popular items turn up as negatives far more often, so they get pushed down for being popular. Subtracting $\\log Q(i)$ (how often item $i$ is sampled) from its column cancels that. The columns of rare items rise, popular ones rise least. Loss now ${f2(ce(P1))}.`,
+      draw(g, p) { const s = Math.min(g.H - 110, g.W * 0.42), cs = s / 6, x0 = 92, y0 = 74, u = g.seg(p, 0.2, 0.7);
+        BI.forEach((i, b) => { g.text(x0 + (b + 0.5) * cs, 18, `${popx(i).toFixed(1)}×`, { size: 11, mono: true }); g.text(x0 + (b + 0.5) * cs, 36, f2(-LQ[b]), { size: 11, mono: true, color: "s7" }); g.dot(x0 + (b + 0.5) * cs, 56, 5, { tone: GC[i % 5] }); });
+        g.text(x0 - 8, 18, "popularity", { size: 10.5, align: "right", color: "ink2" }); g.text(x0 - 8, 36, "add −log Q", { size: 10.5, align: "right", color: "s7" });
+        BU.forEach((uu, a) => g.text(x0 - 8, y0 + (a + 0.5) * cs, `user ${deg(uu)}°`, { size: 11, align: "right" }));
+        g.matrix(x0, y0, s, s, Z.map((r, a) => r.map((v, b) => v - u * LQ[b])), { diverge: true, lo: -9, hi: 9, labels: true, digits: 1, hl: L.range(6).map((a) => [a, a]) });
+        const x1 = x0 + s + 40, w1 = g.W - x1 - 12, v = g.seg(p, 0.6, 0.95);
+        g.text(x1, y0 - 18, "p(own click): before → after", { size: 11.5, bold: true, align: "left", max: w1 });
+        P0.forEach((r, a) => { const pp = r[a] + (P1[a][a] - r[a]) * v; g.box(x1, y0 + a * cs + cs * 0.2, Math.max(1, (w1 - 80) * pp), cs * 0.6, { tone: "s1", r: 3 }); g.text(x1 + (w1 - 80) * pp + 6, y0 + (a + 0.5) * cs, `${L.pct(r[a], 0)} → ${L.pct(P1[a][a], 0)}`, { size: 11, align: "left", alpha: v }); }); } },
+    { how: 2, title: "Repeat for many batches: the item vectors arrange themselves", dur: 5,
+      text: `Gradient steps on the loss move both towers. Replayed from the lab's start: at step ${SNAP.join(", ")} the items sort into genre directions, and popular items move outward. Hit rate@10 over all users: ${HR.map((v) => L.pct(v, 0)).join(" → ")}.`,
+      draw(g, p) { const f = g.seg(p, 0, 0.92) * (SNAP.length - 1), a = Math.floor(f), b = Math.min(SNAP.length - 1, a + 1), u = f - a, k = Math.round(f);
+        const I = snI[SNAP[a]].map((v, i) => [v[0] + (snI[SNAP[b]][i][0] - v[0]) * u, v[1] + (snI[SNAP[b]][i][1] - v[1]) * u]), Uv = snU[SNAP[a]][U0].map((v, d) => v + (snU[SNAP[b]][U0][d] - v) * u);
+        scatter(g, 10, 10, g.H - 20, g.H - 20, I, Uv); const rx = g.H + 10;
+        g.text(rx, 30, `training step ${SNAP[k]}`, { size: 14, bold: true, align: "left" });
+        SNAP.forEach((s, j) => { const y = 64 + j * 26, on = j <= k; g.text(rx, y, String(s), { size: 11, mono: true, align: "left", alpha: on ? 1 : 0.3 }); g.box(rx + 40, y - 7, (g.W - rx - 100) * (HR[j] / 0.4) * (on ? 1 : 0) + 1, 14, { tone: "s1", r: 3, alpha: on ? 1 : 0.3 }); if (on) g.text(rx + 46 + (g.W - rx - 100) * HR[j] / 0.4, y, L.pct(HR[j], 0), { size: 11, bold: true, align: "left" }); });
+        g.text(rx, 64 + 4 * 26 + 4, "hit rate@10", { size: 11, color: "ink2", align: "left" });
+        GN.forEach((n, j) => g.chip(rx + (j % 3) * 70, 200 + Math.floor(j / 3) * 26, n, { tone: GC[j], align: "left", size: 10.5 })); } },
+    { how: 4, title: "Serve: run the user tower, search the index", dur: 4.5,
+      text: `Item vectors are grouped into ${CELLS} cells (k-means, an IVF index). At request time only the user tower runs; the ${ui.v.probe} cells whose centres score best along the arrow are opened, ${cand.length} of ${M} items are scored, and ${nFound} of the exact top 10 are found (red ring = missed).`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.5), v = g.seg(p, 0.55, 0.9);
+        const S2 = scatter(g, 10, 10, g.H - 20, g.H - 20, it, q, { alpha: (i) => (open.has(cells[i]) ? 1 : 1 - 0.75 * u), rings: v > 0.5 ? exact : [], red: exact.filter((i) => !found.includes(i)) });
+        cen.forEach((c, k) => { const [a, b] = S2.X(c); const on = open.has(k); g.text(a, b, "+", { size: 16, bold: true, color: on && u > 0 ? "s8" : "ink2", alpha: on ? 1 : 0.6 }); });
+        const rx = g.H + 10; g.text(rx, 30, "IVF index query", { size: 13, bold: true, align: "left" });
+        [[`cells opened: ${ui.v.probe} of ${CELLS}`, u], [`items scored: ${cand.length} of ${M}`, u], [`top 10 found: ${nFound} of 10`, v]].forEach(([s, a], k) => g.text(rx, 60 + k * 24, s, { size: 12.5, align: "left", alpha: a }));
+        g.wrap(rx, 150, "+ = cell centre (red: opened). Pale items sit in cells that are never looked at.", g.W - rx - 10, { size: 11.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a two-tower retriever: towers, in-batch training, index lookup", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

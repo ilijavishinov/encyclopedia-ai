@@ -98,5 +98,71 @@ function draw() {
   L.readout("#ro", { "reported, with the leak": L.pct(av[0], 1), "reported, honest": L.pct(av[1], 1), "leaky model on new cases": L.pct(av[2], 1), "fiction": `${av[0] - av[2] >= 0 ? "+" : "−"}${L.fmt(Math.abs(av[0] - av[2]) * 100, 0)} points`, "studies simulated": REPS });
 }
 init(); draw();
+// ---- mechanism flow: the lab's first study of each leak, replayed fold by fold (same random numbers as the lab's study 1) ----
+(() => {
+  const n = 60, P = 500, all = L.range(n), acc = (m, rows, X, y) => L.mean(rows.map((i) => (m(X[i]) === y[i] ? 1 : 0)));
+  const folds = (fold) => L.range(KF).map((f) => ({ tr: all.filter((i) => fold[i] !== f), te: all.filter((i) => fold[i] === f) }));
+  // leak 1: selection before the split
+  const R1 = L.Random(seed), fold1 = R1.shuffle(all.map((i) => i % KF)), X1 = gauss(R1, n, P), y1 = coin(R1, n), eAll = effects(X1, y1, all), top = bestCols(eAll, TOP), FD = folds(fold1);
+  const leakF = FD.map(({ tr, te }) => acc(lda(effects(X1, y1, tr), top), te, X1, y1)), honF = FD.map(({ tr, te }) => { const e = effects(X1, y1, tr), c = bestCols(e, TOP); return { c, a: acc(lda(e, c), te, X1, y1) }; });
+  const absT = eAll.map((e) => Math.abs(e.t)), tMax = Math.max(...absT);
+  // leak 2: same patient on both sides (4 rows per patient)
+  const R2 = L.Random(seed), fold2 = R2.shuffle(all.map((i) => i % KF)), r = 4, NP = Math.ceil(n / r), face = gauss(R2, NP, 10), lab = coin(R2, NP), y2 = all.map((i) => lab[Math.floor(i / r)]), X2 = all.map((i) => face[Math.floor(i / r)].map((v) => v + 0.4 * R2.n())), gf = R2.shuffle(L.range(NP).map((i) => i % KF));
+  const cvA = (fd, X, y, fit) => L.sum(fd.map(({ tr, te }) => acc(fit(tr), te, X, y) * te.length)) / n, nn = (tr) => knn(X2, y2, tr, 1);
+  const rowAcc = cvA(folds(fold2), X2, y2, nn), patAcc = cvA(folds(all.map((i) => gf[Math.floor(i / r)])), X2, y2, nn);
+  // leak 3: a column from the future
+  const R3 = L.Random(seed), fold3 = R3.shuffle(all.map((i) => i % KF)), q = ui.v.q, mk = (m, live) => { const y = coin(R3, m); return { y, X: gauss(R3, m, 5).map((x, i) => { for (let j = 0; j < 4; j++) x[j] += y[i] ? 0.28 : -0.28; x[4] = live ? 0 : R3.u() < q ? y[i] : 1 - y[i]; return x; }) }; };
+  const D3 = mk(n, false), N3 = mk(NEW, true), fd3 = folds(fold3), fit3 = (cols) => (tr) => lda(effects(D3.X, D3.y, tr), cols), e3 = effects(D3.X, D3.y, all);
+  const futRep = cvA(fd3, D3.X, D3.y, fit3([0, 1, 2, 3, 4])), futNew = acc(fit3([0, 1, 2, 3, 4])(all), L.range(NEW), N3.X, N3.y), modRep = cvA(fd3, D3.X, D3.y, fit3([0, 1, 2, 3])), modNew = acc(fit3([0, 1, 2, 3])(all), L.range(NEW), N3.X, N3.y);
+  const pc = (v) => L.pct(v, 0), FT = ["s1", "s2", "s3", "s4", "s7"];
+  function grid(g, x, y, w, h, cols, { tone = () => null, dim = () => false } = {}) { const cw = w / cols.length, ch = h / n;
+    for (let i = 0; i < n; i++) cols.forEach((j, k) => { const v = X1[i][j]; g.ctx.fillStyle = g.a(v > 0 ? "s1" : "s2", Math.min(0.85, Math.abs(v) * 0.35) * (dim(i, k) ? 0.3 : 1)); g.ctx.fillRect(x + k * cw, y + i * ch, cw - 0.5, ch - 0.3); }); return { cw, ch }; }
+  function foldBars(g, x, y, w, h, vals, title, tone) { const bw = w / KF; g.text(x, y - 12, title, { size: 12, bold: true, align: "left" });
+    vals.forEach((v, f) => { const hh = v * h; g.box(x + f * bw + 6, y + h - hh, bw - 12, hh, { tone: FT[f], r: 3 }); g.text(x + (f + 0.5) * bw, y + h - hh - 9, pc(v), { size: 11.5, bold: true }); g.text(x + (f + 0.5) * bw, y + h + 11, `fold ${f + 1}`, { size: 10.5, color: "ink2" }); });
+    const m = L.mean(vals); g.line([[x, y + h - m * h], [x + w, y + h - m * h]], { color: tone, lw: 2, dash: [5, 4] }); g.text(x + w, y + h - m * h + (Math.abs(m - 0.5) < 0.08 ? 12 : -10), `mean ${pc(m)}`, { size: 12.5, bold: true, color: tone, align: "right" });
+    g.line([[x, y + h - 0.5 * h], [x + w, y + h - 0.5 * h]], { color: "ink2", lw: 1, dash: [2, 3] }); g.text(x - 4, y + h - 0.5 * h, "50%", { size: 10.5, color: "ink2", align: "right" }); }
+  const steps = [
+    { how: 1, title: "A table of pure noise", dur: 3,
+      text: `The lab's first study: ${n} rows, ${P} columns of random numbers, and an outcome $y$ that is a coin flip. Nothing here can be predicted; an honest method must report about 50%. (Shown: the first 60 columns.)`,
+      draw(g, p) { const w = g.W - 90, h = g.H - 50; grid(g, 12, 24, w * g.seg(p, 0, 0.7) + 1, h, L.range(60)); g.text(12, 12, "60 rows × first 60 of 500 columns", { size: 11.5, color: "ink2", align: "left" });
+        for (let i = 0; i < n; i++) g.box(g.W - 60, 24 + i * (h / n), 30, h / n - 0.5, { fill: y1[i] ? "s7" : "s4", stroke: y1[i] ? "s7" : "s4", r: 0, lw: 0.1, alpha: g.seg(p, 0.6, 0.9) }); g.text(g.W - 45, 12, "y", { size: 12, bold: true }); } },
+    { how: 1, title: "The wrong order: choose columns using all rows", dur: 4,
+      text: `Each column's difference between the two outcome groups is measured on all ${n} rows, and the 10 largest are kept. With ${P} tries, some columns look strong by pure chance: the best reaches a gap of ${tMax.toFixed(1)} standard deviations. Every row, including the ones later used for testing, voted in this contest.`,
+      draw(g, p) { const x = 40, w = g.W - 56, y = 30, h = g.H - 80, bw = w / P, u = g.seg(p, 0, 0.6), top10 = new Set(top);
+        absT.forEach((t, j) => { const hh = (t / tMax) * h * u; g.ctx.fillStyle = g.c(top10.has(j) && p > 0.6 ? "s8" : "ink2"); g.ctx.globalAlpha = top10.has(j) && p > 0.6 ? 1 : 0.45; g.ctx.fillRect(x + j * bw, y + h - hh, Math.max(1, bw), hh); }); g.ctx.globalAlpha = 1;
+        g.text(x + w / 2, y + h + 14, `${P} columns`, { size: 11, color: "ink2" }); g.text(x - 6, y, tMax.toFixed(1), { size: 10.5, color: "ink2", align: "right" }); g.text(x - 6, y + h, "0", { size: 10.5, color: "ink2", align: "right" });
+        g.text(x + 4, y - 12, "group difference of each column (in SDs), measured on all 60 rows; red = the 10 chosen", { size: 11.5, align: "left", alpha: g.seg(p, 0.6, 0.8) }); } },
+    { how: 1, title: "…then cross-validate: a wonderful score", dur: 4,
+      text: `Now 5-fold cross-validation, with the 10 columns fixed. In each fold the held-out rows helped choose these columns, so the model "predicts" them well: ${leakF.map(pc).join(", ")}. Reported: ${pc(L.mean(leakF))}. The lab's average over 40 studies is about 83%.`,
+      draw(g, p) { const bw = 24, hh = g.H - 70, ch = hh / n; g.text(12, 16, "fold", { size: 11, color: "ink2", align: "left" });
+        for (let i = 0; i < n; i++) g.box(14, 28 + i * ch, bw, ch - 0.5, { fill: FT[fold1[i]], stroke: FT[fold1[i]], r: 0, lw: 0.1, alpha: g.seg(p, 0, 0.3) });
+        const vals = leakF.map((v, f) => v * g.seg(p, 0.2 + 0.12 * f, 0.4 + 0.12 * f)); foldBars(g, 90, 40, g.W - 110, g.H - 90, vals, "held-out accuracy per fold (columns chosen on all rows)", "s8"); } },
+    { how: 3, title: "The right order: choose inside each training fold", dur: 4.5,
+      text: `Put the selection into the pipeline: every fold picks its own 10 columns from its training rows only. The chosen columns change from fold to fold (fold 1 shares ${honF[0].c.filter((c) => top.includes(c)).length} of 10 with the leaky choice), and the held-out rows are now truly unseen: ${honF.map((h) => pc(h.a)).join(", ")}, mean ${pc(L.mean(honF.map((h) => h.a)))}, a coin flip.`,
+      draw(g, p) { const x = 90, w = g.W - 110; foldBars(g, x, 40, w, g.H - 130, honF.map((h, f) => h.a * g.seg(p, 0.2 + 0.12 * f, 0.4 + 0.12 * f)), "held-out accuracy per fold (columns chosen inside the fold)", "s3");
+        honF.forEach((h, f) => g.text(x + (f + 0.5) * (w / KF), g.H - 50, h.c.slice(0, 3).map((c) => "#" + (c + 1)).join(" ") + " …", { size: 10.5, mono: true, color: "ink2", alpha: g.seg(p, 0.1, 0.3), max: w / KF - 4 }));
+        g.text(12, g.H - 50, "chosen:", { size: 10.5, color: "ink2", align: "left" }); g.text(12, g.H - 26, `leaky choice: ${top.slice(0, 3).map((c) => "#" + (c + 1)).join(" ")} …`, { size: 11, color: "s8", align: "left", mono: true }); } },
+    { how: 2, title: "Split the way the model will be used: by patient", dur: 4.5,
+      text: `Second leak: ${NP} patients with ${r} similar rows each. Split by row, a held-out row nearly always has a sibling in training, and a 1-nearest-neighbour model just recognises the patient: ${pc(rowAcc)}. Split by patient, every test patient is new: ${pc(patAcc)}.`,
+      draw(g, p) { const pw = (g.W - 60) / 2, cs = Math.min(18, (g.H - 100) / NP), y0 = 50;
+        [[fold2.map((f) => f === 0), "split by row", rowAcc, "s8"], [all.map((i) => gf[Math.floor(i / r)] === 0), "split by patient", patAcc, "s3"]].forEach(([te, t, a, tone], k) => { const x = 20 + k * (pw + 20), u = g.seg(p, k * 0.45, k * 0.45 + 0.35);
+          g.text(x + pw / 2, 22, t, { size: 13, bold: true, alpha: u });
+          for (let pi = 0; pi < NP; pi++) { const yy = y0 + pi * cs; g.box(x, yy + 1, r * (cs + 4) + 4, cs - 2, { fill: "surface", stroke: "axis", r: 3, lw: 0.8, alpha: u });
+            for (let j = 0; j < r; j++) { const i = pi * r + j; g.box(x + 3 + j * (cs + 4), yy + 3, cs, cs - 6, { fill: te[i] ? "s3" : g.a("s1", 0.45), stroke: te[i] ? "s3" : "s1", r: 2, lw: 0.6, alpha: u }); } }
+          g.text(x + r * (cs + 4) + 20, y0 + 20, "1-NN accuracy:", { size: 12, align: "left", alpha: u }); g.text(x + r * (cs + 4) + 20, y0 + 44, pc(a), { size: 20, bold: true, color: tone, align: "left", alpha: g.seg(p, k * 0.45 + 0.3, k * 0.45 + 0.45) });
+          g.text(x + r * (cs + 4) + 20, y0 + 70, "green = held out (fold 1)", { size: 10.5, color: "ink2", align: "left", alpha: u }); }); } },
+    { how: 4, title: "Be suspicious: look at the most important column", dur: 4,
+      text: `Third leak: a column filled in after the diagnosis agrees with the outcome in ${pc(q)} of the rows. The model reports ${pc(futRep)}. One look at the column strengths gives it away: column 5 dwarfs the four real symptoms.`,
+      draw(g, p) { const x = 70, w = g.W - 100, y = 34, h = g.H - 90, bw = w / 5, mx = Math.max(...e3.map((e) => Math.abs(e.t)));
+        g.text(12, 16, "group difference of each column, in SDs (all rows)", { size: 12, bold: true, align: "left" });
+        e3.forEach((e, j) => { const hh = (Math.abs(e.t) / mx) * h * g.seg(p, 0.1 * j, 0.3 + 0.1 * j); g.box(x + j * bw + 10, y + h - hh, bw - 20, hh, { tone: j === 4 ? "s8" : "s1", r: 3 }); g.text(x + (j + 0.5) * bw, y + h - hh - 9, Math.abs(e.t).toFixed(1), { size: 11.5, bold: true }); g.text(x + (j + 0.5) * bw, y + h + 12, j === 4 ? "follow-up?" : `symptom ${j + 1}`, { size: 11, color: j === 4 ? "s8" : "ink2", bold: j === 4 }); }); } },
+    { how: 0, title: "Would I have this value at prediction time?", dur: 4,
+      text: `No: when a new patient arrives, the follow-up column is still empty. The deployed model then scores ${pc(futNew)} on ${NEW} new cases (one study; the lab averages 40). Removed from the start, the modest model reports ${pc(modRep)} and delivers ${pc(modNew)}. The split was honest both times; the column was not.`,
+      draw(g, p) { const x = 60, w = g.W - 90, y = 40, h = g.H - 100, bw = w / 4, rows = [["with the column: reported", futRep, "s8"], ["with the column: new cases", futNew, "s8"], ["without it: reported", modRep, "s3"], ["without it: new cases", modNew, "s3"]];
+        rows.forEach(([t, v, tone], k) => { const hh = v * h * g.seg(p, 0.1 + 0.2 * k, 0.3 + 0.2 * k); g.box(x + k * bw + 14, y + h - hh, bw - 28, hh, { tone, r: 3, alpha: k % 2 ? 1 : 0.6 }); g.text(x + (k + 0.5) * bw, y + h - hh - 10, pc(v), { size: 13, bold: true }); g.wrap(x + k * bw + 8, y + h + 8, t, bw - 16, { size: 11, color: "ink2", align: "left", maxLines: 2 }); });
+        g.line([[x, y + h / 2], [x + w, y + h / 2]], { color: "ink2", lw: 1, dash: [2, 3] }); g.text(x - 6, y + h / 2, "50%", { size: 10.5, color: "ink2", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch a leak inflate the score, and the fixes remove it", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
