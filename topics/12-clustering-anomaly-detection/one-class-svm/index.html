@@ -90,5 +90,136 @@ function draw() {
   const nb = bad.filter(Boolean).length, hit = M.outs.filter((i) => bad[i]).length; L.readout("#ro", { "left outside": L.pct(M.outs.length / X.length, 1), "ν": L.pct(ui.v.nu, 0), "support vectors": L.pct(M.sv.length / X.length, 1), "anomalies caught": nb ? `${hit} of ${nb}` : "–", "normal points rejected": `${M.outs.length - hit} of ${X.length - nb}` });
 }
 gen(); fit(); draw();
+// ---- mechanism flow: the solver moving weight to the edge, the fence from the support vectors, scoring new points (lab colours: inside s1, fence support vectors s4, outside s8, ink ring = hidden anomaly, fence ink) ----
+(() => {
+  const R = L.Random(3), O = L.Random(78), n0 = 30, NU = 0.2, GAM = 10 ** 0.6, f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3);
+  let D = L.range(n0).map(() => { const t = Math.PI * (0.05 + 0.9 * R.u()); return [0.85 * Math.cos(t) + R.n(0, 0.07), 1.1 * Math.sin(t) - 0.65 + R.n(0, 0.07)]; });
+  const AN = []; while (AN.length < 2) { const q = [-1.2 + 2.4 * O.u(), -1 + 2 * O.u()]; if (Math.min(...D.map((z) => L.dist2(q, z))) > 0.07) AN.push(q); }
+  D = D.concat(AN); const n = D.length, isA = (i) => i >= n0;
+  const kf = (u, v) => Math.exp(-GAM * L.dist2(u, v)), Q = D.map((u) => D.map((v) => kf(u, v))), C = 1 / (NU * n);
+  // the lab's solver (SMO): move weight from the most covered point to the least covered one; snapshots kept for the animation
+  const a = new Float64Array(n), G = new Float64Array(n); let left = 1; for (let i = 0; i < n && left > 0; i++) { a[i] = Math.min(C, left); left -= a[i]; }
+  for (let i = 0; i < n; i++) { let s = -0.5; for (let j = 0; j < n; j++) s += Q[i][j] * a[j]; G[i] = s; }
+  const snap = (it, mv) => ({ it, a: Array.from(a), G: Array.from(G), mv }), SN = [snap(0, null)], KEEP = new Set([1, 2, 3, 15, 50]); let it = 0;
+  for (; it < 8000; it++) { let i = -1, j = -1; for (let t = 0; t < n; t++) { if (a[t] < C - 1e-12 && (i < 0 || G[t] < G[i])) i = t; if (a[t] > 1e-12 && (j < 0 || G[t] > G[j])) j = t; }
+    if (i < 0 || j < 0 || G[j] - G[i] < 1e-5) break; const d = Math.min((G[j] - G[i]) / Math.max(1e-12, Q[i][i] + Q[j][j] - 2 * Q[i][j]), C - a[i], a[j]);
+    a[i] += d; a[j] -= d; for (let t = 0; t < n; t++) G[t] += d * (Q[i][t] - Q[j][t]); if (KEEP.has(it + 1)) SN.push(snap(it + 1, { from: j, to: i, d })); }
+  SN.push(snap(it, null)); const FIN = SN[SN.length - 1], NS = SN.length;
+  SN.forEach((S) => { const on = L.range(n).filter((t) => S.a[t] > 1e-8 && S.a[t] < C - 1e-8), full = L.range(n).filter((t) => S.a[t] >= C - 1e-8), zero = L.range(n).filter((t) => S.a[t] <= 1e-8);
+    S.rho = 0.5 + (on.length ? L.mean(on.map((t) => S.G[t])) : (Math.max(...full.map((t) => S.G[t]), -1e9) + Math.min(...zero.map((t) => S.G[t]), 1e9)) / 2); S.sv = L.range(n).filter((t) => S.a[t] > 1e-8); });
+  const sim = (S, x) => L.sum(S.sv.map((i) => S.a[i] * kf(D[i], x)));                                // Σ α_i k(x_i, x)
+  const SV = FIN.sv, OUT = SV.filter((i) => FIN.a[i] >= C - 1e-8 && FIN.G[i] + 0.5 < FIN.rho - 1e-4), FEN = SV.filter((i) => !OUT.includes(i)), RHO = FIN.rho;
+  const kind = (i) => (OUT.includes(i) ? "s8" : FEN.includes(i) ? "s4" : "s1");
+  // score grids and fence segments (marching squares) for every snapshot
+  const NXg = 55, NYg = 47, gx = (i) => -1.35 + (2.7 * i) / (NXg - 1), gy = (j) => 1.15 - (2.3 * j) / (NYg - 1);
+  SN.forEach((S) => { S.Z = L.range(NXg).map((i) => L.range(NYg).map((j) => sim(S, [gx(i), gy(j)]) - S.rho)); const seg = []; S.sc = Math.max(...D.map((x) => sim(S, x) - S.rho));
+    for (let i = 0; i < NXg - 1; i++) for (let j = 0; j < NYg - 1; j++) { const P = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], v = P.map(([u, w]) => S.Z[u][w]), pts = [];
+      for (let e = 0; e < 4; e++) { const A = P[e], Bq = P[(e + 1) % 4], va = v[e], vb = v[(e + 1) % 4]; if ((va < 0) !== (vb < 0)) { const t = va / (va - vb); pts.push([gx(A[0] + t * (Bq[0] - A[0])), gy(A[1] + t * (Bq[1] - A[1]))]); } }
+      if (pts.length >= 2) seg.push([pts[0], pts[1]]); if (pts.length === 4) seg.push([pts[2], pts[3]]); }
+    S.seg = seg; });
+  const imgs = {};
+  const fieldImg = (g, S) => { const key = S.it + g.c("s1") + g.c("s8"); if (imgs[key]) return imgs[key]; const cv = document.createElement("canvas"); cv.width = NXg; cv.height = NYg;
+    const x = cv.getContext("2d"), im = x.createImageData(NXg, NYg), b = L.hex2rgb(g.c("s1")), r = L.hex2rgb(g.c("s8"));
+    for (let i = 0; i < NXg; i++) for (let j = 0; j < NYg; j++) { const v = L.clamp(S.Z[i][j] / S.sc, -1, 1), c = v >= 0 ? b : r, o = 4 * (j * NXg + i); im.data[o] = c[0]; im.data[o + 1] = c[1]; im.data[o + 2] = c[2]; im.data[o + 3] = Math.round(255 * (v >= 0 ? 0.1 + 0.35 * v : 0.22 * Math.min(1, -1.6 * v))); }
+    x.putImageData(im, 0, 0); return (imgs[key] = cv); };
+  const geo = (g) => { const pw = g.W * 0.6 - 30, ph = g.H - 34, s = Math.min(pw / 2.7, ph / 2.3); return { x0: 26, y0: 8 + (ph - 2.3 * s) / 2, s, w: 2.7 * s, h: 2.3 * s, rx: 26 + 2.7 * s + 18 }; };
+  const px = (B, q) => [B.x0 + (q[0] + 1.35) * B.s, B.y0 + (1.15 - q[1]) * B.s];
+  function frame(g, B, S = null, fa = 1) {
+    g.box(B.x0, B.y0, B.w, B.h, { fill: "surface", stroke: "grid", lw: 1, r: 4 });
+    [-1, 0, 1].forEach((v) => { g.text(px(B, [v, 0])[0], B.y0 + B.h + 10, String(v).replace("-", "−"), { size: 10.5, color: "ink2" }); g.text(B.x0 - 6, px(B, [0, v])[1], String(v).replace("-", "−"), { size: 10.5, color: "ink2", align: "right" }); });
+    if (!S || fa <= 0) return; const c = g.ctx; c.save(); c.beginPath(); c.rect(B.x0, B.y0, B.w, B.h); c.clip(); c.globalAlpha = fa; c.imageSmoothingEnabled = true;
+    c.drawImage(fieldImg(g, S), px(B, [-1.35, 0])[0] - (B.s * 2.7) / (NXg - 1) / 2, B.y0 - (B.s * 2.3) / (NYg - 1) / 2, B.w + (B.s * 2.7) / (NXg - 1), B.h + (B.s * 2.3) / (NYg - 1)); c.restore();
+    S.seg.forEach(([u, v]) => g.line([px(B, u), px(B, v)], { color: "ink", lw: 2.2, alpha: fa }));
+  }
+  const pts = (g, B, colour, { alpha = 1, rings = 1, size = null } = {}) => D.forEach((q, i) => { const [x, y] = px(B, q), r = size ? size(i) : kind(i) === "s1" || !colour ? 3.4 : 5;
+    g.dot(x, y, r, { tone: colour ? kind(i) : "s1", alpha, stroke: size ? "surface" : null, lw: 1 }); if (isA(i)) g.ring(x, y, 9.5, { tone: "ink", lw: 1.5, alpha: rings }); });
+  const SD = [0, 1].map((k) => L.std(D.map((q) => q[k]), 1)), D50 = Math.sqrt(Math.log(2) / GAM), MINSV = Math.ceil(1 / C - 1e-9);
+  const TP = [[-0.3, 0.38], [0.05, -0.6], [-1.1, 0.85]].map((x) => ({ x, s: sim(FIN, x) })), T0 = TP[0];
+  const T0c = SV.map((i) => ({ i, c: FIN.a[i] * kf(D[i], T0.x) })).sort((u, v) => v.c - u.c);
+  const AS = AN.map((x) => sim(FIN, x)), caught = AS.filter((s) => s < RHO - 1e-4).length;
+  const steps = [
+    { how: 0, title: "Normal data, all features on one scale", dur: 3.5,
+      text: `The training set: 30 points from the lab's banana plus 2 hidden anomalies (ringed; the method is not told). Both features have a similar spread (sd ${f2(SD[0])} and ${f2(SD[1])}). A feature measured in millimetres would dominate every distance, so scale first.`,
+      draw(g, p) {
+        const B = geo(g); frame(g, B); D.forEach((q, i) => { const u = g.seg(p, 0.03 + (0.6 * i) / n, 0.12 + (0.6 * i) / n), [x, y] = px(B, q); g.dot(x, y, 3.6, { tone: "s1", alpha: u }); if (isA(i)) g.ring(x, y, 9.5, { tone: "ink", lw: 1.5, alpha: g.seg(p, 0.75, 0.95) }); });
+        const rx = B.rx, rw = g.W - rx - 12, u = g.seg(p, 0.55, 0.8);
+        g.text(rx, 18, `${n} training points, no labels`, { size: 12.5, bold: true, align: "left", max: rw });
+        g.text(rx, 40, `${n0} normal + 2 hidden anomalies`, { size: 12, align: "left", color: "ink2", max: rw });
+        g.text(rx, 74, "spread of each feature", { size: 12, bold: true, align: "left", alpha: u, max: rw });
+        ["x", "y"].forEach((nm, k) => { const y = 98 + k * 26; g.text(rx, y, `sd(${nm})`, { size: 11.5, align: "left", color: "ink2", alpha: u }); g.box(rx + 44, y - 7, (rw - 100) * (SD[k] / 0.8) * u, 14, { tone: "s1", r: 3, alpha: u }); g.text(rx + 50 + (rw - 100) * (SD[k] / 0.8), y, f2(SD[k]), { size: 11.5, mono: true, align: "left", alpha: u }); });
+        g.wrap(rx, 150, "Same order of size, so both count in the kernel's distances.", rw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1), maxLines: 3 });
+      } },
+    { how: 1, title: "Choose ν and γ", dur: 4.5,
+      text: `γ = ${f2(GAM)} sets the reach of the kernel $k(x,x')=e^{-\\gamma\\|x-x'\\|^2}$: points ${f2(D50)} apart are 0.5 similar. ν = ${NU} caps every weight at $1/(\\nu n)$ = ${f3(C)}. The weights add up to 1, so at least ${MINSV} points carry weight; the solver starts that way: ${MINSV - 1} points at the cap, the rest on one more.`,
+      draw(g, p) {
+        const B = geo(g), c = px(B, D[5]), u = g.seg(p, 0.1, 0.45); frame(g, B); pts(g, B, false, { alpha: 0.45, rings: 0.45 });
+        g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(B.x0, B.y0, B.w, B.h); g.ctx.clip(); g.ring(c[0], c[1], D50 * B.s * u, { tone: "accent", lw: 2 }); g.ring(c[0], c[1], Math.sqrt(Math.log(10) / GAM) * B.s * u, { tone: "accent", lw: 1.2, dash: [4, 4], alpha: 0.7 }); g.ctx.restore();
+        g.dot(c[0], c[1], 4.5, { tone: "ink" }); g.text(c[0], c[1] - D50 * B.s - 8, "k = 0.5", { size: 11, bold: true, color: "accent-ink", alpha: u }); g.text(c[0], c[1] - Math.sqrt(Math.log(10) / GAM) * B.s - 8, "k = 0.1", { size: 11, color: "accent-ink", alpha: u * 0.8 });
+        const rx = B.rx, rw = g.W - rx - 12, v = g.seg(p, 0.45, 0.8);
+        g.text(rx, 18, `γ = ${f2(GAM)}: reach of the kernel`, { size: 12, bold: true, align: "left", max: rw });
+        g.text(rx, 38, `k = 0.5 at distance ${f2(D50)}`, { size: 11.5, align: "left", color: "ink2", max: rw });
+        g.text(rx, 74, `ν = ${NU}: cap per weight`, { size: 12, bold: true, align: "left", alpha: v, max: rw });
+        g.text(rx, 94, `1/(νn) = 1/(${NU}·${n}) = ${f3(C)}`, { size: 11.5, align: "left", mono: true, alpha: v, max: rw });
+        const bw = rw - 4; let x = rx; SN[0].a.forEach((w, i) => { if (w <= 1e-9) return; const ww = bw * w, q = g.seg(p, 0.55 + 0.05 * i, 0.65 + 0.05 * i); g.box(x, 112, Math.max(1, ww - 2) * q, 22, { tone: "s4", r: 3, alpha: q }); if (ww > 26) g.text(x + ww / 2, 123, f2(w), { size: 10.5, mono: true, alpha: q }); x += ww; });
+        g.text(rx, 148, "total weight 1, in pieces of at most the cap", { size: 11, align: "left", color: "ink2", alpha: g.seg(p, 0.6, 0.8), max: rw });
+        g.wrap(rx, 168, `→ at least ${MINSV} points must carry weight`, rw, { size: 12, bold: true, alpha: g.seg(p, 0.85, 1), maxLines: 2 });
+      } },
+    { how: 2, title: "Solve the quadratic program: weight flows to the edge", dur: 6.5,
+      text: `The solver (SMO, as in the lab) repeats one move: find the point least covered by the weighted points (lowest $\\sum_j\\alpha_j k(x_i,x_j)$) and the one covered most, and shift weight from the second to the first. Weight drains to the edge of the banana and the fence (black) follows. It stops after ${it} moves.`,
+      draw(g, p) {
+        const B = geo(g), u = g.seg(p, 0.02, 0.96) * (NS - 1), S = SN[Math.min(NS - 1, Math.floor(u))], S2 = SN[Math.min(NS - 1, Math.floor(u) + 1)], f = g.ease(L.clamp((u - Math.floor(u) - 0.35) / 0.5, 0, 1));
+        const al = D.map((_, i) => g.lerp(S.a[i], S2.a[i], f)), cur = f > 0.5 ? S2 : S, one = S2.mv && S2.it === S.it + 1; frame(g, B, cur, 0.9);
+        D.forEach((q, i) => { const [x, y] = px(B, q), w = al[i], r = w > 1e-6 ? 3 + 26 * Math.sqrt(w) * 0.55 : 3; g.dot(x, y, r, { tone: w >= C - 1e-6 ? "s8" : w > 1e-6 ? "s4" : "s1", alpha: w > 1e-6 ? 0.85 : 0.75, stroke: w > 1e-6 ? "surface" : null, lw: 1 }); if (isA(i)) g.ring(x, y, Math.max(9.5, r + 4), { tone: "ink", lw: 1.4 }); });
+        if (one && f > 0 && f < 1) { const A = px(B, D[S2.mv.from]), Bp = px(B, D[S2.mv.to]); g.arrow(A[0], A[1], Bp[0], Bp[1], { color: "accent", lw: 2.2, bend: 0.15, p: Math.min(1, f * 1.4) }); }
+        const rx = B.rx, rw = g.W - rx - 12, bh = 92, by = 58, bw = rw / n, top = C * 1.25;
+        g.text(rx, 18, `iteration ${cur.it}${cur === FIN ? " (converged)" : ""}`, { size: 12.5, bold: true, align: "left", max: rw });
+        if (one) g.text(rx, 38, `move ${f2(S2.mv.d)} of weight`, { size: 11.5, align: "left", color: "accent-ink", alpha: f > 0 ? 1 : 0, max: rw });
+        g.line([[rx, by + bh], [rx + rw, by + bh]], { color: "axis", lw: 1 }); const cy = by + bh - bh * (C / top);
+        g.line([[rx, cy], [rx + rw, cy]], { color: "s8", lw: 1, dash: [4, 3] }); g.text(rx + rw, cy - 8, `cap ${f3(C)}`, { size: 10.5, color: "ink2", align: "right" });
+        al.forEach((w, i) => { if (w > 1e-6) g.box(rx + i * bw + 0.5, by + bh - bh * (w / top), Math.max(1, bw - 1), bh * (w / top), { fill: w >= C - 1e-6 ? "s8" : "s4", stroke: "surface", lw: 0.5, r: 1 }); if (isA(i)) g.text(rx + (i + 0.5) * bw, by + bh + 9, "○", { size: 10.5, color: "ink2" }); });
+        g.text(rx, by + bh + 24, "weight α of each of the 32 points", { size: 11, align: "left", color: "ink2", max: rw });
+        g.text(rx, by + bh + 46, `points with weight: ${al.filter((w) => w > 1e-6).length}`, { size: 12, align: "left", bold: true, max: rw });
+      } },
+    { how: 2, title: "The support vectors define the fence", dur: 4,
+      text: `Only ${SV.length} of the ${n} points keep a weight: the support vectors. ${FEN.length} lie on the fence (yellow), ${OUT.length} ${OUT.length === 1 ? "is" : "are"} stuck at the cap and left outside (red); the rest have weight 0. ν-property: ${OUT.length}/${n} = ${Math.round((100 * OUT.length) / n)}% outside ≤ ν = ${Math.round(100 * NU)}% ≤ ${SV.length}/${n} = ${Math.round((100 * SV.length) / n)}% support vectors.`,
+      draw(g, p) {
+        const B = geo(g), u = g.seg(p, 0.1, 0.6); frame(g, B, FIN, 1); pts(g, B, u > 0.5);
+        const rx = B.rx, rw = g.W - rx - 12, rows = [["s1", "weight 0: inside", n - SV.length], ["s4", "on the fence", FEN.length], ["s8", "at the cap: outside", OUT.length]];
+        g.text(rx, 18, "the solution", { size: 12.5, bold: true, align: "left" });
+        rows.forEach(([t, lab, c], k) => { const y = 46 + k * 28, a = g.seg(p, 0.3 + 0.12 * k, 0.45 + 0.12 * k); g.dot(rx + 7, y, k ? 5 : 3.6, { tone: t, alpha: a }); g.text(rx + 20, y, `${lab}: ${c}`, { size: 12, align: "left", alpha: a, max: rw - 20 }); });
+        const v = g.seg(p, 0.75, 0.95), y0 = 150, sx = (q) => rx + 8 + q * (rw - 24) / 0.4;
+        g.text(rx, y0, "ν-property", { size: 12, bold: true, align: "left", alpha: v });
+        g.line([[sx(0), y0 + 34], [sx(0.4), y0 + 34]], { color: "axis", lw: 1, alpha: v });
+        [[OUT.length / n, "s8", "outside"], [NU, "ink", "ν"], [SV.length / n, "s4", "SVs"]].forEach(([q, t, lab], k) => { g.dot(sx(q), y0 + 34, 5, { tone: t, alpha: v }); g.text(sx(q), y0 + (k === 1 ? 18 : 52), `${lab} ${Math.round(100 * q)}%`, { size: 11, alpha: v, bold: k === 1 }); });
+      } },
+    { how: 3, title: "Score a new point", dur: 4.5,
+      text: `A new point (×) on the banana. Its score adds its kernel similarity to every support vector, weighted by α: $\\sum_i\\alpha_i k(x_i,x)$ = ${f3(T0.s)}. The nearest support vectors give ${f3(T0c[0].c)} and ${f3(T0c[1].c)}; far ones add almost nothing, and the ${n - SV.length} points with weight 0 are not needed at all.`,
+      draw(g, p) {
+        const B = geo(g), c = px(B, T0.x), u = g.seg(p, 0.05, 0.5); frame(g, B, FIN, 0.45); pts(g, B, true, { alpha: 0.6, rings: 0.4 });
+        T0c.forEach(({ i, c: w }) => { const z = px(B, D[i]); g.line([c, [g.lerp(c[0], z[0], u), g.lerp(c[1], z[1], u)]], { color: "accent", lw: 0.8 + 40 * w, alpha: 0.35 + Math.min(0.65, 8 * w) }); });
+        g.line([[c[0] - 6, c[1] - 6], [c[0] + 6, c[1] + 6]], { color: "ink", lw: 2.6 }); g.line([[c[0] - 6, c[1] + 6], [c[0] + 6, c[1] - 6]], { color: "ink", lw: 2.6 });
+        const rx = B.rx, rw = g.W - rx - 12, bw = rw - 104, mx = T0c[0].c;
+        g.text(rx, 18, "α_i · k(x_i, x) per support vector", { size: 12, bold: true, align: "left", max: rw });
+        T0c.slice(0, 6).forEach(({ i, c: w }, k) => { const y = 44 + k * 22, q = g.seg(p, 0.3 + 0.06 * k, 0.45 + 0.06 * k);
+          g.text(rx, y, `α ${f3(FIN.a[i])}`, { size: 11, align: "left", color: "ink2", alpha: q, mono: true }); g.box(rx + 66, y - 6, Math.max(1, (bw * w) / mx) * q, 12, { tone: kind(i), r: 3, alpha: q }); g.text(rx + 72 + (bw * w) / mx, y, f3(w), { size: 11, mono: true, align: "left", alpha: q }); });
+        g.text(rx, 44 + 6 * 22, `+ ${SV.length - 6} more: ${f3(L.sum(T0c.slice(6).map((z) => z.c)))}`, { size: 11, align: "left", color: "ink2", alpha: g.seg(p, 0.7, 0.8), max: rw });
+        g.text(rx, 44 + 7 * 22 + 6, `sum = ${f3(T0.s)}`, { size: 12.5, bold: true, align: "left", mono: true, alpha: g.seg(p, 0.8, 0.95) });
+      } },
+    { how: 4, title: "Below ρ: anomaly", dur: 4.5,
+      text: `The threshold ρ = ${f3(RHO)} is the score of the points on the fence. Point 1 scores ${f3(TP[0].s)} ≥ ρ: normal. Point 2 in the hollow of the banana (${f3(TP[1].s)}) and point 3 far away (${f3(TP[2].s)}) fall below ρ: anomalies. ${caught === 2 ? "Both hidden anomalies are caught." : caught === 1 ? "Of the 2 hidden anomalies only 1 is caught; the fence bent around the other." : "Neither hidden anomaly is caught: the fence bent around both."}`,
+      draw(g, p) {
+        const B = geo(g); frame(g, B, FIN, 1); pts(g, B, true, { alpha: 0.5 });
+        TP.forEach(({ x, s }, k) => { const c = px(B, x), a = g.seg(p, 0.15 + 0.15 * k, 0.3 + 0.15 * k), t = s >= RHO ? "s1" : "s8"; g.ring(c[0], c[1], 9, { tone: t, lw: 2.4, alpha: a }); g.text(c[0] + 12, c[1] - 10, String(k + 1), { size: 11.5, bold: true, alpha: a }); g.line([[c[0] - 5, c[1] - 5], [c[0] + 5, c[1] + 5]], { color: "ink", lw: 2.2, alpha: a }); g.line([[c[0] - 5, c[1] + 5], [c[0] + 5, c[1] - 5]], { color: "ink", lw: 2.2, alpha: a }); });
+        const rx = B.rx, rw = g.W - rx - 12, top = Math.max(...TP.map((z) => z.s), RHO) * 1.15, sy = (v) => 60 + (1 - v / top) * 170, xl = rx + 20;
+        g.text(rx, 18, "score Σ α k", { size: 12, bold: true, align: "left" });
+        g.line([[xl, sy(0)], [xl, sy(top)]], { color: "axis", lw: 1 }); g.text(xl - 4, sy(0), "0", { size: 10.5, color: "ink2", align: "right" });
+        g.box(xl, sy(RHO), rw - 24, sy(0) - sy(RHO), { fill: g.a("s8", 0.1), stroke: "s8", lw: 0, r: 0, alpha: g.seg(p, 0, 0.15) });
+        g.line([[xl, sy(RHO)], [xl + rw - 24, sy(RHO)]], { color: "ink", lw: 1.6, dash: [5, 3] }); g.text(xl + rw - 26, sy(RHO) - 9, `ρ = ${f3(RHO)}`, { size: 11.5, bold: true, align: "right" });
+        g.text(xl + 6, sy(0) - 10, "below ρ: anomaly", { size: 11, color: "s8", align: "left", bold: true });
+        TP.forEach(({ s }, k) => { const a = g.seg(p, 0.15 + 0.15 * k, 0.3 + 0.15 * k), y = sy(s), x = xl + 20 + k * ((rw - 40) / 3); g.dot(x, y, 6, { tone: s >= RHO ? "s1" : "s8", alpha: a }); g.text(x, y - 13, String(k + 1), { size: 11, bold: true, alpha: a }); g.text(x + 9, y, f3(s), { size: 10.5, mono: true, align: "left", alpha: a }); });
+      } },
+  ];
+  L.flow({ title: "Watch a one-class SVM fit its fence and score new points", steps, height: (w) => Math.max(300, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

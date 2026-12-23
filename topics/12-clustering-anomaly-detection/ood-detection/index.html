@@ -87,5 +87,111 @@ function draw() {
   const short = { msp: "max softmax", en: "energy", ma: "Mahalanobis", knn: `kNN (k = ${ui.v.k})` }; L.readout("#ro", { "classifier accuracy": L.pct(acc, 0), ...Object.fromEntries(Object.keys(SC).map((q) => [`${short[q]}: AUROC / FPR95`, `${L.fmt(res[q].auc, 2)} / ${L.pct(res[q].fpr, 0)}`])) });
 }
 train(); refer(); draw();
+// ---- mechanism flow: train, score a familiar input and a stranger four ways, set the 95% threshold, reject, monitor (lab colours: classes s1-s3, strangers s8, accepted s7, rejected s8, threshold ink) ----
+(() => {
+  const NET = net, REF = ref, R0 = res, K = ui.v.k, mn = (v) => String(v).replace("-", "−"), f2 = (v) => mn(v.toFixed(2)), f1 = (v) => mn(v.toFixed(1));
+  const pc = (q) => (q < 0.999 ? (100 * q).toFixed(1) : (100 * q).toFixed(Math.max(1, Math.min(10, Math.ceil(-Math.log10(Math.max(1e-12, 1 - q))) + 1) - 2))) + "%";
+  const XL = [-2.4, 4.3], YL = [-2.2, 2.3], STR = noise.slice(0, 80).map((d) => [AT.far[0] + d[0], AT.far[1] + d[1]]);
+  const fe = (x) => { const o = NET.forward(x); return { o, h: NET.A[2].slice() }; };
+  const dists = (h) => REF.H.map((r) => { let s = 0; for (let a = 0; a < h.length; a++) s += (r[a] - h[a]) ** 2; return Math.sqrt(s); });
+  const kth = (h) => { const best = new Array(K).fill(Infinity); for (const r of REF.H) { let d = 0; for (let a = 0; a < h.length; a++) d += (r[a] - h[a]) ** 2; if (d < best[K - 1]) { let q = K - 1; while (q > 0 && best[q - 1] > d) { best[q] = best[q - 1]; q--; } best[q] = d; } } return Math.sqrt(best[K - 1]); };
+  const maha = (h) => Math.min(...REF.mu.map((m) => { const z = L.forwardSolve(REF.Lc, h.map((v, a) => v - m[a])); return Math.sqrt(L.sum(z.map((v) => v * v))); }));
+  const c1 = L.range(Xid.length).filter((i) => yid[i] === 0).sort((a, b) => R0.knn.id[a] - R0.knn.id[b]), XA = Xid[c1[Math.floor(c1.length / 2)]];
+  const EX = [XA, AT.far.slice()].map((x) => { const { o, h } = fe(x), p = L.softmax(o), d = dists(h), ord = L.range(d.length).sort((a, b) => d[a] - d[b]);
+    return { x, o, p, msp: Math.max(...p), en: L.logsumexp(o), ds: ord.map((i) => d[i]), nn: ord.slice(0, K), kn: d[ord[K - 1]], ma: maha(h), cls: L.argmax(p) }; });
+  const [EA, EB] = EX, TH = R0.knn.th, ID = R0.knn.id, LOW = L.range(ID.length).filter((i) => ID[i] < TH);
+  // grids: predicted class and kNN score (the accepted islands)
+  const NXg = 62, NYg = 42, gx = (i) => XL[0] + ((XL[1] - XL[0]) * (i + 0.5)) / NXg, gy = (j) => YL[1] - ((YL[1] - YL[0]) * (j + 0.5)) / NYg, GC = [], GS = [];
+  for (let j = 0; j < NYg; j++) for (let i = 0; i < NXg; i++) { const { o, h } = fe([gx(i), gy(j)]); GC.push(L.argmax(o)); GS.push(-kth(h)); }
+  const SEG = []; for (let i = 0; i < NXg - 1; i++) for (let j = 0; j < NYg - 1; j++) { const P = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]], v = P.map(([u, w]) => GS[w * NXg + u] - TH), pts = [];
+    for (let e = 0; e < 4; e++) { const a = P[e], b = P[(e + 1) % 4], va = v[e], vb = v[(e + 1) % 4]; if ((va < 0) !== (vb < 0)) { const t = va / (va - vb); pts.push([gx(a[0] + t * (b[0] - a[0])), gy(a[1] + t * (b[1] - a[1]))]); } }
+    if (pts.length >= 2) SEG.push([pts[0], pts[1]]); if (pts.length === 4) SEG.push([pts[2], pts[3]]); }
+  const imgs = {};
+  const img = (g, kind) => { const key = kind + g.c("s1") + g.c("s7") + g.c("s8"); if (imgs[key]) return imgs[key]; const cv = document.createElement("canvas"); cv.width = NXg; cv.height = NYg;
+    const x = cv.getContext("2d"), im = x.createImageData(NXg, NYg), cols = CL.map((c) => L.hex2rgb(g.c(c))), ac = L.hex2rgb(g.c("s7")), rj = L.hex2rgb(g.c("s8"));
+    for (let k = 0; k < NXg * NYg; k++) { const ok = GS[k] >= TH, c = kind === "cls" ? cols[GC[k]] : ok ? ac : rj; im.data[4 * k] = c[0]; im.data[4 * k + 1] = c[1]; im.data[4 * k + 2] = c[2]; im.data[4 * k + 3] = Math.round(255 * (kind === "cls" ? 0.17 : ok ? 0.32 : 0.13)); }
+    x.putImageData(im, 0, 0); return (imgs[key] = cv); };
+  const geo = (g) => { const pw = g.W * 0.58 - 30, ph = g.H - 34, s = Math.min(pw / (XL[1] - XL[0]), ph / (YL[1] - YL[0])); return { x0: 26, y0: 8 + (ph - (YL[1] - YL[0]) * s) / 2, s, w: (XL[1] - XL[0]) * s, h: (YL[1] - YL[0]) * s, rx: 26 + (XL[1] - XL[0]) * s + 18 }; };
+  const px = (B, q) => [B.x0 + (q[0] - XL[0]) * B.s, B.y0 + (YL[1] - q[1]) * B.s];
+  function frame(g, B, kind, fa = 1) {
+    g.box(B.x0, B.y0, B.w, B.h, { fill: "surface", stroke: "grid", lw: 1, r: 4 });
+    if (kind && fa > 0) { const c = g.ctx; c.save(); c.beginPath(); c.rect(B.x0, B.y0, B.w, B.h); c.clip(); c.globalAlpha = fa; c.imageSmoothingEnabled = kind !== "cls"; c.drawImage(img(g, kind), B.x0, B.y0, B.w, B.h); c.restore(); }
+    if (kind === "acc") SEG.forEach(([u, v]) => g.line([px(B, u), px(B, v)], { color: "ink", lw: 1.8, alpha: fa }));
+    [-2, 0, 2, 4].forEach((v) => g.text(px(B, [v, 0])[0], B.y0 + B.h + 10, mn(v), { size: 10.5, color: "ink2" })); [-2, 0, 2].forEach((v) => g.text(B.x0 - 6, px(B, [0, v])[1], mn(v), { size: 10.5, color: "ink2", align: "right" }));
+  }
+  const train = (g, B, a = 1) => Xtr.forEach((q, i) => { const [x, y] = px(B, q); g.dot(x, y, 2.3, { tone: CL[ytr[i]], alpha: a }); });
+  const strangers = (g, B, a = 1) => STR.forEach((q) => { const [x, y] = px(B, q); g.dot(x, y, 2.5, { tone: "s8", alpha: a }); });
+  const mark = (g, B, q, lab, a = 1, tone = "ink") => { const [x, y] = px(B, q); g.ring(x, y, 8, { tone, lw: 2.2, alpha: a }); g.text(x + 11, y - 10, lab, { size: 12.5, bold: true, alpha: a }); };
+  const hbar = (g, x, y, w, v, max, tone, a, txt) => { const z = x + w / 2, bw = (w / 2) * Math.min(1, Math.abs(v) / max); g.line([[z, y - 8], [z, y + 8]], { color: "axis", lw: 1, alpha: a }); g.box(v >= 0 ? z : z - bw, y - 6, Math.max(1, bw), 12, { fill: tone, stroke: tone, r: 2, alpha: a * 0.85 }); g.text(v >= 0 ? z - 4 : z + 4, y, txt, { size: 10.5, mono: true, align: v >= 0 ? "right" : "left", alpha: a }); };
+  // simulated monitoring stream: 100 inputs a day, strangers arrive from day 9
+  const RS = L.Random(9), DAYS = 20, PER = 100, SH = L.range(DAYS).map((d) => (d < 8 ? 0 : Math.min(0.4, 0.05 * (d - 7)))), ALARM = 0.12;
+  const REJ = SH.map((s) => { let r = 0; for (let k = 0; k < PER; k++) r += RS.u() < s ? +(R0.knn.od[RS.int(R0.knn.od.length)] < TH) : +(ID[RS.int(ID.length)] < TH); return r / PER; });
+  const FIRE = REJ.findIndex((v) => v > ALARM);
+  const NEW = (() => { const R = L.Random(31), out = []; for (let k = 0; k < 14; k++) { const s = k % 2 === 1, i = s ? R.int(STR.length) : R.int(Xid.length); out.push({ x: s ? STR[i] : Xid[i], s, ok: (s ? R0.knn.od[i] : ID[i]) >= TH }); } return out; })();
+  const steps = [
+    { how: 0, title: "Train the classifier on the known classes", dur: 3.5,
+      text: `The lab's network (2 inputs, hidden layers of 20 and 12 units, 3 outputs) learns three classes from 240 points. It reaches ${Math.round(100 * acc)}% on fresh points. Every spot of the plane now belongs to some class, including places far from any data, where it has never seen anything.`,
+      draw(g, p) { const B = geo(g); frame(g, B, "cls", g.seg(p, 0.35, 0.8)); train(g, B, g.seg(p, 0, 0.35));
+        const rx = B.rx, rw = g.W - rx - 12, a = g.seg(p, 0.5, 0.8); g.text(rx, 18, "classifier: 2 → 20 → 12 → 3", { size: 12, bold: true, align: "left", max: rw });
+        CL.forEach((c, k) => { g.dot(rx + 7, 48 + k * 24, 5, { tone: c }); g.text(rx + 18, 48 + k * 24, `class ${k + 1}: 80 training points`, { size: 11.5, align: "left", max: rw - 18 }); });
+        g.text(rx, 130, `accuracy on fresh points: ${Math.round(100 * acc)}%`, { size: 12, align: "left", alpha: a, bold: true, max: rw });
+        g.wrap(rx, 150, "The shading is the predicted class: it covers the whole plane, there is no box for \"none of these\".", rw, { size: 11.5, color: "ink2", alpha: a, maxLines: 4 }); } },
+    { how: 1, title: "Score from the outputs: softmax and energy", dur: 4.5,
+      text: `A is a familiar point, B sits in the cloud of strangers (lab default "far away"). A's logits make it class ${EA.cls + 1}, B's make it class ${EB.cls + 1}. Max softmax: ${pc(EA.msp)} for A but ${pc(EB.msp)} for B. Energy $\\log\\sum_c e^{f_c}$: ${f1(EA.en)} vs ${f1(EB.en)}. Both scores call the stranger more familiar.`,
+      draw(g, p) { const B = geo(g); frame(g, B, "cls", 0.6); train(g, B, 0.5); strangers(g, B, 0.5); mark(g, B, EA.x, "A", g.seg(p, 0, 0.15)); mark(g, B, EB.x, "B", g.seg(p, 0.05, 0.2));
+        const rx = B.rx, rw = g.W - rx - 12, lw = rw * 0.52, mo = Math.max(...EA.o.map(Math.abs), ...EB.o.map(Math.abs));
+        g.text(rx + lw / 2, 14, "logits f_c", { size: 11, color: "ink2" }); g.text(rx + lw + (rw - lw) / 2 + 4, 14, "softmax", { size: 11, color: "ink2" });
+        EX.forEach((E, e) => { const y0 = 34 + e * 132, a = g.seg(p, 0.15 + 0.35 * e, 0.4 + 0.35 * e); g.text(rx, y0, e ? "B: stranger" : "A: familiar", { size: 12, bold: true, align: "left", alpha: a });
+          E.o.forEach((v, c) => { const y = y0 + 22 + c * 20; hbar(g, rx, y, lw - 6, v, mo, CL[c], a, f1(v)); const q = E.p[c], bx = rx + lw + 4, bw = rw - lw - 42;
+            g.box(bx, y - 6, Math.max(1, bw * q), 12, { fill: CL[c], stroke: CL[c], r: 2, alpha: a * 0.85 }); g.text(bx + bw * q + 4, y, q > 0.995 ? (100 * q).toFixed(1) + "%" : Math.round(100 * q) + "%", { size: 10.5, mono: true, align: "left", alpha: a }); });
+          g.text(rx, y0 + 90, `max softmax ${pc(E.msp)}`, { size: 11.5, mono: true, align: "left", alpha: a, bold: true, max: rw }); g.text(rx, y0 + 108, `energy ${f1(E.en)}`, { size: 11.5, mono: true, align: "left", alpha: a, bold: true, max: rw }); });
+        g.text(rx, 300, "the stranger scores higher on both", { size: 11.5, color: "bad", align: "left", alpha: g.seg(p, 0.88, 1), max: rw }); } },
+    { how: 1, title: "Score from the features: distance to the training data", dur: 4.5,
+      text: `The features $h(x)$ of the last hidden layer (12 numbers) are compared with those of all 240 training points. A's ${K}th nearest neighbour lies at distance ${f2(EA.kn)}, B's at ${f2(EB.kn)}: the kNN score $-d_{(${K})}$ is ${f2(-EA.kn)} vs ${f2(-EB.kn)}. The Mahalanobis distance to the nearest class centre agrees: ${f1(EA.ma)} vs ${f1(EB.ma)}.`,
+      draw(g, p) { const B = geo(g); frame(g, B, null); train(g, B, 0.55); strangers(g, B, 0.35); const u = g.seg(p, 0.05, 0.45);
+        EX.forEach((E, e) => { const c = px(B, E.x); E.nn.forEach((i, k) => { const z = px(B, Xtr[i]); g.line([c, [g.lerp(c[0], z[0], u), g.lerp(c[1], z[1], u)]], { color: e ? "s8" : "s7", lw: k === K - 1 ? 2 : 0.9, alpha: k === K - 1 ? 1 : 0.6 }); }); mark(g, B, E.x, e ? "B" : "A"); });
+        const rx = B.rx, rw = g.W - rx - 12, cx0 = rx + 28, cw = rw - 36, cy0 = 40, ch = Math.min(170, g.H - 150), R = 40, top = EB.ds[R - 1] * 1.08, sx = (k) => cx0 + (k / (R - 1)) * cw, sy = (d) => cy0 + ch - (d / top) * ch, v = g.seg(p, 0.35, 0.8);
+        g.text(rx, 16, `distance to the nearest training features`, { size: 11.5, bold: true, align: "left", max: rw });
+        g.line([[cx0, cy0], [cx0, cy0 + ch], [cx0 + cw, cy0 + ch]], { color: "axis", lw: 1 }); g.text(cx0 - 4, sy(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(cx0 - 4, sy(top / 1.08), f1(top / 1.08), { size: 10.5, color: "ink2", align: "right" });
+        g.text(sx(0), cy0 + ch + 11, "1", { size: 10.5, color: "ink2" }); g.text(sx(R - 1), cy0 + ch + 11, String(R), { size: 10.5, color: "ink2" }); g.text(sx(R / 2), cy0 + ch + 24, "rank of the neighbour", { size: 10.5, color: "ink2" });
+        g.line([[sx(K - 1), cy0], [sx(K - 1), cy0 + ch]], { color: "ink2", lw: 1, dash: [3, 3], alpha: v }); g.text(sx(K - 1) + 4, cy0 + 8, `k = ${K}`, { size: 10.5, align: "left", color: "ink2", alpha: v });
+        EX.forEach((E, e) => { const n = Math.max(2, Math.round(v * R)); g.line(L.range(n).map((k) => [sx(k), sy(E.ds[k])]), { color: e ? "s8" : "s7", lw: 2.2 }); if (v > 0.3) { g.dot(sx(K - 1), sy(E.kn), 4.5, { tone: e ? "s8" : "s7" }); g.text(sx(K - 1) + 7, sy(E.kn) + (e ? -10 : -10), `${e ? "B" : "A"}: ${f2(E.kn)}`, { size: 11, bold: true, align: "left" }); } });
+        const w = g.seg(p, 0.8, 1); g.text(rx, cy0 + ch + 46, `Mahalanobis: A ${f1(EA.ma)}, B ${f1(EB.ma)}`, { size: 11.5, align: "left", mono: true, alpha: w, max: rw }); } },
+    { how: 2, title: "Set the threshold on familiar held-out data", dur: 4,
+      text: `Score 300 fresh familiar points with the kNN score. Slide the threshold τ up until 5% of them fall below: τ = ${f2(TH)}. ${LOW.length} familiar points are now on the wrong side; they sit at the thin edges of their clouds. By construction, 95% of familiar inputs pass.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.1, 0.7); frame(g, B, null); const all = ID.slice().sort((a, b) => a - b), lo = all[0], hi = all[all.length - 1], t = g.lerp(lo, TH, u);
+        Xid.forEach((q, i) => { const [x, y] = px(B, q), out = ID[i] < t; g.dot(x, y, out ? 3.6 : 2.4, { tone: out ? "s8" : CL[yid[i]], alpha: out ? 1 : 0.6 }); });
+        const rx = B.rx, rw = g.W - rx - 12, hy = 40, hh = Math.min(150, g.H - 130), H = L.histogram(ID, lo - 1e-9, hi + 1e-9, 24), mx = Math.max(...H.counts), sx = (v) => rx + 4 + ((v - lo) / (hi - lo)) * (rw - 10);
+        g.text(rx, 16, `kNN score of 300 familiar points`, { size: 11.5, bold: true, align: "left", max: rw });
+        H.counts.forEach((c, k) => { const x0 = sx(H.edges[k]), x1 = sx(H.edges[k + 1]), below = H.edges[k + 1] <= t + 1e-12; g.box(x0 + 0.5, hy + hh - (c / mx) * hh, Math.max(1, x1 - x0 - 1), (c / mx) * hh, { fill: below ? "s8" : "s7", stroke: below ? "s8" : "s7", r: 1, alpha: 0.8 }); });
+        g.line([[rx, hy + hh], [rx + rw, hy + hh]], { color: "axis", lw: 1 }); g.text(sx(lo), hy + hh + 11, f1(lo), { size: 10.5, color: "ink2" }); g.text(sx(hi), hy + hh + 11, f1(hi), { size: 10.5, color: "ink2" });
+        g.line([[sx(t), hy - 6], [sx(t), hy + hh]], { color: "ink", lw: 1.8, dash: [5, 3] }); g.text(sx(t) + 4, hy - 2, `τ = ${f2(t)}`, { size: 11.5, bold: true, align: "left" });
+        const n = ID.filter((v) => v < t).length; g.text(rx, hy + hh + 34, `below τ: ${n} of 300 (${(n / 3).toFixed(1)}%)`, { size: 12, align: "left", bold: true, color: n ? "s8" : "ink", max: rw });
+        g.text(rx, hy + hh + 56, "pass: 95%", { size: 12, align: "left", alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 3, title: "In use: below the threshold means reject", dur: 5,
+      text: `New inputs arrive and are scored. Above τ (inside the islands around the data): accept. Below: reject and hand over to a human or a fallback. With kNN, ${Math.round(100 * R0.knn.fpr)}% of the 200 strangers pass (FPR95), against ${Math.round(100 * R0.msp.fpr)}% with the softmax score and its own 95% threshold.`,
+      draw(g, p) { const B = geo(g); frame(g, B, "acc", g.seg(p, 0, 0.25)); train(g, B, 0.35);
+        const k = Math.floor(g.seg(p, 0.2, 0.92) * NEW.length); NEW.slice(0, k).forEach((z, i) => { const [x, y] = px(B, z.x), a = i === k - 1 ? g.seg(p, 0.2 + ((0.72 * i) / NEW.length), 0.2 + ((0.72 * (i + 1)) / NEW.length)) : 1;
+          g.dot(x, y, 4.2, { tone: z.s ? "s8" : "ink2", stroke: "surface", lw: 1 }); g.text(x + 7, y - 8, z.ok ? "✓" : "✗", { size: 13, bold: true, color: z.ok ? "good" : "bad", alpha: a }); });
+        const rx = B.rx, rw = g.W - rx - 12, sh = NEW.slice(0, k), fa = sh.filter((z) => !z.s), st = sh.filter((z) => z.s);
+        g.text(rx, 18, "stream of new inputs", { size: 12, bold: true, align: "left" });
+        g.dot(rx + 6, 46, 4.2, { tone: "ink2" }); g.text(rx + 16, 46, `familiar: ${fa.filter((z) => z.ok).length} of ${fa.length} accepted`, { size: 11.5, align: "left", max: rw - 16 });
+        g.dot(rx + 6, 70, 4.2, { tone: "s8" }); g.text(rx + 16, 70, `strangers: ${st.filter((z) => !z.ok).length} of ${st.length} rejected`, { size: 11.5, align: "left", max: rw - 16 });
+        const a = g.seg(p, 0.85, 1); g.text(rx, 110, "strangers that slip through (FPR95)", { size: 11.5, bold: true, align: "left", alpha: a, max: rw });
+        [["kNN", R0.knn.fpr], ["Mahalanobis", R0.ma.fpr], ["energy", R0.en.fpr], ["max softmax", R0.msp.fpr]].forEach(([nm, v], j) => { const y = 134 + j * 22; g.text(rx, y, nm, { size: 11, align: "left", color: "ink2", alpha: a }); g.box(rx + 82, y - 6, Math.max(1.5, (rw - 130) * v), 12, { fill: "s8", stroke: "s8", r: 2, alpha: a * 0.85 }); g.text(rx + 86 + (rw - 130) * v, y, Math.round(100 * v) + "%", { size: 11, mono: true, align: "left", alpha: a }); }); } },
+    { how: 4, title: "Watch the share of rejections", dur: 4.5,
+      text: `Simulated: ${PER} inputs a day from the lab's familiar test points; from day 9 a growing share are strangers (5% more each day, up to 40%). The rejection rate leaves its planned 5%${FIRE >= 0 ? ` and crosses the ${Math.round(100 * ALARM)}% alarm on day ${FIRE + 1}` : ""}: the world has changed.`,
+      draw(g, p) { const x0 = 50, x1 = g.W - 20, y0 = 30, y1 = g.H - 50, top = Math.max(0.45, ...REJ) * 1.05, sx = (d) => x0 + (d / (DAYS - 1)) * (x1 - x0), sy = (v) => y1 - (v / top) * (y1 - y0), n = Math.max(1, Math.round(g.seg(p, 0.05, 0.9) * DAYS));
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1 }); [0, 0.1, 0.2, 0.3, 0.4].forEach((v) => { g.line([[x0, sy(v)], [x1, sy(v)]], { color: "grid", lw: 1 }); g.text(x0 - 6, sy(v), Math.round(100 * v) + "%", { size: 10.5, color: "ink2", align: "right" }); });
+        L.range(DAYS).forEach((d) => { if (d % 2 === 0) g.text(sx(d), y1 + 12, String(d + 1), { size: 10.5, color: "ink2" }); }); g.text((x0 + x1) / 2, y1 + 30, "day", { size: 11, color: "ink2" });
+        g.box(sx(0), sy(0.05) - 0.5, sx(DAYS - 1) - sx(0), 1, { fill: "ink2", stroke: "ink2", lw: 0, r: 0 }); g.text(x1 - 4, sy(0.05) - 9, "planned 5%", { size: 10.5, color: "ink2", align: "right" });
+        g.line([[x0, sy(ALARM)], [x1, sy(ALARM)]], { color: "bad", lw: 1.4, dash: [6, 4] }); g.text(x0 + 6, sy(ALARM) - 9, `alarm ${Math.round(100 * ALARM)}%`, { size: 11, color: "bad", align: "left", bold: true });
+        L.range(n).forEach((d) => { const h = (SH[d] / top) * (y1 - y0); if (h > 0) g.box(sx(d) - 7, y1 - h, 14, h, { fill: g.a("s8", 0.25), stroke: "s8", lw: 0.5, r: 2 }); });
+        g.line(L.range(n).map((d) => [sx(d), sy(REJ[d])]), { color: "ink", lw: 2.2 }); L.range(n).forEach((d) => g.dot(sx(d), sy(REJ[d]), 3.6, { tone: REJ[d] > ALARM ? "bad" : "ink" }));
+        g.text(sx(8) + 10, y0 + 6, "strangers start arriving", { size: 11, color: "s8", align: "left", alpha: n > 8 ? 1 : 0, bold: true }); g.line([[sx(7.5), y0], [sx(7.5), y1]], { color: "s8", lw: 1, dash: [3, 3], alpha: n > 8 ? 0.8 : 0 });
+        g.dot(x1 - 150, y0 - 14, 4, { tone: "ink" }); g.text(x1 - 142, y0 - 14, "rejected share", { size: 11, align: "left" }); g.box(x1 - 60, y0 - 20, 10, 12, { fill: g.a("s8", 0.25), stroke: "s8", lw: 0.5, r: 2 }); g.text(x1 - 46, y0 - 14, "strangers", { size: 11, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch OOD detection run: score, threshold, reject, monitor", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -135,5 +135,99 @@ function draw() {
   L.readout("#ro", { epoch: ep, "model": KIND[kind], "parameters": L.sum(Object.values(M.p).map((v) => v.length)), "seen pairs": L.fmt(h[kind][0], 3), "exceptions": L.fmt(h[kind][1], 3), "never-seen pairs": L.fmt(h[kind][2], 3), "all pairs": L.fmt(h[kind][3], 3) });
 }
 gen(); trainAll(); draw();
+// ---- mechanism flow: one example through Wide & Deep (lookup → wide sum → MLP → add + sigmoid), DLRM dot products, a DCN cross layer, joint training payoff (trained lab models at load; colours as the lab: wide s2, deep s3, W&D s1, DLRM s7, DCN s4, exceptions s8) ----
+(() => {
+  const WD = W, M = mods.wd, P = M.p, d = M.d, n = 3 * d, ty = (i) => Math.floor((i * G) / A), [a, c] = sel, t = 0, k = a * C + c;
+  const fm = (v, q = 2) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(q), fs = (v, q = 2) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(q), pc = (v) => (100 * v).toFixed(1) + "%";
+  const cnt = WD.X.filter((r) => r[0] === a && r[1] === c).length, clk = WD.X.filter((r, i) => r[0] === a && r[1] === c && WD.y[i]).length, truth = sig(WD.logit[k] + WD.bt[t]);
+  const parts = [["bias", P.b[0]], [`group ${a}`, P.la[a]], [`ad ${c}`, P.lc[c]], [`hour ${t}`, P.lt[t]], [`group ${a} AND ad ${c}`, P.x[k]]], wide = L.sum(parts.map((q) => q[1]));
+  const z = forward(M, a, c, t), deep = z - wide, X0 = Array.from(M.inp.slice(0, n)), HID = Array.from(M.h), OUT = Array.from(P.o), pwd = sig(z);
+  const EA = Array.from(P.ea), EC = Array.from(P.ec), ET = Array.from(P.et), XW = Array.from(P.x), SEEN = WD.seen.slice(), EXL = WD.exl.slice();
+  const pr = (m, a2, c2, t2) => sig(forward(mods[m], a2, c2, t2)), PR = Object.fromEntries(KEYS.map((m) => [m, pr(m, a, c, t)]));
+  const Md = mods.dlrm; forward(Md, a, c, t); const DV = [Array.from(Md.inp.slice(0, d)), Array.from(Md.inp.slice(d, 2 * d)), Array.from(Md.inp.slice(2 * d, n))], DOTS = Array.from(Md.inp.slice(n, n + 3));
+  const Mc = mods.dcn; forward(Mc, a, c, t); const CX0 = Array.from(Mc.inp.slice(0, n)), CQ = Array.from(Mc.q0), CX1 = Array.from(Mc.x1), CP = CX0.map((v, j) => v * CQ[j]);
+  const uk = L.range(A * C).find((q) => !SEEN[q] && ty(Math.floor(q / C)) === ty(q % C)), ua = Math.floor(uk / C), uc = uk % C, uw = P.b[0] + P.la[ua] + P.lc[uc] + P.lt[t], uz = forward(M, ua, uc, t), utr = sig(WD.logit[uk] + WD.bt[t]);
+  const UP = { wide: pr("wide", ua, uc, t), deep: pr("deep", ua, uc, t), wd: sig(uz) }, HF = hist[hist.length - 1], NSEEN = SEEN.filter((s) => !s).length;
+  const SE = Math.max(...EA, ...EC, ...ET, ...EA.map((v) => -v), ...EC.map((v) => -v), ...ET.map((v) => -v)), dcol = (v, s) => L.rgbStr(L.div(v / s));
+  const cell = (g, x, y, w, h, v, s, { alpha = 1, txt = true } = {}) => { g.box(x, y, w, h, { fill: dcol(v, s), stroke: "surface", lw: 1, r: 3, alpha }); if (txt && w >= 30) g.text(x + w / 2, y + h / 2, fm(v), { size: 10.5, mono: true, alpha }); };
+  const head = (g, s) => g.text(14, 16, s, { size: 11.5, align: "left", color: "ink2", max: g.W - 28 });
+  const steps = [
+    { how: 0, title: "Look up an embedding for every ID", dur: 4.5,
+      text: `One training example: user group ${a}, ad ${c}, hour ${t}. Each kind of ID has its own table with one row of d = ${d} learned numbers per ID (red above zero, blue below). The three rows are looked up and placed side by side: ${n} numbers describe the example.`,
+      draw(g, p) { head(g, `example: group ${a} · ad ${c} · hour ${t}   (an exception pair: same hidden type, yet rarely clicked)`);
+        const rh = Math.min(12, (g.H - 64) / A), cw = 14, y0 = 46, TB = [[22, EA, A, a, "groups"], [96, EC, C, c, "ads"], [170, ET, T, t, "hours"]], vx = Math.max(250, g.W * 0.4), vw = Math.min(40, (g.W - vx - 16) / n), vy = g.H * 0.42, u = g.seg(p, 0.3, 0.75), a0 = g.seg(p, 0, 0.25);
+        TB.forEach(([x, E, R, row, lab], s) => { g.text(x + (cw * d) / 2, y0 - 10, lab, { size: 10.5, color: "ink2", alpha: a0 });
+          for (let r = 0; r < R; r++) for (let j = 0; j < d; j++) g.box(x + j * cw, y0 + r * rh, cw - 1, rh - 1, { fill: dcol(E[r * d + j], SE), stroke: "surface", lw: 0, r: 1, alpha: a0 * (r === row ? 1 : 0.75) });
+          const hl = g.seg(p, 0.15 + 0.05 * s, 0.3 + 0.05 * s); g.box(x - 2, y0 + row * rh - 2, cw * d + 3, rh + 3, { fill: L.rgba(L.col("surface"), 0), stroke: "ink", lw: 2, r: 2, alpha: hl }); g.text(x - 4, y0 + (row + 0.5) * rh, String(row), { size: 10.5, align: "right", bold: true, alpha: hl });
+          for (let j = 0; j < d; j++) { const sx = x + j * cw, sy = y0 + row * rh, tx = vx + (s * d + j) * vw, v = E[row * d + j];
+            if (u > 0) cell(g, g.lerp(sx, tx, u), g.lerp(sy, vy, u), g.lerp(cw - 1, vw - 3, u), g.lerp(rh - 1, 28, u), v, SE, { txt: u > 0.95 }); }
+          g.text(vx + (s * d + d / 2) * vw, vy + 44, lab === "groups" ? `group ${a}` : lab === "ads" ? `ad ${c}` : `hour ${t}`, { size: 11, color: "ink2", alpha: g.seg(p, 0.75, 0.9) }); });
+        g.text(vx, vy - 18, `input to the network: ${n} numbers`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.8, 1), max: g.W - vx - 10 }); } },
+    { how: 1, title: "Wide part: add up memorised weights", dur: 5,
+      text: `The wide part is a plain sum of weights: one per ID, plus one for the exact pair "group ${a} AND ad ${c}". That pair appeared ${cnt} times in training with only ${clk} clicks, so its cross weight became ${fm(P.x[k])}. Wide logit: ${fm(wide)}. Pairs never seen in training (grey) keep a cross weight of 0.`,
+      draw(g, p) { const hs = Math.min(170, g.H - 110, g.W * 0.3), hx = g.W - hs - 22, hy = 44, cs = hs / A, x0 = 160, x1 = hx - 62, cum = [0]; parts.forEach((q) => cum.push(cum[cum.length - 1] + q[1]));
+        const lo = Math.min(0, ...cum) - 0.3, hi = Math.max(0, ...cum) + 0.3, X = (v) => x0 + ((v - lo) / (hi - lo)) * (x1 - x0), rh = Math.min(34, (g.H - 70) / (parts.length + 1));
+        head(g, "wide logit = bias + weight per ID + weight per crossed pair"); g.line([[X(0), 32], [X(0), 40 + (parts.length + 1) * rh]], { color: "axis", lw: 1 }); g.text(X(0), 40 + (parts.length + 1) * rh + 10, "0", { size: 10.5, color: "ink2" });
+        parts.forEach(([lab, v], i) => { const a1 = g.seg(p, 0.05 + 0.12 * i, 0.17 + 0.12 * i), y = 46 + i * rh, l = Math.min(X(cum[i]), X(cum[i + 1])), w = Math.abs(X(cum[i + 1]) - X(cum[i]));
+          g.text(x0 - 10, y + 9, lab, { size: 11, align: "right", bold: i === 4, alpha: Math.max(0.35, a1), max: x0 - 18 }); g.box(l, y, Math.max(1.5, w * a1), 18, { fill: "s2", stroke: i === 4 ? "s8" : "s2", lw: i === 4 ? 2 : 1, r: 3, alpha: a1 * (i === 4 ? 1 : 0.7) });
+          g.text(x1 + 8, y + 9, fs(v), { size: 10.5, mono: true, align: "left", alpha: a1 }); if (i) g.line([[X(cum[i]), y - rh + 18], [X(cum[i]), y]], { color: "ink2", lw: 0.8, dash: [2, 2], alpha: a1 }); });
+        const yf = 46 + parts.length * rh, af = g.seg(p, 0.7, 0.85); g.text(x0 - 10, yf + 10, "wide logit", { size: 12, align: "right", bold: true, alpha: af }); g.box(Math.min(X(0), X(wide)), yf, Math.abs(X(wide) - X(0)), 20, { fill: "s2", stroke: "s2", r: 3, alpha: af }); g.text(x1 + 8, yf + 10, fm(wide), { size: 12, bold: true, mono: true, align: "left", alpha: af });
+        const ah = g.seg(p, 0.45, 0.7); g.text(hx + hs / 2, hy - 12, "cross weights: one per pair", { size: 10.5, color: "ink2", alpha: ah }); const mx = Math.max(...XW.map(Math.abs));
+        for (let r = 0; r < A; r++) for (let q = 0; q < C; q++) g.box(hx + q * cs, hy + r * cs, cs - 0.5, cs - 0.5, { fill: SEEN[r * C + q] ? dcol(XW[r * C + q], mx) : L.col("soft"), stroke: "surface", lw: 0, r: 0, alpha: ah });
+        EXL.forEach((q) => g.ring(hx + ((q % C) + 0.5) * cs, hy + (Math.floor(q / C) + 0.5) * cs, cs * 0.75, { tone: "s8", lw: 1.5, alpha: ah }));
+        g.box(hx + c * cs - 2, hy + a * cs - 2, cs + 3.5, cs + 3.5, { fill: L.rgba(L.col("surface"), 0), stroke: "ink", lw: 2, r: 1, alpha: ah }); g.text(hx + hs / 2, hy + hs + 10, "rows: groups · columns: ads", { size: 10.5, color: "ink2", alpha: ah });
+        g.text(hx + hs / 2, hy + hs + 26, `grey: ${NSEEN} pairs never seen`, { size: 10.5, color: "ink2", alpha: ah }); g.text(hx + hs / 2, hy + hs + 42, "rings: the 14 exceptions", { size: 10.5, color: "s8", alpha: ah }); } },
+    { how: 2, title: "Deep part: the embeddings go through an MLP", dur: 5,
+      text: `The ${n} numbers feed ${H} hidden units; each takes a weighted sum and a ReLU (${HID.filter((v) => v > 0).length} of ${H} are active here). A weighted sum of the active units gives the deep logit: ${fs(deep)}. The network has learned the general rule "same hidden type → clicks", so it argues for a click.`,
+      draw(g, p) { head(g, "deep logit = MLP(concatenated embeddings)"); const ch = Math.min(26, (g.H - 70) / n), y0 = (g.H - n * ch) / 2 + 6, ix = 24, iw = 48, hx = g.W * 0.46, hr = Math.min(8, ((g.H - 60) / H) * 0.4), hy0 = (g.H - (H - 1) * ((g.H - 60) / H)) / 2 + 6, hs = (g.H - 60) / H, ox = g.W * 0.8, oy = g.H / 2, hm = Math.max(...HID, 1e-9);
+        const u1 = g.seg(p, 0.05, 0.45), u2 = g.seg(p, 0.5, 0.85), con = HID.map((h, j) => h * OUT[j]), cm = Math.max(...con.map(Math.abs), 1e-9);
+        X0.forEach((v, j) => cell(g, ix, y0 + j * ch, iw, ch - 2, v, SE)); ["group", "ad", "hour"].forEach((s, q) => g.text(ix + iw + 6, y0 + (q * d + d / 2) * ch, s, { size: 10.5, align: "left", color: "ink2" }));
+        for (let j = 0; j < n; j++) for (let h = 0; h < H; h++) g.line([[ix + iw + 44, y0 + (j + 0.5) * ch - 1], [hx - hr - 2, hy0 + h * hs]], { color: "grid", lw: 0.6, alpha: 0.8 * u1 });
+        HID.forEach((h, j) => { const y = hy0 + j * hs; if (h > 0) g.dot(hx, y, hr, { fill: g.a("s3", 0.15 + 0.85 * u1 * (h / hm)), stroke: "s3", lw: 1.2 }); else g.dot(hx, y, hr, { fill: "surface", stroke: "axis", lw: 1, alpha: 0.5 + 0.5 * (1 - u1) });
+          if (con[j] !== 0) g.line([[hx + hr + 2, y], [ox - 40, oy]], { color: dcol(con[j], cm), lw: 0.6 + 4 * (Math.abs(con[j]) / cm), alpha: u2 }); });
+        g.text(hx, hy0 - hs * 0.9, `${H} hidden units (ReLU)`, { size: 10.5, color: "ink2", alpha: Math.max(0.4, u1) });
+        const ao = g.seg(p, 0.8, 1); g.box(ox - 40, oy - 24, 92, 48, { tone: "s3", text: fs(deep), sub: "deep logit", size: 15, alpha: Math.max(0.25, ao) }); g.text(hx + 14, g.H - 12, "line width: how much a unit pushes the logit (red up, blue down)", { size: 10.5, color: "ink2", alpha: u2, align: "left", max: g.W - hx - 20 }); } },
+    { how: 3, title: "DLRM: dot products of every pair of embeddings", dur: 4.5,
+      text: `DLRM (separately trained, own embeddings) multiplies each pair of embeddings and sums: group·ad = ${fm(DOTS[0])}, group·hour = ${fm(DOTS[1])}, ad·hour = ${fm(DOTS[2])}. A big product means "these two IDs fit together". The MLP gets these 3 numbers next to the ${n} embedding numbers and predicts ${pc(PR.dlrm)} (truth ${pc(truth)}).`,
+      draw(g, p) { head(g, "DLRM: an explicit 'how well do these two fit' number for every pair"); const names = [`group ${a}`, `ad ${c}`, `hour ${t}`], cw = 46, vx = 96, ys = [58, 108, 158], s = Math.max(...DV.flat().map(Math.abs)), PAIRS = [[0, 1], [0, 2], [1, 2]];
+        DV.forEach((v, q) => { g.text(vx - 10, ys[q] + 13, names[q], { size: 11, align: "right" }); v.forEach((x, j) => cell(g, vx + j * cw, ys[q], cw - 3, 26, x, s)); });
+        PAIRS.forEach(([i, j], q) => { const a1 = g.seg(p, 0.1 + 0.22 * q, 0.3 + 0.22 * q), xr = vx + d * cw + 10 + q * 14, ty0 = ys[i] + 13, ty1 = ys[j] + 13;
+          g.line([[vx + d * cw, ty0], [xr, ty0], [xr, ty1], [vx + d * cw, ty1]], { color: "s7", lw: 1.6, alpha: a1 });
+          const terms = DV[i].map((x, m) => `${fm(x)}×${fm(DV[j][m])}`).join(" + "), y = 210 + q * 24; g.text(28, y, `${names[i].split(" ")[0]}·${names[j].split(" ")[0]} = ${terms} = ${fm(DOTS[q])}`, { size: 11.5, mono: true, align: "left", alpha: a1, max: g.W - 40 });
+          g.chip(vx + d * cw + 64, ys[0] + 13 + q * 50, `${names[i].split(" ")[0]}·${names[j].split(" ")[0]} = ${fm(DOTS[q])}`, { tone: "s7", align: "left", alpha: a1, size: 11 }); });
+        const af = g.seg(p, 0.8, 1), yb = Math.min(g.H - 30, 290), bx = 28; g.box(bx, yb - 16, 150, 32, { tone: "s7", text: `${n} + 3 numbers`, size: 12, alpha: af }); g.arrow(bx + 154, yb, bx + 196, yb, { color: "s7", alpha: af }); g.box(bx + 200, yb - 16, 70, 32, { tone: "s7", text: "MLP", size: 12, alpha: af }); g.arrow(bx + 274, yb, bx + 316, yb, { color: "s7", alpha: af });
+        g.text(bx + 324, yb, `${pc(PR.dlrm)} click chance`, { size: 13, bold: true, align: "left", alpha: af, max: g.W - bx - 330 }); } },
+    { how: 3, title: "DCN: cross layers multiply features explicitly", dur: 5,
+      text: `DCN-V2 (also trained separately) skips the MLP. A cross layer takes a linear map of its input, multiplies it element by element with the original embeddings $x_0$, and adds the input back: $x_1 = x_0 \\odot (W x_0 + b) + x_0$. Each product mixes two features, so crosses are built in. Two such layers and a weighted sum predict ${pc(PR.dcn)} (truth ${pc(truth)}).`,
+      draw(g, p) { head(g, "one DCN cross layer, all 9 positions at once"); const lx = 150, cw = Math.min(46, (g.W - lx - 16) / n), s = Math.max(...CX0, ...CQ, ...CP, ...CX1, ...CX0.map((v) => -v), ...CQ.map((v) => -v), ...CP.map((v) => -v), ...CX1.map((v) => -v));
+        const rows = [["x₀ (embeddings)", CX0], ["W·x₀ + b", CQ], ["x₀ ⊙ (W·x₀ + b)", CP], ["+ x₀  →  x₁", CX1]], rh = Math.min(56, (g.H - 90) / 4);
+        rows.forEach(([lab, v], r) => { const a1 = r === 0 ? 1 : g.seg(p, 0.05 + 0.22 * (r - 1), 0.25 + 0.22 * (r - 1)), y = 36 + r * rh; g.text(lx - 10, y + 14, lab, { size: 11.5, align: "right", bold: r === 3, alpha: Math.max(0.3, a1), mono: r > 0, max: lx - 14 });
+          v.forEach((x, j) => cell(g, lx + j * cw, y, cw - 3, 28, x, s, { alpha: a1 }));
+          if (r === 2) for (let j = 0; j < n; j++) g.text(lx + (j + 0.5) * cw - 1.5, y - (rh - 28) / 2, "×", { size: 11, color: "s4", bold: true, alpha: a1 }); if (r === 3) for (let j = 0; j < n; j++) g.text(lx + (j + 0.5) * cw - 1.5, y - (rh - 28) / 2, "+x₀", { size: 10.5, color: "s4", alpha: a1 }); });
+        const af = g.seg(p, 0.8, 1); g.text(lx, 36 + 4 * rh + 6, `→ a second cross layer → weighted sum → ${pc(PR.dcn)} click chance`, { size: 12, bold: true, align: "left", color: "ink", alpha: af, max: g.W - lx - 10 }); } },
+    { how: 4, title: "Add the parts, squash with a sigmoid", dur: 5,
+      text: `Back to Wide & Deep: wide ${fm(wide)} plus deep ${fs(deep)} gives the logit ${fm(z)}; the sigmoid turns it into a click chance of ${pc(pwd)}. The true chance is ${pc(truth)}. Alone, the deep model says ${pc(PR.deep)} (it smooths over the exception); the wide model says ${pc(PR.wide)}.`,
+      draw(g, p) { head(g, "click chance = sigmoid(wide logit + deep logit)"); const px0 = 40, px1 = g.W * 0.58, py0 = 40, py1 = g.H - 40, X = (v) => px0 + ((v + 5) / 10) * (px1 - px0), Y = (q) => py1 - q * (py1 - py0);
+        g.line([[px0, py1], [px1, py1]], { color: "axis", lw: 1 }); g.line([[X(0), py0], [X(0), py1]], { color: "axis", lw: 1 }); [-4, -2, 0, 2, 4].forEach((v) => g.text(X(v), py1 + 11, fm(v, 0), { size: 10.5, color: "ink2" })); [0.5, 1].forEach((q) => g.text(X(0) - 4, Y(q), q === 1 ? "100%" : "50%", { size: 10.5, align: "right", color: "ink2" }));
+        g.line(L.range(61).map((i) => { const v = -5 + i / 6; return [X(v), Y(sig(v))]; }), { color: "ink2", lw: 1.6 });
+        const u1 = g.seg(p, 0.05, 0.3), u2 = g.seg(p, 0.3, 0.55), u3 = g.seg(p, 0.55, 0.8), yA = py0 + 24;
+        if (u1 > 0) g.arrow(X(0), yA, X(wide * u1), yA, { color: "s2", lw: 3 }); g.text(X(wide / 2), yA - 12, `wide ${fm(wide)}`, { size: 10.5, color: "s2", bold: true, alpha: u1 });
+        if (u2 > 0) g.arrow(X(wide), yA + 30, X(wide + deep * u2), yA + 30, { color: "s3", lw: 3 }); g.text(X(wide + deep / 2), yA + 18, `deep ${fs(deep)}`, { size: 10.5, color: "s3", bold: true, alpha: u2 });
+        if (u3 > 0) { g.line([[X(z), yA + 30], [X(z), g.lerp(yA + 30, Y(pwd), u3)]], { color: "s1", lw: 2, dash: [4, 3] }); if (u3 > 0.98) { g.dot(X(z), Y(pwd), 5, { tone: "s1", fill: "s1" }); g.line([[X(z), Y(pwd)], [X(0), Y(pwd)]], { color: "s1", lw: 1.5, dash: [4, 3] }); g.text(X(z) - 6, Y(pwd) - 12, pc(pwd), { size: 12, bold: true, color: "s1", align: "right" }); } }
+        const bx = g.W * 0.63, bw = g.W - bx - 70, rows = [["truth", truth, "ink"], ["wide & deep", pwd, "s1"], ["wide only", PR.wide, "s2"], ["deep only", PR.deep, "s3"], ["DLRM", PR.dlrm, "s7"], ["DCN-V2", PR.dcn, "s4"]], mx = Math.max(...rows.map((r) => r[1])) * 1.1, a4 = g.seg(p, 0.8, 1);
+        g.text(bx, py0, `predicted click chance, group ${a} · ad ${c}`, { size: 10.5, align: "left", color: "ink2", alpha: a4, max: g.W - bx - 8 });
+        rows.forEach(([lab, v, col], i) => { const y = py0 + 22 + i * 30; g.text(bx, y, lab, { size: 11, align: "left", alpha: a4, bold: i < 2 }); g.box(bx, y + 7, Math.max(2, (bw * v) / mx), 10, { fill: col, stroke: col, r: 2, alpha: a4 * (i === 0 ? 0.6 : 0.9) }); g.text(bx + (bw * v) / mx + 5, y + 12, pc(v), { size: 10.5, mono: true, align: "left", alpha: a4 }); }); } },
+    { how: 4, title: "Train everything together; each part covers the other", dur: 5.5,
+      text: `All parts are trained jointly on the log loss of clicks: each example's error (prediction − click) flows into the wide weights and into the network at once. Group ${ua} × ad ${uc} never appeared in training: its cross weight is still 0, so wide alone says ${pc(UP.wide)}, while the deep part generalises (W&D ${pc(UP.wd)}, truth ${pc(utr)}). Bars: excess loss over all pairs of each kind after ${EP} epochs.`,
+      draw(g, p) { head(g, "excess log loss (0 = knowing the true chances), after training"); const MS = ["wide", "deep", "wd"], px0 = 50, px1 = g.W * 0.58, py0 = 44, py1 = g.H - 48, mx = Math.max(...MS.flatMap((m) => HF[m].slice(0, 3))) * 1.1, gw = (px1 - px0) / 3, bw = Math.min(30, gw / 4.2), u = g.seg(p, 0.05, 0.55);
+        g.line([[px0, py1], [px1, py1]], { color: "axis", lw: 1 }); GROUPS.forEach((s, q) => g.text(px0 + (q + 0.5) * gw, py1 + 14, s, { size: 11, max: gw - 4 }));
+        MS.forEach((m, j) => [0, 1, 2].forEach((q) => { const v = HF[m][q], h = ((py1 - py0) * v * u) / mx, x = px0 + (q + 0.5) * gw + (j - 1.5) * bw + 1; g.box(x, py1 - h, bw - 3, h, { fill: MC[m], stroke: MC[m], r: 2, alpha: 0.9 }); if (u > 0.95) g.text(x + (bw - 3) / 2, py1 - h - 8, v.toFixed(2), { size: 10.5, mono: true }); }));
+        MS.forEach((m, j) => { g.box(px0 + j * 96, py1 + 28, 10, 10, { fill: MC[m], stroke: MC[m], r: 2 }); g.text(px0 + j * 96 + 14, py1 + 33, KIND[m], { size: 11, align: "left" }); });
+        const rx = g.W * 0.63, a2 = g.seg(p, 0.55, 0.9), rw = g.W - rx - 10; g.text(rx, py0, `never-seen pair: group ${ua} · ad ${uc}`, { size: 11.5, bold: true, align: "left", alpha: a2, max: rw });
+        [[`cross weight: 0 (no data)`, "ink2"], [`wide only: ${pc(UP.wide)}`, "s2"], [`deep only: ${pc(UP.deep)}`, "s3"], [`wide & deep: ${pc(UP.wd)}`, "s1"], [`truth: ${pc(utr)}`, "ink"]].forEach(([s, col], i) => g.text(rx, py0 + 26 + i * 24, s, { size: 11.5, align: "left", color: col, bold: i === 3, alpha: a2, max: rw }));
+        g.text(rx, py0 + 26 + 5 * 24 + 6, `wide part ${fs(uw)} + deep part ${fs(uz - uw)}`, { size: 10.5, align: "left", mono: true, color: "ink2", alpha: a2, max: rw }); } },
+  ];
+  L.flow({ title: "Watch one ad-click example flow through Wide & Deep, DLRM and DCN", steps, height: (w) => Math.max(320, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>

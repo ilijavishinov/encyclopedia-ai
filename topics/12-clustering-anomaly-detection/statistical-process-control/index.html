@@ -96,5 +96,88 @@ function draw() {
   const d = ui.v.del, f1 = (v) => L.fmt(v, 1); L.readout("#ro", { "average delay: Shewhart": f1(arlS(lim.S, d)), EWMA: f1(cached("dE" + [ui.v.arl, ui.v.lam, d], () => arlE(lim.E, d, ui.v.lam))), CUSUM: f1(cached("dC" + [ui.v.arl, ui.v.k, d], () => arlC(lim.h, d, ui.v.k))), "Shewhart limit L": L.fmt(lim.S, 2), "EWMA limit": `${L.fmt(lim.E, 2)} sd`, "CUSUM limit h": L.fmt(lim.h, 2), "false alarms before the change": `${before(first.S)} / ${before(first.E)} / ${before(first.C)}` });
 }
 run(); draw();
+// ---- mechanism flow: phase I estimates, false-alarm rate → limits, then the three charts running point by point, alarm and restart (lab colours: Shewhart s1, EWMA s7, CUSUM up s2 / down s4, limits s8, in-control band s3) ----
+(() => {
+  const A = 10 ** 2.57, LAM = 0.2, KK = 0.5, MU = 30, SD = 2, R1 = L.Random(23), P1 = L.range(30).map(() => MU + SD * R1.n());
+  const MH = L.mean(P1), SH = L.std(P1, 1), f1 = (v) => v.toFixed(1).replace("-", "−"), f2 = (v) => v.toFixed(2).replace("-", "−");
+  const R = L.Random(7), ZT = L.range(T).map((t) => R.n() + (t < T0 ? 0 : 1)), XR = ZT.map((z) => MU + SD * z), Z2 = XR.map((x) => (x - MH) / SH);   // the lab's default run: 1σ shift after point 40
+  const LS = L.normInv(1 - 1 / A / 2), LE = bisect((x) => arlE(x, 0, LAM), A, 0.5, 4.5), HC = bisect((x) => arlC(x, 0, KK), A, 0.1, 25), LEW = LE * Math.sqrt(LAM / (2 - LAM));
+  const EW = [], SP = [], SM = []; let e = 0, sp = 0, sm = 0; Z2.forEach((z) => { e = LAM * z + (1 - LAM) * e; sp = Math.max(0, sp + z - KK); sm = Math.max(0, sm - z - KK); EW.push(e); SP.push(sp); SM.push(sm); });
+  const al = (f) => L.range(T).filter(f), AS = al((t) => Math.abs(Z2[t]) > LS), AE = al((t) => Math.abs(EW[t]) > LEW), AC = al((t) => Math.max(SP[t], SM[t]) > HC);
+  const fa = (a) => a.find((t) => t >= T0), pre = (a) => a.filter((t) => t < T0).length, FS = fa(AS), FE = fa(AE), FC = fa(AC), dl = (f) => (f === undefined ? "none" : `${f - T0 + 1}`);
+  // restart after the CUSUM alarm: the cause is repaired (shift removed) and the chart starts again from 0
+  const RS = FC ?? T - 1, ZR = Z2.map((z, t) => (t <= RS ? z : z - SD / SH)), SR = [], SRM = []; let q = 0, r = 0; ZR.forEach((z, t) => { if (t === RS + 1) q = r = 0; q = Math.max(0, q + z - KK); r = Math.max(0, r - z - KK); SR.push(t <= RS ? SP[t] : q); SRM.push(t <= RS ? SM[t] : r); });
+  const AR = L.range(RS + 1, T).filter((t) => Math.max(SR[t], SRM[t]) > HC), A1 = AR[0];
+  const EXE = FE ?? T0 + 5, EXC = FC ?? T0 + 5;
+  // one time-series panel: x = point 1…T, y in [lo, hi]
+  const chart = (g, { y0 = 44, lo, hi, n = T, band, lims = [], label, change = true, xs = T } = {}) => {
+    const x0 = 40, w = g.W - 52, h = g.H - y0 - 30, sx = (t) => x0 + ((t + 0.5) / xs) * w, sy = (v) => y0 + h - ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * h;
+    if (band) g.box(x0, sy(band[1]), w, sy(band[0]) - sy(band[1]), { fill: g.a("s3", 0.12), stroke: g.a("s3", 0.12), lw: 0, r: 0 });
+    g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+    lims.forEach((v) => { g.line([[x0, sy(v)], [x0 + w, sy(v)]], { color: "s8", lw: 1.4, dash: [6, 4] }); g.text(x0 - 5, sy(v), f2(v), { size: 10.5, color: "s8", align: "right" }); });
+    if (change) { g.line([[sx(T0 - 0.5), y0], [sx(T0 - 0.5), y0 + h]], { color: "ink2", lw: 1.2, dash: [2, 3] }); g.text(sx(T0 - 0.5) + 4, y0 + 8, "shift of 1σ starts", { size: 10.5, color: "ink2", align: "left" }); }
+    [0, 20, 40, 60, 80, 100, 120].filter((t) => t <= xs).forEach((t) => g.text(sx(Math.max(0, t - 1)), y0 + h + 11, String(Math.max(1, t)), { size: 10.5, color: "ink2" }));
+    if (label) g.text(x0 + 4, y0 - 12, label, { size: 12.5, bold: true, align: "left" });
+    return { sx, sy, x0, w, h, y0 };
+  };
+  const mark = (g, c, t, v, isFirst) => { g.dot(c.sx(t), c.sy(v), 3.8, { tone: "s8" }); if (isFirst) g.ring(c.sx(t), c.sy(v), 8, { tone: "ink", lw: 2 }); };
+  const head = (g, s, a = 1) => g.text(g.W - 12, 16, s, { size: 12, align: "right", alpha: a, max: g.W * 0.6 });
+  const steps = [
+    { how: 0, title: "Phase I: learn the natural variation", dur: 3.5,
+      text: `Thirty commute times from a period known to be fine (the true process: ${MU} ± ${SD} minutes). Their mean $\\hat\\mu_0$ = ${f2(MH)} and standard deviation $\\hat\\sigma$ = ${f2(SH)} define "normal". From now on every value is turned into a z-score $z_t=(x_t-\\hat\\mu_0)/\\hat\\sigma$.`,
+      draw(g, p) { const c = chart(g, { lo: 23, hi: 37, xs: 30, change: false, label: "phase I: 30 good days (minutes)", band: p > 0.6 ? [MH - SH, MH + SH] : null }), k = Math.ceil(g.seg(p, 0, 0.55) * 30);
+        [24, 30, 36].forEach((v) => g.text(c.x0 - 5, c.sy(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        P1.slice(0, k).forEach((x, t) => g.dot(c.sx(t), c.sy(x), 3.4, { tone: "s1" })); const u = g.seg(p, 0.55, 0.8);
+        if (u > 0) { g.line([[c.x0, c.sy(MH)], [c.x0 + c.w * u, c.sy(MH)]], { color: "ink", lw: 1.8 }); g.text(c.x0 + c.w - 4, c.sy(MH) - 9, `mean ${f2(MH)}`, { size: 11.5, bold: true, align: "right", alpha: u }); }
+        head(g, `μ̂₀ = ${f2(MH)} min,  σ̂ = ${f2(SH)} min`, g.seg(p, 0.75, 0.95)); } },
+    { how: 1, title: "Choose how rare a false alarm must be", dur: 3.5,
+      text: `The lab's setting: one false alarm in about ${Math.round(A)} points when nothing is wrong ($\\mathrm{ARL}_0$). For a chart that looks at single values, the two tails of the normal curve beyond ±L must together hold 1/${Math.round(A)} of the probability: 0.00135 in each tail, so L = ${f2(LS)}.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, y0 = 40, h = g.H - 90, sx = (z) => x0 + ((z + 4.2) / 8.4) * w, sy = (v) => y0 + h - (v / 0.42) * h, zs = L.linspace(-4.2, 4.2, 200), u = g.seg(p, 0.3, 0.8), Lz = g.lerp(4.2, LS, u);
+        g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); [-3, -2, -1, 0, 1, 2, 3].forEach((z) => g.text(sx(z), y0 + h + 12, String(z).replace("-", "−"), { size: 10.5, color: "ink2" })); g.text(sx(0), y0 + h + 28, "z-score of one point", { size: 11, color: "ink2" });
+        g.line(zs.map((z) => [sx(z), sy(L.normPdf(z))]), { color: "ink2", lw: 2 });
+        g.line([...zs.filter((z) => Math.abs(z) <= Lz).map((z) => [sx(z), sy(L.normPdf(z))]), [sx(Lz), sy(0)], [sx(-Lz), sy(0)]], { color: "s3", lw: 0, fill: g.a("s3", 0.18), close: true });
+        [-1, 1].forEach((s) => { g.line([...zs.filter((z) => s * z >= Lz).map((z) => [sx(z), sy(L.normPdf(z))]), [sx(s * 4.2), sy(0)], [sx(s * Lz), sy(0)]], { color: "s8", lw: 0, fill: g.a("s8", 0.55), close: true }); g.line([[sx(s * Lz), y0 + 10], [sx(s * Lz), y0 + h]], { color: "s8", lw: 1.6, dash: [6, 4] }); });
+        const a = g.seg(p, 0.75, 1); g.text(sx(LS) + 6, y0 + 22, `L = ${f2(LS)}`, { size: 12, bold: true, color: "s8", align: "left", alpha: a }); g.text(sx(-LS) - 6, y0 + 22, `−L`, { size: 12, bold: true, color: "s8", align: "right", alpha: a });
+        g.text(sx(LS) + 6, y0 + 42, "tail 0.00135", { size: 11, color: "ink2", align: "left", alpha: a }); head(g, `ARL₀ = ${Math.round(A)}: P(|z| > L) = 1/${Math.round(A)}`, g.seg(p, 0.1, 0.3)); } },
+    { how: 2, title: "Compute the limits of each chart", dur: 4,
+      text: `Shewhart: ±${f2(LS)}, which is ${f1(MH - LS * SH)} to ${f1(MH + LS * SH)} minutes. EWMA (λ = ${LAM}): the average wiggles less, so its limit is only ±${f2(LE)}·$\\sqrt{\\lambda/(2-\\lambda)}$ = ±${f2(LEW)}. CUSUM (k = ${KK}): h = ${f2(HC)}. The lab finds L and h by solving $\\mathrm{ARL}_0$ = ${Math.round(A)} for each chart.`,
+      draw(g, p) { const rows = [["Shewhart: each new z", "s1", -4, 4, [-LS, LS]], ["EWMA: fading average", "s7", -1.6, 1.6, [-LEW, LEW]], ["CUSUM: running sums", "s2", 0, 7, [HC]]], rh = (g.H - 20) / 3;
+        rows.forEach(([nm, c, lo, hi, lims], k) => { const a = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k), y0 = 12 + k * rh, x0 = 210, w = g.W - x0 - 60, h = rh - 26, sy = (v) => y0 + h - ((v - lo) / (hi - lo)) * h;
+          g.text(12, y0 + h / 2 - 8, nm, { size: 12, bold: true, align: "left", color: c, alpha: a, max: 190 });
+          g.text(12, y0 + h / 2 + 10, lims.length > 1 ? `limits ±${f2(lims[1])}` : `limit h = ${f2(lims[0])}`, { size: 11.5, align: "left", mono: true, alpha: a });
+          g.box(x0, sy(lims.length > 1 ? lims[1] : lims[0]), w, sy(lims.length > 1 ? lims[0] : 0) - sy(lims.length > 1 ? lims[1] : lims[0]), { fill: g.a("s3", 0.14), stroke: g.a("s3", 0.14), lw: 0, r: 0, alpha: a });
+          g.line([[x0, y0], [x0, y0 + h]], { color: "axis", lw: 1, alpha: a }); g.line([[x0, sy(0)], [x0 + w, sy(0)]], { color: "grid", lw: 1, alpha: a });
+          lims.forEach((v) => { g.line([[x0, sy(v)], [x0 + w, sy(v)]], { color: "s8", lw: 1.4, dash: [6, 4], alpha: a }); g.text(x0 + w + 6, sy(v), f2(v), { size: 10.5, color: "s8", align: "left", alpha: a }); }); }); } },
+    { how: 3, title: "Phase II, Shewhart: judge each new point alone", dur: 5,
+      text: `New points arrive one at a time and become z-scores. From point ${T0 + 1} on, the mean is 1σ higher, but no single point looks dramatic: the Shewhart chart ${FS === undefined ? "never alarms" : `alarms ${dl(FS)} points after the change`}${pre(AS) ? `, after ${pre(AS)} false alarm${pre(AS) > 1 ? "s" : ""} before it` : ""}. It is the right tool for big jumps, not for small shifts.`,
+      draw(g, p) { const n = Math.max(1, Math.round(g.seg(p, 0.02, 0.92) * T)), c = chart(g, { lo: -4.2, hi: 4.2, lims: [-LS, LS], band: [-LS, LS], label: "Shewhart chart (z-scores)" });
+        Z2.slice(0, n).forEach((z, t) => g.dot(c.sx(t), c.sy(z), 2.5, { tone: "s1" })); g.line(Z2.slice(0, n).map((z, t) => [c.sx(t), c.sy(z)]), { color: "s1", lw: 1, alpha: 0.5 });
+        AS.filter((t) => t < n).forEach((t) => mark(g, c, t, Z2[t], t === FS)); head(g, `point ${n}${FS !== undefined && n > FS ? ` · first alarm ${dl(FS)} points after the change` : ""}`); } },
+    { how: 3, title: "Phase II, EWMA: a fading average", dur: 5,
+      text: `$e_t=\\lambda z_t+(1-\\lambda)e_{t-1}$ with λ = ${LAM}: each new point counts 20%, the past 80%. At point ${EXE + 1}: e = ${LAM}·${f2(Z2[EXE])} + ${1 - LAM}·${f2(EW[EXE - 1])} = ${f2(EW[EXE])}. The average climbs after the change and crosses ${f2(LEW)} ${dl(FE)} points after it.`,
+      draw(g, p) { const n = Math.max(1, Math.round(g.seg(p, 0.02, 0.85) * T)), c = chart(g, { lo: -1.6, hi: 1.8, lims: [-LEW, LEW], band: [-LEW, LEW], label: "EWMA chart" });
+        Z2.slice(0, n).forEach((z, t) => g.dot(c.sx(t), c.sy(z), 1.8, { tone: "s1", alpha: 0.3 })); g.line(EW.slice(0, n).map((v, t) => [c.sx(t), c.sy(v)]), { color: "s7", lw: 2 });
+        AE.filter((t) => t < n).forEach((t) => mark(g, c, t, EW[t], t === FE)); const a = g.seg(p, 0.85, 1);
+        head(g, `e${EXE + 1} = ${LAM}·${f2(Z2[EXE])} + ${1 - LAM}·${f2(EW[EXE - 1])} = ${f2(EW[EXE])}`, a); } },
+    { how: 3, title: "Phase II, CUSUM: add up small deviations", dur: 5,
+      text: `$S^+_t=\\max(0,\\,S^+_{t-1}+z_t-k)$: every point above k = ${KK} adds to the sum, points below take away, and the sum never drops below 0. Before the change it keeps falling back to 0. After it, the small excesses pile up: at point ${EXC + 1}, ${f2(SP[EXC - 1])} + ${f2(Z2[EXC])} − ${KK} = ${f2(SP[EXC])} > h = ${f2(HC)}: alarm ${dl(FC)} points after the change.`,
+      draw(g, p) { const n = Math.max(1, Math.round(g.seg(p, 0.02, 0.85) * T)), hi = Math.max(HC * 1.6, ...SP.slice(0, (FC ?? T - 1) + 1)) * 1.05, c = chart(g, { lo: 0, hi, lims: [HC], band: [0, HC], label: "CUSUM chart" });
+        const cut = SP.findIndex((v) => v > hi), m = cut < 0 ? n : Math.min(n, cut + 1);
+        g.line(SM.slice(0, n).map((v, t) => [c.sx(t), c.sy(v)]), { color: "s4", lw: 1.6 }); g.line(SP.slice(0, m).map((v, t) => [c.sx(t), c.sy(v)]), { color: "s2", lw: 2.2 });
+        AC.filter((t) => t < m && Math.max(SP[t], SM[t]) <= hi).forEach((t) => mark(g, c, t, Math.max(SP[t], SM[t]), t === FC));
+        if (cut >= 0 && n > cut) { g.arrow(c.sx(cut), c.y0 + 24, c.sx(cut), c.y0 + 2, { color: "s2", lw: 2 }); g.text(c.sx(cut) + 8, c.y0 + 14, "S⁺ keeps growing", { size: 11, color: "s2", bold: true, align: "left" }); } const a = g.seg(p, 0.85, 1);
+        head(g, `S⁺${EXC + 1} = ${f2(SP[EXC - 1])} + ${f2(Z2[EXC])} − ${KK} = ${f2(SP[EXC])}`, a);
+        const lx = c.x0 + c.w - 150, ly = c.y0 + 36; g.line([[lx, ly], [lx + 16, ly]], { color: "s2", lw: 2.2 }); g.text(lx + 20, ly, "S⁺ (up)", { size: 11, align: "left" }); g.line([[lx + 78, ly], [lx + 94, ly]], { color: "s4", lw: 1.6 }); g.text(lx + 98, ly, "S⁻ (down)", { size: 11, align: "left" }); } },
+    { how: 4, title: "Alarm: stop, find the cause, restart", dur: 4.5,
+      text: `At the CUSUM alarm (point ${RS + 1}) the process is stopped and repaired; this replay removes the shift from then on. The chart restarts from 0 and ${A1 === undefined ? `stays quiet for the remaining ${T - RS - 1} points` : `stays quiet until point ${A1 + 1}, where a few high values trip it again: a false alarm, rare but possible`}. Delays after the change (top right): Shewhart ${dl(FS)}, EWMA ${dl(FE)}, CUSUM ${dl(FC)} points.`,
+      draw(g, p) { const n = RS + 1 + Math.round(g.seg(p, 0.3, 0.95) * (T - RS - 1)), c = chart(g, { lo: 0, hi: Math.max(HC * 1.6, ...SR, ...SRM) * 1.02, lims: [HC], band: [0, HC], label: "CUSUM chart with restart" });
+        g.line(SRM.slice(0, n).map((v, t) => [c.sx(t), c.sy(v)]), { color: "s4", lw: 1.6 }); g.line(SR.slice(0, n).map((v, t) => [c.sx(t), c.sy(v)]), { color: "s2", lw: 2.2 }); mark(g, c, RS, SR[RS], true);
+        AR.filter((t) => t < n).forEach((t) => mark(g, c, t, Math.max(SR[t], SRM[t]), false));
+        const a = g.seg(p, 0.05, 0.3); g.box(c.sx(RS) + 10, c.sy(SR[RS]) - 12, 150, 24, { fill: "surface", stroke: "ink", lw: 1, r: 6, alpha: a }); g.text(c.sx(RS) + 85, c.sy(SR[RS]), "stop → repair → restart", { size: 11, bold: true, alpha: a });
+        if (n > RS + 1) g.line([[c.sx(RS + 0.5), c.y0], [c.sx(RS + 0.5), c.y0 + c.h]], { color: "good", lw: 1.4, dash: [4, 3] });
+        head(g, `delays: Shewhart ${dl(FS)} · EWMA ${dl(FE)} · CUSUM ${dl(FC)}`, g.seg(p, 0.8, 1)); } },
+  ];
+  L.flow({ title: "Watch control charts run: phase I, limits, three charts, alarm", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

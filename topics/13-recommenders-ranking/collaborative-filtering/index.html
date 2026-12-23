@@ -124,5 +124,85 @@ function draw() {
   L.readout("#ro", { "known ratings": `${L.sum(seen.map((r) => r.filter(Boolean).length))} of ${NU * NI}`, "RMSE: user mean": L.fmt(meanRmse, 3), [`user-based, k = ${k}`]: L.fmt(cu.user[k - 1], 3), [`item-based, k = ${k}`]: L.fmt(cu.item[k - 1], 3), "best k (user / item)": `${L.argmin(cu.user) + 1} / ${L.argmin(cu.item) + 1}` });
 }
 gen(); compute(); draw();
+// ---- mechanism flow: table → mean-centring → Pearson similarity on common films → k voters → weighted prediction → ranking (lab state: 60×30 table, user 15, film 3, k = 8, Pearson, β = 5; stars L.seq, deviations L.div, neighbours s2) ----
+(() => {
+  const TU = tu, TI = ti, K = ui.v.k, BETA = ui.v.beta, TR = truth, SE = seen, UM = um, VV = V, SS = res.user.S, f1 = (v) => v.toFixed(1).replace("-", "−"), f2 = (v) => v.toFixed(2).replace("-", "−");
+  const VS = voters("user", TU, TI).slice(0, K), ROWS = [TU, ...VS], NRAT = L.range(NU).filter((u) => SE[u][TI]).length, NPOS = res.user.order[TU].filter((v) => SE[v][TI]).length;
+  const V1 = VS[0], COM = L.range(NI).filter((i) => SE[TU][i] && SE[V1][i]), DOT = L.sum(COM.map((i) => VV[TU][i] * VV[V1][i])), NX = Math.sqrt(L.sum(COM.map((i) => VV[TU][i] ** 2))), NY = Math.sqrt(L.sum(COM.map((i) => VV[V1][i] ** 2)));
+  const RAW = DOT / (NX * NY), SHR = COM.length / (COM.length + BETA), SIM = VS.map((v) => SS[TU][v]), DEV = VS.map((v) => VV[v][TI]), NUM = L.sum(VS.map((v, j) => SIM[j] * DEV[j])), DEN = L.sum(SIM.map(Math.abs));
+  const PRED = L.clamp(UM[TU] + NUM / DEN, 1, 5), KNOWN = L.range(NI).filter((i) => SE[TU][i]).length, KNOWN_ALL = L.sum(SE.map((r) => r.filter(Boolean).length));
+  const ALLP = L.range(NI).filter((i) => !SE[TU][i]).map((i) => ({ i, p: predictions("user", TU, i, K)[K - 1] })).sort((a, b) => b.p - a.p), TOP = ALLP.slice(0, 3);
+  const sRGB = (v) => L.seq(0.08 + (0.92 * (v - 1)) / 4), star = (v) => L.rgbStr(sRGB(v)), lum = (c) => (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255, on = (v) => { const c = lum(sRGB(v)); return Math.abs(lum(L.hex2rgb(L.col("ink"))) - c) > Math.abs(lum(L.hex2rgb(L.col("surface"))) - c) ? "ink" : "surface"; }, NONE = () => L.rgba(L.col("surface"), 0), devc = (d) => L.rgbStr(L.div(L.clamp(d / 2, -1, 1)));
+  const lay = (g) => { const x0 = 66, cw = (g.W - x0 - 100) / NI, y0 = 34, rh = Math.min(22, (g.H * 0.6 - 34) / ROWS.length); return { x0, cw, y0, rh, rx: x0 + NI * cw + 10, by: y0 + ROWS.length * rh + 14 }; };
+  function table(g, T, { dev = 0, rows = ROWS, hlCol = -1, hlCells = null, colAlpha = null, dim = null } = {}) {
+    for (let i = 0; i < NI; i++) g.box(T.x0 + i * T.cw + 0.5, 8, T.cw - 1, 6, { fill: GC[Math.floor((i * 4) / NI)], stroke: GC[Math.floor((i * 4) / NI)], lw: 0, r: 1 });
+    [0, 5, 10, 15, 20, 25].forEach((i) => g.text(T.x0 + (i + 0.5) * T.cw, 24, String(i), { size: 10.5, color: "ink2" })); if (hlCol >= 0) g.text(T.x0 + (hlCol + 0.5) * T.cw, 24, String(hlCol), { size: 11, bold: true, color: "ink" });
+    rows.forEach((u, r) => { const y = T.y0 + r * T.rh, a = dim && dim(r) ? 0.3 : 1; g.text(T.x0 - 6, y + T.rh / 2, r === 0 ? `you (${u})` : `user ${u}`, { size: 11, align: "right", bold: r === 0, alpha: a });
+      for (let i = 0; i < NI; i++) { const x = T.x0 + i * T.cw, k = SE[u][i], ca = colAlpha ? colAlpha(i) : 1;
+        const fill = !k ? L.col("soft") : dev > 0 ? (dev >= 1 ? devc(VV[u][i]) : g.lerp(0, 1, dev) > 0.5 ? devc(VV[u][i]) : star(TR[u][i])) : star(TR[u][i]);
+        g.box(x + 0.5, y + 0.5, T.cw - 1, T.rh - 1, { fill, stroke: "surface", lw: 0.5, r: 1.5, alpha: a * ca });
+        if (k && T.cw >= 14 && !dev) g.text(x + T.cw / 2, y + T.rh / 2, String(TR[u][i]), { size: 10.5, bold: true, color: on(TR[u][i]), alpha: a * ca }); }
+      if (u === TU && !SE[u][TI]) g.text(T.x0 + (TI + 0.5) * T.cw, y + T.rh / 2, "?", { size: 13, bold: true }); });
+    if (hlCol >= 0) g.box(T.x0 + hlCol * T.cw, T.y0 - 2, T.cw, rows.length * T.rh + 4, { fill: NONE(), stroke: "ink", lw: 2, r: 2 });
+    (hlCells || []).forEach(([r, i]) => g.box(T.x0 + i * T.cw + 0.5, T.y0 + r * T.rh + 0.5, T.cw - 1, T.rh - 1, { fill: NONE(), stroke: "ink", lw: 1.8, r: 2 }));
+  }
+  const steps = [
+    { how: 0, title: "Put all known ratings in a table", dur: 3.5,
+      text: `The lab's table: ${NU} users × ${NI} films, only ${KNOWN_ALL} of ${NU * NI} cells known (${Math.round((100 * KNOWN_ALL) / (NU * NI))}%), grey = empty. The question: what would user ${TU} give film ${TI}? That cell is hidden from the algorithm (the truth is ${TR[TU][TI]}★). User ${TU} has rated ${KNOWN} films.`,
+      draw(g, p) { const x0 = 66, cw = (g.W - x0 - 100) / NI, y0 = 30, rh = (g.H - y0 - 22) / NU, u = g.seg(p, 0, 0.6);
+        for (let i = 0; i < NI; i++) g.box(x0 + i * cw + 0.5, 12, cw - 1, 6, { fill: GC[Math.floor((i * 4) / NI)], stroke: GC[Math.floor((i * 4) / NI)], lw: 0, r: 1 });
+        for (let r = 0; r < NU; r++) { if (r / NU > u) break; for (let i = 0; i < NI; i++) g.box(x0 + i * cw + 0.3, y0 + r * rh + 0.3, cw - 0.6, rh - 0.6, { fill: SE[r][i] ? star(TR[r][i]) : L.col("soft"), stroke: "surface", lw: 0, r: 0 }); }
+        const a = g.seg(p, 0.6, 0.85); g.box(x0 - 2, y0 + TU * rh - 1, NI * cw + 4, rh + 2, { fill: NONE(), stroke: "ink", lw: 1.6, r: 1, alpha: a }); g.box(x0 + TI * cw - 1, y0 - 2, cw + 2, NU * rh + 4, { fill: NONE(), stroke: "s2", lw: 1.6, r: 1, alpha: a });
+        g.text(x0 - 6, y0 + (TU + 0.5) * rh, `user ${TU}`, { size: 11, align: "right", bold: true, alpha: a }); g.text(x0 + (TI + 0.5) * cw, y0 + NU * rh + 12, `film ${TI}`, { size: 11, bold: true, color: "s2", alpha: a });
+        const rx = x0 + NI * cw + 10; g.text(rx, 40, "60 users", { size: 11.5, align: "left" }); g.text(rx, 58, "× 30 films", { size: 11.5, align: "left" });
+        [1, 3, 5].forEach((s, k) => { g.box(rx, 86 + k * 20, 14, 14, { fill: star(s), stroke: "surface", lw: 0, r: 2 }); g.text(rx + 20, 93 + k * 20, `${s}★`, { size: 11, align: "left" }); }); g.box(rx, 146, 14, 14, { fill: L.col("soft"), stroke: "surface", lw: 0, r: 2 }); g.text(rx + 20, 153, "empty", { size: 11, align: "left" }); } },
+    { how: 1, title: "Subtract each user's average", dur: 4,
+      text: `Shown from now on: user ${TU} and ${K} other users. Each user's average is subtracted from their own ratings (right column), so cells now show "better or worse than my usual" (red above, blue below). User ${TU} averages ${f2(UM[TU])}★; user ${V1} averages ${f2(UM[V1])}★.`,
+      draw(g, p) { const T = lay(g), u = g.seg(p, 0.35, 0.75); table(g, T, { dev: u > 0.5 ? 1 : 0 });
+        g.text(T.rx + 40, 24, "mean", { size: 10.5, color: "ink2" }); ROWS.forEach((r, j) => g.text(T.rx + 40, T.y0 + (j + 0.5) * T.rh, `${f2(UM[r])}★`, { size: 11, mono: true, alpha: g.seg(p, 0.1 + 0.03 * j, 0.3 + 0.03 * j) }));
+        const ex = L.range(NI).filter((i) => SE[TU][i]).slice(0, 3), a = g.seg(p, 0.75, 1);
+        g.text(T.x0, T.by + 6, `user ${TU}: ${ex.map((i) => `${TR[TU][i]}★`).join(", ")} … minus ${f2(UM[TU])} → ${ex.map((i) => (VV[TU][i] > 0 ? "+" : "") + f2(VV[TU][i])).join(", ")} …`, { size: 12, align: "left", mono: true, alpha: a, max: g.W - T.x0 - 10 });
+        g.text(T.x0, T.by + 28, "a grumpy 3★ and a generous 5★ can both mean \"better than usual\"", { size: 11.5, align: "left", color: "ink2", alpha: a, max: g.W - T.x0 - 10 }); } },
+    { how: 2, title: "Similarity from the films both have rated", dur: 5,
+      text: `Users ${TU} and ${V1} share ${COM.length} films (framed). Multiply their deviations film by film and add: ${f2(DOT)}; divide by the two lengths ${f2(NX)} and ${f2(NY)}: Pearson ${f2(RAW)}. Few common films make this shaky, so it is shrunk by ${COM.length}/(${COM.length}+β) with β = ${BETA}: $s$ = ${f2(SS[TU][V1])}. The same is done for every other user.`,
+      draw(g, p) { const T = lay(g), u = g.seg(p, 0.05, 0.35); table(g, T, { dev: 1, dim: (r) => r > 1 && p < 0.8, hlCells: u > 0.5 ? COM.flatMap((i) => [[0, i], [1, i]]) : [] });
+        g.text(T.rx + 40, 24, "s", { size: 11, bold: true, color: "s2" });
+        ROWS.slice(1).forEach((r, j) => { const a = j === 0 ? g.seg(p, 0.6, 0.75) : g.seg(p, 0.8 + 0.02 * j, 0.9 + 0.02 * j), y = T.y0 + (j + 1.5) * T.rh, w = 44 * SIM[j]; g.box(T.rx + 4, y - 6, Math.max(1, w), 12, { fill: "s2", stroke: "s2", r: 2, alpha: a * 0.85 }); g.text(T.rx + 8 + w, y, f2(SIM[j]), { size: 10.5, mono: true, align: "left", alpha: a }); });
+        const a2 = g.seg(p, 0.3, 0.55), terms = COM.map((i) => `${f1(VV[TU][i])}·${f1(VV[V1][i])}`);
+        g.text(T.x0, T.by + 6, `Σ products = ${terms.slice(0, 4).join(" + ")}${terms.length > 4 ? " + …" : ""} = ${f2(DOT)}`, { size: 11.5, align: "left", mono: true, alpha: a2, max: g.W - T.x0 - 10 });
+        g.text(T.x0, T.by + 28, `Pearson = ${f2(DOT)} / (${f2(NX)} × ${f2(NY)}) = ${f2(RAW)};  × ${COM.length}/(${COM.length}+${BETA}) = ${f2(SS[TU][V1])}`, { size: 11.5, align: "left", mono: true, alpha: g.seg(p, 0.45, 0.65), max: g.W - T.x0 - 10 }); } },
+    { how: 3, title: "Take the k most similar users who rated the film", dur: 3.5,
+      text: `${NRAT} users rated film ${TI}; ${NPOS} of them have a positive similarity to user ${TU}${NPOS <= K ? `, so with k = ${K} all of them vote` : `; the ${K} most similar become the voters`} (the rows shown, best first). Their cells in column ${TI} are what they will contribute.`,
+      draw(g, p) { const T = lay(g), u = g.seg(p, 0.45, 0.8); table(g, T, { dev: 1, hlCol: TI, colAlpha: (i) => (i === TI ? 1 : 1 - 0.6 * g.seg(p, 0.2, 0.6)), hlCells: u > 0 ? ROWS.slice(1).map((_, j) => [j + 1, TI]).slice(0, Math.ceil(u * K)) : [] });
+        ROWS.slice(1).forEach((r, j) => { const y = T.y0 + (j + 1.5) * T.rh, w = 44 * SIM[j]; g.box(T.rx + 4, y - 6, Math.max(1, w), 12, { fill: "s2", stroke: "s2", r: 2, alpha: 0.85 }); g.text(T.rx + 8 + w, y, f2(SIM[j]), { size: 10.5, mono: true, align: "left" }); });
+        g.text(T.rx + 40, 24, "s", { size: 11, bold: true, color: "s2" }); g.text(T.x0, T.by + 6, `voters for film ${TI}: the ${K} most similar of its ${NRAT} raters`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.3, 0.5), max: g.W - T.x0 - 10 }); } },
+    { how: 4, title: "Predict: your average plus their weighted deviation", dur: 5,
+      text: `Each voter's deviation from their own average is weighted by their similarity: $\\sum s\\,(r-\\bar r)$ = ${f2(NUM)}, divided by $\\sum|s|$ = ${f2(DEN)} gives ${f2(NUM / DEN)}. Prediction: ${f2(UM[TU])} ${NUM >= 0 ? "+" : "−"} ${f2(Math.abs(NUM / DEN))} = ${f2(PRED)}★. The hidden truth is ${TR[TU][TI]}★.`,
+      draw(g, p) { const W = g.W, top = 46, rh = Math.min(30, (g.H - 124) / K), cS = 92, cR = 0.33 * W, cD = 0.43 * W, cP = 0.56 * W, cB = 0.8 * W, hw = Math.min(110, 0.17 * W), mx = Math.max(...VS.map((_, j) => Math.abs(SIM[j] * DEV[j])));
+        g.text(20, top - 18, "voter", { size: 11, align: "left", color: "ink2" }); g.text(cS, top - 18, "similarity s", { size: 11, align: "left", color: "s2", bold: true }); g.text(cR + 13, top - 18, `rated film ${TI}`, { size: 11, color: "ink2" }); g.text(cD + 30, top - 18, "r − r̄", { size: 11, color: "ink2" }); g.text(cP + 20, top - 18, "s × (r − r̄)", { size: 11, color: "ink2" });
+        g.line([[cB, top - 4], [cB, top + K * rh]], { color: "axis", lw: 1 });
+        VS.forEach((v, j) => { const y = top + (j + 0.5) * rh, c = SIM[j] * DEV[j], a = g.seg(p, 0.08 + 0.06 * j, 0.2 + 0.06 * j), w = (hw * Math.abs(c)) / mx;
+          g.text(20, y, `user ${v}`, { size: 11.5, align: "left" }); g.box(cS, y - 6, Math.max(1, 90 * SIM[j]), 12, { fill: "s2", stroke: "s2", r: 2, alpha: 0.85 }); g.text(cS + 96 * SIM[j] + 4, y, f2(SIM[j]), { size: 10.5, mono: true, align: "left" });
+          g.box(cR, y - rh * 0.38, 26, rh * 0.76, { fill: star(TR[v][TI]), stroke: "surface", lw: 0.5, r: 3 }); g.text(cR + 13, y, String(TR[v][TI]), { size: 11, bold: true, color: on(TR[v][TI]) });
+          g.box(cD + 4, y - rh * 0.38, 52, rh * 0.76, { fill: devc(DEV[j]), stroke: "surface", lw: 0.5, r: 3 }); g.text(cD + 30, y, (DEV[j] > 0 ? "+" : "") + f2(DEV[j]), { size: 11, mono: true });
+          g.text(cP + 20, y, (c > 0 ? "+" : "") + f2(c), { size: 11, mono: true, alpha: a }); g.box(c >= 0 ? cB : cB - w, y - 7, Math.max(1, w), 14, { fill: devc(c * 3), stroke: devc(c * 3), lw: 0.5, r: 2, alpha: a }); });
+        const yb = top + K * rh + 18, a = g.seg(p, 0.62, 0.8), b = g.seg(p, 0.8, 1);
+        g.text(20, yb, `Σ s·(r − r̄) / Σ|s| = ${f2(NUM)} / ${f2(DEN)} = ${f2(NUM / DEN)}`, { size: 12, align: "left", mono: true, alpha: a, max: W - 30 });
+        g.text(20, yb + 24, `prediction = ${f2(UM[TU])} + (${f2(NUM / DEN)}) = ${f2(PRED)}★   (truth: ${TR[TU][TI]}★)`, { size: 12.5, align: "left", mono: true, bold: true, alpha: b, max: W - 30 }); } },
+    { how: 4, title: "Fill every empty cell, recommend the best", dur: 4.5,
+      text: `The same recipe fills all ${NI - KNOWN} empty cells of user ${TU}'s row (dashed bars). The highest predictions become the recommendations: films ${TOP.map((t) => t.i).join(", ")} (${TOP.map((t) => f1(t.p) + "★").join(", ")}; hidden truth ${TOP.map((t) => TR[TU][t.i] + "★").join(", ")}). Film ${TI} lands at ${f2(PRED)}★, rank ${ALLP.findIndex((t) => t.i === TI) + 1} of ${ALLP.length}.`,
+      draw(g, p) { const x0 = 56, pw = g.W - x0 - 20, bw = pw / NI, yt = 40, yb = g.H - 92, sy = (yb - yt) / 5, u = g.seg(p, 0.05, 0.6), b = g.seg(p, 0.65, 0.9);
+        g.text(x0, 18, `user ${TU}'s row as bars: solid = known rating, dashed = predicted`, { size: 11.5, align: "left", color: "ink2", max: g.W - x0 - 10 });
+        for (let s = 1; s <= 5; s++) { g.line([[x0, yb - s * sy], [x0 + pw, yb - s * sy]], { color: "grid", lw: 1 }); g.text(x0 - 6, yb - s * sy, `${s}★`, { size: 10.5, align: "right", color: "ink2" }); }
+        for (let i = 0; i < NI; i++) { const x = x0 + i * bw, k = SE[TU][i], pr = ALLP.find((t) => t.i === i), v = k ? TR[TU][i] : pr.p * u;
+          g.box(x, yb + 4, bw - 1, 5, { fill: GC[Math.floor((i * 4) / NI)], stroke: GC[Math.floor((i * 4) / NI)], lw: 0, r: 1 });
+          if (k) g.box(x + 1.5, yb - v * sy, bw - 3, v * sy, { fill: star(v), stroke: "surface", lw: 0.5, r: 2 }); else if (u > 0) g.box(x + 1.5, yb - v * sy, bw - 3, v * sy, { fill: g.a("s2", 0.18), stroke: "s2", lw: 1.2, r: 2, dash: [3, 2] });
+          if (i % 5 === 0 || i === TI) g.text(x + bw / 2, yb + 18, String(i), { size: 10.5, color: i === TI ? "ink" : "ink2", bold: i === TI }); }
+        g.line([[x0, yb], [x0 + pw, yb]], { color: "axis", lw: 1 });
+        TOP.forEach((t, j) => { const x = x0 + t.i * bw; g.box(x - 1, yb - t.p * sy - 4, bw + 2, t.p * sy + 4, { fill: NONE(), stroke: "ink", lw: 2.2, r: 3, alpha: b }); g.text(x + bw / 2, yb - t.p * sy - 13, `#${j + 1}`, { size: 11, bold: true, alpha: b }); g.chip(x0 + j * 150, yb + 44, `#${j + 1}: film ${t.i}, ${f1(t.p)}★`, { tone: "s2", align: "left", alpha: b, size: 12 }); });
+        g.text(x0, yb + 72, `film ${TI}: predicted ${f2(PRED)}★, rank ${ALLP.findIndex((t) => t.i === TI) + 1} of ${ALLP.length}`, { size: 12, align: "left", alpha: b }); } },
+  ];
+  L.flow({ title: "Watch user-based collaborative filtering predict one cell", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

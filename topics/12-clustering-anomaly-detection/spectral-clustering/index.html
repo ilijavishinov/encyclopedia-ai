@@ -106,5 +106,86 @@ function draw() {
   L.readout("#ro", { "spectral accuracy": L.pct(agree(res.spec), 1), "k-means accuracy": L.pct(agree(res.km), 1), "gap λ(k+1) − λ(k)": L.fmt(gaps[ui.v.k - 1], 4), "λ(k+1) / λ(k)": L.fmt((lv[ui.v.k] + 1e-9) / (lv[ui.v.k - 1] + 1e-9), 1), "σ": L.fmt(10 ** ui.v.ls, 3) });
 }
 gen(); run(); draw();
+// ---- mechanism flow: affinity graph, degree normalisation, eigenvector coordinates, row normalisation, k-means, labels back (lab setting: circles, 140 points, 10-NN graph, σ = 0.1, k = 2; clusters s1/s2) ----
+(() => {
+  const n = 140, SG = 0.1, KC = 2, DS = L.data.circles(n, L.Random(3), 0.05), XD = DS.X, YT = DS.y, s2 = 2 * SG * SG, f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3), f4 = (v) => v.toFixed(4);
+  let W = XD.map((p, i) => XD.map((q, j) => (i === j ? 0 : Math.exp(-((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2) / s2))));
+  const keep = W.map((r) => { const th = r.slice().sort((a, b) => b - a)[9]; return r.map((w) => w >= th && w > 0); });
+  W = W.map((r, i) => r.map((w, j) => (keep[i][j] || keep[j][i] ? Math.max(w, 1e-6) : 0)));
+  const ED = []; for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (W[i][j] > 0) ED.push([i, j, W[i][j]]);
+  const CROSS = ED.filter(([i, j]) => YT[i] !== YT[j]), CMAX = Math.max(0, ...CROSS.map((e) => e[2]));
+  const DEG = W.map((r) => Math.max(1e-12, L.sum(r))), M = W.map((r, i) => r.map((w, j) => w / Math.sqrt(DEG[i] * DEG[j])));
+  const E = L.eigSym(M), LAP = E.values.slice(0, 6).map((v) => Math.max(0, 1 - v));
+  const RAW = XD.map((_, i) => [E.vectors[i][0], E.vectors[i][1]]), NRM = RAW.map((r) => { const q = Math.hypot(...r) || 1; return r.map((v) => v / q); }), RMAX = Math.max(...RAW.map((r) => Math.hypot(...r)));
+  // k-means (k-means++ start, seeded) in the embedding: record the first iterations
+  const km = (P, R, it = 30) => { const C = [P[R.int(P.length)].slice()]; while (C.length < KC) { const d = P.map((p) => Math.min(...C.map((c) => (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2))); C.push(P[R.categorical(d)].slice()); }
+    const hist = [{ C: C.map((c) => c.slice()), lab: null }]; let lab = [];
+    for (let t = 0; t < it; t++) { lab = P.map((p) => L.argmin(C.map((c) => (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2))); for (let j = 0; j < KC; j++) { const m = P.filter((_, i) => lab[i] === j); if (m.length) C[j] = [L.mean(m.map((p) => p[0])), L.mean(m.map((p) => p[1]))]; } hist.push({ C: C.map((c) => c.slice()), lab: lab.slice() }); }
+    return { lab, hist, sse: L.sum(P.map((p, i) => (p[0] - C[lab[i]][0]) ** 2 + (p[1] - C[lab[i]][1]) ** 2)) }; };
+  const KM = km(NRM, L.Random(5)), LAB = KM.lab, KIT = (() => { for (let t = 2; t < KM.hist.length; t++) if (KM.hist[t].lab.every((l, i) => l === KM.hist[t - 1].lab[i])) return t - 1; return KM.hist.length - 1; })();
+  const RAWKM = L.range(8).map((r) => km(XD, L.Random(40 + r))).sort((a, b) => a.sse - b.sse)[0].lab;
+  const acc = (lab) => { let ok = 0; for (let c = 0; c < KC; c++) { const ys = YT.filter((_, i) => lab[i] === c); if (ys.length) ok += Math.max(ys.filter((y) => y === 0).length, ys.filter((y) => y === 1).length); } return ok / n; };
+  const SIZE = L.range(KC).map((c) => LAB.filter((l) => l === c).length);
+  // display orders for the matrices: arbitrary (shuffled), then grouped by the found clusters (and by angle inside a cluster)
+  const SHUF = L.Random(11).shuffle(L.range(n)), ang = (i) => Math.atan2(XD[i][1], XD[i][0]), GRP = L.range(n).sort((a, b) => LAB[a] - LAB[b] || ang(a) - ang(b));
+  const MMX = Math.max(...M.flat()), imgs = {};
+  const matImg = (g, A, ord, mx, key) => { const k = key + g.c("s1"); if (imgs[k]) return imgs[k]; const cv = document.createElement("canvas"); cv.width = n; cv.height = n; const x = cv.getContext("2d"), im = x.createImageData(n, n), c = L.hex2rgb(g.c("s1"));
+    for (let r = 0; r < n; r++) for (let q = 0; q < n; q++) { const v = A[ord[r]][ord[q]], o = 4 * (r * n + q); im.data[o] = c[0]; im.data[o + 1] = c[1]; im.data[o + 2] = c[2]; im.data[o + 3] = v > 0 ? Math.round(255 * (0.18 + 0.82 * Math.sqrt(Math.min(1, v / mx)))) : 0; }
+    x.putImageData(im, 0, 0); return (imgs[k] = cv); };
+  const geo = (g) => { const S = Math.min(g.W * 0.52 - 20, g.H - 26); return { x0: 12, y0: (g.H - S) / 2, S, rx: 12 + S + 22 }; };
+  const pd = (B, q) => [B.x0 + ((q[0] + 1.05) / 2.1) * B.S, B.y0 + ((1.05 - q[1]) / 2.1) * B.S];                     // data space
+  const pe = (B, q, sc) => [B.x0 + B.S / 2 + q[0] * sc * B.S * 0.42, B.y0 + B.S / 2 - q[1] * sc * B.S * 0.42];          // embedding space (unit circle = 0.84 of the panel)
+  const panel = (g, B, lab) => { g.box(B.x0, B.y0, B.S, B.S, { fill: "surface", stroke: "grid", lw: 1, r: 4 }); if (lab) g.text(B.x0 + 8, B.y0 + 12, lab, { size: 11, color: "ink2", align: "left" }); };
+  const mat = (g, x, y, S, A, ord, mx, key, a = 1, title = "") => { g.box(x - 1, y - 1, S + 2, S + 2, { fill: "surface", stroke: "axis", lw: 1, r: 2, alpha: a }); const c = g.ctx; c.save(); c.globalAlpha = a; c.imageSmoothingEnabled = false; c.drawImage(matImg(g, A, ord, mx, key), x, y, S, S); c.restore(); if (title) g.text(x + S / 2, y + S + 12, title, { size: 11, color: "ink2", alpha: a }); };
+  const ring = (g, B, sc) => { const c = pe(B, [0, 0], sc); g.ring(c[0], c[1], sc * B.S * 0.42, { tone: "grid", lw: 1.2, dash: [4, 4] }); g.line([[B.x0 + 10, c[1]], [B.x0 + B.S - 10, c[1]]], { color: "grid", lw: 1 }); g.line([[c[0], B.y0 + 10], [c[0], B.y0 + B.S - 10]], { color: "grid", lw: 1 }); };
+  const ms = (g, B) => Math.min(g.W - B.rx - 14, g.H - 60);
+  const steps = [
+    { how: 0, title: "Link each point to its nearest neighbours", dur: 4,
+      text: `140 points on two rings (the lab's default). Each point keeps links to its 10 nearest neighbours, weighted by $W_{ij}=e^{-\\|x_i-x_j\\|^2/2\\sigma^2}$ with σ = ${SG} (dashed circle). That gives ${ED.length} links; ${CROSS.length} of them cross the gap between the rings, (red, dashed), but their weights are below ${CMAX < 0.001 ? "0.001" : f3(CMAX)}. Right: the 140 × 140 matrix W, rows in arbitrary order.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.1, 0.7); panel(g, B, "data");
+        ED.forEach(([i, j, w]) => { const a = pd(B, XD[i]), b = pd(B, XD[j]); g.line([a, [g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u)]], { color: YT[i] !== YT[j] ? "bad" : "s1", lw: YT[i] !== YT[j] ? 0.8 : 0.6 + 1.6 * w, alpha: YT[i] !== YT[j] ? 0.55 : 0.25 + 0.6 * w, dash: YT[i] !== YT[j] ? [3, 3] : null }); });
+        XD.forEach((q) => { const [x, y] = pd(B, q); g.dot(x, y, 2.8, { tone: "ink2" }); });
+        const c = pd(B, XD[0]); g.ring(c[0], c[1], (SG / 2.1) * B.S, { tone: "ink", lw: 1.4, dash: [3, 3] });
+        const S = ms(g, B); mat(g, B.rx, 14, S, W, SHUF, 1, "W", g.seg(p, 0.4, 0.8), "affinity W (arbitrary order)"); } },
+    { how: 1, title: "Normalise by the degrees", dur: 4,
+      text: `A point's degree $d_i$ is its row sum in W. Points on the dense inner ring have about ${f2(L.mean(DEG.filter((_, i) => YT[i] === 1)))}, on the sparse outer ring about ${f2(L.mean(DEG.filter((_, i) => YT[i] === 0)))} (dot size). $M=D^{-1/2}WD^{-1/2}$ divides every weight by $\\sqrt{d_i d_j}$, so crowded areas do not dominate the result.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.1, 0.6); panel(g, B, "dot size = degree");
+        ED.forEach(([i, j, w]) => g.line([pd(B, XD[i]), pd(B, XD[j])], { color: "s1", lw: 0.6 + 1.2 * w, alpha: 0.2 }));
+        XD.forEach((q, i) => { const [x, y] = pd(B, q); g.dot(x, y, g.lerp(2.8, 1.2 + 1.4 * Math.sqrt(DEG[i]), u), { tone: "ink2", alpha: 0.85 }); });
+        const S = ms(g, B); mat(g, B.rx, 14, S, g.seg(p, 0.5, 0.9) > 0.5 ? M : W, SHUF, g.seg(p, 0.5, 0.9) > 0.5 ? MMX : 1, g.seg(p, 0.5, 0.9) > 0.5 ? "M" : "W", 1, g.seg(p, 0.5, 0.9) > 0.5 ? "M = D^(−1/2) W D^(−1/2)" : "affinity W"); } },
+    { how: 2, title: "Top eigenvectors become new coordinates", dur: 4.5,
+      text: `The two eigenvectors of M with the largest eigenvalues give each point two numbers $(u_{i1},u_{i2})$: its new coordinates (right, scaled up to fit). Eigenvalues of M: ${E.values.slice(0, 3).map(f4).join(", ")}, …; in Laplacian terms $1-\\lambda$ = ${LAP.slice(0, 3).map(f4).join(", ")}: the first two are almost 0, one for each nearly separate piece of the graph.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.1, 0.8), sc = 1 / RMAX; panel(g, B, u < 0.5 ? "data" : "embedding (u₁, u₂)"); if (u > 0.5) ring(g, B, 1);
+        XD.forEach((q, i) => { const a = pd(B, q), b = pe(B, RAW[i], sc); g.dot(g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u), 2.8, { tone: "ink2", alpha: 0.85 }); });
+        const rx = B.rx, rw = g.W - rx - 14, by = 40, bh = Math.min(150, g.H - 120), mx = Math.max(...LAP) * 1.1 || 1, bw = rw / LAP.length;
+        g.text(rx, 16, "Laplacian eigenvalues 1 − λ", { size: 11.5, bold: true, align: "left", max: rw });
+        LAP.forEach((v, k) => { const h = (v / mx) * bh, a = g.seg(p, 0.05 + 0.08 * k, 0.2 + 0.08 * k); g.box(rx + k * bw + 3, by + bh - Math.max(1.5, h), bw - 6, Math.max(1.5, h), { fill: k < KC ? "s1" : "axis", stroke: k < KC ? "s1" : "axis", r: 2, alpha: a });
+          g.text(rx + (k + 0.5) * bw, by + bh + 11, `λ${k + 1}`, { size: 10.5, color: "ink2", alpha: a }); g.text(rx + (k + 0.5) * bw, by + bh - Math.max(1.5, h) - 9, v < 0.0005 ? "≈0" : v.toFixed(3), { size: 10.5, mono: true, alpha: a }); });
+        g.wrap(rx, by + bh + 32, `The ${KC} smallest (blue) are kept: k = ${KC} clusters.`, rw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.6, 0.9), maxLines: 3 }); } },
+    { how: 2, title: "Normalise each row: the pieces collapse to dots", dur: 4,
+      text: `Each point's coordinate row is divided by its length, so every point moves out to the unit circle (dashed). Points of one ring all point in nearly the same direction, so each ring collapses into one tight dot; the two dots sit about 90° apart.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.1, 0.8), sc = 1 / RMAX; panel(g, B, "embedding, rows normalised"); ring(g, B, 1);
+        XD.forEach((_, i) => { const a = pe(B, RAW[i], sc), b = pe(B, NRM[i], 1); g.dot(g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u), 2.8, { tone: "ink2", alpha: 0.85 }); });
+        const rx = B.rx, rw = g.W - rx - 14; g.text(rx, 18, "row i: (u_i1, u_i2) / ‖(u_i1, u_i2)‖", { size: 11.5, mono: true, align: "left", max: rw });
+        const ex = [L.range(n).find((i) => YT[i] === 1), L.range(n).find((i) => YT[i] === 0)];
+        ex.forEach((i, k) => { const y = 54 + k * 46, a = g.seg(p, 0.2 + 0.3 * k, 0.45 + 0.3 * k); g.text(rx, y, `${k ? "outer" : "inner"}-ring point:`, { size: 11.5, align: "left", color: "ink2", alpha: a });
+          g.text(rx, y + 18, `(${f3(RAW[i][0])}, ${f3(RAW[i][1])}) → (${f2(NRM[i][0])}, ${f2(NRM[i][1])})`.replace(/-/g, "−"), { size: 11.5, mono: true, align: "left", alpha: a, max: rw }); }); } },
+    { how: 3, title: "Run k-means in the embedding", dur: 4,
+      text: `k-means with k = ${KC} now has an easy job: two centres (rings) start on two points, each point joins the nearer centre, the centres move to the mean of their points. After ${KIT} update${KIT === 1 ? "" : "s"} nothing changes: clusters of ${SIZE.join(" and ")} points.`,
+      draw(g, p) { const B = geo(g), k = Math.min(KM.hist.length - 1, p < 0.3 ? 0 : p < 0.65 ? 1 : KIT + 1), H = KM.hist[k]; panel(g, B, "k-means in the embedding"); ring(g, B, 1);
+        NRM.forEach((q, i) => { const [x, y] = pe(B, q, 1); g.dot(x, y, 4, { tone: H.lab ? COLS[H.lab[i]] : "ink2", alpha: 0.9 }); });
+        H.C.forEach((c, j) => { const [x, y] = pe(B, c, 1); g.ring(x, y, 12, { tone: "ink", lw: 2 }); g.line([[x - 17, y], [x - 12, y]], { color: "ink", lw: 2 }); g.line([[x + 12, y], [x + 17, y]], { color: "ink", lw: 2 }); g.text(x + 16, y - 15, `centre ${j + 1}`, { size: 11.5, bold: true }); });
+        const rx = B.rx, rw = g.W - rx - 14; g.text(rx, 18, k === 0 ? "start: 2 centres on 2 points" : k > KIT ? `iteration ${k}: nothing changes` : `iteration ${k}: assign, move centres`, { size: 12, bold: true, align: "left", max: rw });
+        H.lab && L.range(KC).forEach((c) => { const y = 50 + c * 26; g.dot(rx + 6, y, 5, { tone: COLS[c] }); g.text(rx + 18, y, `cluster ${c + 1}: ${H.lab.filter((l) => l === c).length} points`, { size: 11.5, align: "left" }); }); } },
+    { how: 3, title: "Map the labels back to the points", dur: 4.5,
+      text: `Each point keeps its cluster label on the way back to its original position: the inner ring is one cluster, the outer ring the other (accuracy ${Math.round(100 * acc(LAB))}%; plain k-means on the raw coordinates: ${Math.round(100 * acc(RAWKM))}%). Sorting W's rows by cluster shows why: two blocks with almost no links between them.`,
+      draw(g, p) { const B = geo(g), u = g.seg(p, 0.05, 0.55); panel(g, B, u < 0.5 ? "embedding" : "data, coloured by cluster");
+        ED.forEach(([i, j, w]) => g.line([pd(B, XD[i]), pd(B, XD[j])], { color: "s1", lw: 0.6 + 1.2 * w, alpha: 0.15 * u }));
+        XD.forEach((q, i) => { const a = pe(B, NRM[i], 1), b = pd(B, q); g.dot(g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u), 3, { tone: COLS[LAB[i]] }); });
+        const S = ms(g, B), v = g.seg(p, 0.55, 0.9); mat(g, B.rx, 14, S, W, v > 0.5 ? GRP : SHUF, 1, v > 0.5 ? "Wg" : "W", 1, v > 0.5 ? "W, rows sorted by cluster" : "affinity W (arbitrary order)");
+        if (v > 0.5) { const c0 = SIZE[0] / n * S; g.line([[B.rx + c0, 14], [B.rx + c0, 14 + S]], { color: "ink", lw: 1, dash: [3, 3] }); g.line([[B.rx, 14 + c0], [B.rx + S, 14 + c0]], { color: "ink", lw: 1, dash: [3, 3] }); } } },
+  ];
+  L.flow({ title: "Watch spectral clustering run: graph, normalise, eigenvectors, k-means", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
