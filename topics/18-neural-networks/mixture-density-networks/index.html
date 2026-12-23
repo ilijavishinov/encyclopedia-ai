@@ -123,5 +123,69 @@ function draw() {
   L.readout("#ro", { "training step": step, "training NLL": stats.tr.toFixed(2), "test NLL (lower is better)": stats.te.toFixed(2), "average miss: squared-error net": isFinite(stats.mm) ? stats.mm.toFixed(3) : "–", "average miss: sample from the mixture": isFinite(stats.miss) ? stats.miss.toFixed(3) : "–", "weights of the options at x": g.p.map((p) => L.pct(p, 0)).join(" · ") });
 }
 init(); trainN(STEPS); draw();
+
+// ---- mechanism flow: one input through the trained mixture network (robot arm, K = 3), its loss on one example, and sampling (snapshots of the lab's nets) ----
+(() => {
+  if (ui.v.data !== "arm") return;
+  const D = DATA.arm, K = ui.v.K, X0 = x0, RAW = net.forward([X0]).slice(), G0 = mixture(X0), YH = mse.forward([X0])[0], CC = ["s3", "s7", "s5", "s4", "s6", "s8"];
+  const XS = L.linspace(D.x[0], D.x[1], 61), GX = XS.map(mixture), MX = XS.map((x) => mse.forward([x])[0]), TR = train.slice();
+  const ex = TR.filter(([x, y]) => Math.abs(x - X0) < 0.03 && y > 0).sort((a, b) => Math.abs(a[0] - X0) - Math.abs(b[0] - X0))[0] || TR[0], GE = mixture(ex[0]);
+  const comp = GE.p.map((p, k) => p * L.normPdf(ex[1], GE.m[k], GE.s[k])), dens = L.sum(comp), RK = comp.map((c) => c / dens), dMu = GE.m.map((m, k) => (RK[k] * (m - ex[1])) / GE.s[k] ** 2);
+  const Q = L.Random(5), SMP = L.range(12).map(() => { const k = Q.categorical(G0.p); return [k, Q.n(G0.m[k], G0.s[k])]; });
+  const reach = (a) => { const ex2 = L1 * Math.cos(a), ey = L1 * Math.sin(a), t = Math.atan2(-ey, X0 - ex2); return [[0, 0], [ex2, ey], [ex2 + L2 * Math.cos(t), ey + L2 * Math.sin(t)]]; };
+  const missS = L.mean(SMP.map(([, a]) => D.miss(X0, a))), missM = D.miss(X0, YH);
+  const f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const YS = L.linspace(D.y[0], D.y[1], 200), DEN = (g) => YS.map((y) => density(g, y));
+  function densPlot(g, gm, x, y, w, h, { u = 1, comps = true, mark = null } = {}) { const d = DEN(gm), top = Math.max(...DEN(G0), ...d) * 1.08, Xy = (v) => x + ((v - D.y[0]) / (D.y[1] - D.y[0])) * w, Yd = (v) => y + h - (v / top) * h;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis" }); [-1, 0, 1].forEach((v) => g.text(Xy(v), y + h + 12, String(v), { size: 10.5, color: "ink2" }));
+    if (comps) gm.p.forEach((p, k) => g.line(YS.map((v) => [Xy(v), Yd(p * L.normPdf(v, gm.m[k], gm.s[k]) * u)]), { color: CC[k], lw: 1.6 }));
+    g.line(YS.map((v, i) => [Xy(v), Yd(d[i] * u)]), { color: "s1", lw: 2.6, fill: g.a("s1", 0.15) }); return { Xy, Yd, top }; }
+  const steps = [
+    { how: 0, title: "An ordinary network with 3K outputs", dur: 3.5,
+      text: `Input: a target at distance $x=${X0.toFixed(2)}$ (the lab's chosen $x$). The network 1 → 24 tanh → ${3 * K} gives ${3 * K} plain numbers, three for each of the $K=${K}$ components. On their own they mean nothing yet.`,
+      draw(g, p) { const cy = g.H / 2, colx = g.W * 0.62, rh = Math.min(30, (g.H - 50) / (3 * K)), y0 = cy - (3 * K * rh) / 2;
+        g.box(12, cy - 22, 90, 44, { tone: "ink2", text: `x = ${X0.toFixed(2)}`, size: 13 });
+        g.box(150, 30, 40, g.H - 60, { fill: "s3", stroke: "s3", alpha: 0.8, r: 8 }); g.text(170, g.H - 18, "24 tanh", { size: 11, color: "ink2" });
+        g.arrow(104, cy, 146, cy, { p: g.seg(p, 0, 0.25), color: "ink2" }); g.arrow(194, cy, colx - 8, cy, { p: g.seg(p, 0.25, 0.5), color: "ink2" });
+        RAW.forEach((v, i) => { const u = g.seg(p, 0.45 + 0.05 * i, 0.6 + 0.05 * i), y = y0 + i * rh, grp = Math.floor(i / K);
+          g.box(colx, y + 2, 80, rh - 4, { fill: "surface", stroke: CC[i % K], r: 4, alpha: u, text: f2(v), size: 12, bold: false });
+          if (i % K === 0) g.text(colx + 92, y + (K * rh) / 2, ["→ weights", "→ centres", "→ widths"][grp], { size: 12, align: "left", color: "ink2", alpha: u }); }); } },
+    { how: 1, title: "Make them weights, centres and widths", dur: 4,
+      text: `Softmax turns the first ${K} into weights that add up to 1: ${G0.p.map((v) => L.pct(v, 0)).join(", ")}. The next ${K} are the centres as they are (shoulder angles ${G0.m.map((v) => v.toFixed(2)).join(", ")}). The last ${K} go through $e^{z}$ plus a small floor, so the widths are positive: ${G0.s.map((v) => v.toFixed(3)).join(", ")}.`,
+      draw(g, p) { const cw = (g.W - 40) / 3, rows = [["weight π", G0.p.map((v) => L.pct(v, 0)), "softmax"], ["centre μ", G0.m.map((v) => v.toFixed(2)), "unchanged"], ["width σ", G0.s.map((v) => v.toFixed(3)), "exp + 0.005"]], rh = Math.min(34, (g.H - 90) / K);
+        rows.forEach(([lab, vals, how], c) => { const u = g.seg(p, 0.1 + 0.25 * c, 0.4 + 0.25 * c), x0 = 20 + c * cw; g.text(x0 + cw / 2 - 10, 18, lab, { size: 13, bold: true, alpha: Math.max(0.35, u) }); g.text(x0 + cw / 2 - 10, 38, how, { size: 11.5, color: "ink2", alpha: Math.max(0.35, u) });
+          vals.forEach((v, k) => { const y = 56 + k * (rh + 10); g.box(x0 + 6, y, cw - 32, rh, { fill: "surface", stroke: "grid", r: 4, text: f2(RAW[c * K + k]), size: 11.5, bold: false, color: "ink2", alpha: 1 - u });
+            g.box(x0 + 6, y, cw - 32, rh, { tone: CC[k], r: 4, text: v, size: 13, alpha: u }); if (!c) g.text(x0, y + rh / 2, `${k + 1}`, { size: 11.5, align: "right", color: CC[k], bold: true }); }); }); } },
+    { how: 2, title: "Together: a density over the answers", dur: 4,
+      text: `The answer for $x=${X0.toFixed(2)}$ is the curve $p(y\\mid x)=\\sum_k\\pi_k\\,\\mathcal N(y;\\mu_k,\\sigma_k^2)$: thin coloured bells, summed in blue. Two peaks: elbow up and elbow down. The squared-error net (orange) answers ${YH.toFixed(2)}, between them, where the density is almost zero.`,
+      draw(g, p) { const r = densPlot(g, G0, 40, 30, g.W - 80, g.H - 70, { u: g.seg(p, 0.05, 0.6) }); const u = g.seg(p, 0.7, 0.9); g.line([[r.Xy(YH), 30], [r.Xy(YH), g.H - 40]], { color: "s2", lw: 2.4, alpha: u }); g.text(r.Xy(YH) + 6, 40, `squared error: ${YH.toFixed(2)}`, { size: 12, align: "left", color: "s2", bold: true, alpha: u });
+        g.text(40, 16, `p(shoulder angle | distance ${X0.toFixed(2)})`, { size: 12, bold: true, align: "left" }); g.text(g.W - 40, g.H - 10, "shoulder angle y (radians)", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 3, title: "Loss: how much density sits on the real answer?", dur: 4.5,
+      text: `A training example $(x,y)=(${ex[0].toFixed(2)},\\,${ex[1].toFixed(2)})$. Its density is ${dens.toFixed(2)}, so its loss is $-\\ln p=${(-Math.log(dens)).toFixed(2)}$. The responsibilities $r_k$ (${RK.map((v) => L.pct(v, 0)).join(", ")}) decide which component the gradient pulls: only the one that already explains the point moves toward it.`,
+      draw(g, p) { const w = g.W * 0.6, r = densPlot(g, GE, 30, 30, w, g.H - 70), u = g.seg(p, 0.2, 0.5), xx = r.Xy(ex[1]);
+        g.line([[xx, 30], [xx, g.H - 40]], { color: "ink", lw: 1.6, dash: [4, 3], alpha: u }); g.dot(xx, r.Yd(dens), 5, { tone: "ink", alpha: u }); g.text(xx + 6, r.Yd(dens) - 10, `p = ${dens.toFixed(2)}`, { size: 12, bold: true, align: "left", alpha: u });
+        g.text(30, 16, `x = ${ex[0].toFixed(2)}, observed y = ${ex[1].toFixed(2)}`, { size: 12, bold: true, align: "left" });
+        const bx = 30 + w + 30, bw = g.W - bx - 60, u2 = g.seg(p, 0.5, 0.85); g.text(bx, 20, "responsibility r_k", { size: 12, bold: true, align: "left" });
+        RK.forEach((v, k) => { const y = 36 + k * 40; g.box(bx, y, Math.max(2, v * bw * u2), 22, { fill: CC[k], stroke: CC[k], r: 3 }); g.text(bx + v * bw * u2 + 6, y + 11, L.pct(v, 0), { size: 12, align: "left", mono: true, alpha: u2 });
+          g.text(bx, y + 32, `pull on μ${k + 1}: ${f2(-dMu[k])}`, { size: 11, align: "left", color: "ink2", alpha: u2, max: g.W - bx - 6 }); }); } },
+    { how: 3, title: "Over all examples: each component takes one branch", dur: 4,
+      text: `Repeated over all 300 training points and ${STEPS} steps, every component is pulled only by the points it is responsible for. Result, for every $x$: the centres (lines, faded where their weight is small) sit on the two branches, while the squared-error net (orange) runs between them.`,
+      draw(g, p) { const b = [46, 16, g.W - 60, g.H - 50], Xx = (x) => b[0] + ((x - D.x[0]) / (D.x[1] - D.x[0])) * b[2], Yy = (y) => b[1] + ((D.y[1] - y) / (D.y[1] - D.y[0])) * b[3];
+        g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "axis", r: 3, lw: 1 }); TR.forEach(([x, y]) => g.dot(Xx(x), Yy(y), 1.8, { tone: "ink", alpha: 0.45 }));
+        const n = Math.max(2, Math.round(g.seg(p, 0.1, 0.9) * 61));
+        for (let k = 0; k < K; k++) for (let i = 1; i < n; i++) g.line([[Xx(XS[i - 1]), Yy(GX[i - 1].m[k])], [Xx(XS[i]), Yy(GX[i].m[k])]], { color: CC[k], lw: 2.6, alpha: 0.15 + 0.85 * GX[i].p[k] });
+        g.line(XS.slice(0, n).map((x, i) => [Xx(x), Yy(MX[i])]), { color: "s2", lw: 2.4 }); g.line([[Xx(X0), b[1]], [Xx(X0), b[1] + b[3]]], { color: "ink2", dash: [5, 4] });
+        g.text(b[0] + b[2], b[1] + b[3] + 14, "distance of the target →", { size: 11, color: "ink2", align: "right" }); g.text(b[0] - 6, Yy(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(b[0] - 6, Yy(1), "1", { size: 10.5, color: "ink2", align: "right" }); g.text(b[0] - 6, Yy(-1), "−1", { size: 10.5, color: "ink2", align: "right" }); } },
+    { how: 4, title: "Use it: sample instead of averaging", dur: 4,
+      text: `Draw a component with probability $\\pi_k$, then an angle from its bell. The 12 sampled arms (blue) reach the target (red cross) with an average miss of ${missS.toFixed(3)}; the squared-error arm (orange) misses by ${missM.toFixed(3)}. The lab's 0.02 and 0.24 are averages over many targets.`,
+      draw(g, p) { const s = Math.min(g.W - 40, (g.H - 40) * 1.6), x0p = (g.W - s * 0.95) / 2, Xa = (x) => x0p + ((x + 0.1) / 1.15) * s * 0.95, Ya = (y) => g.H / 2 - (y / 0.62) * (g.H / 2 - 16);
+        g.line([[Xa(-0.1), Ya(0)], [Xa(1.05), Ya(0)]], { color: "grid" });
+        SMP.forEach(([k, a], i) => { const u = g.seg(p, 0.05 + i * 0.05, 0.2 + i * 0.05); if (u <= 0) return; g.line(reach(a).map(([x, y]) => [Xa(x), Ya(y)]), { color: "s1", lw: 2.2, alpha: 0.45 * u }); });
+        const u = g.seg(p, 0.75, 0.95), pm = reach(YH); g.line(pm.map(([x, y]) => [Xa(x), Ya(y)]), { color: "s2", lw: 3.4, alpha: u }); g.dot(Xa(pm[2][0]), Ya(pm[2][1]), 4.5, { tone: "s2", alpha: u });
+        const tx = Xa(X0), ty = Ya(0); g.line([[tx - 7, ty - 7], [tx + 7, ty + 7]], { color: "s8", lw: 2.5 }); g.line([[tx - 7, ty + 7], [tx + 7, ty - 7]], { color: "s8", lw: 2.5 }); g.dot(Xa(0), Ya(0), 6, { tone: "ink" });
+        g.text(12, 16, "shoulder at the black dot, target at the cross", { size: 11.5, color: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch a mixture density network run: from one input to a menu of answers", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -121,5 +121,69 @@ function draw() {
   L.readout("#ro", { "training step": step, "this task: error of generated net": L.fmt(errH(sel), 4), "this task: error of the single net": L.fmt(errC(sel), 4), "100 new tasks: generated nets": L.fmt(eh, 4), "100 new tasks: single net": L.fmt(ec, 4), "hypernetwork parameters": hyp.paramCount().toLocaleString("en"), "weights used per x: generated / single": `${NP} / ${con.paramCount().toLocaleString("en")}` });
 }
 init(); trainN(STEPS); draw();
+
+// ---- mechanism flow: task vector -> generated weights -> main network, one training step, a new task (snapshots of the lab's trained hypernetwork) ----
+(() => {
+  const C1 = sel.slice(), W1 = hyp.forward(C1).slice(), C2 = [-0.6, 0.7], W2 = hyp.forward(C2).slice(), WP = L.range(31).map((k) => hyp.forward([C1[0] + (C2[0] - C1[0]) * k / 30, C1[1] + (C2[1] - C1[1]) * k / 30]).slice()), TASKS = tasks.slice(), NPH = hyp.paramCount();
+  const H0 = new NN.Net([2, H, H, NP], ["tanh", "tanh", "linear"], L.Random(1)); H0.W[2].forEach((r) => r.forEach((v, i) => (r[i] = 0.3 * v)));
+  { const Q = L.Random(3); for (let k = 0; k < K; k++) { H0.b[2][k] = Q.n(0, 1.5); H0.b[2][K + k] = Q.n(0, 1.5); H0.b[2][2 * K + k] = Q.n(0, 0.3); } }
+  const W0 = H0.forward(C1).slice(), XB = L.linspace(-2, 2, 12), G0 = new Array(NP).fill(0);
+  XB.forEach((x) => { const a = L.range(K).map((k) => Math.tanh(W0[k] * x + W0[K + k])), y = main(W0, x), e = (2 * (y - truth(x, C1))) / XB.length; G0[3 * K] += e; for (let k = 0; k < K; k++) { G0[2 * K + k] += e * a[k]; const d = e * W0[2 * K + k] * (1 - a[k] * a[k]); G0[k] += d * x; G0[K + k] += d; } });
+  const mse = (w, c) => L.mean(XS.map((x) => (main(w, x) - truth(x, c)) ** 2)), E0 = mse(W0, C1), E1 = mse(W1, C1), E2 = mse(W2, C2);
+  const om = (c) => 2.5 + 1.5 * c[0], ph = (c) => 1.5 * c[1], desc = (c) => `ω = ${om(c).toFixed(2)}, φ = ${ph(c).toFixed(2)}`;
+  const GRP = [["input weights", 0], ["biases", K], ["output weights", 2 * K], ["out bias", 3 * K]];
+  function wcol(g, w, x, y, cw, h, { alpha = 1, scale } = {}) { const ch = h / NP, ctx = g.ctx; scale ??= Math.max(...w.map(Math.abs));
+    ctx.save(); ctx.globalAlpha = alpha; w.forEach((v, i) => { ctx.fillStyle = L.rgbStr(L.div(v / scale)); ctx.fillRect(x, y + i * ch + (i >= K) * 2 + (i >= 2 * K) * 2 + (i >= 3 * K) * 2, cw, ch - 0.5); }); ctx.restore(); }
+  function taskMap(g, x, y, s, { hl = [] } = {}) { const X = (c) => x + ((c[0] + LIM) / (2 * LIM)) * s, Y = (c) => y + ((LIM - c[1]) / (2 * LIM)) * s;
+    g.box(x, y, s, s, { fill: "surface", stroke: "axis", r: 3, lw: 1 }); g.line([[X([-1, -1]), Y([-1, -1])], [X([1, -1]), Y([1, -1])], [X([1, 1]), Y([1, 1])], [X([-1, 1]), Y([-1, 1])]], { color: "ink2", dash: [4, 3], close: true, lw: 1 });
+    TASKS.forEach((c) => g.dot(X(c), Y(c), 2.6, { tone: "ink" })); hl.forEach(([c, tone]) => g.ring(X(c), Y(c), 8, { tone, lw: 3 }));
+    g.text(x + s / 2, y + s + 13, "frequency ω →", { size: 11, color: "ink2" }); g.text(x - 6, y + s / 2, "φ", { size: 11.5, color: "ink2", align: "right" }); return [X, Y]; }
+  function curve(g, x, y, w, h, fns, u = 1) { const X = (t) => x + ((t + 2) / 4) * w, Y = (v) => y + ((1.6 - v) / 3.2) * h;
+    g.box(x, y, w, h, { fill: "surface", stroke: "axis", r: 3, lw: 1 }); g.line([[x, Y(0)], [x + w, Y(0)]], { color: "grid", lw: 1 });
+    fns.forEach(([f, tone, dash, lw]) => { const n = Math.max(2, Math.round(120 * u)); g.line(L.range(n).map((k) => { const t = -2 + (4 * k) / 119; return [X(t), Y(L.clamp(f(t), -1.6, 1.6))]; }), { color: tone, lw: lw || 2.4, dash }); }); return [X, Y]; }
+  const steps = [
+    { how: 0, title: "Describe the task by a short vector c", dur: 3,
+      text: `A task is the curve $\\sin(\\omega x+\\varphi)$, described by two numbers. The chosen task (ring) is ${desc(C1)}, scaled to $c=(${C1[0].toFixed(2)},\\,${C1[1].toFixed(2)})$. The dots are the ${TASKS.length} training tasks; the hypernetwork never sees this exact one.`,
+      draw(g, p) { const s = Math.min(g.H - 50, g.W * 0.42); taskMap(g, 26, 16, s, { hl: [[C1, "s1"]] });
+        const x0 = 26 + s + 40, u = g.seg(p, 0.3, 0.8); g.text(x0, 30, "task description", { size: 12.5, bold: true, align: "left" });
+        g.box(x0, 50, 150, 34, { tone: "s1", text: `c = (${C1[0].toFixed(2)}, ${C1[1].toFixed(2)})`, size: 13, alpha: u });
+        g.text(x0, 106, desc(C1), { size: 12, align: "left", alpha: u, mono: true, max: g.W - x0 - 10 });
+        curve(g, x0, 130, g.W - x0 - 14, Math.min(150, g.H - 160), [[(t) => truth(t, C1), "ink", [5, 4], 1.8]], g.seg(p, 0.5, 1)); g.text(x0, 130 + Math.min(150, g.H - 160) + 14, "what the main network should compute", { size: 11, color: "ink2", align: "left", max: g.W - x0 - 10 }); } },
+    { how: 1, title: "The hypernetwork writes all 37 weights", dur: 4,
+      text: `$h_\\phi$ is an ordinary network 2 → 32 → 32 → 37 with ${NPH.toLocaleString("en")} trainable parameters. Its output is not a prediction but the complete weight set of the main network: 12 input weights, 12 biases, 12 output weights and one output bias.`,
+      draw(g, p) { const cy = g.H / 2, bh = g.H - 70, colx = g.W - 140, u = g.seg(p, 0.1, 0.6);
+        g.box(12, cy - 22, 96, 44, { tone: "s1", text: "c", sub: `(${C1[0].toFixed(2)}, ${C1[1].toFixed(2)})`, size: 13 });
+        [[2, 0.18], [32, 0.95], [32, 0.95], [37, 1]].forEach(([n, f], k) => { const x = 150 + k * (colx - 190) / 3, hh = bh * f * (k ? 1 : 0.2); g.box(x - 14, cy - hh / 2, 28, hh, { fill: k === 3 ? "surface" : "s3", stroke: "s3", alpha: k === 3 ? 0 : 0.85, r: 6 }); if (k < 3) g.text(x, cy + hh / 2 + 12, String(n), { size: 11, color: "ink2" });
+          if (k) g.arrow(150 + (k - 1) * (colx - 190) / 3 + 16, cy, x - 16, cy, { p: g.seg(p, 0.1 * k, 0.1 * k + 0.2), color: "ink2" }); });
+        g.text(150 + (colx - 190) / 3, 16, `hypernetwork h_φ (${NPH.toLocaleString("en")} parameters)`, { size: 12, bold: true, max: colx - 160 });
+        g.arrow(150 + 2 * (colx - 190) / 3 + 16, cy, colx - 6, cy, { p: g.seg(p, 0.4, 0.6), color: "s1", lw: 2.2 });
+        wcol(g, W1, colx, 34, 26, bh, { alpha: u }); g.text(colx + 13, 22, "w (37)", { size: 11.5, bold: true, alpha: u });
+        GRP.forEach(([lab, i]) => g.text(colx + 34, 34 + (i + (i < 3 * K ? K / 2 : 0.5)) * bh / NP + 2 * (i / K), lab, { size: 11, align: "left", color: "ink2", alpha: u, max: 104 })); } },
+    { how: 2, title: "The main network runs with those weights", dur: 4,
+      text: `The main network $1\\to12\\ \\text{tanh}\\to1$ owns no parameters: it computes $\\hat y=b+\\sum_k v_k\\tanh(a_kx+c_k)$ with the 37 numbers it was given. For this task its curve (blue) lies on the true one (dashed), mean squared error ${E1.toFixed(4)}.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.9), cw = g.W - 180;
+        wcol(g, W1, 12, 30, 22, g.H - 60); g.text(23, 18, "w", { size: 12, bold: true });
+        const [X, Y] = curve(g, 60, 20, cw, g.H - 50, [[(t) => truth(t, C1), "ink", [5, 4], 1.6], [(t) => main(W1, t), "s1", null, 2.6]], u);
+        const xt = -2 + 4 * u, yt = main(W1, xt); g.dot(X(xt), Y(yt), 5, { tone: "s1" });
+        const x0 = 60 + cw + 14; g.text(x0, 40, `x = ${xt.toFixed(2)}`, { size: 12.5, align: "left", mono: true }); g.text(x0, 62, `ŷ = ${yt.toFixed(3)}`, { size: 12.5, align: "left", mono: true, bold: true, color: "s1" }); g.text(x0, 84, `y = ${truth(xt, C1).toFixed(3)}`, { size: 12.5, align: "left", mono: true, color: "ink2" }); } },
+    { how: 3, title: "Training: the error flows back into the hypernetwork", dur: 4.5,
+      text: `At the start (a fresh hypernetwork, same recipe as the lab) the generated net is wrong: error ${E0.toFixed(3)}. Backpropagation through the main net gives $\\partial\\mathcal L/\\partial w_i$ for every generated weight (bars); that vector is the hypernetwork's output error, and only $\\phi$ is updated.`,
+      draw(g, p) { const cw = g.W * 0.48, ch = g.H * 0.55; curve(g, 12, 20, cw, ch, [[(t) => truth(t, C1), "ink", [5, 4], 1.6], [(t) => main(W0, t), "s2", null, 2.4]]);
+        g.text(12, 20 + ch + 14, `untrained: error ${E0.toFixed(3)}  →  trained: ${E1.toFixed(4)}`, { size: 11.5, align: "left", color: "ink2", max: cw });
+        const bx = 12 + cw + 24, bw = g.W - bx - 12, u = g.seg(p, 0.15, 0.6), mx = Math.max(...G0.map(Math.abs)), bh = g.H * 0.5, zy = 30 + bh / 2;
+        g.text(bx, 16, "∂L/∂w for the 37 weights", { size: 12, bold: true, align: "left" }); g.line([[bx, zy], [bx + bw, zy]], { color: "axis" });
+        G0.forEach((v, i) => { const h = (v / mx) * (bh / 2) * u; g.box(bx + (i * bw) / NP, Math.min(zy, zy - h), Math.max(1, bw / NP - 1.5), Math.abs(h), { fill: "s2", stroke: "s2", r: 1 }); });
+        const u2 = g.seg(p, 0.6, 0.95), ay = 30 + bh + 30; g.arrow(bx + bw / 2, ay - 18, bx + bw / 2, ay + 18, { p: u2, color: "s2", lw: 2 });
+        g.box(bx, ay + 22, bw, 34, { tone: "s3", text: `update φ (${NPH.toLocaleString("en")} numbers)`, size: 12, alpha: u2 }); } },
+    { how: 4, title: "A new task: one forward pass, no training", dur: 4,
+      text: `For a new task, ${desc(C2)}, the hypernetwork is run once and the 37 weights are kept. While the ring moves, each task on the way gets its own generated weights; the main net then draws a different curve, with error ${E2.toFixed(4)}, without any training on this task.`,
+      draw(g, p) { const s = Math.min(g.H - 60, g.W * 0.3), u = g.seg(p, 0.2, 0.8), Wu = WP[Math.round(u * 30)], Cu = [C1[0] + (C2[0] - C1[0]) * Math.round(u * 30) / 30, C1[1] + (C2[1] - C1[1]) * Math.round(u * 30) / 30];
+        taskMap(g, 24, 16, s, { hl: [[C1, "ink2"], [Cu, "s1"]] });
+        const cx = 24 + s + 20; wcol(g, Wu, cx, 16, 22, g.H - 46, { scale: Math.max(...W1.map(Math.abs), ...W2.map(Math.abs)) }); g.text(cx + 11, g.H - 18, "w", { size: 12, bold: true });
+        const x0 = cx + 40; curve(g, x0, 16, g.W - x0 - 12, g.H - 60, [[(t) => truth(t, Cu), "ink", [5, 4], 1.6], [(t) => main(Wu, t), "s1", null, 2.6]]);
+        g.text(x0, g.H - 26, u < 1 ? `moving the task: ${desc(Cu)}` : `new task ${desc(C2)}: error ${E2.toFixed(4)}`, { size: 11.5, align: "left", color: "ink2", max: g.W - x0 - 12 }); } },
+  ];
+  L.flow({ title: "Watch a hypernetwork run: task in, weights out, then the small network works", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -135,5 +135,70 @@ function draw() {
   L.readout("#ro", { "training step": it, "training loss per bit": L.fmt(lossNow, 3), [`bits correct, this ${n}-item sequence`]: L.pct(acc), "accuracy at length 20": L.pct(curve.y[19]), "sharpening γ: write / read": `${gammaOf(p, 0).toFixed(1)} / ${gammaOf(p, 8).toFixed(1)}`, "look-up: weight on the right item": L.pct(same) });
 }
 init(); trainN(ITERS); draw();
+
+// ---- mechanism flow: the trained 19-number controller copies 5 items through the memory (snapshot of the lab's program) ----
+(() => {
+  const PT = p.slice(), n = 5, X5 = seq(L.Random(42), 23).slice(0, n), keep = { w: [], r: [], out: [], mem: null }, [, acc5] = run(PT, X5, true, keep);
+  const MEMS = [new Float64Array(N * M)]; for (let t = 0; t < n; t++) { const m = MEMS[t].slice(), e = keep.w[t]; for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) m[i * M + j] = m[i * M + j] * (1 - e[i]) + e[i] * X5[t][j]; MEMS.push(m); }
+  const MF = MEMS[n], sW = shiftOf(PT, 0), gW = gammaOf(PT, 0), w0 = new Float64Array(N); w0[0] = 1; const wS = move(w0, sW, 1), wG = move(w0, sW, gW), dir = L.argmax(wG) === 1 ? 1 : -1;
+  const KI = 2, KF = L.Random(5).int(M), key = X5[KI].map((b, j) => (j === KF ? -b : b)), rows = L.range(N).map((i) => Array.from(MF.slice(i * M, i * M + M)));
+  const cosv = rows.map((r) => { const a = Math.hypot(...r); return a < 1e-9 ? 0 : L.dot(r, key) / (a * Math.sqrt(M)); }), wc = L.softmax(cosv.map((c) => 20 * c)), rd = L.range(M).map((j) => L.sum(rows.map((r, i) => wc[i] * r[j])));
+  const best = L.argmax(wc), slotOf = (k) => (((dir * k) % N) + N) % N;
+  const P0 = (() => { const Q = L.Random(1), q = L.range(NP).map(() => Q.n(0, 0.5)); [3, 7, 11, 15].forEach((i) => (q[i] = 0)); q[18] = 1; return q; })();
+  const X12 = seq(L.Random(42), 23).slice(0, 12), acc0 = run(P0, X12)[1], acc1 = run(PT, X12)[1];
+  const lay = (g) => { const rh = (g.H - 40) / N, cw = Math.min(16, rh * 1.15); return { x: 58, y: 26, rh, cw, hx: 58 + M * cw + 10, hw: 46 }; };
+  function memory(g, mem, { hl = -1 } = {}) { const o = lay(g), ctx = g.ctx;
+    for (let i = 0; i < N; i++) { for (let j = 0; j < M; j++) { ctx.fillStyle = L.rgbStr(L.div(L.clamp(mem[i * M + j], -1, 1))); ctx.fillRect(o.x + j * o.cw + 0.5, o.y + i * o.rh + 0.5, o.cw - 1, o.rh - 1); }
+      if (i % 4 === 0 || i === hl) g.text(o.x - 6, o.y + (i + 0.5) * o.rh, `slot ${i}`, { size: 10.5, align: "right", color: i === hl ? "ink" : "ink2", bold: i === hl }); }
+    if (hl >= 0) g.box(o.x - 2, o.y + hl * o.rh - 1, M * o.cw + 4, o.rh + 2, { fill: "rgba(0,0,0,0)", stroke: "ink", lw: 2, r: 2 });
+    g.text(o.x, 12, "memory: 24 slots × 8", { size: 11.5, bold: true, align: "left" }); return o; }
+  function head(g, w, k, tone, lab) { const o = lay(g), x = o.hx + k * (o.hw + 6); g.text(x + o.hw / 2, 12, lab, { size: 11, bold: true, color: tone });
+    for (let i = 0; i < N; i++) { g.ctx.fillStyle = g.a("grid", 0.5); g.ctx.fillRect(x, o.y + i * o.rh + 1, o.hw, o.rh - 2); g.box(x, o.y + i * o.rh + 1, Math.max(0, w[i]) * o.hw, o.rh - 2, { fill: tone, stroke: tone, r: 1, lw: 0.5, alpha: w[i] > 0.01 ? 1 : 0 }); } }
+  function bitsRow(g, v, x, y, cw, h, a = 1) { v.forEach((b, j) => { g.ctx.save(); g.ctx.globalAlpha = a; g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(b, -1, 1))); g.ctx.fillRect(x + j * cw + 0.5, y, cw - 1, h); g.ctx.restore(); }); }
+  const right = (g) => lay(g).hx + 2 * (lay(g).hw + 6) + 24;
+  const steps = [
+    { how: 0, title: "A memory table and two soft pointers", dur: 3.5,
+      text: `The memory has 24 slots of 8 numbers, empty at the start. A head is a list of 24 weights that add up to 1; both heads begin with all their weight on slot 0. The task: store ${n} items of 8 bits (red = +1, blue = −1), then give them back in order.`,
+      draw(g, p) { const o = memory(g, MEMS[0]); head(g, w0, 0, "s1", "write"); head(g, w0, 1, "s2", "read");
+        const x = right(g), cw = Math.min(18, (g.W - x - 60) / M); g.text(x, 12, "items to copy", { size: 11.5, bold: true, align: "left" });
+        X5.forEach((v, k) => { const u = g.seg(p, 0.1 + k * 0.12, 0.3 + k * 0.12); g.text(x, 40 + k * 26 + 8, `${k + 1}`, { size: 11.5, align: "left", alpha: u }); bitsRow(g, v, x + 18, 40 + k * 26, cw, 16, u); }); } },
+    { how: 1, title: "Point by location: shift, then sharpen", dur: 4.5,
+      text: `Before each item the write head moves. The controller's learned shift is up ${L.pct(sW[0], 0)}, stay ${L.pct(sW[1], 0)}, down ${L.pct(sW[2], 0)}, so the weight smears over neighbouring slots. Raising every weight to the power $\\gamma=${gW.toFixed(1)}$ and renormalising pulls it back: ${L.pct(Math.max(...wS), 0)} becomes ${L.pct(Math.max(...wG), 0)} on slot ${L.argmax(wG)}.`,
+      draw(g, p) { const show = [N - 2, N - 1, 0, 1, 2], cols = [["before", w0, 0], ["after the shift", wS, 0.25], [`after sharpening γ = ${gW.toFixed(1)}`, wG, 0.6]], cw = (g.W - 120) / 3, bh = Math.min(40, (g.H - 70) / show.length - 8);
+        cols.forEach(([lab, w, a], c) => { const u = g.seg(p, a, a + 0.3), x0 = 90 + c * cw; g.text(x0 + (cw - 20) / 2, 16, lab, { size: 12, bold: true, alpha: Math.max(u, 0.3), max: cw - 10 });
+          show.forEach((i, r) => { const y = 34 + r * (bh + 8); if (c === 0) g.text(80, y + bh / 2, `slot ${i}`, { size: 11.5, align: "right", color: "ink2" });
+            g.box(x0, y, cw - 30, bh, { fill: "surface", stroke: "grid", r: 3, alpha: u }); g.box(x0, y, Math.max(0, (cw - 30) * w[i] * u), bh, { fill: "s1", stroke: "s1", r: 3, alpha: w[i] > 0.004 ? u : 0 });
+            g.text(x0 + 6, y + bh / 2, L.pct(w[i], w[i] < 0.1 ? 1 : 0), { size: 11.5, align: "left", mono: true, alpha: u, color: w[i] > 0.3 ? "surface" : "ink" }); });
+          if (c) g.arrow(x0 - 26, g.H / 2, x0 - 6, g.H / 2, { p: u, color: "ink2" }); }); } },
+    { how: 2, title: "Writing: erase and add where the head points", dur: 5,
+      text: `Storing phase: at every step the write head moves one slot and the item is written as $M_i\\leftarrow(1-w_ie)M_i+w_i\\,a$. With the head almost all on one slot, that slot is overwritten and the others hardly change. This start learned to walk ${dir > 0 ? "down" : "up"} through the slots.`,
+      draw(g, p) { const t = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.95) * n)), u = g.seg(p * n - t, 0, 0.6), mem = MEMS[t].map((v, k) => g.lerp(v, MEMS[t + 1][k], u));
+        memory(g, mem, { hl: L.argmax(keep.w[t]) }); head(g, keep.w[t], 0, "s1", "write"); head(g, keep.r[t], 1, "s2", "read");
+        const x = right(g), cw = Math.min(18, (g.W - x - 60) / M); g.text(x, 12, `step ${t + 1}: write item ${t + 1}`, { size: 11.5, bold: true, align: "left" });
+        X5.forEach((v, k) => { g.text(x, 40 + k * 26 + 8, `${k + 1}`, { size: 11.5, align: "left", bold: k === t }); bitsRow(g, v, x + 18, 40 + k * 26, cw, 16, k <= t ? 1 : 0.35); if (k === t) g.box(x + 16, 40 + k * 26 - 2, M * cw + 4, 20, { fill: "rgba(0,0,0,0)", stroke: "s1", lw: 2, r: 3 }); });
+        g.text(x, 40 + n * 26 + 14, `slot ${L.argmax(keep.w[t])}: w·e = ${L.pct(Math.max(...keep.w[t]), 0)}`, { size: 11.5, align: "left", color: "s1", max: g.W - x - 6 }); } },
+    { how: 3, title: "Reading: a weighted average of the slots", dur: 5,
+      text: `Recall phase: the read head waited at slot 0; now it walks the same way, one slot per step, and returns $r=\\sum_iw_iM_i$. Read out, the ${n} items come back in order: ${L.pct(acc5, 0)} of the bits are right.`,
+      draw(g, p) { const t = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.95) * n)), T = n + t; memory(g, MF, { hl: L.argmax(keep.r[T]) }); head(g, keep.w[T], 0, "s1", "write"); head(g, keep.r[T], 1, "s2", "read");
+        const x = right(g), cw = Math.min(16, (g.W - x - 40) / (2 * M + 1)); g.text(x, 12, "target     output", { size: 11.5, bold: true, align: "left" });
+        X5.forEach((v, k) => { const on = k <= t; bitsRow(g, v, x, 40 + k * 26, cw, 16, 0.85); if (on) bitsRow(g, keep.out[n + k], x + (M + 1) * cw, 40 + k * 26, cw, 16); if (k === t) g.box(x + (M + 1) * cw - 2, 40 + k * 26 - 2, M * cw + 4, 20, { fill: "rgba(0,0,0,0)", stroke: "s2", lw: 2, r: 3 }); });
+        g.text(x, 40 + n * 26 + 14, `read from slot ${L.argmax(keep.r[T])}: weight ${L.pct(Math.max(...keep.r[T]), 0)}`, { size: 11.5, align: "left", color: "s2", max: g.W - x - 6 }); } },
+    { how: 1, title: "Point by content: find the slot that looks like a key", dur: 4.5,
+      text: `The other way to point. The key is item ${KI + 1} with bit ${KF + 1} flipped. Cosine similarity with each slot, times $\\beta=20$, then a softmax: slot ${best} (where item ${KI + 1} was written) gets ${L.pct(wc[best], 0)} of the weight, and the read returns the stored item, the wrong bit repaired.`,
+      draw(g, p) { const o = memory(g, MF, { hl: g.seg(p, 0.6, 0.7) > 0 ? best : -1 }), u = g.seg(p, 0.2, 0.6); head(g, wc.map((v) => v * g.seg(p, 0.5, 0.8)), 0, "s3", "content");
+        L.range(N).forEach((i) => { if (Math.abs(cosv[i]) > 0.01) g.text(o.hx + o.hw + 10, o.y + (i + 0.5) * o.rh, `cos ${cosv[i].toFixed(2)}`, { size: 10.5, align: "left", mono: true, alpha: u }); });
+        const x = right(g) + 30, cw = Math.min(18, (g.W - x - 60) / M); g.text(x, 12, "key", { size: 11.5, bold: true, align: "left" }); bitsRow(g, key, x, 30, cw, 16); g.box(x + KF * cw - 1, 28, cw + 2, 20, { fill: "rgba(0,0,0,0)", stroke: "bad", lw: 2, r: 2 });
+        const u2 = g.seg(p, 0.75, 1); g.text(x, 74, "read result", { size: 11.5, bold: true, align: "left", alpha: u2 }); bitsRow(g, rd, x, 90, cw, 16, u2); g.text(x, 130, `item ${KI + 1}`, { size: 11.5, bold: true, align: "left", alpha: u2 }); bitsRow(g, X5[KI], x, 146, cw, 16, u2); } },
+    { how: 4, title: "Training: the 19 numbers are learned by gradient descent", dur: 4,
+      text: `Every step above is smooth, so the copy error can be differentiated with respect to the controller's 19 numbers (the lab measures each slope by nudging the number). From a random start (left) training found "move one slot per step" (right): on the lab's 12-item test, ${L.pct(acc0, 0)} → ${L.pct(acc1, 0)} of the bits are right.`,
+      draw(g, p) { const pw = (g.W - 160) / 2, ch = Math.min(40, (g.H - 110) / 3), lab = ["write, storing", "read, storing", "read, recalling"], idx = [0, 4, 8];
+        [[P0, "random start", acc0, 0], [PT, `after ${ITERS} steps`, acc1, 0.4]].forEach(([q, name, a, t0], k) => { const u = g.seg(p, t0, t0 + 0.4), x0 = 140 + k * (pw + 20), cw = (pw - 10) / 3;
+          g.text(x0 + pw / 2, 16, name, { size: 12.5, bold: true, alpha: Math.max(0.3, u) }); ["up", "stay", "down"].forEach((s, j) => g.text(x0 + (j + 0.5) * cw, 34, s, { size: 11, color: "ink2" }));
+          idx.forEach((i, r) => { const s = shiftOf(q, i), y = 46 + r * (ch + 8); if (!k) g.text(130, y + ch / 2, lab[r], { size: 11.5, align: "right", color: "ink2" });
+            s.forEach((v, j) => { g.box(x0 + j * cw, y, cw - 6, ch, { fill: g.a("s1", 0.1 + 0.8 * v), stroke: "grid", r: 4, alpha: u }); g.text(x0 + j * cw + (cw - 6) / 2, y + ch / 2, L.pct(v, 0), { size: 12, bold: true, alpha: u }); }); });
+          g.text(x0 + pw / 2, 46 + 3 * (ch + 8) + 14, `12-item test: ${L.pct(a, 0)} bits right`, { size: 12, bold: true, color: k ? "s1" : "ink2", alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch a memory-augmented network copy a sequence through its memory", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

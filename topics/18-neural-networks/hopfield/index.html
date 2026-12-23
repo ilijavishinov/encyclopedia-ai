@@ -92,5 +92,73 @@ function draw() {
   L.readout("#ro", { "stored patterns P": pats.length, "P / N": L.fmt(pats.length / N, 2) + " (limit ≈ 0.14)", "overlap with target": L.fmt(ov[tgt], 2), "closest memory": `${ov[best] < 0 ? "−" : ""}${letters[best]}`, "energy": L.fmt(energy(), 2) });
 }
 store(); corrupt(); draw();
+
+// ---- mechanism flow: store the six letters, then recall a damaged A one neuron at a time (own seeded corruption and update order) ----
+(() => {
+  const P6 = BASE, A = P6[0], R = L.Random(2), s0 = A.map((v) => (R.u() < 0.25 ? -v : v)), nBad = s0.filter((v, i) => v !== A[i]).length;
+  const Wk = [0, 1, 2, 3, 4, 5, 6].map((k) => L.range(N).map((i) => L.range(N).map((j) => (i === j ? 0 : L.sum(P6.slice(0, k).map((p) => p[i] * p[j])) / N))));
+  const W6 = Wk[6], E = (v) => { let e = 0; for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) e -= 0.5 * W6[i][j] * v[i] * v[j]; return e; };
+  const S = [s0.slice()], ups = [], En = [E(s0)]; let cur = s0.slice();
+  for (let t = 0; t < 600; t++) { const i = R.int(N); let h = 0; for (let j = 0; j < N; j++) h += W6[i][j] * cur[j]; const nv = h >= 0 ? 1 : -1; ups.push({ i, h, from: cur[i], to: nv }); cur = cur.slice(); cur[i] = nv; S.push(cur); En.push(E(cur)); }
+  const done = S.findIndex((v) => v.every((x, i) => x === A[i])), TEND = Math.min(600, Math.ceil((done + 20) / 50) * 50);
+  const ex = ups.findIndex((u) => u.from !== u.to), U = ups[ex], sx = S[ex], vote = L.range(N).map((j) => W6[U.i][j] * sx[j]);
+  const [pi, pj] = (() => { for (let i = 11; i < N; i++) for (let j = i + 1; j < N; j++) if (P6.filter((q) => q[i] === q[j]).length === 2 && A[i] !== A[j]) return [i, j]; return [13, 16]; })(); // a pair that disagrees in 4 of 6 letters
+  function grid(g, v, x, y, w, { alpha = 1, hl = [], col } = {}) { const q = w / 10, ctx = g.ctx, on = g.c("ink"), off = g.c("soft"); ctx.save(); ctx.globalAlpha = alpha;
+    for (let k = 0; k < N; k++) { ctx.fillStyle = col ? col(v[k]) : v[k] > 0 ? on : off; ctx.fillRect(x + (k % 10) * q + 0.5, y + Math.floor(k / 10) * q + 0.5, q - 1, q - 1); }
+    ctx.restore(); hl.forEach(([k, tone]) => g.box(x + (k % 10) * q - 1, y + Math.floor(k / 10) * q - 1, q + 2, q + 2, { fill: "rgba(0,0,0,0)", stroke: tone, lw: 2.5, r: 2, alpha })); }
+  const ov = (v) => P6.map((p) => L.dot(p, v) / N);
+  const steps = [
+    { how: 0, title: "Patterns are ±1 vectors", dur: 3,
+      text: "Each letter is a 10×10 picture, read row by row into 100 numbers: +1 for a dark pixel, −1 for a light one. These six vectors are the memories; each neuron of the network is one pixel.",
+      draw(g, p) { const w = Math.min(100, (g.W - 24) / 6 - 14), gap = (g.W - 24 - 6 * w) / 5;
+        P6.forEach((v, k) => { const u = g.seg(p, k * 0.1, k * 0.1 + 0.3); grid(g, v, 12 + k * (w + gap), 34, w, { alpha: u }); g.text(12 + k * (w + gap) + w / 2, 20, letters[k], { size: 13, bold: true, alpha: u }); });
+        const u = g.seg(p, 0.6, 1), y = 34 + w + 40, cw = (g.W - 24) / 20;
+        g.text(12, y - 14, "letter A, first two rows as numbers:", { size: 12, align: "left", bold: true, alpha: u });
+        A.slice(0, 20).forEach((v, k) => g.box(12 + k * cw + 1, y, cw - 2, 26, { fill: v > 0 ? "ink" : "soft", stroke: "axis", r: 3, alpha: u }));
+        A.slice(0, 20).forEach((v, k) => g.text(12 + (k + 0.5) * cw, y + 13, v > 0 ? "+1" : "−1", { size: 11, bold: true, color: v > 0 ? "surface" : "ink", alpha: u, mono: true })); } },
+    { how: 1, title: "Store them with the Hebbian rule", dur: 4.5,
+      text: `For every pair of pixels add $\\xi_i\\xi_j/N$ for each letter: +1/100 where they agree, −1/100 where they differ. Pixels ${pi + 1} and ${pj + 1} agree in ${P6.filter((q) => q[pi] === q[pj]).length} of 6 letters, so $W_{${pi + 1},${pj + 1}}=${W6[pi][pj].toFixed(2)}$. The 100×100 matrix fills in letter by letter.`,
+      draw(g, p) { const k = Math.min(6, 1 + Math.floor(g.seg(p, 0, 0.9) * 6)), ms = Math.min(g.H - 60, g.W * 0.45), mx = g.W - ms - 12, my = 34, Wm = Wk[k], q = ms / N, ctx = g.ctx;
+        g.text(mx, 18, `weight matrix W after ${k} letter${k > 1 ? "s" : ""}`, { size: 12.5, bold: true, align: "left" });
+        for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const v = Wm[i][j] * 100 / 6; ctx.fillStyle = L.rgbStr(L.div(L.clamp(v, -1, 1))); ctx.fillRect(mx + j * q, my + i * q, q + 0.3, q + 0.3); }
+        g.box(mx + pj * q - 3, my + pi * q - 3, q + 6, q + 6, { fill: "rgba(0,0,0,0)", stroke: "ink", lw: 2, r: 2 });
+        const gw = Math.min(70, (mx - 40) / 3 - 10);
+        P6.slice(0, k).forEach((v, m) => { const x = 12 + (m % 3) * (gw + 12), y = 34 + Math.floor(m / 3) * (gw + 40); grid(g, v, x, y, gw, { hl: [[pi, "s1"], [pj, "s3"]] }); const a = v[pi] * v[pj];
+          g.text(x + gw / 2, y + gw + 13, `${v[pi] > 0 ? "+1" : "−1"}·${v[pj] > 0 ? "+1" : "−1"} = ${a > 0 ? "+1" : "−1"}`, { size: 11, mono: true, color: a > 0 ? "ink" : "ink2", max: gw + 10 }); });
+        g.text(12, g.H - 18, `W(${pi + 1},${pj + 1}) so far: ${(Wm[pi][pj] * N).toFixed(0)}/100 = ${Wm[pi][pj].toFixed(2)}`, { size: 12, align: "left", bold: true, max: mx - 20 }); } },
+    { how: 2, title: "Start from a damaged A", dur: 3,
+      text: `Flip each pixel of the A with probability 25%: here ${nBad} pixels are wrong (own seeded sample; the lab draws a new one each time). Its overlap with A is $\\tfrac1N\\,\\xi^A\\cdot s=${ov(s0)[0].toFixed(2)}$.`,
+      draw(g, p) { const w = Math.min(g.H - 60, g.W * 0.4), u = g.seg(p, 0.2, 0.8); grid(g, A, 12, 34, w, { alpha: 1 - u }); grid(g, s0, 12, 34, w, { alpha: u, hl: u > 0.9 ? L.range(N).filter((i) => s0[i] !== A[i]).map((i) => [i, "bad"]) : [] });
+        g.text(12, 18, u < 0.5 ? "stored A" : "query: A with 25% noise", { size: 12.5, bold: true, align: "left" });
+        const x0 = 12 + w + 30, bw = g.W - x0 - 60; g.text(x0, 18, "overlap with each memory", { size: 12.5, bold: true, align: "left" });
+        ov(s0).forEach((o, k) => { const y = 40 + k * 32; g.text(x0, y + 9, letters[k], { size: 12, bold: true, align: "left" }); g.box(x0 + 20, y, Math.max(2, Math.abs(o) * bw * u), 18, { fill: o >= 0 ? "s1" : "s2", stroke: o >= 0 ? "s1" : "s2", r: 3 }); g.text(x0 + 26 + Math.abs(o) * bw * u, y + 9, o.toFixed(2), { size: 11, align: "left", mono: true, alpha: u }); });
+        g.text(x0, 40 + 6 * 32 + 6, "red outline = flipped pixel", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Update one neuron: let the others vote", dur: 4.5,
+      text: `Pick neuron ${U.i + 1} (a flipped pixel, now ${U.from > 0 ? "+1" : "−1"}). Every other pixel votes $W_{ij}s_j$: red pushes towards +1, blue towards −1. The votes add up to $h=${U.h.toFixed(2)}$, so $s_{${U.i + 1}}\\leftarrow\\operatorname{sign}(h)=${U.to > 0 ? "+1" : "-1"}$: the pixel is repaired.`,
+      draw(g, p) { const w = Math.min(g.H - 70, g.W * 0.38), vm = Math.max(...vote.map(Math.abs)), u = g.seg(p, 0.1, 0.5);
+        grid(g, sx, 12, 34, w, { hl: [[U.i, "accent"]] }); g.text(12, 18, `state before update ${ex + 1}`, { size: 12.5, bold: true, align: "left" });
+        const x2 = 12 + w + 30; g.text(x2, 18, `votes W(${U.i + 1}, j)·s_j`, { size: 12.5, bold: true, align: "left" });
+        grid(g, vote, x2, 34, w, { alpha: u, col: (v) => L.rgbStr(L.div(L.clamp(v / vm, -1, 1))), hl: [[U.i, "accent"]] });
+        const x3 = x2 + w + 20, u2 = g.seg(p, 0.55, 0.8), u3 = g.seg(p, 0.8, 1);
+        g.text(x3, 60, `sum h = ${U.h.toFixed(2)}`, { size: 13, bold: true, align: "left", alpha: u2, mono: true, max: g.W - x3 - 6 });
+        g.text(x3, 86, `+ votes ${L.sum(vote.filter((v) => v > 0)).toFixed(2)}`, { size: 11.5, align: "left", alpha: u2, mono: true, max: g.W - x3 - 6 });
+        g.text(x3, 106, `− votes ${L.sum(vote.filter((v) => v < 0)).toFixed(2)}`, { size: 11.5, align: "left", alpha: u2, mono: true, max: g.W - x3 - 6 });
+        g.text(x3, 140, `${U.from > 0 ? "+1" : "−1"} → ${U.to > 0 ? "+1" : "−1"}`, { size: 16, bold: true, align: "left", color: "accent", alpha: u3 }); } },
+    { how: 3, title: "Repeat: every update lowers the energy", dur: 5,
+      text: `Neurons are updated one at a time in random order. A flip happens only when it agrees with the votes, so $E=-\\tfrac12\\sum W_{ij}s_is_j$ can only go down: from ${En[0].toFixed(1)} to ${En[TEND].toFixed(1)}. After ${done} single-neuron updates the state is exactly A.`,
+      draw(g, p) { const t = Math.round(g.seg(p, 0, 0.9) * TEND), w = Math.min(g.H - 70, g.W * 0.38), st = S[t];
+        grid(g, st, 12, 34, w, { hl: L.range(N).filter((i) => st[i] !== A[i]).map((i) => [i, "bad"]) }); g.text(12, 18, `after ${t} updates: ${L.range(N).filter((i) => st[i] !== A[i]).length} wrong pixels`, { size: 12.5, bold: true, align: "left", max: w + 20 });
+        const x0 = 12 + w + 40, pw = g.W - x0 - 16, y0 = 40, ph = g.H - 90, lo = Math.min(...En), hi = En[0], X = (k) => x0 + (k / TEND) * pw, Y = (e) => y0 + ((hi - e) / (hi - lo || 1)) * ph;
+        g.text(x0, 18, "energy E", { size: 12.5, bold: true, align: "left" }); g.line([[x0, y0], [x0, y0 + ph], [x0 + pw, y0 + ph]], { color: "axis" });
+        g.line(L.range(t + 1).map((k) => [X(k), Y(En[k])]), { color: "s1", lw: 2.2 }); g.dot(X(t), Y(En[t]), 4, { tone: "s1" });
+        g.text(x0 + pw, y0 + ph + 14, `${TEND} updates`, { size: 11, align: "right", color: "ink2" }); g.text(x0 + 6, Y(En[t]) - 12 < y0 ? y0 + 10 : Y(En[t]) - 12, En[t].toFixed(1), { size: 11, align: "left", mono: true }); } },
+    { how: 3, title: "A fixed point: the stored memory", dur: 3,
+      text: `Now every neuron already agrees with its votes, so no update changes anything: a fixed point, a valley of the energy. The overlap with A is ${ov(S[TEND])[0].toFixed(2)}. With too many memories or more noise the valley found can be a mixture or the inverse −A.`,
+      draw(g, p) { const w = Math.min(g.H - 70, g.W * 0.38), o = ov(S[TEND]); grid(g, S[TEND], 12, 34, w); g.text(12, 18, "recalled state", { size: 12.5, bold: true, align: "left" });
+        const x0 = 12 + w + 30, bw = g.W - x0 - 60, u = g.seg(p, 0.1, 0.7); g.text(x0, 18, "overlap with each memory", { size: 12.5, bold: true, align: "left" });
+        o.forEach((v, k) => { const y = 40 + k * 32; g.text(x0, y + 9, letters[k], { size: 12, bold: true, align: "left" }); g.box(x0 + 20, y, Math.max(2, Math.abs(v) * bw * u), 18, { fill: v >= 0 ? "s1" : "s2", stroke: v >= 0 ? "s1" : "s2", r: 3 }); g.text(x0 + 26 + Math.abs(v) * bw * u, y + 9, v.toFixed(2), { size: 11, align: "left", mono: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch a Hopfield network store six letters and repair a damaged A", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

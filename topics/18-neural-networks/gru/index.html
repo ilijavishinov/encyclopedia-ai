@@ -148,5 +148,70 @@ function draw() {
   L.readout("#ro", { step, "test loss GRU": L.fmt(lossOn(G, probe), 3), "test loss RNN": L.fmt(lossOn(Q, probe), 3), "grad t=0 / end: GRU": L.fmt(fG[0] / fG[T], 2), "grad t=0 / end: RNN": L.fmt(fR[0] / fR[T], 2), [`memory unit #${k + 1}: gate z at signal step`]: z0.toFixed(2), "mean z afterwards": zr.toFixed(2), "params GRU / RNN": `${3 * (2 * H + H * H + H) + H + 1} / ${2 * H + H * H + H + H + 1}` });
 }
 init(); draw(); L.preview(ui.els.play, () => { stepAll(); return step < 600; }, init, { draw, text: "The charts show an example run of 600 training steps. ▶ starts from the beginning and goes on to 1,200." });
+
+// ---- mechanism flow: one GRU step in detail, then the whole sequence and BPTT (own small copy: delay 10, trained 150 steps) ----
+(() => {
+  const T = 10, Mg = model("gru", L.Random(11)), Mr = model("rnn", L.Random(11)), Rr = L.Random(5); Mg.p.bz.fill(2);
+  for (let s = 0; s < 150; s++) { const b = seqs(Rr, B, T, 0.5); trainStep(Mg, b); trainStep(Mr, b); }
+  const Rq = L.Random(7), dis = L.range(T).map(() => [0.5 * Rq.n(), 0]), XP = [[1, 1], ...dis], XM = [[-1, 1], ...dis];
+  const A = run(Mg, XP), Bm = run(Mg, XM), c1 = A[1], h0 = c1.h;
+  const gap = A.map((q, t) => Math.hypot(...q.hn.map((v, j) => v - Bm[t].hn[j])));
+  let k = 0, best = -1; for (let i = 0; i < H; i++) { const v = Math.abs((A[T].hn[i] - Bm[T].hn[i]) * Mg.p.wo[i]); if (v > best) { best = v; k = i; } }
+  const pP = sig(outOf(Mg, A[T].hn)), pM = sig(outOf(Mg, Bm[T].hn));
+  const T6 = 60, X6 = [[1, 1], ...L.range(T6).map(() => [0.5 * Rq.n(), 0])], G0 = model("gru", L.Random(11)), R0 = model("rnn", L.Random(11)); G0.p.bz.fill(2);
+  const flow = (M) => { const gn = new Float64Array(T6 + 1), g = {}; for (const q in M.p) g[q] = new Float64Array(M.p[q].length); back(M, g, run(M, X6), 1, gn); return Array.from(gn, (v) => v / gn[T6]); };
+  const fG = flow(G0), fR = flow(R0);
+  const f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  function strip(g, x, y, w, h, v, { gate = false, alpha = 1, hl = -1, upto = H } = {}) { const cw = w / v.length, ctx = g.ctx;
+    v.forEach((q, i) => { if (i >= upto) return; ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = gate ? g.a("s4", 0.1 + 0.75 * q) : L.rgbStr(L.div(L.clamp(q, -1, 1))); ctx.fillRect(x + i * cw + 1, y, cw - 2, h); ctx.restore();
+      g.text(x + (i + 0.5) * cw, y + h / 2, f2(q), { size: 11, mono: true, alpha, max: cw - 2 }); });
+    if (hl >= 0) g.box(x + hl * cw, y - 2, cw, h + 4, { fill: "rgba(0,0,0,0)", stroke: "ink", lw: 2, r: 3, alpha }); }
+  const rows = (g, list, p, { y0 = 40, hl = -1 } = {}) => { const lw = Math.min(170, g.W * 0.26), x = 12 + lw, w = g.W - x - 12, rh = Math.min(42, (g.H - y0 - 20) / list.length - 10);
+    list.forEach(([lab, v, gate, a0], i) => { const u = g.seg(p, a0 ?? i * 0.18, (a0 ?? i * 0.18) + 0.2), y = y0 + i * (rh + 10);
+      g.text(12, y + rh / 2, lab, { size: 12, align: "left", bold: true, alpha: u, max: lw - 8 }); strip(g, x, y, w, rh, v, { gate, alpha: u, hl }); });
+    return [x, w]; };
+  const unitHead = (g, x, w, y) => L.range(H).forEach((i) => g.text(x + (i + 0.5) * w / H, y, `unit ${i + 1}`, { size: 10.5, color: i === k ? "ink" : "ink2", bold: i === k, max: w / H }));
+  const steps = [
+    { how: 0, title: "Read the input and the previous state", dur: 3.5,
+      text: `The sequence: signal $s=+1$ with its marker at $t=0$, then ${T} random distractors. (This flow trains its own small copy for 150 steps at delay ${T}; the lab uses 60.) At $t=1$ the GRU reads $x_1=(${dis[0][0].toFixed(2)},\\,0)$ and its 8-unit memory $h_0$, which already holds the signal.`,
+      draw(g, p) { const tw = g.W - 24, cw = tw / (T + 1);
+        g.text(12, 18, "input sequence x_t = (value, marker)", { size: 12.5, bold: true, align: "left" });
+        XP.forEach((x, t) => { const on = t === 1; g.box(12 + t * cw + 2, 30, cw - 4, 40, { tone: t === 0 ? "s1" : on ? "accent" : null, text: x[0].toFixed(2), sub: x[1] ? "marker" : `t=${t}`, size: 12, glow: on ? g.seg(p, 0, 0.4) : 0 }); });
+        const u = g.seg(p, 0.3, 0.8); g.arrow(12 + 1.5 * cw, 74, g.W / 2, 150, { p: u, color: "accent" });
+        const [x, w] = rows(g, [["previous state h₀", h0, false, 0.5]], p, { y0: 170, hl: k }); unitHead(g, x, w, 160);
+        g.wrap(12, 230, `unit ${k + 1} (outlined) is the one that later carries the signal to the output.`, g.W - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 1, title: "Compute the update gate z and the reset gate r", dur: 3.5,
+      text: `Two sigmoid layers read $x_1$ and $h_0$ and give one number in (0, 1) per unit. Here $z_1$ is ${f2(Math.min(...c1.z))}–${f2(Math.max(...c1.z))}: every unit leans towards "keep". The reset gate $r_1$ decides how much of $h_0$ the candidate may look at.`,
+      draw(g, p) { const [x, w] = rows(g, [["previous state h₀", h0, false, 0], ["update gate z₁", c1.z, true, 0.2], ["reset gate r₁", c1.r, true, 0.45]], p, { hl: k }); unitHead(g, x, w, 24);
+        g.text(12, g.H - 20, "σ(W x₁ + U h₀ + b): near 1 = keep (z) / use the old memory (r)", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.7, 0.9), max: g.W - 24 }); } },
+    { how: 2, title: "Form the candidate from the reset-scaled memory", dur: 3.5,
+      text: "The old state is first multiplied by the reset gate, cell by cell. The candidate $\\tilde h_1=\\tanh(Wx_1+U(r_1\\odot h_0)+b)$ is an ordinary RNN update of that filtered memory: what the cell would write if it chose to overwrite.",
+      draw(g, p) { const [x, w] = rows(g, [["previous state h₀", h0, false, 0], ["reset gate r₁", c1.r, true, 0], ["r₁ ⊙ h₀", c1.rh, false, 0.25], ["candidate h̃₁", c1.n, false, 0.55]], p, { hl: k }); unitHead(g, x, w, 24); } },
+    { how: 3, title: "Blend: keep the old value or take the candidate", dur: 4,
+      text: `$h_1=z_1\\odot h_0+(1-z_1)\\odot\\tilde h_1$. Unit ${k + 1}: $${c1.z[k].toFixed(2)}\\cdot${h0[k].toFixed(2)}+${(1 - c1.z[k]).toFixed(2)}\\cdot${c1.n[k].toFixed(2)}=${c1.hn[k].toFixed(2)}$. Where $z$ is near 1 the old value passes through almost unchanged.`,
+      draw(g, p) { const [x, w] = rows(g, [["update gate z₁", c1.z, true, 0], ["z₁ ⊙ h₀ (kept)", c1.z.map((z, i) => z * h0[i]), false, 0.15], ["(1−z₁) ⊙ h̃₁ (new)", c1.z.map((z, i) => (1 - z) * c1.n[i]), false, 0.35], ["new state h₁", c1.hn, false, 0.6]], p, { hl: k }); unitHead(g, x, w, 24); } },
+    { how: 3, title: "Repeat for every step of the sequence", dur: 5,
+      text: `The same cell runs at every step. With $s=+1$ and with $s=-1$ (same distractors) the two memories drift apart instead of together: their distance grows from ${gap[0].toFixed(2)} at $t=0$ to ${gap[T].toFixed(2)} at the end, and the output says $P(s=+1)$ = ${L.pct(pP, 1)} and ${L.pct(pM, 1)}.`,
+      draw(g, p) { const n = Math.floor(g.seg(p, 0, 0.85) * T + 0.0001), lw = 70, x = 12 + lw, w = g.W - x - 90, hh = Math.min(110, (g.H - 90) / 2), cw = w / (T + 1);
+        [[A, "s = +1", 30], [Bm, "s = −1", 40 + hh + 16]].forEach(([C, lab, y]) => { g.text(12, y + hh / 2, lab, { size: 12.5, bold: true, align: "left" });
+          C.forEach((c, t) => { if (t > n) return; c.hn.forEach((v, i) => { g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(v, -1, 1))); g.ctx.fillRect(x + t * cw + 0.5, y + (i * hh) / H + 0.5, cw - 1, hh / H - 1); }); });
+          g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 1.5; g.ctx.strokeRect(x, y + (k * hh) / H, (n + 1) * cw, hh / H); });
+        L.range(T + 1).forEach((t) => g.text(x + (t + 0.5) * cw, 22, `${t}`, { size: 10.5, color: t <= n ? "ink" : "ink2" }));
+        g.text(x + w + 8, 30 + hh / 2 - 8, "gap", { size: 11.5, color: "ink2", align: "left" }); g.text(x + w + 8, 30 + hh / 2 + 10, gap[n].toFixed(2), { size: 13, bold: true, align: "left", mono: true });
+        g.text(x + w + 8, 40 + hh + 16 + hh / 2 - 8, `z of unit ${k + 1}`, { size: 11.5, color: "ink2", align: "left", max: 80 }); g.text(x + w + 8, 40 + hh + 16 + hh / 2 + 10, A[n].z[k].toFixed(2), { size: 13, bold: true, align: "left", mono: true });
+        g.text(x, g.H - 16, `rows = 8 units, columns = time; outlined row = unit ${k + 1}`, { size: 11.5, align: "left", color: "ink2", max: w }); } },
+    { how: 4, title: "Train by backpropagation through time", dur: 4.5,
+      text: `The loss at the end sends a gradient back to every earlier state. At the start of training, over the lab's 60 steps, the GRU's "keep" path $\\operatorname{diag}(z)$ with $z\\approx0.88$ still delivers ${fG[0].toExponential(0)} of the final size to step 0; the plain RNN delivers ${fR[0].toExponential(0)}, too little to learn from.`,
+      draw(g, p) { const x0 = 56, w = g.W - 76, y0 = 34, h = g.H - 90, lo = -8, X = (t) => x0 + (t / T6) * w, Y = (v) => y0 + h * (1 - (Math.log10(Math.max(v, 1e-8)) - lo) / (0 - lo));
+        [0, -2, -4, -6, -8].forEach((e) => { g.line([[x0, Y(10 ** e)], [x0 + w, Y(10 ** e)]], { color: "grid", lw: 1 }); g.text(x0 - 6, Y(10 ** e), `1e${e}`, { size: 10.5, align: "right", color: "ink2" }); });
+        [0, 10, 20, 30, 40, 50, 60].forEach((t) => g.text(X(t), y0 + h + 12, `${t}`, { size: 10.5, color: "ink2" }));
+        const from = Math.round(T6 * (1 - g.seg(p, 0.05, 0.9)));
+        [[fG, "s1"], [fR, "s2"]].forEach(([f, tone]) => { const pts = L.range(T6 + 1).filter((t) => t >= from).map((t) => [X(t), Y(f[t])]); g.line(pts, { color: tone, lw: 2.4 }); if (pts.length) g.dot(...pts[0], 4, { tone }); });
+        const u = g.seg(p, 0.85, 1); g.text(X(0) + 8, Y(fG[0]) - 12, `GRU ${fG[0].toExponential(0)}`, { size: 11.5, bold: true, align: "left", color: "s1", alpha: u }); g.text(X(0) + 8, Y(fR[0]) + 14, `RNN ${fR[0].toExponential(0)}`, { size: 11.5, bold: true, align: "left", color: "s2", alpha: u });
+        g.text(x0, 16, "size of ∂loss/∂hₜ relative to the last step (log), untrained start, delay 60", { size: 12, bold: true, align: "left", max: w });
+        g.chip(x0, g.H - 16, "GRU", { tone: "s1", align: "left" }); g.chip(x0 + 56, g.H - 16, "vanilla RNN", { tone: "s2", align: "left" }); g.text(x0 + w, g.H - 16, "← gradient travels back in time", { size: 11.5, align: "right", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a GRU run: gates, candidate, blend, and the gradient back through time", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

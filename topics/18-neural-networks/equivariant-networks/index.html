@@ -120,5 +120,101 @@ function draw() {
   L.readout("#ro", { "training step": step, "weights in each network": (F * KK + 5 * F + 5).toLocaleString("en"), "filter applications per image": `${F} / ${4 * F} / ${8 * F}`, "equivariance error at 90°: CNN": equivarianceError(nets.none).toFixed(2), "equivariance error at 90°: p4": equivarianceError(nets.p4).toFixed(2), [`p4: largest response at ${ui.v.ang}°`]: maps[win].r[0].toFixed(3) });
 }
 init(); trainN(STEPS); draw();
+
+// ---- mechanism flow: one p4 layer on the letter L, upright and turned (reuses the lab's trained networks) ----
+(() => {
+  const net = nets.p4, cnn = nets.none, c = 0, im0 = render(c, 0, 0.4, -0.3, 0, null), im1 = render(c, Math.PI / 2, 0.4, -0.3, 0, null);
+  const r0 = forward(net, im0), r1 = forward(net, im1), q0 = forward(cnn, im0), q1 = forward(cnn, im1), f = L.argmax(r0.h);
+  const mapsOf = (im) => net.T.map((ix) => { const m = L.range(NP).map(() => new Array(NP).fill(0)), r = respond(net.P[f], ix, im, m); return { m, r }; });
+  const M0 = mapsOf(im0), M1 = mapsOf(im1), MX = Math.max(...M0.map((o) => Math.max(...o.m.flat().map(Math.abs)))), WX = Math.max(...net.P[f].map(Math.abs));
+  const win0 = L.argmax(M0.map((o) => o.r[0])), win1 = L.argmax(M1.map((o) => o.r[0]));
+  const HX = Math.max(...r0.h.map(Math.abs), ...r1.h.map(Math.abs));
+  function img(g, v, n, x, y, w, col, alpha = 1) { const q = w / n, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { ctx.fillStyle = L.rgbStr(col(v(i, j))); ctx.fillRect(x + j * q, y + i * q, q + 0.6, q + 0.6); } ctx.strokeStyle = g.c("axis"); ctx.lineWidth = 1; ctx.strokeRect(x, y, w, w); ctx.restore(); }
+  const gray = (g) => { const bg = L.hex2rgb(g.c("surface")), ink = L.hex2rgb(g.c("ink")); return (v) => L.mix(bg, ink, L.clamp(v, 0, 1)); };
+  const input = (g, im, x, y, s) => img(g, (i, j) => im[i * N + j], N, x, y, s, gray(g));
+  const filt = (g, t, x, y, s, a) => img(g, (i, j) => net.P[f][net.T[t][i * KS + j]], KS, x, y, s, (v) => L.div(v / WX), a);
+  const map = (g, M, t, x, y, s, upto = NP * NP, a = 1) => { img(g, (i, j) => (i * NP + j <= upto ? M[t].m[i][j] : 0), NP, x, y, s, (v) => L.div(v / MX), a); };
+  const best = (g, M, t, x, y, s, a = 1) => { const q = s / NP, ctx = g.ctx; ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = g.c("ink"); ctx.lineWidth = 2; ctx.strokeRect(x + M[t].r[2] * q, y + M[t].r[1] * q, q, q); ctx.restore(); };
+  const cols = (g, x0, s) => { const gap = (g.W - x0 - 12 - 4 * s) / 3; return L.range(4).map((t) => x0 + t * (s + gap)); };
+  const steps = [
+    { how: 0, title: "Choose the group and turn the filter", dur: 3.5,
+      text: `The group p4 has four elements: turns by 0°, 90°, 180° and 270°. The network learns one 7×7 filter (here filter ${f + 1} of the lab's trained p4 network, the one that responds most to an L) and uses it in all four turned copies. The weights are shared, so nothing new is learned.`,
+      draw(g, p) {
+        const s = Math.min(110, g.H * 0.28), y = 16, fx = g.W / 2 - s / 2; g.text(fx + s + 14, y + s / 2 - 9, `learned filter ${f + 1}`, { size: 12.5, align: "left", bold: true }); g.text(fx + s + 14, y + s / 2 + 9, "49 weights", { size: 11.5, align: "left", color: "ink2" });
+        filt(g, 0, fx, y, s, 1);
+        const s2 = Math.min(110, (g.W - 24) / 4 - 22, g.H - s - 120), X = cols(g, 12, s2), y2 = y + s + 62;
+        X.forEach((x, t) => { const u = g.seg(p, 0.1 + 0.2 * t, 0.3 + 0.2 * t); g.arrow(g.W / 2, y + s + 4, x + s2 / 2, y2 - 22, { p: u, alpha: 0.5, color: "accent" });
+          filt(g, t, x, y2, s2, u); g.text(x + s2 / 2, y2 - 11, `turn ${90 * t}°`, { size: 12, bold: true, alpha: u }); });
+        g.wrap(16, y2 + s2 + 14, "p4m would add four mirrored copies (8 in all); an ordinary CNN keeps only the 0° copy.", g.W - 32, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "Slide every copy over the image", dur: 4.5,
+      text: `Each turned copy slides over the 13×13 image like an ordinary convolution and gives a 7×7 map of responses. One filter now yields a stack of four maps, one per orientation, at four times the computation but with the same 49 weights.`,
+      draw(g, p) {
+        const s = Math.min(170, g.H * 0.45), y = 56, k = Math.floor(g.seg(p, 0, 0.85) * (NP * NP - 1)), wi = Math.floor(k / NP), wj = k % NP, q = s / N;
+        g.text(16, 26, "input: the letter L", { size: 12.5, align: "left", bold: true }); input(g, im0, 16, y, s);
+        g.box(16 + wj * q, y + wi * q, KS * q, KS * q, { fill: "accent", alpha: 0.18, stroke: "accent", r: 2, lw: 2 });
+        const s2 = Math.min(110, (g.W - s - 80) / 4 - 12), X = cols(g, s + 50, s2);
+        X.forEach((x, t) => { filt(g, t, x + s2 / 2 - 15, y - 2, 30); map(g, M0, t, x, y + 36, s2, k);
+          const mq = s2 / NP; g.ctx.save(); g.ctx.strokeStyle = g.c("accent"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + wj * mq, y + 36 + wi * mq, mq, mq); g.ctx.restore();
+          g.text(x + s2 / 2, y + 36 + s2 + 14, `${90 * t}° copy`, { size: 11.5, color: "ink2" });
+          const u = g.seg(p, 0.88, 1); best(g, M0, t, x, y + 36, s2, u); g.text(x + s2 / 2, y + 36 + s2 + 32, `max ${M0[t].r[0].toFixed(2)}`, { size: 11.5, bold: t === win0, alpha: u }); });
+        g.text(16, y + s + 20, `window at row ${wi + 1}, column ${wj + 1}`, { size: 11.5, align: "left", color: "ink2" });
+      } },
+    { how: 2, title: "Turn the input: the maps turn and move one place", dur: 5,
+      text: `Turn the L by 90°. The 0° map of the upright L reappears, turned by 90°, as the 90° map; each map moves one place along the stack (270° wraps to 0°). The four maxima are the same numbers, only shifted: this is equivariance, and it holds exactly for quarter turns.`,
+      draw(g, p) {
+        const ms = Math.min(115, (g.W - 150) / 4 - 16, (g.H - 110) / 2), si = ms, X = cols(g, si + 40, ms), ya = 30, yb = ya + ms + 62;
+        input(g, im0, 12, ya, si); input(g, im1, 12, yb, si);
+        g.text(12 + si / 2, ya + si + 13, "upright", { size: 11.5, color: "ink2" }); g.text(12 + si / 2, yb + si + 13, "turned 90°", { size: 11.5, color: "ink2" });
+        const u = g.seg(p, 0.35, 1);
+        X.forEach((x, t) => { g.text(x + ms / 2, ya - 10, `${90 * t}° copy`, { size: 11.5, color: "ink2" });
+          map(g, M0, t, x, ya, ms); best(g, M0, t, x, ya, ms); g.text(x + ms / 2, ya + ms + 13, `max ${M0[t].r[0].toFixed(2)}`, { size: 11.5, bold: t === win0 });
+          map(g, M1, t, x, yb, ms, NP * NP, u); best(g, M1, t, x, yb, ms, u); g.text(x + ms / 2, yb + ms + 13, `max ${M1[t].r[0].toFixed(2)}`, { size: 11.5, bold: t === win1, alpha: u });
+          const t2 = (t + 1) % 4; if (t2) g.arrow(x + ms / 2, ya + ms + 22, X[t2] + ms / 2, yb - 4, { p: g.seg(p, 0.1 + 0.08 * t, 0.35 + 0.08 * t), color: "accent", bend: 0 });
+          else g.arrow(x + ms / 2, ya + ms + 22, X[0] + ms / 2, yb - 4, { p: g.seg(p, 0.35, 0.6), color: "accent", dash: [4, 3] }); });
+      } },
+    { how: 3, title: "Next layers: position and orientation together", dur: 4,
+      text: "A deeper layer reads the whole stack: its filter has one slice per orientation. When it is turned, its slices are also cycled by one place, so the equivariance survives layer after layer. (The lab's networks stop after one layer; this is the rule a second one would follow.)",
+      draw(g, p) {
+        const ms = Math.min(80, (g.W * 0.5 - 40) / 4 - 8), y0 = 64, TONES = ["s1", "s3", "s4", "s5"];
+        g.text(16, 26, "layer-1 output: a stack of 4 maps", { size: 12.5, align: "left", bold: true });
+        L.range(4).forEach((t) => { const x = 16 + t * (ms + 8); map(g, M0, t, x, y0, ms); g.text(x + ms / 2, y0 - 10, `${90 * t}°`, { size: 11.5, color: "ink2" }); g.box(x, y0 + ms + 6, ms, 6, { fill: TONES[t], stroke: TONES[t], r: 2 }); });
+        g.wrap(16, y0 + ms + 24, "read together as one input with 4 orientation channels", 4 * (ms + 8), { size: 11.5, color: "ink2" });
+        const kx = g.W * 0.54, ks = Math.min(44, (g.W - kx - 16) / 4 - 10);
+        g.text(kx, 26, "layer-2 filter: one slice per channel", { size: 12.5, align: "left", bold: true });
+        const row = (y, sh, lab, a) => { g.text(kx, y - 12, lab, { size: 11.5, align: "left", color: "ink2", alpha: a, max: g.W - kx - 12 }); L.range(4).forEach((k) => { const src = (k - sh + 4) % 4; g.box(kx + k * (ks + 10), y, ks, ks, { tone: TONES[src], text: `w${src + 1}`, size: 12, alpha: a }); g.text(kx + k * (ks + 10) + ks / 2, y + ks + 11, `on ${90 * k}°`, { size: 10.5, color: "ink2", alpha: a }); }); };
+        row(y0 + 4, 0, "for the 0° output", 1);
+        const u = g.seg(p, 0.3, 0.7), yb = y0 + ks + 70; row(yb, 1, "for the 90° output: slices turned, cycled", u);
+        L.range(4).forEach((k) => g.arrow(kx + k * (ks + 10) + ks / 2, y0 + ks + 20, kx + ((k + 1) % 4) * (ks + 10) + ks / 2, yb - 22, { p: u, alpha: 0.5, color: "accent", dash: k === 3 ? [4, 3] : null }));
+        g.wrap(16, g.H - 44, "Same weights at every position and in every orientation: position and orientation are shared together.", g.W - 32, { size: 12, color: "ink2", alpha: g.seg(p, 0.75, 1) });
+      } },
+    { how: 4, title: "Max over positions and orientations: invariance", dur: 4,
+      text: `For each of the 8 filters, the network keeps the largest value over all positions and all four orientations. Because turning only moves the values around, the 8 numbers are identical for the upright and the turned L (filter ${f + 1}: ${r0.h[f].toFixed(3)} and ${r1.h[f].toFixed(3)}).`,
+      draw(g, p) {
+        const x0 = 40, w = g.W - 70, y = 50, h = g.H - 120, bw = w / F;
+        g.text(16, 24, "max over position and orientation, per filter", { size: 12.5, align: "left", bold: true });
+        g.line([[x0, y + h], [x0 + w, y + h]], { color: "axis" });
+        L.range(F).forEach((k) => { const u0 = g.seg(p, 0.05 + 0.04 * k, 0.3 + 0.04 * k), u1 = g.seg(p, 0.4 + 0.04 * k, 0.65 + 0.04 * k);
+          [[r0.h[k], "s1", u0, 0], [r1.h[k], "ink2", u1, 1]].forEach(([v, tone, u, j]) => { const bh = Math.max(0, v / HX) * h * u, x = x0 + k * bw + 6 + j * (bw - 12) / 2;
+            g.box(x, y + h - bh, (bw - 14) / 2, bh, { fill: tone, stroke: tone, r: 3, alpha: u > 0 ? 1 : 0 }); });
+          g.text(x0 + (k + 0.5) * bw, y + h + 12, `filter ${k + 1}`, { size: 10.5, color: k === f ? "ink" : "ink2", bold: k === f, max: bw });
+          g.text(x0 + (k + 0.5) * bw, y + h + 27, r0.h[k].toFixed(2), { size: 10.5, mono: true, alpha: u1, max: bw }); });
+        g.chip(x0, g.H - 26, "upright L", { tone: "s1", align: "left" }); g.chip(x0 + 100, g.H - 26, "turned 90°", { tone: "ink2", align: "left" });
+      } },
+    { how: 4, title: "One linear layer gives the answer", dur: 3.5,
+      text: `A linear layer and softmax turn the 8 numbers into class probabilities. p4 gives L ${L.pct(r0.p[c], 0)} upright and ${L.pct(r1.p[c], 0)} turned: the very same. The ordinary CNN (same size, also trained upright) gives ${L.pct(q0.p[c], 0)} and ${L.pct(q1.p[c], 0)}.`,
+      draw(g, p) {
+        const pw = (g.W - 48) / 2, y = 54, h = g.H - 120;
+        [[r0.p, r1.p, "s1", "p4 network"], [q0.p, q1.p, "s2", "ordinary CNN"]].forEach(([a, b, tone, name], m) => { const x0 = 16 + m * (pw + 16), bw = pw / 5, u = g.seg(p, 0.1 + 0.4 * m, 0.5 + 0.4 * m);
+          g.text(x0, 24, name, { size: 12.5, align: "left", bold: true, color: tone });
+          g.line([[x0, y + h], [x0 + pw, y + h]], { color: "axis" });
+          NAMES.forEach((nm, k) => { [[a[k], tone, 0], [b[k], "ink2", 1]].forEach(([v, tn, j]) => { const bh = v * h * u; g.box(x0 + k * bw + 4 + j * (bw - 8) / 2, y + h - bh, (bw - 10) / 2, bh, { fill: tn, stroke: tn, r: 3, alpha: u > 0 ? 1 : 0 }); });
+            g.text(x0 + (k + 0.5) * bw, y + h + 12, nm, { size: 11.5, bold: k === c }); });
+          g.text(x0 + 0.5 * bw, y + h - Math.max(a[c], b[c]) * h * u - 10, `${L.pct(a[c], 0)} / ${L.pct(b[c], 0)}`, { size: 11, bold: true, alpha: u, align: "left" }); });
+        g.chip(16, g.H - 24, "upright L", { tone: "s1", align: "left" }); g.chip(110, g.H - 24, "turned 90°", { tone: "ink2", align: "left" });
+      } },
+  ];
+  L.flow({ title: "Watch a p4 layer run: turned filters, turning maps, invariant answer", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

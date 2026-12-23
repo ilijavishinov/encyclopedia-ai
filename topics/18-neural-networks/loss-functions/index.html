@@ -114,5 +114,72 @@ function draw() {
     "focal / CE, easy p=0.9": L.pct(fo(0.9) / ce(0.9)), "hard p=0.1": L.pct(fo(0.1) / ce(0.1)), "CE at m=2 (bits)": Math.log2(1 + Math.exp(-2)).toFixed(3) });
 }
 draw();
+
+// ---- mechanism flow: residuals -> penalties -> average -> slopes -> reweighted fit, then margins for classification (lab data: 30 points + 4 outliers) ----
+(() => {
+  const D = 0.15, P = base.concat(outl.slice(0, 4)), NB = base.length, A0 = 0.3, B0 = 0.5, isO = (i) => i >= NB;
+  const res = P.map(([x, y]) => y - (A0 + B0 * x)), hub = (r) => (Math.abs(r) <= D ? 0.5 * r * r : D * (Math.abs(r) - 0.5 * D));
+  const LOSS = [["squared ½r²", "s2", (r) => 0.5 * r * r, (r) => r], ["Huber δ = 0.15", "s1", hub, (r) => L.clamp(r, -D, D)], ["absolute |r|", "s3", Math.abs, (r) => Math.sign(r)]];
+  const per = LOSS.map(([, , f]) => res.map(f)), mean = per.map((v) => L.mean(v)), oshare = per.map((v) => L.sum(v.slice(NB)) / L.sum(v));
+  const sorted = L.range(NB).sort((i, j) => res[i] - res[j]), pick = [sorted[0], sorted[Math.floor(NB / 3)], sorted[Math.floor((2 * NB) / 3)], sorted[NB - 1], NB, NB + 2];
+  // the lab's own fitting procedure (iteratively reweighted least squares) for Huber, iteration by iteration
+  const wf = (r) => (Math.abs(r) <= D ? 1 : D / Math.abs(r)), IT = [[...irls(P, () => 1, 1)]];
+  for (let k = 1; k <= 12; k++) { const [a, b] = IT[k - 1]; let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0; P.forEach(([x, y]) => { const w = wf(y - a - b * x); sw += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y; }); const bb = (sw * sxy - sx * sy) / (sw * sxx - sx * sx); IT.push([(sy - bb * sx) / sw, bb]); }
+  const FIN = { mse: irls(P, () => 1, 1), hub: irls(P, wf, 80), mae: irls(P, (r) => 1 / Math.max(1e-4, Math.abs(r)), 200) };
+  const M = [-1.5, -0.4, 0.2, 0.8, 1.2, 2, 3, 4.5], CL = [["cross-entropy", "s1", (m) => Math.log2(1 + Math.exp(-m))], ["hinge", "s4", (m) => Math.max(0, 1 - m)], ["focal γ = 2", "s5", (m) => focal(m, 2)]];
+  const area = (g, x, w) => [x, 16, w, g.H - 44], X = (b, x) => b[0] + x * b[2], Y = (b, y) => b[1] + ((2.1 - y) / 2.1) * b[3];
+  function scatter(g, b, { line = [A0, B0], tone = "ink", size = null, alpha = 1 } = {}) { g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "axis", r: 3, lw: 1 });
+    P.forEach(([x, y], i) => g.dot(X(b, x), Y(b, y), size ? Math.max(1.5, size(i)) : isO(i) ? 4.5 : 3.2, { tone: isO(i) ? "s8" : "ink2", alpha }));
+    if (line) g.line([[X(b, 0), Y(b, line[0])], [X(b, 1), Y(b, line[0] + line[1])]], { color: tone, lw: 2.4 }); }
+  const s2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const steps = [
+    { how: 0, title: "Compare each prediction with its target", dur: 3.5,
+      text: `Take the line $\\hat y=0.3+0.5x$ as the current model and the lab's 30 points plus 4 outliers. Each point gets a residual $r=y-\\hat y$: the normal points miss by a few hundredths, the outliers by about ${L.mean(res.slice(NB)).toFixed(1)}.`,
+      draw(g, p) { const b = area(g, 40, g.W * 0.6); scatter(g, b);
+        P.forEach(([x, y], i) => { const u = g.seg(p, 0.1 + 0.02 * i, 0.3 + 0.02 * i), yh = A0 + B0 * x; g.line([[X(b, x), Y(b, yh)], [X(b, x), Y(b, g.lerp(yh, y, u))]], { color: isO(i) ? "s8" : "ink2", lw: 1.5 }); });
+        const x0 = 40 + g.W * 0.6 + 20, u = g.seg(p, 0.7, 1); g.text(x0, 30, "residuals r", { size: 12.5, bold: true, align: "left" });
+        pick.forEach((i, k) => g.text(x0, 54 + k * 22, `${isO(i) ? "outlier" : "point"} ${k + 1}: ${s2(res[i])}`, { size: 12, align: "left", mono: true, alpha: u, color: isO(i) ? "s8" : "ink" })); } },
+    { how: 1, title: "Turn each residual into a penalty", dur: 4,
+      text: `The same residuals, three penalties. An outlier with $r=${res[NB].toFixed(2)}$ costs ${per[0][NB].toFixed(2)} as $\\tfrac12r^2$, ${per[1][NB].toFixed(2)} under Huber and ${per[2][NB].toFixed(2)} as $|r|$. A normal point with $r=${res[pick[0]].toFixed(2)}$ costs almost nothing under the first two but ${per[2][pick[0]].toFixed(2)} as $|r|$.`,
+      draw(g, p) { const cw = (g.W - 40) / pick.length, h = g.H - 90, mx = Math.max(...pick.map((i) => Math.max(per[0][i], per[2][i])));
+        pick.forEach((i, k) => { const x = 30 + k * cw; g.text(x + cw / 2 - 6, g.H - 40, `${isO(i) ? "outlier" : "point"} ${k + 1}`, { size: 11.5, bold: true, color: isO(i) ? "s8" : "ink" }); g.text(x + cw / 2 - 6, g.H - 22, `r = ${s2(res[i])}`, { size: 11, mono: true, color: "ink2" });
+          LOSS.forEach(([, tone], j) => { const u = g.seg(p, 0.1 + 0.25 * j, 0.4 + 0.25 * j), v = per[j][i], bh = Math.max(1, (v / mx) * h * u), bx = x + 4 + j * ((cw - 20) / 3);
+            g.box(bx, 20 + h - bh, (cw - 24) / 3, bh, { fill: tone, stroke: tone, r: 2 }); if (u > 0.9 && v >= 0.01) g.text(bx + (cw - 24) / 6, 20 + h - bh - 9, v.toFixed(2), { size: 10.5, mono: true, max: (cw - 20) / 3 + 6 }); }); });
+        LOSS.forEach(([n, tone], j) => g.chip(30 + j * 130, 10, n, { tone, align: "left", size: 11 })); } },
+    { how: 2, title: "Average over the batch", dur: 4,
+      text: `The objective is the mean penalty over all ${P.length} points: ${mean.map((v) => v.toFixed(3)).join(", ")}. Look at who supplies it: under squared error the 4 outliers make up ${L.pct(oshare[0], 0)} of the total, under Huber ${L.pct(oshare[1], 0)}, under absolute error ${L.pct(oshare[2], 0)}. The share alone does not decide the fit; the slopes do.`,
+      draw(g, p) { const x0 = 130, w = g.W - x0 - 90, bh = 34;
+        LOSS.forEach(([n, tone, f], j) => { const y = 40 + j * (bh + 44), tot = L.sum(per[j]), u = g.seg(p, 0.1 + 0.25 * j, 0.45 + 0.25 * j); let cx = x0;
+          g.text(x0 - 10, y + bh / 2, n, { size: 12, bold: true, align: "right", color: tone, max: x0 - 14 });
+          per[j].forEach((v, i) => { const ww = (v / tot) * w * u; g.box(cx, y, Math.max(0, ww - 0.6), bh, { fill: isO(i) ? "s8" : tone, stroke: isO(i) ? "s8" : tone, alpha: isO(i) ? 0.95 : 0.45, r: 1, lw: 0.5 }); cx += ww; });
+          g.text(x0 + w + 8, y + bh / 2 - 8, `mean ${mean[j].toFixed(3)}`, { size: 11.5, align: "left", mono: true, alpha: u }); g.text(x0 + w + 8, y + bh / 2 + 9, `outliers ${L.pct(oshare[j], 0)}`, { size: 11.5, align: "left", color: "s8", alpha: u, bold: true }); });
+        g.text(x0, 20, "each bar = 100% of that loss, split by point (red = the 4 outliers)", { size: 11.5, color: "ink2", align: "left", max: w + 60 }); } },
+    { how: 3, title: "The slope decides how hard each point pulls", dur: 4.5,
+      text: `Backpropagation only sees $-\\partial\\ell/\\partial\\hat y$: $r$ for squared error, $r$ capped at $\\pm\\delta$ for Huber, $\\pm1$ for absolute error. Summed pull of the 4 outliers: ${LOSS.map(([, , , d]) => L.sum(res.slice(NB).map(d)).toFixed(2)).join(", ")}; under absolute error they are just 4 equal votes out of ${P.length}.`,
+      draw(g, p) { const pw = (g.W - 40) / 3, k = 36;
+        LOSS.forEach(([n, tone, , d], j) => { const b = [12 + j * (pw + 8), 26, pw, g.H - 50], u = g.seg(p, 0.1 + 0.25 * j, 0.45 + 0.25 * j); scatter(g, b, { tone: "ink2" }); g.text(b[0] + 4, 12, n, { size: 12, bold: true, align: "left", color: tone });
+          P.forEach(([x, y], i) => { const v = d(res[i]); if (Math.abs(v) * k * u < 1) return; const yh = Y(b, A0 + B0 * x); g.arrow(X(b, x), yh, X(b, x), yh - v * k * u, { color: isO(i) ? "s8" : tone, lw: 1.6, head: 5 }); }); }); } },
+    { how: 3, title: "Fit: reweight by the pull, refit, repeat", dur: 5,
+      text: `The lab fits Huber by reweighted least squares: each point's weight is its pull divided by its residual, $\\min(1,\\delta/|r|)$. Start from least squares (slope ${IT[0][1].toFixed(2)}), shrink the outliers' weights, refit; after a few rounds the slope settles at ${FIN.hub[1].toFixed(2)}.`,
+      draw(g, p) { const k = Math.min(12, Math.floor(g.seg(p, 0, 0.9) * 13)), [a, bb] = IT[k], b = area(g, 40, g.W * 0.6);
+        scatter(g, b, { line: [a, bb], tone: "s1", size: (i) => 1.5 + 3.5 * wf(P[i][1] - a - bb * P[i][0]) }); g.line([[X(b, 0), Y(b, IT[0][0])], [X(b, 1), Y(b, IT[0][0] + IT[0][1])]], { color: "s2", lw: 1.4, dash: [5, 4] });
+        const x0 = 40 + g.W * 0.6 + 20; g.text(x0, 30, `round ${k}`, { size: 13, bold: true, align: "left" }); g.text(x0, 54, `slope ${bb.toFixed(3)}`, { size: 12, align: "left", mono: true, color: "s1" });
+        g.text(x0, 76, `outlier weight ${wf(P[NB][1] - a - bb * P[NB][0]).toFixed(2)}`, { size: 12, align: "left", mono: true, color: "s8", max: g.W - x0 - 6 }); g.wrap(x0, 100, "dot size = weight; dashed = least squares", g.W - x0 - 8, { size: 11, color: "ink2" }); } },
+    { how: 1, title: "Classification: the same recipe on margins", dur: 4,
+      text: "For a classifier the comparison is the margin $m=y\\,f(x)$ (here 8 made-up examples). Cross-entropy is never exactly 0, so even confident answers keep a little pull; hinge is 0 from $m=1$ on; focal ($\\gamma=2$) almost ignores easy examples and keeps the hard ones.",
+      draw(g, p) { const cw = (g.W - 40) / M.length, h = g.H - 80, mx = Math.max(...M.map((m) => Math.max(...CL.map(([, , f]) => f(m)))));
+        M.forEach((m, k) => { const x = 30 + k * cw; g.text(x + cw / 2 - 4, g.H - 30, `m = ${s2(m)}`, { size: 11, mono: true, color: m < 0 ? "bad" : "ink", max: cw });
+          CL.forEach(([, tone, f], j) => { const u = g.seg(p, 0.1 + 0.25 * j, 0.4 + 0.25 * j), v = f(m), bh = Math.max(v > 0 ? 1 : 0, (v / mx) * h * u), bx = x + 2 + j * ((cw - 12) / 3); g.box(bx, 26 + h - bh, (cw - 14) / 3, bh, { fill: tone, stroke: tone, r: 2, alpha: bh > 0 ? 1 : 0 }); }); });
+        g.text(30, g.H - 12, "wrong (m < 0)  ←→  right and confident (large m)", { size: 11, color: "ink2", align: "left" });
+        CL.forEach(([n, tone], j) => g.chip(30 + j * 120, 10, n, { tone, align: "left", size: 11 })); } },
+    { how: 4, title: "Choose the loss for the answer you want", dur: 3.5,
+      text: `Final fits: squared error gives the mean and follows the outliers (slope ${FIN.mse[1].toFixed(2)}); absolute error gives the median (${FIN.mae[1].toFixed(2)}); Huber sits close to it (${FIN.hub[1].toFixed(2)}). The true slope is 0.50. The loss is a statement about the noise you expect.`,
+      draw(g, p) { const b = area(g, 40, g.W * 0.6); scatter(g, b, { line: null }); g.line([[X(b, 0), Y(b, 0.3)], [X(b, 1), Y(b, 0.8)]], { color: "ink2", lw: 1.4, dash: [5, 4] });
+        [["mse", "s2"], ["hub", "s1"], ["mae", "s3"]].forEach(([k, tone], j) => { const u = g.seg(p, 0.1 + 0.25 * j, 0.4 + 0.25 * j), [a, bb] = FIN[k]; g.line([[X(b, 0), Y(b, a)], [X(b, u), Y(b, a + bb * u)]], { color: tone, lw: 2.4 });
+          g.chip(40 + g.W * 0.6 + 20, 40 + j * 30, `${LOSS[j][0].split(" ")[0]}: slope ${bb.toFixed(2)}`, { tone, align: "left", alpha: u }); });
+        g.text(40 + g.W * 0.6 + 20, 40 + 3 * 30 + 6, "true slope 0.50 (dashed)", { size: 11.5, color: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch a loss work: residual, penalty, average, pull, fit", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

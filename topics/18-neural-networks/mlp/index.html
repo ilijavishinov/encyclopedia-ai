@@ -126,5 +126,76 @@ function draw() {
   L.readout("#ro", { epoch, "train loss": L.fmt(bce(D), 3), "test accuracy": L.pct(acc(Dt)), parameters: net.paramCount() });
 }
 gen(); build(); for (let i = 0; i < 30; i++) trainEpoch(); draw();
+
+// ---- mechanism flow: forward, loss, backward and update of a small 2 → 4 tanh → 1 copy written out by hand, on the lab's first data set ----
+(() => {
+  const DX = D.X.slice(), DY = D.y.slice(), HN = 4, R = L.Random(7);
+  const P0 = { W: L.range(HN).map(() => [R.n(0, 1), R.n(0, 1)]), b: L.range(HN).map(() => R.n(0, 0.3)), w: L.range(HN).map(() => R.n(0, 1)), c: 0 };
+  const cp = (q) => ({ W: q.W.map((r) => r.slice()), b: q.b.slice(), w: q.w.slice(), c: q.c });
+  const fwd = (q, x) => { const z = q.W.map((r, j) => r[0] * x[0] + r[1] * x[1] + q.b[j]), h = z.map(Math.tanh), o = L.dot(q.w, h) + q.c; return { z, h, o, y: L.sigmoid(o) }; };
+  const grad = (q, x, y) => { const f = fwd(q, x), d = f.y - y, dh = q.w.map((w, j) => w * d * (1 - f.h[j] ** 2)); return { f, d, dh, gW: dh.map((v) => [v * x[0], v * x[1]]), gb: dh, gw: f.h.map((h) => h * d), gc: d }; };
+  // full-batch Adam on all points, snapshots along the way
+  const SN = { 0: cp(P0) }, q = cp(P0), m = { W: q.W.map(() => [0, 0]), b: [0, 0, 0, 0], w: [0, 0, 0, 0], c: 0 }, v = cp(m), lr = 0.05;
+  for (let t = 1; t <= 300; t++) { const G = { W: q.W.map(() => [0, 0]), b: [0, 0, 0, 0], w: [0, 0, 0, 0], c: 0 };
+    DX.forEach((x, i) => { const g = grad(q, x, DY[i]); for (let j = 0; j < HN; j++) { G.W[j][0] += g.gW[j][0] / DX.length; G.W[j][1] += g.gW[j][1] / DX.length; G.b[j] += g.gb[j] / DX.length; G.w[j] += g.gw[j] / DX.length; } G.c += g.gc / DX.length; });
+    const upd = (P, Mm, Vv, Gg, k) => { Mm[k] = 0.9 * Mm[k] + 0.1 * Gg[k]; Vv[k] = 0.999 * Vv[k] + 0.001 * Gg[k] ** 2; P[k] -= (lr * Mm[k] / (1 - 0.9 ** t)) / (Math.sqrt(Vv[k] / (1 - 0.999 ** t)) + 1e-8); };
+    for (let j = 0; j < HN; j++) { upd(q.W[j], m.W[j], v.W[j], G.W[j], 0); upd(q.W[j], m.W[j], v.W[j], G.W[j], 1); upd(q.b, m.b, v.b, G.b, j); upd(q.w, m.w, v.w, G.w, j); } upd(q, m, v, G, "c");
+    if ([10, 40, 300].includes(t)) SN[t] = cp(q); }
+  const GR = 26, map = (qq) => L.range(GR).map((r) => L.range(GR).map((c) => fwd(qq, [-1.2 + (2.4 * (c + 0.5)) / GR, 1.2 - (2.4 * (r + 0.5)) / GR]))), MAPS = Object.fromEntries(Object.keys(SN).map((k) => [k, map(SN[k])]));
+  const acc = (qq) => L.mean(DX.map((x, i) => ((fwd(qq, x).y > 0.5 ? 1 : 0) === DY[i] ? 1 : 0))), bce = (qq) => L.mean(DX.map((x, i) => { const p = L.clamp(fwd(qq, x).y, 1e-7, 1 - 1e-7); return DY[i] ? -Math.log(p) : -Math.log(1 - p); }));
+  const ix = Math.max(0, DY.findIndex((y, i) => y === 1 && fwd(P0, DX[i]).y < 0.45)), XE = DX[ix], YE = DY[ix], GE = grad(P0, XE, YE), ETA = 0.5;
+  const P1 = cp(P0); for (let j = 0; j < HN; j++) { P1.W[j][0] -= ETA * GE.gW[j][0]; P1.W[j][1] -= ETA * GE.gW[j][1]; P1.b[j] -= ETA * GE.gb[j]; P1.w[j] -= ETA * GE.gw[j]; } P1.c -= ETA * GE.gc; const Y1 = fwd(P1, XE).y;
+  const f2 = (x) => (x < 0 ? "−" : "") + Math.abs(x).toFixed(2), CLS = ["s1", "s2"];
+  const pos = (g) => { const xi = 70, xh = g.W * 0.42, xo = g.W * 0.72, hy = (j) => 40 + j * ((g.H - 80) / (HN - 1)); return { inp: [[xi, g.H / 2 - 40], [xi, g.H / 2 + 40]], hid: L.range(HN).map((j) => [xh, hy(j)]), out: [xo, g.H / 2] }; };
+  function netDraw(g, qq, { alpha = 1 } = {}) { const P = pos(g), mw = Math.max(...qq.W.flat().map(Math.abs), ...qq.w.map(Math.abs));
+    P.hid.forEach(([x, y], j) => { P.inp.forEach(([a, b], i) => g.line([[a + 20, b], [x - 24, y]], { color: qq.W[j][i] > 0 ? "s2" : "s1", lw: 0.6 + 3 * Math.abs(qq.W[j][i]) / mw, alpha: 0.65 * alpha })); g.line([[x + 24, y], [P.out[0] - 26, P.out[1]]], { color: qq.w[j] > 0 ? "s2" : "s1", lw: 0.6 + 3 * Math.abs(qq.w[j]) / mw, alpha: 0.65 * alpha }); });
+    return P; }
+  function plane(g, M, x, y, s, { pts = true, val = (f) => f.y, div = false } = {}) { const q2 = s / GR, ctx = g.ctx;
+    M.forEach((row, r) => row.forEach((f, c) => { const p = val(f); ctx.fillStyle = div ? L.rgbStr(L.div(L.clamp(p, -1, 1))) : g.a(p > 0.5 ? "s2" : "s1", 0.12 + 0.5 * Math.abs(p - 0.5)); ctx.fillRect(x + c * q2, y + r * q2, q2 + 0.4, q2 + 0.4); }));
+    g.box(x, y, s, s, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 0, lw: 1 }); if (pts) DX.forEach((p, i) => g.dot(x + ((p[0] + 1.2) / 2.4) * s, y + ((1.2 - p[1]) / 2.4) * s, 2, { tone: CLS[DY[i]] })); }
+  const steps = [
+    { how: 0, title: "Forward: weighted sums, then tanh", dur: 4.5,
+      text: `One training point, $(${XE[0].toFixed(2)},\\,${XE[1].toFixed(2)})$ of class ${YE}, goes through a 2 → 4 tanh → 1 network with random starting weights (a hand-written copy of the lab's default shape). Each hidden neuron computes $z_j=w_{j1}x+w_{j2}y+b_j$ and $h_j=\\tanh z_j$; the output is $\\hat y=\\sigma(\\sum_j v_jh_j+c)=${GE.f.y.toFixed(2)}$.`,
+      draw(g, p) { const P = netDraw(g, P0), u1 = g.seg(p, 0.1, 0.5), u2 = g.seg(p, 0.5, 0.9);
+        P.inp.forEach(([x, y], i) => g.box(x - 34, y - 18, 56, 36, { tone: "ink2", text: f2(XE[i]), sub: ["x", "y"][i], size: 13 }));
+        P.hid.forEach(([x, y], j) => g.box(x - 24, y - 20, 48, 40, { tone: "s3", text: f2(GE.f.h[j]), sub: `z ${f2(GE.f.z[j])}`, size: 12.5, alpha: Math.max(0.25, u1) }));
+        g.box(P.out[0] - 26, P.out[1] - 24, 64, 48, { tone: "accent", text: `ŷ ${GE.f.y.toFixed(2)}`, sub: `z ${f2(GE.f.o)}`, size: 13, alpha: Math.max(0.25, u2), glow: u2 });
+        P.hid.forEach(([x, y], j) => g.text((x + P.out[0]) / 2 + 10, g.lerp(y, P.out[1], 0.5) - 8, `v ${f2(P0.w[j])}`, { size: 10.5, color: "ink2", alpha: u2 }));
+        g.text(g.W - 12, 16, "edge colour: red +, blue −", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 1, title: "Compare with the label: the loss", dur: 3,
+      text: `The label is $y=${YE}$ and the network says $\\hat y=${GE.f.y.toFixed(2)}$. Cross-entropy charges $-\\ln ${(YE ? GE.f.y : 1 - GE.f.y).toFixed(2)}=${(-Math.log(YE ? GE.f.y : 1 - GE.f.y)).toFixed(2)}$ for this point. Averaged over all ${DX.length} points the starting loss is ${bce(P0).toFixed(2)}.`,
+      draw(g, p) { const s = Math.min(g.H - 50, g.W * 0.42), u = g.seg(p, 0.2, 0.7); plane(g, MAPS[0], 16, 20, s); const px = 16 + ((XE[0] + 1.2) / 2.4) * s, py = 20 + ((1.2 - XE[1]) / 2.4) * s; g.ring(px, py, 9, { tone: "ink", lw: 2.5 });
+        g.text(16, 10, "untrained network: shade = ŷ", { size: 11.5, color: "ink2", align: "left" }); const x0 = 16 + s + 30, bw = g.W - x0 - 20;
+        g.text(x0, 40, "ŷ (probability of class 1)", { size: 12, bold: true, align: "left" }); g.box(x0, 52, bw, 22, { fill: "surface", stroke: "grid", r: 4 }); g.box(x0, 52, bw * GE.f.y * u, 22, { fill: "s2", stroke: "s2", r: 4 }); g.text(x0 + bw * GE.f.y * u + 6, 63, GE.f.y.toFixed(2), { size: 12, align: "left", mono: true });
+        g.text(x0, 100, `label y = ${YE}`, { size: 12, bold: true, align: "left", color: CLS[YE] }); g.text(x0, 132, `loss −ln ${(YE ? GE.f.y : 1 - GE.f.y).toFixed(2)} = ${(-Math.log(YE ? GE.f.y : 1 - GE.f.y)).toFixed(2)}`, { size: 14, bold: true, align: "left", alpha: g.seg(p, 0.6, 0.9), max: bw }); } },
+    { how: 2, title: "Backward: pass the error back with the chain rule", dur: 4.5,
+      text: `The output error is $\\delta=\\hat y-y=${GE.d.toFixed(2)}$. Each hidden neuron gets $\\delta_j=v_j\\,\\delta\\,(1-h_j^2)$: the error times its outgoing weight times the slope of tanh. A weight's gradient is its error times its input, e.g. $\\partial\\mathcal L/\\partial w_{11}=\\delta_1x=${GE.gW[0][0].toFixed(3)}$.`,
+      draw(g, p) { const P = netDraw(g, P0, { alpha: 0.5 }), u1 = g.seg(p, 0.05, 0.35), u2 = g.seg(p, 0.35, 0.7), u3 = g.seg(p, 0.7, 1);
+        g.box(P.out[0] - 26, P.out[1] - 24, 64, 48, { tone: "bad", text: `δ ${f2(GE.d)}`, sub: "ŷ − y", size: 13, alpha: Math.max(0.3, u1) });
+        P.hid.forEach(([x, y], j) => { g.arrow(P.out[0] - 28, P.out[1], x + 26, y, { p: u2, color: "bad", lw: 1.6 }); g.box(x - 26, y - 20, 52, 40, { tone: "bad", text: `δ ${GE.dh[j].toFixed(3)}`, size: 11.5, alpha: Math.max(0.25, u2) }); });
+        P.inp.forEach(([x, y], i) => g.box(x - 34, y - 18, 56, 36, { tone: "ink2", text: f2(XE[i]), sub: ["x", "y"][i], size: 13 }));
+        const tx = P.out[0] + 50; g.text(tx, 30, "∂L/∂w (into hidden)", { size: 11.5, bold: true, align: "left", alpha: u3 });
+        GE.gW.forEach(([a, b], j) => g.text(tx, 52 + j * 20, `n${j + 1}: ${a.toFixed(3)}, ${b.toFixed(3)}`, { size: 11, align: "left", mono: true, alpha: u3, max: g.W - tx - 4 })); } },
+    { how: 3, title: "Update: step every weight against its gradient", dur: 3.5,
+      text: `$w\\leftarrow w-\\eta\\,\\partial\\mathcal L/\\partial w$ with $\\eta=${ETA}$, for all 17 numbers at once. After this single step the same point gets $\\hat y=${Y1.toFixed(2)}$ instead of ${GE.f.y.toFixed(2)}: closer to its label ${YE}.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8), Q = { W: P0.W.map((r, j) => r.map((w, i) => g.lerp(w, P1.W[j][i], u))), b: P0.b, w: P0.w.map((w, j) => g.lerp(w, P1.w[j], u)), c: P0.c }, P = netDraw(g, Q), f = fwd(Q, XE);
+        P.inp.forEach(([x, y], i) => g.box(x - 34, y - 18, 56, 36, { tone: "ink2", text: f2(XE[i]), sub: ["x", "y"][i], size: 13 }));
+        P.hid.forEach(([x, y], j) => g.box(x - 24, y - 20, 48, 40, { tone: "s3", text: f2(f.h[j]), size: 12.5 }));
+        g.box(P.out[0] - 26, P.out[1] - 24, 64, 48, { tone: "accent", text: `ŷ ${f.y.toFixed(2)}`, sub: `was ${GE.f.y.toFixed(2)}`, size: 13, glow: u }); } },
+    { how: 3, title: "Repeat over the data: the border takes shape", dur: 5,
+      text: `Every epoch averages these gradients over all ${DX.length} points and takes one Adam step. After 0, 10, 40 and 300 epochs the loss is ${[0, 10, 40, 300].map((k) => bce(SN[k]).toFixed(2)).join(", ")} and the accuracy ${[0, 10, 40, 300].map((k) => L.pct(acc(SN[k]), 0)).join(", ")}.`,
+      draw(g, p) { const k = [0, 10, 40, 300][Math.min(3, Math.floor(g.seg(p, 0, 0.92) * 4))], s = Math.min(g.H - 50, g.W * 0.5); plane(g, MAPS[k], 16, 26, s);
+        g.text(16, 14, `after ${k} epochs`, { size: 12.5, bold: true, align: "left" }); const x0 = 16 + s + 30;
+        [0, 10, 40, 300].forEach((e, i) => { const on = e <= k; g.text(x0, 50 + i * 26, `epoch ${e}: loss ${bce(SN[e]).toFixed(2)}, ${L.pct(acc(SN[e]), 0)}`, { size: 12, align: "left", mono: true, alpha: on ? 1 : 0.3, bold: e === k, max: g.W - x0 - 6 }); }); } },
+    { how: 0, title: "Inside: soft lines, combined into a region", dur: 4,
+      text: "What each trained hidden neuron computes over the whole plane: a soft half-plane, one straight border each (red = positive, blue = negative). The output neuron adds them with its weights $v_j$ and squashes: straight borders become one closed region around the inner class.",
+      draw(g, p) { const s = Math.min(90, (g.W - 200) / 4 - 10), S = Math.min(g.H - 60, g.W * 0.3), M = MAPS[300];
+        L.range(HN).forEach((j) => { const u = g.seg(p, 0.05 + 0.12 * j, 0.25 + 0.12 * j), x = 12 + (j % 2) * (s + 14), y = 26 + Math.floor(j / 2) * (s + 34); g.ctx.save(); g.ctx.globalAlpha = u; plane(g, M, x, y, s, { pts: false, val: (f) => f.h[j], div: true }); g.ctx.restore();
+          g.text(x + s / 2, y + s + 12, `h${j + 1} · v ${f2(SN[300].w[j])}`, { size: 11, color: "ink2", alpha: u }); });
+        const xo = 12 + 2 * (s + 14) + 40, u = g.seg(p, 0.6, 0.9); g.arrow(xo - 34, 26 + s + 17, xo - 6, 26 + s + 17, { p: u, color: "ink2" }); plane(g, M, xo, 26, S); g.box(xo - 1, 25, S + 2, S + 2, { fill: "surface", stroke: "surface", r: 0, alpha: 1 - u });
+        g.text(xo, 14, "output ŷ after 300 epochs", { size: 12, bold: true, align: "left" }); g.text(12, 14, "hidden neurons", { size: 12, bold: true, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch an MLP learn: forward, loss, backward, update", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

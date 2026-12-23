@@ -120,5 +120,70 @@ function draw() {
   L.readout("#ro", { "top plot: highest state, liquid / fixed": `${pk[0].toFixed(2)} / ${pk[1].toFixed(2)}`, "training step": step, "error: your fixed time constant": myErr.toFixed(4), [`error: best fixed one (${TCS[best].toFixed(2)} s)`]: emaErr[best].toFixed(4), "error: liquid neuron": liqErr.toFixed(4), "liquid against best fixed": `${liqErr < emaErr[best] ? "−" : "+"}${Math.abs(100 * (1 - liqErr / emaErr[best])).toFixed(0)}%` });
 }
 init(); trainN(STEPS); draw();
+
+// ---- mechanism flow: the trained liquid neuron on a short own signal with one jump (snapshots of the lab's weights) ----
+(() => {
+  const PT = P.map((p) => p.slice()), P0 = (() => { const Q = L.Random(1); return [L.range(HID).map(() => Q.n(0, 2)), L.range(HID).map(() => Q.n()), L.range(HID).map(() => Q.n(0, 0.3)), [2]]; })();
+  const sp = (Pp, e) => rateOf(Pp[3][0] + L.sum(Pp[2].map((v, k) => v * Math.tanh(Pp[0][k] * e + Pp[1][k]))));
+  const TC = TCS[L.argmin(emaErr)], NM = 24;
+  const sim = (c) => { const X = [c.I[0]], Fs = [NaN], Es = [NaN], Y = [c.I[0]]; for (let i = 1; i < NM; i++) { const e = c.I[i] - X[i - 1], f = sp(PT, e); Es.push(e); Fs.push(f); X.push(c.I[i] - Math.exp(-f * c.dt[i]) * e); Y.push(Y[i - 1] + (1 - Math.exp(-c.dt[i] / TC)) * (c.I[i] - Y[i - 1])); }
+    const er = (v) => L.mean(L.range(1, NM).map((i) => (v[i] - c.s[i]) ** 2)); return { X, Fs, Es, Y, eL: er(X), eF: er(Y) }; };
+  let q = null, Z = null; for (let sd = 300; sd < 500 && !q; sd++) { const c = signal(L.Random(sd), NM), j = L.range(1, NM).filter((i) => c.s[i] !== c.s[i - 1]); if (j.length === 1 && j[0] >= 9 && j[0] <= 15 && Math.abs(c.s[j[0]] - c.s[j[0] - 1]) > 1.2) { const z = sim(c); if (z.eL < 0.75 * z.eF) { q = c; Z = z; } } }
+  if (!q) { q = signal(L.Random(300), NM); Z = sim(q); }
+  const tt = []; q.dt.reduce((s, d) => (tt.push(s + d), s + d), 0); const T0 = tt[0], TE = tt[NM - 1], { X, Fs, Es, Y, eL, eF } = Z;
+  const jmp = L.range(1, NM).find((i) => q.s[i] !== q.s[i - 1]), calm = L.range(2, jmp).reduce((b, i) => (Fs[i] < 5 && Math.abs(Es[i]) > Math.abs(Es[b]) ? i : b), 2); // a noisy dot that the neuron mostly ignores
+  const lo = Math.min(...q.I, ...q.s) - 0.3, hi = Math.max(...q.I, ...q.s) + 0.3;
+  const area = (g) => [46, 20, g.W - 60, g.H - 56], PX = (b, t) => b[0] + ((t - T0 + 0.05) / (TE - T0 + 0.1)) * b[2], PY = (b, v) => b[1] + ((hi - v) / (hi - lo)) * b[3];
+  function frame(g, b) { g.line([[b[0], b[1]], [b[0], b[1] + b[3]], [b[0] + b[2], b[1] + b[3]]], { color: "axis" }); g.text(b[0] + b[2], b[1] + b[3] + 14, "time (s) →", { size: 11, color: "ink2", align: "right" });
+    [-1, 0, 1].filter((v) => v > lo && v < hi).forEach((v) => g.text(b[0] - 6, PY(b, v), String(v), { size: 10.5, color: "ink2", align: "right" })); }
+  function stateCurve(g, b, upto, tone = "s1", xs = X, rate = (i) => Fs[i]) { const pts = [[PX(b, tt[0]), PY(b, xs[0])]];
+    for (let i = 1; i < NM && tt[i - 1] < upto; i++) { const t1 = Math.min(tt[i], upto); for (let k = 1; k <= 8; k++) { const s = ((t1 - tt[i - 1]) * k) / 8; pts.push([PX(b, tt[i - 1] + s), PY(b, q.I[i] - Math.exp(-rate(i) * s) * (q.I[i] - xs[i - 1]))]); } }
+    g.line(pts, { color: tone, lw: 2.6 }); }
+  function meas(g, b, upto = Infinity, hl = []) { tt.forEach((t, i) => { if (t <= upto) g.dot(PX(b, t), PY(b, q.I[i]), hl.includes(i) ? 5 : 3, { tone: hl.includes(i) ? "accent" : "ink2", alpha: 0.8 }); }); }
+  function truth(g, b) { const pts = []; tt.forEach((t, i) => { if (i) pts.push([PX(b, t), PY(b, q.s[i - 1])]); pts.push([PX(b, t), PY(b, q.s[i])]); }); g.line(pts, { color: "ink", lw: 1.3, dash: [5, 4] }); }
+  const f3 = (v) => v.toFixed(v < 0.1 ? 3 : 2);
+  const steps = [
+    { how: 0, title: "The state lives in continuous time", dur: 4.5,
+      text: `${NM} noisy measurements of a level that jumps once, at irregular times (own seeded signal). Between two measurements the state $x(t)$ moves smoothly toward the newest input $I$: $\\tfrac{dx}{dt}=f\\cdot(I-x)$, so it has a value at every moment, not only at the dots.`,
+      draw(g, p) { const b = area(g), up = T0 + (TE - T0) * g.seg(p, 0, 0.95); frame(g, b); truth(g, b); meas(g, b, up); stateCurve(g, b, up);
+        g.text(b[0] + 6, b[1] + 6, "dots: measurements · dashed: true level · blue: liquid state", { size: 11.5, color: "ink2", align: "left", max: b[2] - 10 }); } },
+    { how: 1, title: "A small network turns surprise into a rate", dur: 4.5,
+      text: `At each measurement the network (6 tanh units) sees the surprise $e=I-x$ and outputs a positive rate $f=e^{z}$. Before the jump (dot ${calm + 1}) $e=${Es[calm].toFixed(2)}$ gives $f=${Fs[calm].toFixed(1)}$/s; at the jump $e=${Es[jmp].toFixed(2)}$ gives $f=${Fs[jmp].toFixed(0)}$/s.`,
+      draw(g, p) { const x0 = 60, w = g.W - 90, y0 = 24, h = g.H - 70, eL2 = -2.5, eH = 2.5, Xe = (e) => x0 + ((e - eL2) / (eH - eL2)) * w, Yf = (f) => y0 + h * (1 - (Math.log10(f) + 0.5) / 3);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 1, 2].forEach((k) => g.text(x0 - 6, Yf(10 ** k), `${10 ** k}`, { size: 10.5, color: "ink2", align: "right" }));
+        [-2, -1, 0, 1, 2].forEach((e) => g.text(Xe(e), y0 + h + 12, String(e), { size: 10.5, color: "ink2" })); g.text(x0 + w, y0 + h + 28, "surprise e = I − x", { size: 11, color: "ink2", align: "right" }); g.text(x0, 12, "learned rate f (per second, log)", { size: 12, bold: true, align: "left" });
+        g.line(L.linspace(eL2, eH, 100).map((e) => [Xe(e), Yf(L.clamp(sp(PT, e), 10 ** -0.5, 10 ** 2.5))]), { color: "s1", lw: 2.6, alpha: g.seg(p, 0, 0.4) });
+        [[calm, 0.35], [jmp, 0.65]].forEach(([i, a]) => { const u = g.seg(p, a, a + 0.25), xx = Xe(L.clamp(Es[i], eL2, eH)), yy = Yf(L.clamp(Fs[i], 10 ** -0.5, 10 ** 2.5));
+          g.line([[xx, y0 + h], [xx, yy]], { color: "accent", dash: [3, 3], alpha: u }); g.dot(xx, yy, 5, { tone: "accent", alpha: u }); g.text(xx + (Es[i] > 1.5 ? -8 : 8), yy - 12, `dot ${i + 1}: f = ${Fs[i].toFixed(i === jmp ? 0 : 1)}`, { size: 12, bold: true, align: Es[i] > 1.5 ? "right" : "left", alpha: u }); }); } },
+    { how: 2, title: "The rate pulls x toward I and shortens the memory", dur: 4.5,
+      text: `Over one gap the state covers the fraction $1-e^{-f\\Delta t}$ of the distance to $I$. Calm (dot ${calm + 1}): $\\Delta t=${q.dt[calm].toFixed(2)}$ s, ${L.pct(1 - Math.exp(-Fs[calm] * q.dt[calm]), 0)} of the way: noise is averaged. Jump (dot ${jmp + 1}): ${L.pct(1 - Math.exp(-Fs[jmp] * q.dt[jmp]), 0)} of the way at once. The time constant is $1/f$.`,
+      draw(g, p) { const pw = (g.W - 50) / 2, ph = g.H - 80;
+        [[calm, 12], [jmp, 12 + pw + 26]].forEach(([i, x0], m) => { const y0 = 34, x1 = X[i - 1], I = q.I[i], dt = q.dt[i], f = Fs[i], vl = Math.min(x1, I) - 0.2, vh = Math.max(x1, I) + 0.2, Xs = (s) => x0 + (s / dt) * pw, Yv = (v) => y0 + ((vh - v) / (vh - vl)) * ph, u = g.seg(p, 0.1 + 0.35 * m, 0.5 + 0.35 * m);
+          g.box(x0, y0, pw, ph, { fill: "surface", stroke: "axis", r: 4, lw: 1 }); g.text(x0, 18, m ? `jump, dot ${i + 1}: τ = 1/f = ${f3(1 / f)} s` : `calm, dot ${i + 1}: τ = 1/f = ${f3(1 / f)} s`, { size: 12, bold: true, align: "left", max: pw });
+          g.line([[x0, Yv(I)], [x0 + pw, Yv(I)]], { color: "accent", dash: [4, 3] }); g.text(x0 + pw - 4, Yv(I) + (I > x1 ? 12 : -10), `input I = ${I.toFixed(2)}`, { size: 11, align: "right", color: "accent-ink" });
+          const n = Math.max(2, Math.round(60 * u)); g.line(L.range(n).map((k) => { const s = (dt * k) / 59; return [Xs(s), Yv(I - Math.exp(-f * s) * (I - x1))]; }), { color: "s1", lw: 2.6 });
+          g.text(x0 + 6, Yv(x1) + (I > x1 ? 14 : -12), `x before = ${x1.toFixed(2)}`, { size: 11, align: "left" }); g.text(x0 + pw / 2, y0 + ph + 14, `Δt = ${dt.toFixed(2)} s, x after = ${X[i].toFixed(2)}`, { size: 11.5, color: "ink2", alpha: u, max: pw }); }); } },
+    { how: 3, title: "Irregular gaps: jump exactly Δt ahead", dur: 4,
+      text: "Because the rate is constant within one gap, the step has a closed form: $x\\leftarrow I-(I-x)\\,e^{-f\\Delta t}$. A long gap simply means a larger $\\Delta t$; no fixed clock and no solver steps are needed.",
+      draw(g, p) { const rows = L.range(Math.max(1, jmp - 2), Math.min(NM, jmp + 3)), cols = ["dot", "Δt (s)", "I", "e = I − x", "f (1/s)", "e^(−fΔt)", "new x"], cw = (g.W - 24) / cols.length, rh = Math.min(36, (g.H - 60) / (rows.length + 1));
+        cols.forEach((c, k) => g.text(12 + (k + 0.5) * cw, 22, c, { size: 11.5, bold: true, max: cw - 4 }));
+        rows.forEach((i, r) => { const u = g.seg(p, r * 0.15, r * 0.15 + 0.25), y = 40 + r * rh, a = Math.exp(-Fs[i] * q.dt[i]);
+          g.box(12, y, g.W - 24, rh - 4, { fill: i === jmp ? "accent" : "surface", stroke: i === jmp ? "accent" : "grid", alpha: i === jmp ? 0.15 * u : u, r: 4 });
+          [String(i + 1), q.dt[i].toFixed(3), q.I[i].toFixed(2), Es[i].toFixed(2), Fs[i].toFixed(1), a.toFixed(3), X[i].toFixed(2)].forEach((v, k) => g.text(12 + (k + 0.5) * cw, y + (rh - 4) / 2, v, { size: 12, mono: true, alpha: u, bold: k === 6 })); }); } },
+    { how: 3, title: "The whole signal, against a fixed time constant", dur: 4,
+      text: `Orange: the best fixed running average for this kind of data (time constant ${TC.toFixed(2)} s). It is either jumpy or slow. The liquid state is calm before the jump and follows it at once. Mean squared error on this signal: liquid ${eL.toFixed(3)}, fixed ${eF.toFixed(3)}.`,
+      draw(g, p) { const b = area(g), up = T0 + (TE - T0) * g.seg(p, 0, 0.9); frame(g, b); truth(g, b); meas(g, b, up, [jmp]); stateCurve(g, b, up, "s2", Y, () => 1 / TC); stateCurve(g, b, up);
+        g.chip(b[0] + 6, b[1] + 8, "liquid", { tone: "s1", align: "left" }); g.chip(b[0] + 66, b[1] + 8, `fixed ${TC.toFixed(2)} s`, { tone: "s2", align: "left" }); } },
+    { how: 4, title: "Training shapes the rate curve", dur: 4,
+      text: `All of it is differentiable: the error at every dot is backpropagated through the closed-form steps into the 6-unit network (600 Adam steps in the lab). Dashed: the rate curve before training, solid: after. Training learned "slow for small surprises, fast for big ones" on its own.`,
+      draw(g, p) { const x0 = 60, w = g.W - 90, y0 = 24, h = g.H - 70, Xe = (e) => x0 + ((e + 2.5) / 5) * w, Yt = (tc) => y0 + h * (1 - (Math.log10(tc) + 2.2) / 2.7), u = g.seg(p, 0.2, 0.9);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0.01, 0.1, 1].forEach((v) => g.text(x0 - 6, Yt(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        [-2, -1, 0, 1, 2].forEach((e) => g.text(Xe(e), y0 + h + 12, String(e), { size: 10.5, color: "ink2" })); g.text(x0 + w, y0 + h + 28, "surprise e = I − x", { size: 11, color: "ink2", align: "right" }); g.text(x0, 12, "time constant 1/f in seconds (log)", { size: 12, bold: true, align: "left" });
+        const curve = (Pp) => L.linspace(-2.5, 2.5, 100).map((e) => [Xe(e), Yt(L.clamp(1 / sp(Pp, e), 10 ** -2.2, 10 ** 0.5))]);
+        g.line(curve(P0), { color: "ink2", lw: 2, dash: [5, 4] }); const c1 = curve(PT); g.line(c1.slice(0, Math.max(2, Math.round(u * 100))), { color: "s1", lw: 2.8 });
+        g.chip(x0 + 8, g.H - 14, "before training", { tone: "ink2", align: "left" }); g.chip(x0 + 128, g.H - 14, "after 600 steps", { tone: "s1", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch a liquid neuron run: surprise sets the speed, the state follows", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
