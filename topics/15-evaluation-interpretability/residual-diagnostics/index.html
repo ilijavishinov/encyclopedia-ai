@@ -105,5 +105,65 @@ function draw() {
   L.readout("#ro", { "fitted slope (true 0.5)": L.fmt(A.b, 3), "R²": L.fmt(A.r2, 3), "Breusch–Pagan p": L.fmt(A.bpP, 3), "excess kurtosis": L.fmt(A.kurt, 2), "max Cook's D": L.fmt(A.D[iMax], 2), "|std. residual| > 3": A.r.filter((v) => Math.abs(v) > 3).length });
 }
 gen(); draw();
+
+// ---- mechanism flow: each diagnostic plot built point by point, on the sample the lab draws for the matching scenario (seed 95, n = 80, severity 1) ----
+(() => {
+  const n = 80, tr = (sc, x) => 1 + 0.5 * x + (sc === "curve" ? 0.15 * (x - 5) ** 2 : 0);
+  const make = (sc) => { const R = L.Random(95), Xs = L.range(n).map(() => 10 * R.u());
+    const Ys = Xs.map((x) => (sc === "hetero" ? tr(sc, x) + R.n(0, 0.25 + 0.35 * x) : sc === "heavy" ? tr(sc, x) + R.n() / Math.sqrt(R.gamma(1, 2) / 2) : tr(sc, x) + R.n()));
+    if (sc === "lever") { Xs[0] = 20; Ys[0] = 1 + 0.5 * 20 - 12; } return an(Xs, Ys); };
+  function an(Xs, Ys) { const xb = L.mean(Xs), yb = L.mean(Ys), sxx = L.sum(Xs.map((x) => (x - xb) ** 2)), b = L.sum(Xs.map((x, i) => (x - xb) * (Ys[i] - yb))) / sxx, a = yb - b * xb;
+    const fit = Xs.map((x) => a + b * x), e = Ys.map((y, i) => y - fit[i]), s2 = L.sum(e.map((v) => v * v)) / (n - 2), h = Xs.map((x) => 1 / n + (x - xb) ** 2 / sxx);
+    const r = e.map((v, i) => v / Math.sqrt(s2 * (1 - h[i]))); return { X: Xs, Y: Ys, a, b, fit, e, r, h, D: r.map((v, i) => ((v * v) / 2) * (h[i] / (1 - h[i]))) }; }
+  const C = make("curve"), Hv = make("heavy"), He = make("hetero"), Lv = make("lever");
+  const qq = (A) => A.r.map((v, i) => [v, i]).sort((u, v) => u[0] - v[0]).map(([v, i], k) => ({ i, q: L.normInv((k + 0.625) / (n + 0.25)), r: v }));
+  const QH = qq(Hv), iL = 0, without = (() => { const Xs = Lv.X.slice(1), Ys = Lv.Y.slice(1), xb = L.mean(Xs), yb = L.mean(Ys); const b = L.sum(Xs.map((x, i) => (x - xb) * (Ys[i] - yb))) / L.sum(Xs.map((x) => (x - xb) ** 2)); return { b, a: yb - b * xb }; })();
+  const quad = (() => { const A = L.zeros(3, 3), v = [0, 0, 0]; C.X.forEach((x, i) => { const z = [1, x, x * x]; for (let p = 0; p < 3; p++) { v[p] += z[p] * C.Y[i]; for (let q = 0; q < 3; q++) A[p][q] += z[p] * z[q]; } });
+    const w = L.solve(A, v), fit = C.X.map((x) => w[0] + w[1] * x + w[2] * x * x); return { w, fit, e: C.Y.map((y, i) => y - fit[i]) }; })();
+  const ext = (a, pad = 0.08) => { const lo = Math.min(...a), hi = Math.max(...a), d = (hi - lo || 1) * pad; return [lo - d, hi + d]; }, f2 = (v) => v.toFixed(2);
+  const panel = (g, side, xr, yr, title, xl, yl) => { const w = g.W / 2 - 50, b = { x: side ? g.W / 2 + 34 : 40, y: 26, w, h: g.H - 66 };
+    g.line([[b.x, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis" }); g.text(b.x + b.w / 2, b.y - 12, title, { size: 12, bold: true });
+    g.text(b.x + b.w / 2, b.y + b.h + 13, xl, { size: 10.5, color: "ink2" }); g.text(b.x - 6, b.y + 6, yl, { size: 10.5, color: "ink2", align: "right" });
+    return { X: (v) => b.x + ((v - xr[0]) / (xr[1] - xr[0])) * b.w, Y: (v) => b.y + b.h - ((v - yr[0]) / (yr[1] - yr[0])) * b.h, b }; };
+  const dataPanel = (g, A, title, line = true) => { const P = panel(g, 0, ext(A.X, 0.03), ext(A.Y), title, "x", "y"); if (line) g.line([[P.X(Math.min(...A.X)), P.Y(A.a + A.b * Math.min(...A.X))], [P.X(Math.max(...A.X)), P.Y(A.a + A.b * Math.max(...A.X))]], { color: "s2", lw: 2.2 }); return P; };
+  const mv = (g, from, to, u, tone = "s1", r = 2.8) => { const [x, y] = [g.lerp(from[0], to[0], u), g.lerp(from[1], to[1], u)]; g.dot(x, y, r, { tone, alpha: 0.85 }); };
+  const smoothLine = (g, P, xs, ys, u) => { const xr = ext(xs, 0); const sm = smooth(xs, ys, xr[0], xr[1]); g.line(sm.slice(0, Math.max(2, Math.round(u * sm.length))).map(([a, b]) => [P.X(a), P.Y(b)]), { color: "s2", lw: 2.4 }); };
+  const steps = [
+    { how: 0, title: "Residuals vs fitted: tilt the line flat", dur: 5,
+      text: `Scenario "curvature" (the lab's default sample). Each point moves to (fitted $\\hat y_i$, residual $e_i$): the fitted line becomes the zero line. The smoothed trend is a smile, so a term is missing (here $x^2$).`,
+      draw(g, p) { const D = dataPanel(g, C, "data and straight-line fit"), R = panel(g, 1, ext(C.fit), ext(C.e), "residuals vs fitted", "fitted ŷ", "e"), u = g.seg(p, 0.1, 0.6);
+        g.line([[R.b.x, R.Y(0)], [R.b.x + R.b.w, R.Y(0)]], { color: "ink2", dash: [4, 3] });
+        C.X.forEach((x, i) => { g.dot(D.X(x), D.Y(C.Y[i]), 2.6, { tone: "s1", alpha: 0.35 }); mv(g, [D.X(x), D.Y(C.Y[i])], [R.X(C.fit[i]), R.Y(C.e[i])], u); });
+        if (p > 0.65) smoothLine(g, R, C.fit, C.e, g.seg(p, 0.65, 0.95)); } },
+    { how: 1, title: "Normal Q–Q: sort, then pair with normal quantiles", dur: 5,
+      text: `Scenario "heavy-tailed noise". The ${n} standardized residuals are sorted and the $k$-th smallest is plotted against the $k$-th normal quantile. The middle follows the diagonal; the ends bend away: the tails are heavier than normal.`,
+      draw(g, p) { const D = dataPanel(g, Hv, "data (heavy-tailed noise)"), yr = ext(QH.map((q) => q.r).concat([-3, 3])), Q = panel(g, 1, [-3, 3], yr, "normal Q–Q", "normal quantile", "r");
+        g.line([[Q.X(-3), Q.Y(-3)], [Q.X(3), Q.Y(3)]], { color: "ink2", dash: [4, 3] }); const k = Math.round(g.seg(p, 0.05, 0.85) * n);
+        QH.forEach((o, j) => { const x = Hv.X[o.i]; g.dot(D.X(x), D.Y(Hv.Y[o.i]), 2.6, { tone: "s1", alpha: j < k ? 0.2 : 0.6 }); if (j < k) g.dot(Q.X(o.q), Q.Y(L.clamp(o.r, yr[0], yr[1])), 2.8, { tone: Math.abs(o.r) > 3 ? "s8" : "s1" }); });
+        if (k > 0 && k < n) { const o = QH[k - 1]; g.arrow(D.X(Hv.X[o.i]), D.Y(Hv.Y[o.i]), Q.X(o.q), Q.Y(L.clamp(o.r, yr[0], yr[1])), { bend: 0.15, alpha: 0.6 }); } } },
+    { how: 2, title: "Scale–location: does the spread grow with the level?", dur: 4.5,
+      text: `Scenario "heteroscedastic noise". Plot $\\sqrt{|r_i|}$ against the fitted value. The smoothed trend rises from left to right: the noise grows with the level, so a single error bar is too wide on the left and too narrow on the right.`,
+      draw(g, p) { const D = dataPanel(g, He, "data (noise grows with x)"), sl = He.r.map((v) => Math.sqrt(Math.abs(v))), S = panel(g, 1, ext(He.fit), [0, Math.max(2, ...sl) * 1.05], "scale–location", "fitted ŷ", "√|r|"), u = g.seg(p, 0.1, 0.6);
+        g.line([[S.b.x, S.Y(0.822)], [S.b.x + S.b.w, S.Y(0.822)]], { color: "ink2", dash: [4, 3] });
+        He.X.forEach((x, i) => { g.dot(D.X(x), D.Y(He.Y[i]), 2.6, { tone: "s1", alpha: 0.35 }); mv(g, [D.X(x), D.Y(He.Y[i])], [S.X(He.fit[i]), S.Y(sl[i])], u); });
+        if (p > 0.65) smoothLine(g, S, He.fit, sl, g.seg(p, 0.65, 0.95)); } },
+    { how: 3, title: "Residuals vs leverage: find the point that steers the fit", dur: 5,
+      text: `Scenario "one high-leverage outlier". The point at $x=20$ is far from the others, so its leverage is $h=${f2(Lv.h[iL])}$; with its residual, Cook's distance is ${f2(Lv.D[iL])}, beyond the contour at 1. Refit without it: slope ${f2(Lv.b)} becomes ${f2(without.b)} (true 0.5).`,
+      draw(g, p) { const P0 = dataPanel(g, Lv, "data, fit with and without it"), hm = Math.max(...Lv.h) * 1.1, rr = ext(Lv.r.concat([-3, 3])), V = panel(g, 1, [0, hm], rr, "residuals vs leverage", "leverage h", "r"), u = g.seg(p, 0.05, 0.5);
+        [1, -1].forEach((sg) => g.line(L.linspace(0.01, hm, 60).map((hh) => [V.X(hh), V.Y(L.clamp(sg * Math.sqrt((2 * (1 - hh)) / hh), rr[0], rr[1]))]), { color: "s8", lw: 1.4 }));
+        g.line([[V.b.x, V.Y(0)], [V.b.x + V.b.w, V.Y(0)]], { color: "ink2", dash: [4, 3] });
+        Lv.X.forEach((x, i) => { const t = i === iL ? "s8" : "s1"; g.dot(P0.X(x), P0.Y(Lv.Y[i]), i === iL ? 4.5 : 2.6, { tone: t, alpha: i === iL ? 1 : 0.5 }); mv(g, [P0.X(x), P0.Y(Lv.Y[i])], [V.X(Lv.h[i]), V.Y(Lv.r[i])], u, t, i === iL ? 4.5 : 2.8); });
+        const v = g.seg(p, 0.6, 0.9), xs = ext(Lv.X.slice(1), 0.03); if (v > 0) g.line([[P0.X(xs[0]), P0.Y(without.a + without.b * xs[0])], [P0.X(g.lerp(xs[0], xs[1], v)), P0.Y(without.a + without.b * g.lerp(xs[0], xs[1], v))]], { color: "s3", lw: 2.2, dash: [6, 3] });
+        g.chip(V.X(Lv.h[iL]) - 6, V.Y(Lv.r[iL]) - 16, `Cook's D ${f2(Lv.D[iL])}`, { tone: "s8", align: "right", alpha: g.seg(p, 0.5, 0.7) });
+        g.text(P0.b.x + 6, P0.b.y + P0.b.h - 12, `slope ${f2(Lv.b)} → ${f2(without.b)} without it`, { size: 11.5, align: "left", bold: true, color: "s3", alpha: v }); } },
+    { how: 4, title: "Fix the cause, then look again", dur: 4.5,
+      text: `Back to the curvature sample: add the missing $x^2$ term to the model and recompute the residuals. The smile disappears and the trend stays at 0. The plot changed because the model changed, not the other way round.`,
+      draw(g, p) { const er = ext(C.e.concat(quad.e)), A = panel(g, 0, ext(C.fit), er, "before: straight line", "fitted ŷ", "e"), B = panel(g, 1, ext(quad.fit), er, "after: line + x² term", "fitted ŷ", "e"), u = g.seg(p, 0.15, 0.7);
+        [A, B].forEach((P) => g.line([[P.b.x, P.Y(0)], [P.b.x + P.b.w, P.Y(0)]], { color: "ink2", dash: [4, 3] }));
+        C.X.forEach((x, i) => { g.dot(A.X(C.fit[i]), A.Y(C.e[i]), 2.6, { tone: "s1", alpha: 0.7 }); mv(g, [A.X(C.fit[i]), A.Y(C.e[i])], [B.X(quad.fit[i]), B.Y(quad.e[i])], u); });
+        smoothLine(g, A, C.fit, C.e, 1); if (p > 0.72) smoothLine(g, B, quad.fit, quad.e, g.seg(p, 0.72, 0.95)); } },
+  ];
+  L.flow({ title: "Watch the four residual plots being built", steps, height: (w) => Math.max(300, Math.min(330, w * 0.46)) });
+})();
 </script>
 </body></html>

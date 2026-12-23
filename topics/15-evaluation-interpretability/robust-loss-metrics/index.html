@@ -92,5 +92,63 @@ function draw() {
   L.readout("#ro", { mean: L.fmt(mean, 3), median: L.fmt(med, 3), [`${Math.round(ui.v.tau * 100)}% quantile`]: L.fmt(qt, 3), "best under squared": L.fmt(opts.sq, 3), "absolute": L.fmt(opts.abs, 3), [`Huber δ=${ui.v.delta}`]: L.fmt(opts.huber, 3), "log-cosh": L.fmt(opts.lc, 3), [`pinball τ=${ui.v.tau}`]: L.fmt(opts.pin, 3) });
 }
 gen(); draw();
+
+// ---- mechanism flow: the best constant forecast under each loss, found by sliding c over 11 of the lab's skewed outcomes at load ----
+(() => {
+  let k0 = 0; const gap = (k) => { const s = Y.slice(k, k + 11).sort((a, b) => a - b); return L.mean(s) - s[5]; }; while (k0 < 300 && gap(k0) < 0.25) k0++;
+  const ys = Y.slice(k0, k0 + 11).sort((a, b) => a - b), n = ys.length, T = 0.75, f2 = (v) => v.toFixed(2);
+  const LS = { sq: [(e) => 0.5 * e * e, "s1", "squared ½e²"], abs: [(e) => Math.abs(e), "s2", "absolute |e|"], pin: [(e) => Math.max(T * e, (T - 1) * e), "s5", `pinball τ = ${T}`] };
+  const lo = ys[0] - 0.4, hi = ys[n - 1] + 0.4, CS = L.linspace(lo, hi, 241), tot = (k, c) => L.sum(ys.map((y) => LS[k][0](y - c)));
+  const curve = Object.fromEntries(Object.keys(LS).map((k) => [k, CS.map((c) => tot(k, c))])), best = Object.fromEntries(Object.keys(LS).map((k) => [k, CS[L.argmin(curve[k])]]));
+  const mean = L.mean(ys), med = ys[5], q = ys[8]; Object.assign(best, { sq: mean, abs: med, pin: q }); // exact minimisers (checked on the grid above)
+  const nx = (g) => ({ x: 30, w: g.W - 60, y: 120 }), NX = (g, v) => nx(g).x + ((v - lo) / (hi - lo)) * nx(g).w;
+  function line(g, marks = []) { const a = nx(g); g.line([[a.x, a.y], [a.x + a.w, a.y]], { color: "axis" });
+    for (let t = Math.ceil(lo); t <= hi; t++) g.text(NX(g, t), a.y + 12, String(t), { size: 10.5, color: "ink2" });
+    g.text(a.x + a.w, a.y + 26, "delivery time y (days)", { size: 10.5, color: "ink2", align: "right" });
+    ys.forEach((y) => g.dot(NX(g, y), a.y - 5, 4.5, { tone: "ink2" }));
+    marks.forEach(([v, s, tn, al, row]) => { if (al <= 0) return; g.line([[NX(g, v), a.y + 30], [NX(g, v), a.y - 90]], { color: tn, lw: 1.6, dash: [4, 3], alpha: al }); g.chip(NX(g, v), a.y + 44 + row * 22, s, { tone: tn, alpha: al }); }); }
+  function slide(k, p) { const [rho, tn] = LS[k], u = g0.seg(p, 0.05, 0.75), idx = Math.round(u * (CS.length - 1)), c = p > 0.75 ? g0.lerp(CS[idx], best[k], g0.seg(p, 0.78, 0.95)) : CS[idx]; return { rho, tn, idx, c }; }
+  let g0 = null;
+  function drawSlide(g, k, p, extra) { g0 = g; const { rho, tn, idx, c } = slide(k, p), a = nx(g), mxl = 1.3 * Math.max(...ys.map((y) => rho(y - best[k])));
+    line(g); ys.forEach((y) => { const v = rho(y - c), h = Math.min(84, (v / mxl) * 70); g.box(NX(g, y) - 4, a.y - 10 - h, 8, h, { tone: tn, r: 2, lw: 1 }); });
+    g.line([[NX(g, c), a.y + 6], [NX(g, c), a.y - 92]], { color: "ink", lw: 2 }); g.chip(NX(g, c), a.y - 100, `c = ${f2(c)}`, { tone: "ink" });
+    const top = a.y + 44, h = g.H - top - 12, cv = curve[k], mx = Math.max(...cv), mn = Math.min(...cv), CY = (v) => top + h - ((v - mn) / (mx - mn)) * h;
+    g.line([[a.x, top], [a.x, top + h]], { color: "axis" }); g.text(a.x + 4, top + 4, `total loss Σρ(y − c)`, { size: 10.5, color: "ink2", align: "left" });
+    g.line(CS.slice(0, idx + 1).map((cc, i) => [NX(g, cc), CY(cv[i])]), { color: tn, lw: 2.4 });
+    if (p > 0.8) { g.dot(NX(g, best[k]), CY(tot(k, best[k])), 5.5, { tone: tn }); g.chip(NX(g, best[k]) + 8, CY(mn) - 14, `minimum at ${f2(best[k])} ${extra}`, { tone: tn, align: NX(g, best[k]) > g.W * 0.6 ? "right" : "left", alpha: g.seg(p, 0.85, 1) }); } }
+  const sc = (k, c) => tot(k, c) / n, forecasts = [["mean", mean], ["median", med], [`${T * 100}% quantile`, q]];
+  const steps = [
+    { how: 0, title: "One uncertain outcome, three possible summaries", dur: 3.5,
+      text: `11 consecutive outcomes of the lab's skewed sample at load (outcomes ${k0 + 1}–${k0 + 11}). A single forecast must summarise them: the mean ${f2(mean)} (pulled up by the long ones), the median ${f2(med)}, or the ${T * 100}% quantile ${f2(q)} (this flow uses $\\tau=${T}$, the lab ${ui.v.tau}).`,
+      draw(g, p) { line(g, [[mean, `mean ${f2(mean)}`, "s1", g.seg(p, 0.2, 0.45), 0], [med, `median ${f2(med)}`, "s2", g.seg(p, 0.4, 0.65), 1], [q, `${T * 100}% quantile ${f2(q)}`, "s5", g.seg(p, 0.6, 0.85), 2]]); } },
+    { how: 1, title: "Each loss prices an error differently", dur: 3.5,
+      text: `Squared loss grows fast for big errors; absolute loss grows evenly; pinball with $\\tau=${T}$ charges ${T} per unit when the outcome is above the forecast and ${f2(1 - T)} when below.`,
+      draw(g, p) { const x0 = 50, w = g.W - 100, top = 30, h = g.H - 80, E = 3, X = (e) => x0 + ((e + E) / (2 * E)) * w, Yv = (v) => top + h - (v / 3) * h;
+        g.line([[x0, top + h], [x0 + w, top + h]], { color: "axis" }); g.line([[X(0), top], [X(0), top + h]], { color: "axis" });
+        [-3, -2, -1, 0, 1, 2, 3].forEach((e) => g.text(X(e), top + h + 12, String(e), { size: 10.5, color: "ink2" })); g.text(x0 + w / 2, top + h + 28, "error e = y − c", { size: 10.5, color: "ink2" });
+        Object.keys(LS).forEach((k, j) => { const [rho, tn, nm] = LS[k], u = g.seg(p, 0.1 + 0.25 * j, 0.4 + 0.25 * j), es = L.linspace(-E, -E + 2 * E * u, 80);
+          g.line(es.map((e) => [X(e), Yv(Math.min(3.2, rho(e)))]).filter(([, y]) => y >= top - 4), { color: tn, lw: 2.6 }); g.chip(x0 + 10, top + 6 + j * 24, nm, { tone: tn, align: "left", alpha: u > 0 ? 1 : 0 }); }); } },
+    { how: 2, title: "Minimise squared loss: you get the mean", dur: 5,
+      text: `Slide a constant forecast $c$ across and add up $\\tfrac12(y-c)^2$ over the 11 outcomes (bars: each outcome's share). The total is lowest at ${f2(best.sq)}, the mean: the long delays pull it up.`,
+      draw(g, p) { drawSlide(g, "sq", p, "= mean"); } },
+    { how: 2, title: "Minimise absolute loss: you get the median", dur: 5,
+      text: `With $|y-c|$ every unit costs the same, so the best $c$ has as many outcomes above as below: ${f2(best.abs)}, the 6th of 11, the median. How long the long delays are no longer matters.`,
+      draw(g, p) { drawSlide(g, "abs", p, "= median"); } },
+    { how: 2, title: "Minimise pinball loss: you get the quantile", dur: 5,
+      text: `Under-forecasting costs ${T} per unit, over-forecasting ${f2(1 - T)}. The total is lowest at ${f2(best.pin)}, the 9th of 11 sorted outcomes: 9 of the 11 outcomes lie at or below it.`,
+      draw(g, p) { drawSlide(g, "pin", p, `= ${T * 100}% quantile`); } },
+    { how: 3, title: "Evaluate with the same loss you asked for", dur: 4,
+      text: `Mean loss per outcome for each forecast (rows) under each metric (columns). Each metric crowns its own summary (ringed). Scoring the median forecast with squared error calls it worse than the mean, although it did exactly what was asked.`,
+      draw(g, p) { const ks = Object.keys(LS), x0 = 20, cw = (g.W - 40) / 4, rh = 44, y0 = 50;
+        ks.forEach((k, j) => g.text(x0 + (j + 1.5) * cw, y0 - 22, LS[k][2], { size: 12, bold: true, color: LS[k][1], max: cw - 4 }));
+        forecasts.forEach(([nm, c], r) => { const y = y0 + r * rh, u = g.seg(p, 0.1 + 0.25 * r, 0.35 + 0.25 * r);
+          g.text(x0 + 0.5 * cw, y + rh / 2, `${nm} (${f2(c)})`, { size: 12, bold: true, alpha: u, max: cw - 4 });
+          ks.forEach((k, j) => { const v = sc(k, c), isBest = forecasts.every(([, c2]) => sc(k, c2) >= v - 1e-12);
+            g.box(x0 + (j + 1) * cw + 4, y + 4, cw - 8, rh - 8, { tone: isBest ? LS[k][1] : null, fill: isBest ? null : "surface", stroke: isBest ? LS[k][1] : "grid", alpha: u, lw: isBest ? 2.5 : 1, glow: isBest && p > 0.9 ? 1 : 0 });
+            g.text(x0 + (j + 1.5) * cw, y + rh / 2, v.toFixed(3), { size: 13, mono: true, bold: isBest, alpha: u }); }); });
+        g.text(g.W / 2, y0 + 3 * rh + 26, "lower is better; each column is one metric", { size: 11, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch each loss pick its own best forecast", steps, height: (w) => Math.max(310, Math.min(340, w * 0.47)) });
+})();
 </script>
 </body></html>

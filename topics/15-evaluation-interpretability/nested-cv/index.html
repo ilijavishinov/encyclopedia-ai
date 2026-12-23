@@ -133,5 +133,88 @@ function draw() {
   L.readout("#ro", { "non-nested @200": L.fmt(NC.non.m[7], 3), "nested @200": L.fmt(NC.nest.m[7], 3), "true @200": L.fmt(NC.tru.m[7], 3), "TS: random k-fold": L.fmt(TS.m.random, 3), "blocked + gap": L.fmt(TS.m.blocked, 3), "forward chaining": L.fmt(TS.m.forward, 3), "true future": L.fmt(TS.m.future, 3) });
 }
 selection(); timeSeries(); draw();
+
+// ---- mechanism flow: nested CV by hand on a small pure-noise sample, then forward chaining on the lab's first series ----
+(() => {
+  const n = 60, M = 20, KO = 5, y = L.range(n).map((i) => i % 2);
+  function run(seed) {
+    const R = L.Random(seed), X = L.range(M).map(() => L.range(n).map(() => R.n())), a = new Array(n);
+    R.shuffle(L.range(n)).forEach((i, r) => (a[i] = r % KO));
+    const fit = (j, idx) => { const m = [0, 1].map((c) => L.mean(idx.filter((i) => y[i] === c).map((i) => X[j][i]))); return { t: (m[0] + m[1]) / 2, s: m[1] >= m[0] ? 1 : -1 }; };
+    const acc = (j, m, idx) => L.mean(idx.map((i) => +((m.s * (X[j][i] - m.t) > 0 ? 1 : 0) === y[i])));
+    const cv = (j, idx, f) => { let h = 0; for (let k = 0; k < KO; k++) { const va = idx.filter((i) => f[i] === k); h += acc(j, fit(j, idx.filter((i) => f[i] !== k)), va) * va.length; } return h / idx.length; };
+    const ALL = L.range(n), non = L.range(M).map((j) => cv(j, ALL, a)), best = L.argmax(non);
+    const outer = L.range(KO).map((o) => { const tr = ALL.filter((i) => a[i] !== o), te = ALL.filter((i) => a[i] === o), b = []; tr.forEach((i, r) => (b[i] = r % KO));
+      const inner = L.range(M).map((j) => cv(j, tr, b)), w = L.argmax(inner); return { inner, w, acc: acc(w, fit(w, tr), te) }; });
+    return { seed, a, non, best, outer, nest: L.mean(outer.map((o) => o.acc)) };
+  }
+  let S = null; for (let s = 1; s < 80 && !S; s++) { const r = run(s); if (r.non[r.best] >= 0.65 && Math.abs(r.nest - 0.5) <= 0.04) S = r; } S ||= run(1);
+  const f2 = (v) => v.toFixed(2), wins = S.outer.map((o) => o.w + 1);
+  // forward chaining on the lab's first series (autocorrelation at load)
+  const ys = TS.y, FO = splits("forward", L.Random(5)), fe = FO.map((sp) => L.mean(sp.val.map((t) => (ys[t] - knn(ys, sp.mask, t)) ** 2)));
+  const strip = (g, y0, { hold = -1, dimAll = false } = {}) => { const bw = (g.W - 24) / KO, cw = (bw - 10) / 12;
+    for (let k = 0; k < KO; k++) { const x = 12 + k * bw, out = k === hold;
+      g.box(x, y0, bw - 6, 30, { tone: hold < 0 ? "ink2" : out ? "s2" : "s1", alpha: dimAll ? 0.4 : 1, r: 5 });
+      g.text(x + (bw - 6) / 2, y0 - 9, hold < 0 ? `fold ${k + 1}` : out ? `fold ${k + 1}: locked away` : `fold ${k + 1}`, { size: 11, color: out ? "s2" : "ink2", bold: out });
+      L.range(n).filter((i) => S.a[i] === k).forEach((i, r) => g.dot(x + 4 + (r + 0.5) * cw, y0 + 15, Math.min(4, cw * 0.35), { tone: "ink", fill: y[i] ? "ink" : "surface", stroke: "ink", lw: 1, alpha: dimAll ? 0.4 : 1 })); } };
+  const bars = (g, vals, { x0 = 46, y0 = 100, w, h, hl = -1, u = 1, tone = "s1", label = "" }) => { const bw = w / M, Y = (v) => y0 + h - ((v - 0.3) / 0.5) * h;
+    [0.3, 0.5, 0.7].forEach((v) => g.text(x0 - 6, Y(v), f2(v), { size: 10.5, align: "right", color: "ink2" }));
+    g.line([[x0, Y(0.5)], [x0 + w, Y(0.5)]], { color: "ink", dash: [5, 4], lw: 1.2 }); g.text(x0 + w + 4, Y(0.5), "truth 0.50", { size: 10.5, align: "left", color: "ink2" });
+    vals.forEach((v, j) => { const vv = 0.3 + (Math.max(0.3, v) - 0.3) * u; g.box(x0 + j * bw + 1.5, Y(vv), bw - 3, Y(0.3) - Y(vv), { tone: j === hl ? tone : "neutral", r: 2, lw: j === hl ? 2 : 1 });
+      if (j % 2 === 0 || M <= 12) g.text(x0 + (j + 0.5) * bw, Y(0.3) + 9, String(j + 1), { size: 10.5, color: "ink2" }); });
+    if (label) g.text(x0 + w / 2, Y(0.3) + 24, label, { size: 11, color: "ink2" });
+    return (j) => [x0 + (j + 0.5) * bw, Y(vals[j])]; };
+  const bh = (g) => g.H - 160;
+  const steps = [
+    { how: 0, title: "Split the data into 5 outer folds", dur: 3,
+      text: `An own sample like the lab's top plot: ${n} cases (filled = class 1), ${M} configurations, each a one-feature classifier on a pure-noise feature, so every true accuracy is 0.50. The cases are dealt into 5 folds of 12.`,
+      draw(g, p) { strip(g, 40); g.wrap(12, 100, `configurations to choose from: features 1 … ${M}, all pure noise`, g.W - 24, { size: 12.5, alpha: g.seg(p, 0.4, 0.7) });
+        L.range(M).forEach((j) => g.chip(12 + (j % 10) * ((g.W - 24) / 10), 140 + Math.floor(j / 10) * 28, `feature ${j + 1}`, { tone: "ink2", align: "left", alpha: g.seg(p, 0.5 + j * 0.02, 0.6 + j * 0.02) })); } },
+    { title: "The trap: report the best plain CV score", dur: 3.5,
+      text: `Ordinary 5-fold CV of all ${M} features on all ${n} cases, then keep the best: feature ${S.best + 1} scores ${f2(S.non[S.best])}. It is the luckiest of 20 noisy scores; its true accuracy is 0.50. The search and the score used the same folds.`,
+      draw(g, p) { strip(g, 40, { dimAll: true }); const w = g.W * 0.62, at = bars(g, S.non, { w, h: bh(g), hl: g.seg(p, 0.6, 0.7) > 0 ? S.best : -1, u: g.seg(p, 0, 0.55), tone: "s8", label: "plain CV accuracy of each feature" });
+        if (p > 0.65) { const [x, yy] = at(S.best); g.chip(x, yy - 14, `best ${f2(S.non[S.best])}`, { tone: "s8", alpha: g.seg(p, 0.65, 0.8) }); }
+        g.wrap(w + 70, 110, `reported: ${f2(S.non[S.best])}`, g.W - w - 80, { size: 14, bold: true, color: "s8", alpha: g.seg(p, 0.8, 1) });
+        g.wrap(w + 70, 140, "true: 0.50", g.W - w - 80, { size: 13, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: "Outer fold 1: lock it away, tune on the rest", dur: 4,
+      text: `Fold 1 is hidden. On the other 48 cases a complete inner 5-fold CV scores all ${M} features again and picks a winner: feature ${wins[0]} (inner score ${f2(S.outer[0].inner[S.outer[0].w])}). The winner is refitted on those 48 cases.`,
+      draw(g, p) { strip(g, 40, { hold: 0 }); const o = S.outer[0], w = g.W * 0.62, at = bars(g, o.inner, { w, h: bh(g), hl: p > 0.6 ? o.w : -1, u: g.seg(p, 0.1, 0.55), label: "inner CV accuracy, 48 cases only" });
+        if (p > 0.6) { const [x, yy] = at(o.w); g.chip(x, yy - 14, `winner: ${o.w + 1}`, { tone: "s1", alpha: g.seg(p, 0.6, 0.75) }); }
+        g.wrap(w + 70, 110, `inner search never sees fold 1`, g.W - w - 80, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 2, title: "Score the winner on the untouched fold", dur: 3.5,
+      text: `Feature ${wins[0]}, refitted on 48 cases, now predicts the 12 locked-away cases: accuracy ${f2(S.outer[0].acc)}. Its inner score was the best of 20 lucky draws; this one is not, because fold 1 played no part in choosing it.`,
+      draw(g, p) { strip(g, 40, { hold: 0 }); const o = S.outer[0], x0 = 12, bw = (g.W - 24) / KO, u = g.seg(p, 0.1, 0.5);
+        const pt = g.along([[g.W / 2, 150], [x0 + (bw - 6) / 2, 90]], u); g.chip(pt[0], pt[1], `model: feature ${o.w + 1}`, { tone: "s1" });
+        g.text(g.W / 2, 200, `inner CV score (used to choose): ${f2(o.inner[o.w])}`, { size: 13, color: "ink2", alpha: g.seg(p, 0.5, 0.7) });
+        g.text(g.W / 2, 230, `score on locked fold 1: ${Math.round(o.acc * 12)} of 12 right = ${f2(o.acc)}`, { size: 15, bold: true, color: "s2", alpha: g.seg(p, 0.65, 0.9) }); } },
+    { how: 2, title: "Repeat for every outer fold, then average", dur: 5,
+      text: `Each outer fold reruns the whole search, so the winner can change: features ${wins.join(", ")}. The 5 outer scores average to ${f2(S.nest)}, close to the truth 0.50, while the plain best score said ${f2(S.non[S.best])}.`,
+      draw(g, p) { const k = Math.min(KO - 1, Math.floor(g.seg(p, 0, 0.8) * KO)); strip(g, 40, { hold: k });
+        const tx = 40, cw = (g.W - 80) / 6, ty = 110;
+        g.text(tx, ty, "outer fold", { size: 12, align: "left", bold: true }); g.text(tx, ty + 30, "inner winner", { size: 12, align: "left", color: "ink2" }); g.text(tx, ty + 60, "outer score", { size: 12, align: "left", color: "ink2" });
+        for (let o = 0; o <= k; o++) { const x = tx + (o + 1.5) * cw; g.text(x, ty, String(o + 1), { size: 12.5, bold: true }); g.text(x, ty + 30, `feature ${wins[o]}`, { size: 12, max: cw - 4 }); g.text(x, ty + 60, f2(S.outer[o].acc), { size: 13, mono: true, color: "s2", bold: true }); }
+        const u = g.seg(p, 0.85, 1);
+        g.box(tx, ty + 90, g.W - 2 * tx, 40, { tone: "s1", alpha: u, text: `nested estimate = mean = ${f2(S.nest)}     vs. plain best CV ${f2(S.non[S.best])}`, size: 13.5 }); } },
+    { how: 3, title: "Time series: train on the past, test the next 20 days", dur: 5,
+      text: `The lab's first series (autocorrelation 0.95 at load). Each origin trains on all days before it and forecasts the next 20 with the 5-nearest-days model; the origin moves 140 → 220. Errors per origin: ${fe.map(f2).join(", ")}, mean ${f2(L.mean(fe))}.`,
+      draw(g, p) { const k = Math.min(FO.length - 1, Math.floor(g.seg(p, 0, 0.85) * FO.length)), sp = FO[k], vs = new Set(sp.val), x0 = 36, w = g.W - 48, top = 30, h = g.H - 120;
+        const X = (t) => x0 + (t / (T + H)) * w, Yv = (v) => top + h / 2 - (v / 3) * (h / 2);
+        g.line(L.range(T + H).map((t) => [X(t), Yv(ys[t])]), { color: "axis", lw: 1 });
+        for (let t = 0; t < T + H; t++) g.dot(X(t), Yv(ys[t]), 2.2, { tone: vs.has(t) ? "s2" : t < T && sp.mask[t] ? "s1" : "neutral" });
+        sp.val.forEach((t) => g.dot(X(t), Yv(knn(ys, sp.mask, t)), 2, { tone: "ink" }));
+        g.line([[X(sp.val[0]), top], [X(sp.val[0]), top + h]], { color: "ink", dash: [4, 3], lw: 1 }); g.text(X(sp.val[0]), top - 10, `origin ${sp.val[0]}`, { size: 11, bold: true });
+        g.text(X(T + H / 2), top + h + 12, "future", { size: 10.5, color: "ink2" });
+        for (let q = 0; q <= k; q++) g.chip(x0 + 110 + q * ((w - 110) / 5), g.H - 50, `${FO[q].val[0]}: ${f2(fe[q])}`, { tone: q === k ? "s2" : "ink2", align: "left" });
+        g.text(x0, g.H - 50, "MSE per origin:", { size: 11.5, align: "left", bold: true });
+        g.text(x0, g.H - 20, "training (past only)", { size: 11, align: "left", color: "s1", bold: true }); g.text(x0 + 150, g.H - 20, "forecast window", { size: 11, align: "left", color: "s2", bold: true }); g.text(x0 + 280, g.H - 20, "black = forecast", { size: 11, align: "left", color: "ink2" }); } },
+    { how: 4, title: "The model you ship: tune once on everything", dur: 3,
+      text: `For the final model, run the inner search once on all ${n} cases (it picks feature ${S.best + 1}) and refit. Report the nested estimate ${f2(S.nest)} for it: that number describes the whole "tune, then fit" procedure, not this one lucky winner.`,
+      draw(g, p) { strip(g, 40); const w = g.W * 0.62; bars(g, S.non, { w, h: bh(g), hl: S.best, label: "search on all 60 cases" });
+        g.wrap(w + 70, 100, `ship: feature ${S.best + 1}`, g.W - w - 80, { size: 13.5, bold: true, alpha: g.seg(p, 0.3, 0.6) });
+        g.wrap(w + 70, 130, `quote: ${f2(S.nest)} (nested)`, g.W - w - 80, { size: 13.5, bold: true, color: "s1", alpha: g.seg(p, 0.5, 0.8) });
+        g.wrap(w + 70, 160, `not ${f2(S.non[S.best])}`, g.W - w - 80, { size: 13, color: "s8", alpha: g.seg(p, 0.7, 1) }); } },
+  ];
+  L.flow({ title: "Watch nested CV and forward chaining run", steps, height: (w) => Math.max(300, Math.min(320, w * 0.45)) });
+})();
 </script>
 </body></html>
