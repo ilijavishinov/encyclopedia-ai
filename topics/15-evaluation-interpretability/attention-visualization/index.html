@@ -129,5 +129,85 @@ function draw() {
   L.readout("#ro", { "this review is": `${f.p > 0.5 ? "positive" : "negative"} (p = ${f.p.toFixed(2)})`, "accuracy on new reviews": L.pct(evalR.acc, 1), "attention on opinion words + not": L.pct(evalR.ka, 0), "share of the effect on these words": L.pct(evalR.ke, 0), "top word is the same": L.pct(evalR.top, 0) });
 }
 train(); draw();
+
+// ---- mechanism flow: the opening review through the model trained at load (mixing on, λ = 0), then the hide-one-word test ----
+(() => {
+  const Q = P, words = SENT[0].split(" "), s = words.map((w) => ID[w]), n = s.length;
+  const p0 = forward(Q, s, true), H = L.range(n).map((t) => Array.from(bH.subarray(t * HD, t * HD + HD))), a = Array.from(bA.subarray(0, n)), z = Array.from(bZ);
+  const sc = H.map((h) => L.sum(h.map((v, j) => v * Q.u[j]))), logit = Q.c[0] + L.sum(z.map((v, j) => v * Q.w[j]));
+  const pk = L.range(n).map((i) => forward(Q, without(s, i), true)), eff = pk.map((q) => Math.abs(q - p0));
+  const maps = SENT.map((t) => { const ws = t.split(" "); forward(Q, ws.map((w) => ID[w]), true); return { ws, a: Array.from(bA.subarray(0, ws.length)) }; });
+  const ta = L.argmax(a), nb = ta + 1, big = L.range(n).filter((i) => eff[i] > 0.5), te = big.includes(nb) ? nb : L.argmax(eff), amax = Math.max(...maps.flatMap((m) => m.a));
+  const byA = L.range(n).sort((i, j) => a[j] - a[i]), byE = L.range(n).sort((i, j) => eff[j] - eff[i]);
+  const lab = (q) => (q > 0.5 ? "positive" : "negative");
+  const X = (g, i) => 20 + ((g.W - 40) * (i + 0.5)) / n, BW = (g) => Math.min(84, (g.W - 40) / n - 12);
+  const row = (g, y, { hide = -1, alpha = 1, hl = -1 } = {}) => words.forEach((w, i) => g.box(X(g, i) - BW(g) / 2, y, BW(g), 28, { text: i === hide ? "…" : w, tone: i === hl ? "accent" : null, size: 13, bold: isKey(s[i]), alpha, color: i === hide ? "ink2" : "ink" }));
+  const cols = (g, al = () => 1) => H.forEach((h, t) => g.matrix(X(g, t) - 11, 96, 22, 112, h.map((v) => [v]), { lo: -1, hi: 1, tone: "s4", alpha: al(t) }));
+  const steps = [
+    { how: 0, title: "Words become vectors and mix with their neighbours", dur: 4.5,
+      text: `Each word gets an embedding. The lab's mixing layer then combines it with its left and right neighbour into a vector $h_t$ of 8 numbers. So $h$ at "${words[ta]}" is built from "${words[ta - 1]}", "${words[ta]}" and "${words[ta + 1]}".`,
+      draw(g, p) {
+        g.text(20, 14, "words of the opening review", { size: 11.5, align: "left", color: "ink2" }); row(g, 30);
+        g.text(20, 84, "mixed vectors h_t (8 numbers each)", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.05, 0.15) });
+        const act = p > 0.9 ? ta : Math.min(n - 1, Math.floor(Math.max(0, p - 0.1) / 0.13));
+        cols(g, (t) => g.seg(p, 0.1 + 0.13 * t, 0.2 + 0.13 * t));
+        const u = p > 0.9 ? g.seg(p, 0.9, 1) : g.seg(p, 0.1 + 0.13 * act, 0.2 + 0.13 * act);
+        [act - 1, act, act + 1].filter((k) => k >= 0 && k < n).forEach((k) => g.arrow(X(g, k), 60, X(g, act), 94, { p: u, color: k === act ? "ink" : "s4", lw: 2 }));
+        g.text(g.W / 2, 262, "h_t = tanh( M · [ e(left), e(word), e(right) ] + b )", { size: 12.5, mono: true, alpha: g.seg(p, 0.6, 0.8) });
+        if (p > 0.9) g.text(X(g, ta), 222, `h at "${words[ta]}" knows "${words[ta + 1]}"`, { size: 12, bold: true, color: "accent-ink", alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 1, title: "Score every position, softmax into weights", dur: 4,
+      text: `Each vector is scored against the query, $s_t=u\\cdot h_t$. Softmax turns the scores into weights that add up to 100%. "${words[ta]}" gets ${L.pct(a[ta], 0)}, "${words[te]}" only ${L.pct(a[te], 0)}.`,
+      draw(g, p) {
+        row(g, 30, { alpha: 0.6 }); cols(g);
+        H.forEach((_, t) => { const x = X(g, t), u = g.seg(p, 0.05 + 0.06 * t, 0.2 + 0.06 * t), v = g.seg(p, 0.5, 0.85), bh = 66 * (a[t] / a[ta]);
+          g.text(x, 224, `s = ${sc[t].toFixed(1)}`, { size: 12, mono: true, alpha: u });
+          g.box(x - 16, 330 - bh * v, 32, Math.max(1, bh * v), { tone: "s1", fill: "s1", r: 3, alpha: v });
+          g.text(x, 322 - bh * v, L.pct(a[t], 0), { size: 12, bold: true, alpha: g.seg(p, 0.8, 1) }); });
+        g.text(20, 246, "softmax ↓", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.45, 0.55) });
+      } },
+    { how: 1, title: "Weighted average, then the prediction", dur: 4,
+      text: `The vectors are averaged with these weights, $z=\\sum_t\\alpha_t h_t$, so $z$ is mostly the vector at "${words[ta]}". The classifier gives $p=\\sigma(w\\cdot z+b)=\\sigma(${logit.toFixed(1)})=${p0.toFixed(2)}$: ${lab(p0)}.`,
+      draw(g, p) {
+        row(g, 30, { alpha: 0.6 }); cols(g, (t) => 0.15 + 0.85 * (a[t] / a[ta]));
+        const zx = g.W / 2 - 80, zy = 262;
+        H.forEach((_, t) => g.arrow(X(g, t), 212, g.W / 2, zy - 4, { p: g.seg(p, 0, 0.5), color: "s1", lw: 0.6 + 6 * a[t], alpha: 0.3 + 0.7 * (a[t] / a[ta]) }));
+        g.matrix(zx, zy, 160, 20, [z], { lo: -1, hi: 1, tone: "s4", alpha: g.seg(p, 0.4, 0.6) });
+        g.text(zx - 10, zy + 10, "z =", { size: 13, align: "right", mono: true, alpha: g.seg(p, 0.4, 0.6) });
+        g.chip(g.W / 2, 316, `p(positive) = ${p0.toFixed(2)}  →  ${lab(p0)}`, { tone: p0 > 0.5 ? "good" : "bad", size: 13, alpha: g.seg(p, 0.7, 0.9) });
+      } },
+    { how: 2, title: "Draw the weights as an attention map", dur: 3.5,
+      text: "The map colours each word by its weight. Here are the lab's five reviews, all scored by the same model. The darkest word looks like the reason for the answer.",
+      draw(g, p) {
+        const rh = Math.min(60, (g.H - 30) / maps.length), sw = (g.W - 40) / Math.max(...maps.map((m) => m.ws.length));
+        maps.forEach((m, r) => m.ws.forEach((w, i) => { const u = g.seg(p, 0.05 + 0.12 * r, 0.3 + 0.12 * r), y = 16 + r * rh;
+          g.box(20 + i * sw + 4, y, sw - 8, rh - 10, { fill: g.a("s1", 0.06 + 0.5 * (m.a[i] / amax)), stroke: r === 0 ? "ink" : "axis", text: w, sub: L.pct(m.a[i], 0), size: 12.5, alpha: u, bold: isKey(ID[w]) }); }));
+      } },
+    { how: 3, title: "Check: hide one word at a time", dur: 5,
+      text: `Each word in turn is replaced by a blank and the model runs again. Hiding "${words[ta]}" moves $p$ by only ${eff[ta].toFixed(2)}. Hiding "${words[te]}" moves it by ${eff[te].toFixed(2)}, to ${pk[te].toFixed(2)} (${lab(pk[te])})${big.length > 1 ? `; ${big.filter((i) => i !== te).map((i) => `"${words[i]}"`).join(", ")} matters as much` : ""}.`,
+      draw(g, p) {
+        const y0 = g.H * 0.42, k = Math.min(n - 1, Math.floor(g.seg(p, 0.05, 0.9) * n)), hide = p >= 0.95 ? -1 : k;
+        g.text(20, 14, `full review: p = ${p0.toFixed(2)}`, { size: 12, align: "left", bold: true });
+        row(g, y0, { hide });
+        words.forEach((_, i) => { const x = X(g, i), ah = 80 * (a[i] / a[ta]);
+          g.box(x - 14, y0 - 8 - ah, 28, Math.max(1, ah), { fill: "s1", stroke: "s1", r: 3, alpha: 0.85 });
+          if (i <= k) { const eh = 90 * eff[i];
+            g.box(x - 14, y0 + 36, 28, Math.max(1, eh), { fill: "s2", stroke: "s2", r: 3, alpha: 0.85 });
+            g.text(x, y0 + 50 + eh, eff[i].toFixed(2), { size: 12, bold: true });
+            g.text(x, y0 + 66 + eh, `p = ${pk[i].toFixed(2)}`, { size: 11, color: "ink2" }); } });
+        const cw = g.chip(g.W - 20, 16, "change of p when hidden", { tone: "s2", align: "right", size: 11 }); g.chip(g.W - 28 - cw, 16, "attention", { tone: "s1", align: "right", size: 11 });
+      } },
+    { how: 4, title: "Compare the two rankings", dur: 4,
+      text: `Attention ranks "${words[ta]}" first; the effect ranks ${big.map((i) => `"${words[i]}"`).join(" and ")} first. Trust the effect: the vector at "${words[ta]}" carried the "${words[nb]}" from its neighbour. The weight only shows which position was read.`,
+      draw(g, p) {
+        const lx = g.W * 0.18, rx = g.W * 0.62, bw = g.W * 0.2, rh = Math.min(40, (g.H - 60) / n);
+        g.text(lx + bw / 2, 16, "ranked by attention", { size: 12.5, bold: true, color: "s1" }); g.text(rx + bw / 2, 16, "ranked by effect", { size: 12.5, bold: true, color: "s2" });
+        byA.forEach((i, r) => g.box(lx, 34 + r * rh, bw, rh - 8, { text: `${words[i]}  ${L.pct(a[i], 0)}`, tone: r === 0 ? "s1" : null, size: 12.5, alpha: g.seg(p, 0, 0.3) }));
+        byE.forEach((i, r) => g.box(rx, 34 + r * rh, bw, rh - 8, { text: `${words[i]}  ${eff[i].toFixed(2)}`, tone: r === 0 ? "s2" : null, size: 12.5, alpha: g.seg(p, 0.2, 0.5) }));
+        byA.forEach((i, r) => { const r2 = byE.indexOf(i); g.line([[lx + bw, 34 + r * rh + (rh - 8) / 2], [g.lerp(lx + bw, rx, g.seg(p, 0.5, 0.9)), g.lerp(34 + r * rh, 34 + r2 * rh, g.seg(p, 0.5, 0.9)) + (rh - 8) / 2]], { color: i === ta || i === te ? "ink" : "axis", lw: i === ta || i === te ? 2 : 1 }); });
+      } },
+  ];
+  L.flow({ title: "Watch attention and the hide-one-word test run on one review", steps, height: (w) => Math.max(340, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

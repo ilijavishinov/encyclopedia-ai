@@ -87,5 +87,56 @@ function draw() {
   L.readout("#ro", { "target coverage": L.pct(1 - ui.v.alpha, 0), "test coverage": L.pct(cover(M, te), 1), "coverage: quiet half / noisy half": `${L.pct(cover(M, left), 0)} / ${L.pct(cover(M, right), 0)}`, "q̂": isFinite(M.q) ? L.fmt(M.q, 3) : "∞ (too few points)", "mean over 200 repeats": runs.length ? L.pct(L.mean(runs), 1) + ` (sd ${L.pct(L.std(runs), 1)})` : "press Repeat" });
 }
 gen(); draw();
+
+// ---- mechanism flow: split conformal on the lab's data at load (degree 5, absolute residuals, α = 0.1) ----
+(() => {
+  const M = model(), C = ca.slice(), TR = tr.slice(), TE = te.slice(0, 400), n = C.length, al = ui.v.alpha, k = Math.ceil((n + 1) * (1 - al));
+  const res = C.map(([x, y]) => Math.abs(y - M.g(x))), ord = L.range(n).sort((a, b) => res[a] - res[b]), rank = new Array(n); ord.forEach((i, j) => (rank[i] = j));
+  const cov = cover(M, te), smax = Math.max(...res), xs = L.linspace(0, 3, 120), inside = te.filter(([x, y]) => Math.abs(y - M.g(x)) <= M.w(x)).length;
+  const F = (g) => { const x0 = 34, x1 = g.W * 0.56, y0 = 12, y1 = g.H - 26; return { x0, x1, y0, y1, X: (x) => x0 + (x / 3) * (x1 - x0), Y: (y) => y1 - ((y + 2.5) / 6.5) * (y1 - y0) }; };
+  const B = (g) => { const x0 = g.W * 0.62, x1 = g.W - 16, y0 = 40, y1 = g.H - 40; return { x0, x1, y0, y1, bw: (x1 - x0) / n, H: (s) => (s / smax) * (y1 - y0) }; };
+  const frame = (g, f) => { g.box(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); g.text((f.x0 + f.x1) / 2, f.y1 + 12, "x", { size: 10.5, color: "ink2" }); };
+  const curve = (g, f, u = 1) => g.line(xs.slice(0, Math.max(2, Math.round(u * xs.length))).map((x) => [f.X(x), f.Y(M.g(x))]), { color: "s1", lw: 2.4 });
+  const side = (g, rows) => rows.forEach(([s, o], j) => g.text(g.W * 0.62, 30 + j * 22, s, Object.assign({ size: 12.5, align: "left", max: g.W * 0.37 }, o)));
+  const steps = [
+    { how: 0, title: "Split the data: fit on one part, keep the other", dur: 4,
+      text: `The lab's data: ${TR.length} training points fit the degree-${ui.v.deg} model, and ${n} calibration points (orange) are kept aside; the model never sees them.`,
+      draw(g, p) { const f = F(g); frame(g, f); TR.forEach(([x, y]) => g.dot(f.X(x), f.Y(y), 2.2, { tone: "ink2", alpha: 0.5 }));
+        C.forEach(([x, y]) => g.dot(f.X(x), f.Y(y), 3, { tone: "s2", alpha: g.seg(p, 0.1, 0.4) })); curve(g, f, g.seg(p, 0.45, 0.9));
+        side(g, [[`training set: ${TR.length} points`, { color: "ink2", bold: true }], [`calibration set: ${n} points`, { color: "s2", bold: true, alpha: g.seg(p, 0.1, 0.4) }], ["model ŷ(x) fitted on training only", { color: "s1", bold: true, alpha: g.seg(p, 0.45, 0.9) }]]); } },
+    { how: 1, title: "Score every calibration point", dur: 4,
+      text: `On each calibration point measure how wrong the model is: $s_i=|y_i-\\hat y(x_i)|$, the length of its stick. The largest of the ${n} scores is ${smax.toFixed(2)}.`,
+      draw(g, p) { const f = F(g); frame(g, f); curve(g, f); const u = g.seg(p, 0.1, 0.8);
+        C.forEach(([x, y], i) => { const yh = M.g(x); g.line([[f.X(x), f.Y(yh)], [f.X(x), f.Y(g.lerp(yh, y, u))]], { color: "s2", lw: 1.6 }); g.dot(f.X(x), f.Y(y), 3, { tone: "s2" }); });
+        side(g, [["stick = score s_i = |y − ŷ|", { color: "s2", bold: true }], [`${n} scores`, { color: "ink2" }], [`largest: ${smax.toFixed(2)}`, { color: "ink2", alpha: g.seg(p, 0.8, 1) }]]); } },
+    { how: 2, title: "Sort the scores", dur: 4.5,
+      text: "The sticks leave the plot and line up from shortest to longest. Only their lengths matter now, not where on the x-axis they came from.",
+      draw(g, p) { const f = F(g), b = B(g); frame(g, f); curve(g, f); g.line([[b.x0, b.y1], [b.x1, b.y1]], { color: "axis" });
+        g.text((b.x0 + b.x1) / 2, b.y1 + 14, "calibration scores, sorted", { size: 11, color: "ink2" });
+        C.forEach(([x, y], i) => { const u = g.seg(p, 0.05 + 0.5 * (rank[i] / n), 0.35 + 0.5 * (rank[i] / n)), yh = M.g(x);
+          const ax = f.X(x), ay0 = f.Y(yh), ay1 = f.Y(y), bx = b.x0 + (rank[i] + 0.5) * b.bw, by0 = b.y1, by1 = b.y1 - b.H(res[i]);
+          const top = y > yh ? ay1 : ay0, bot = y > yh ? ay0 : ay1;
+          g.line([[g.lerp(ax, bx, u), g.lerp(bot, by0, u)], [g.lerp(ax, bx, u), g.lerp(top, by1, u)]], { color: "s2", lw: Math.max(1.2, Math.min(3, b.bw - 0.6)) }); }); } },
+    { how: 2, title: "The quantile q̂", dur: 4,
+      text: `With $n=${n}$ and $\\alpha=${al}$, take the $\\lceil(n+1)(1-\\alpha)\\rceil=${k}$-th smallest score: $\\hat q=${M.q.toFixed(3)}$. ${k - 1} of the ${n} calibration errors are smaller.`,
+      draw(g, p) { const b = B(g), u = g.seg(p, 0.1, 0.6), xk = b.x0 + (k - 0.5) * b.bw;
+        g.line([[b.x0, b.y1], [b.x1, b.y1]], { color: "axis" }); g.text((b.x0 + b.x1) / 2, b.y1 + 14, "calibration scores, sorted", { size: 11, color: "ink2" });
+        ord.forEach((i, j) => { const x = b.x0 + (j + 0.5) * b.bw; g.line([[x, b.y1], [x, b.y1 - b.H(res[i])]], { color: j === k - 1 ? "bad" : j < k - 1 ? "s2" : "axis", lw: Math.max(1.2, Math.min(3, b.bw - 0.6)), alpha: j < k - 1 && j > (k - 1) * u ? 0.4 : 1 }); });
+        const yq = b.y1 - b.H(M.q); g.line([[b.x0, yq], [b.x1, yq]], { color: "bad", dash: [5, 4], alpha: g.seg(p, 0.6, 0.8) });
+        g.text(b.x0, yq - 11, `q̂ = ${M.q.toFixed(2)}`, { size: 13, bold: true, color: "bad", align: "left", alpha: g.seg(p, 0.6, 0.8) });
+        g.chip(xk, b.y0 - 16, `#${k} of ${n}`, { tone: "bad", size: 11, alpha: g.seg(p, 0.5, 0.7) });
+        const f = F(g), w = g.seg(p, 0.7, 0.95); frame(g, f); curve(g, f);
+        C.forEach(([x, y], i) => { const big = res[i] > M.q + 1e-12; g.line([[f.X(x), f.Y(M.g(x))], [f.X(x), f.Y(y)]], { color: big && w > 0 ? "bad" : "s2", lw: 1.4, alpha: 0.4 + 0.6 * w }); g.dot(f.X(x), f.Y(y), 3, { tone: big && w > 0 ? "bad" : "s2", alpha: 0.4 + 0.6 * w }); });
+        g.text(f.x0 + 6, f.y0 + 12, `red: the ${n - k} scores above q̂`, { size: 11.5, align: "left", color: "bad", bold: true, alpha: w }); } },
+    { how: 3, title: "Predict with a band ± q̂ and check coverage", dur: 4.5,
+      text: `For any new $x$ the interval is $\\hat y(x)\\pm${M.q.toFixed(2)}$. Of the lab's ${te.length} test points, ${inside} (${L.pct(cov, 1)}) fall inside${cov >= 1 - al ? `, at least the promised ${L.pct(1 - al, 0)}` : `: below ${L.pct(1 - al, 0)}, because the promise holds on average over calibration sets and this one is unlucky`}. The band has the same width everywhere.`,
+      draw(g, p) { const f = F(g), u = g.seg(p, 0.05, 0.4); frame(g, f);
+        g.line([...xs.map((x) => [f.X(x), f.Y(M.g(x) + M.q * u)]), ...xs.slice().reverse().map((x) => [f.X(x), f.Y(M.g(x) - M.q * u)])], { color: "s1", lw: 0.5, fill: g.a("s1", 0.2), close: true }); curve(g, f);
+        const v = g.seg(p, 0.4, 0.9), nShow = Math.round(v * TE.length); let ins = 0;
+        TE.slice(0, nShow).forEach(([x, y]) => { const ok = Math.abs(y - M.g(x)) <= M.w(x); ins += ok; g.dot(f.X(x), f.Y(y), 2.2, { tone: ok ? "good" : "bad", alpha: 0.75 }); });
+        side(g, [[`band: ŷ(x) ± ${M.q.toFixed(2)}`, { color: "s1", bold: true }], [`shown test points inside: ${ins} of ${nShow}`, { color: "good", bold: true, alpha: v }], [`all ${te.length} test points: ${L.pct(cov, 1)}`, { bold: true, alpha: g.seg(p, 0.9, 1) }]]); } },
+  ];
+  L.flow({ title: "Watch split conformal prediction build an interval", steps, height: (w) => Math.max(280, Math.min(310, w * 0.43)) });
+})();
 </script>
 </body></html>

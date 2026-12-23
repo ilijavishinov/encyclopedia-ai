@@ -95,5 +95,77 @@ function draw() {
   L.readout("#ro", { "ECE raw → calibrated": `${L.fmt(R0.ece, 3)} → ${L.fmt(R1.ece, 3)}`, "Brier raw → calibrated": `${L.fmt(brier(raw), 4)} → ${L.fmt(brier(cp), 4)}`, "accuracy raw → calibrated": `${acc(raw)} → ${acc(cp)}`, "fitted": M.info });
 }
 gen(); draw();
+
+// ---- mechanism flow: diagnose and fix the over-confident model on the lab's data at load (calibration set + test set) ----
+(() => {
+  const C = cal.slice(), TS = test.slice(), N = C.length, B = 10, rp = C.map(([z]) => L.sigmoid(z)), cy = C.map((c) => c[1]);
+  const R = L.Random(5), jit = C.map(() => R.u());
+  const bins = L.range(B).map((b) => { const ix = L.range(N).filter((i) => Math.min(B - 1, Math.floor(rp[i] * B)) === b), n = ix.length, a = L.sum(ix.map((i) => cy[i]));
+    return { n, a, conf: n ? L.mean(ix.map((i) => rp[i])) : 0, rate: n ? a / n : 0 }; });
+  const contrib = bins.map((b) => (b.n ? (b.n / N) * Math.abs(b.rate - b.conf) : 0)), eceC = L.sum(contrib);
+  const grid = L.range(401).map((k) => -2 + k * 0.01), NL = grid.map((lt) => nll((z) => L.sigmoid(z / Math.exp(lt)), C)), kb = L.argmin(NL), T = Math.exp(grid[kb]);
+  const ys = TS.map((t) => t[1]), R0 = rel(TS.map(([z]) => L.sigmoid(z)), ys, B), R1 = rel(TS.map(([z]) => L.sigmoid(z / T)), ys, B);
+  const ex = L.range(N).filter((i) => i % Math.max(1, Math.floor(N / 40)) === 0).slice(0, 40);
+  const f3 = (v) => v.toFixed(3), hi = bins[B - 1];
+  const AX = (g) => [40, g.W - 24], PX = (g, v) => AX(g)[0] + v * (AX(g)[1] - AX(g)[0]);
+  function strip(g, a = 1, binsOn = 0) {
+    const [x0, x1] = AX(g);
+    [[1, 34, "outcome = 1", "s2"], [0, 120, "outcome = 0", "ink2"]].forEach(([yv, y, lab, tone]) => { g.text(x0, y - 10, lab, { size: 11.5, align: "left", color: tone, bold: true, alpha: a });
+      for (let i = 0; i < N; i++) if (cy[i] === yv) g.dot(PX(g, rp[i]), y + 8 + jit[i] * 56, 2.2, { tone, alpha: 0.5 * a }); });
+    g.line([[x0, 190], [x1, 190]], { color: "axis", alpha: a }); [0, 0.5, 1].forEach((v) => g.text(PX(g, v), 200, String(v), { size: 10.5, color: "ink2", alpha: a }));
+    g.text((x0 + x1) / 2, 214, "raw predicted probability", { size: 11, color: "ink2", alpha: a });
+    if (binsOn > 0) for (let b = 0; b <= B; b++) g.line([[PX(g, b / B), 22], [PX(g, b / B), 190]], { color: "ink", lw: 1, dash: [3, 3], alpha: binsOn * a });
+  }
+  function relPlot(g, x, y, s, pts, { tone = "s1", gaps = 0, k = 99, alpha = 1, frame = true } = {}) {
+    if (frame) g.box(x, y, s, s, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); g.line([[x, y + s], [x + s, y]], { color: "axis", dash: [5, 4] });
+    const P = (c, r) => [x + c * s, y + s * (1 - r)], q = pts.slice(0, k);
+    q.forEach(([c, r]) => { if (gaps) g.line([P(c, c), P(c, r)], { color: "bad", lw: 3, alpha: gaps * alpha }); });
+    g.line(q.map(([c, r]) => P(c, r)), { color: tone, lw: 2.2, alpha }); q.forEach(([c, r]) => g.dot(...P(c, r), 4, { tone, alpha }));
+  }
+  const relPts = (bs, min = 1) => bs.filter((b) => b.n >= min).map((b) => [b.conf, b.rate]);
+  const steps = [
+    { how: 0, title: "Collect predictions on held-out data", dur: 3.5,
+      text: `The model scores the ${N} cases of the calibration set, which it never trained on, and we record what really happened. The over-confident model puts most cases near 0 or 1.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.7); g.ctx.save(); g.ctx.globalAlpha = 1; strip(g, u); g.ctx.restore(); } },
+    { how: 1, title: "Bin by confidence and count outcomes", dur: 4,
+      text: `Cut the probability axis into ${B} bins and, in each bin, divide the 1-outcomes by the cases. The top bin has ${hi.n} cases with mean confidence ${L.pct(hi.conf, 0)}, but only ${hi.a} of them (${L.pct(hi.rate, 0)}) were 1.`,
+      draw(g, p) { strip(g, 0.8, g.seg(p, 0, 0.3)); const [x0, x1] = AX(g), w = (x1 - x0) / B;
+        bins.forEach((b, k) => { const u = g.seg(p, 0.3 + 0.06 * k, 0.4 + 0.06 * k); if (!b.n) return;
+          g.text(x0 + (k + 0.5) * w, 232, `${b.a}/${b.n}`, { size: 11, mono: true, alpha: u, max: w - 2 });
+          g.text(x0 + (k + 0.5) * w, 250, L.pct(b.rate, 0), { size: 12, bold: true, color: "s1", alpha: u }); }); } },
+    { how: 2, title: "Plot rate against confidence: the reliability diagram", dur: 4.5,
+      text: `Each bin becomes a point: mean confidence across, actual rate up. Red bars are the gaps to the diagonal. The ECE weights each gap by the bin's share of cases: ${f3(eceC)} on these ${N} cases.`,
+      draw(g, p) { const s = g.H - 36, k = Math.ceil(g.seg(p, 0.05, 0.7) * B), lst = bins.slice(0, k).filter((b) => b.n);
+        relPlot(g, 40, 14, s, relPts(bins.slice(0, k)), { gaps: g.seg(p, 0.3, 0.6) });
+        g.text(40 + s / 2, 14 + s + 13, "predicted (mean confidence in bin)", { size: 10.5, color: "ink2" });
+        const rx = 60 + s, cw = g.W - rx - 10; g.text(rx, 24, "bin share × |gap|", { size: 12, bold: true, align: "left" });
+        let run = 0; bins.forEach((b, j) => { if (j >= k || !b.n) return; run += contrib[j]; const row = bins.slice(0, j + 1).filter((q) => q.n).length - 1;
+          g.text(rx, 46 + row * 18, `${(b.n / N).toFixed(2)} × ${Math.abs(b.rate - b.conf).toFixed(2)} = ${contrib[j].toFixed(3)}`, { size: 11.5, mono: true, align: "left", max: cw }); });
+        g.text(rx, 56 + lst.length * 18, `ECE = ${f3(run)}`, { size: 13.5, bold: true, color: "bad", align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 3, title: "Fit the fix on the calibration set: temperature", dur: 4.5,
+      text: `Temperature scaling divides every logit by one number $T$. Trying $T$ from 0.14 to 7.4, the calibration set's log-loss is lowest at $T=${T.toFixed(2)}$: larger than 1, so it softens the over-confidence.`,
+      draw(g, p) { const x0 = 60, x1 = g.W - 30, y0 = 20, y1 = g.H - 46, lo = Math.log(Math.min(...NL)), hiN = Math.log(Math.max(...NL)), X = (k) => x0 + (k / 400) * (x1 - x0), Y = (v) => y1 - ((Math.log(v) - lo) / (hiN - lo)) * (y1 - y0 - 10);
+        const k = Math.round(g.seg(p, 0.05, 0.8) * 400); g.line([[x0, y1], [x1, y1]], { color: "axis" });
+        [0.25, 0.5, 1, 2, 4].forEach((t) => g.text(X((Math.log(t) + 2) * 100), y1 + 12, String(t), { size: 10.5, color: "ink2" }));
+        g.text((x0 + x1) / 2, y1 + 28, "temperature T (log scale)", { size: 11, color: "ink2" }); g.text(x0 - 8, (y0 + y1) / 2 - 8, "log-loss", { size: 11, color: "ink2", align: "right" }); g.text(x0 - 8, (y0 + y1) / 2 + 8, "(log scale)", { size: 10.5, color: "ink2", align: "right" });
+        g.line(grid.slice(0, k + 1).map((_, j) => [X(j), Y(NL[j])]), { color: "s2", lw: 2.2 }); g.dot(X(k), Y(NL[k]), 4.5, { tone: "s2" });
+        if (k >= kb) { g.dot(X(kb), Y(NL[kb]), 6, { tone: "ink" }); g.text(X(kb), Y(NL[kb]) - 16, `best T = ${T.toFixed(2)}, log-loss ${NL[kb].toFixed(3)}`, { size: 12, bold: true }); } } },
+    { how: 3, title: "Apply the map: same order, softer numbers", dur: 4,
+      text: `Every raw probability is replaced by $\\sigma(z/T)$. The map is monotone, so the lines never cross and the ranking of cases is unchanged. A raw ${L.pct(L.sigmoid(Math.log(0.98 / 0.02)), 0)} becomes ${L.pct(L.sigmoid(Math.log(0.98 / 0.02) / T), 0)}.`,
+      draw(g, p) { const [x0, x1] = AX(g), ya = 44, yb = g.H - 60, u = g.seg(p, 0.15, 0.85);
+        [[ya, "raw probability"], [yb, `calibrated σ(z / ${T.toFixed(2)})`]].forEach(([y, lab]) => { g.line([[x0, y], [x1, y]], { color: "axis" }); g.text(x0, y === ya ? y - 16 : y + 30, lab, { size: 11.5, align: "left", bold: true });
+          [0, 0.25, 0.5, 0.75, 1].forEach((v) => g.text(PX(g, v), y + 12, String(v), { size: 10.5, color: "ink2" })); });
+        ex.forEach((i) => { const a = PX(g, rp[i]), b = PX(g, L.sigmoid(C[i][0] / T)), tone = cy[i] ? "s2" : "ink2";
+          g.line([[a, ya], [g.lerp(a, b, u), g.lerp(ya, yb, u)]], { color: tone, lw: 1, alpha: 0.5 }); g.dot(a, ya, 3, { tone }); g.dot(g.lerp(a, b, u), g.lerp(ya, yb, u), 3, { tone }); }); } },
+    { how: 3, title: "Check on new data", dur: 4,
+      text: `On the ${TS.length} test cases the reliability curve moves onto the diagonal: ECE ${f3(R0.ece)} before, ${f3(R1.ece)} after (the lab shows the same with "temperature scaling" selected).`,
+      draw(g, p) { const s = g.H - 36, pt = (Rr) => Rr.bins.filter((b) => b.n > 5).map((b) => [b.c / b.n, b.a / b.n]), u = g.seg(p, 0.2, 0.7);
+        relPlot(g, 40, 14, s, pt(R0), { tone: "ink2", alpha: 1 }); relPlot(g, 40, 14, s, pt(R1), { tone: "s1", alpha: u, frame: false });
+        const rx = 60 + s; g.text(rx, 40, `before: ECE ${f3(R0.ece)}`, { size: 13, bold: true, align: "left", color: "ink2" });
+        g.text(rx, 66, `after T = ${T.toFixed(2)}: ECE ${f3(R1.ece)}`, { size: 13, bold: true, align: "left", color: "s1", alpha: u });
+        g.text(rx, 92, "dashed: perfect calibration", { size: 11.5, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a model being checked and recalibrated", steps, height: (w) => Math.max(270, Math.min(290, w * 0.42)) });
+})();
 </script>
 </body></html>

@@ -99,5 +99,79 @@ function draw() {
   L.readout("#ro", { accuracy: L.pct(r.acc, 1), "balanced accuracy": L.fmt((r.tpr + r.tnr) / 2, 3), "G-mean": L.fmt(Math.sqrt(r.tpr * r.tnr), 3), "recall + / recall −": `${L.pct(r.tpr, 0)} / ${L.pct(r.tnr, 0)}`, "majority baseline": L.pct(1 - pv, 1), "best-BA threshold": L.fmt(curves.t[L.argmax(curves.ba)], 2), "best-accuracy threshold": L.fmt(curves.t[L.argmax(curves.acc)], 2) });
 }
 init(); draw();
+
+// ---- mechanism flow: the metrics computed from the lab's test set at load (1 : 20, plain logistic regression) ----
+(() => {
+  const N = test.y.length, NP = test.np, NN = N - NP, pv = NP / N, pt = test.X.map(prob), B = 40;
+  const hist = [0, 1].map((c) => { const h = new Array(B).fill(0); pt.forEach((q, i) => { if (test.y[i] === c) h[Math.min(B - 1, Math.floor(q * B))]++; }); return h; });
+  const cnt = (t) => { let TP = 0, FN = 0, TN = 0, FP = 0; pt.forEach((q, i) => { const yh = q >= t; if (test.y[i]) yh ? TP++ : FN++; else yh ? FP++ : TN++; });
+    const tpr = TP / NP, tnr = TN / NN; return { t, TP, FN, TN, FP, tpr, tnr, acc: (TP + TN) / N, ba: (tpr + tnr) / 2, gm: Math.sqrt(tpr * tnr) }; };
+  const T1 = Math.max(0.01, Math.round(pv * 100) / 100), C0 = cnt(0.5), C1 = cnt(T1), CS = L.range(51).map((k) => cnt(0.5 + ((T1 - 0.5) * k) / 50));
+  const f3 = (v) => v.toFixed(3), fc = (v) => v.toLocaleString("en-US");
+  const RX = (g) => g.W * 0.58, RW = (g) => g.W - 16 - RX(g);
+  function panel(g, c, a = 1) {
+    const lx = 16, lw = g.W * 0.5, X = (t) => lx + t * lw;
+    [[0, 36, `${fc(NN)} negatives`, "s1", ["TN", c.TN], ["FP", c.FP]], [1, 146, `${fc(NP)} positives`, "s2", ["FN", c.FN], ["TP", c.TP]]].forEach(([k, y, lab, tone, L0, R0]) => {
+      g.ctx.save(); g.ctx.globalAlpha = a; g.ctx.fillStyle = g.a("s2", 0.12); g.ctx.fillRect(X(c.t), y - 4, lx + lw - X(c.t), 84); g.ctx.restore();
+      g.bars(lx, y + 14, lw, 64, hist[k], { tone, gap: 1, alpha: a });
+      g.text(lx + 2, y + 4, lab, { size: 11.5, align: "left", bold: true, color: tone, alpha: a });
+      g.text(lx + lw - 4, y + 4, `${L0[0]} ${fc(L0[1])}  ·  ${R0[0]} ${fc(R0[1])}`, { size: 12, align: "right", bold: true, alpha: a }); });
+    g.line([[lx, 228], [lx + lw, 228]], { color: "axis", alpha: a }); [0, 0.5, 1].forEach((v) => g.text(X(v), 238, String(v), { size: 10.5, color: "ink2", alpha: a }));
+    g.text(lx + lw / 2, 254, "predicted probability p (each row scaled to its own height)", { size: 10.5, color: "ink2", alpha: a, max: lw });
+    g.line([[X(c.t), 24], [X(c.t), 228]], { color: "ink", lw: 2, alpha: a }); g.chip(X(c.t), 16, `t = ${c.t.toFixed(2)}`, { tone: "ink", size: 10.5, alpha: a });
+  }
+  function confusion(g, c, u = 1) {
+    const x = RX(g) + 70, w = (RW(g) - 74) / 2, h = 52, y = 50;
+    g.text(x + w / 2, y - 12, "predicted −", { size: 11, color: "ink2" }); g.text(x + 1.5 * w, y - 12, "predicted +", { size: 11, color: "ink2" });
+    g.text(x - 8, y + h / 2, "actual −", { size: 11, color: "ink2", align: "right" }); g.text(x - 8, y + 1.5 * h + 4, "actual +", { size: 11, color: "ink2", align: "right" });
+    [["TN", c.TN, 0, 0, "s1"], ["FP", c.FP, 0, 1, null], ["FN", c.FN, 1, 0, null], ["TP", c.TP, 1, 1, "s2"]].forEach(([k, v, r, cc, tone], q) =>
+      g.box(x + cc * w + 2, y + r * (h + 4), w - 4, h, { tone, text: fc(v), sub: k, size: 14, alpha: g.seg(u, q * 0.2, q * 0.2 + 0.3) }));
+  }
+  const rbar = (g, y, lab, v, tone, u) => { const x = RX(g), w = RW(g);
+    g.text(x, y, lab, { size: 12, align: "left", mono: true, max: w });
+    g.box(x, y + 12, w, 18, { fill: "surface", stroke: "axis", r: 4 }); g.box(x, y + 12, w * v * u, 18, { fill: tone, stroke: tone, r: 4 }); };
+  const steps = [
+    { how: 0, title: "Score the test set and cut at a threshold", dur: 4.5,
+      text: `The trained model gives every test case a probability; the lab's test set has ${fc(NN)} negatives and ${fc(NP)} positives. Cutting at $t=0.5$ puts each case into one of four cells of the confusion matrix.`,
+      draw(g, p) { panel(g, C0); confusion(g, C0, g.seg(p, 0.2, 1)); } },
+    { how: 0, title: "Recall within each class", dur: 4,
+      text: `Each class is scored on its own cases only: $\\text{TNR}=${fc(C0.TN)}/${fc(NN)}=${f3(C0.tnr)}$ and $\\text{TPR}=${fc(C0.TP)}/${fc(NP)}=${f3(C0.tpr)}$. The model finds almost every negative but only ${L.pct(C0.tpr, 0)} of the positives.`,
+      draw(g, p) { panel(g, C0, 0.45);
+        rbar(g, 40, `TNR = TN/(TN+FP) = ${f3(C0.tnr)}`, C0.tnr, "s1", g.seg(p, 0.1, 0.5));
+        rbar(g, 110, `TPR = TP/(TP+FN) = ${f3(C0.tpr)}`, C0.tpr, "s2", g.seg(p, 0.45, 0.85)); } },
+    { how: 1, title: "Balanced accuracy: one vote per class", dur: 4.5,
+      text: `Plain accuracy weights the recalls by class size, so the negatives vote ${Math.round(NN / NP)} times: ${L.pct(C0.acc, 1)}. Balanced accuracy gives each class half the vote: $(${f3(C0.tpr)}+${f3(C0.tnr)})/2=${f3(C0.ba)}$.`,
+      draw(g, p) { panel(g, C0, 0.45); const x = RX(g), w = RW(g), u = g.seg(p, 0.1, 0.45), v = g.seg(p, 0.55, 0.9), wn = (w * NN) / N;
+        g.text(x, 40, `accuracy = ${L.pct(C0.acc, 1)}`, { size: 12.5, align: "left", bold: true, color: "s4" });
+        g.text(x, 58, "each case one vote: widths ∝ class size", { size: 11, align: "left", color: "ink2" });
+        g.box(x, 70, wn, 30, { fill: g.a("s1", 0.18), stroke: "s1", r: 3 }); g.box(x, 70 + 30 * (1 - C0.tnr * u), wn, 30 * C0.tnr * u, { fill: "s1", stroke: "s1", r: 3 });
+        g.box(x + wn + 1, 70, w - wn - 1, 30, { fill: g.a("s2", 0.18), stroke: "s2", r: 2 }); g.box(x + wn + 1, 70 + 30 * (1 - C0.tpr * u), w - wn - 1, 30 * C0.tpr * u, { fill: "s2", stroke: "s2", r: 2 });
+        g.text(x, 140, `balanced accuracy = ${f3(C0.ba)}`, { size: 12.5, align: "left", bold: true, color: "s1", alpha: v });
+        g.text(x, 158, "each class one vote: equal widths", { size: 11, align: "left", color: "ink2", alpha: v });
+        [[C0.tnr, "s1", "TNR"], [C0.tpr, "s2", "TPR"]].forEach(([r, tone, k], q) => { const bx = x + (q * w) / 2;
+          g.box(bx, 170, w / 2 - 2, 30, { fill: g.a(tone, 0.18), stroke: tone, r: 3, alpha: v }); g.box(bx, 170 + 30 * (1 - r * v), w / 2 - 2, 30 * r * v, { fill: tone, stroke: tone, r: 3, alpha: v });
+          g.text(bx + w / 4, 212, `${k} ${f3(r)}`, { size: 11.5, alpha: v }); }); } },
+    { how: 2, title: "G-mean: the geometric mean", dur: 4,
+      text: `The G-mean is the side of the square with the same area as the TPR × TNR rectangle: $\\sqrt{${f3(C0.tpr)}\\cdot${f3(C0.tnr)}}=${f3(C0.gm)}$, below the balanced accuracy ${f3(C0.ba)} because the two recalls are unequal.`,
+      draw(g, p) { panel(g, C0, 0.45); const x = RX(g) + 20, S = Math.min(170, RW(g) - 40), y = 40, u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.55, 0.9);
+        g.box(x, y + S * (1 - C0.tpr), S * C0.tnr * u, S * C0.tpr, { tone: "s1", r: 2 });
+        g.text(x + (S * C0.tnr) / 2, y + S + 12, `TNR ${f3(C0.tnr)}`, { size: 11.5, alpha: u }); g.text(x - 6, y + S * (1 - C0.tpr / 2), `TPR ${f3(C0.tpr)}`, { size: 11.5, align: "right", alpha: u, max: 70 });
+        const s = S * C0.gm; g.box(x, y + S - s, s, s, { fill: g.a("s3", 0.25), stroke: "s3", lw: 2, dash: [5, 3], r: 2, alpha: v });
+        g.text(x, y + S + 34, `G-mean = ${f3(C0.gm)} (dashed square)`, { size: 12.5, bold: true, align: "left", color: "s3", alpha: v }); } },
+    { how: 3, title: "Chance level stays at 0.5", dur: 4,
+      text: `A model that always says "negative" gets ${L.pct(NN / N, 1)} accuracy here, but its recalls are 0 and 1: balanced accuracy 0.5, G-mean 0. A coin flip also lands at 0.5, whatever the class ratio.`,
+      draw(g, p) { panel(g, C0, 0.3); const x = RX(g), w = RW(g), cw = (w - 110) / 3;
+        ["acc", "BA", "G"].forEach((k, j) => g.text(x + 110 + (j + 0.5) * cw, 40, k, { size: 12, bold: true, color: "ink2" }));
+        [["always −", NN / N, 0.5, 0], ["coin flip", 0.5, 0.5, 0.5], ["model, t = 0.5", C0.acc, C0.ba, C0.gm]].forEach(([lab, ...v], r) => { const y = 70 + r * 44, u = g.seg(p, 0.1 + 0.25 * r, 0.35 + 0.25 * r);
+          g.text(x, y, lab, { size: 12, align: "left", bold: true, alpha: u, max: 108 });
+          v.forEach((q, j) => g.box(x + 110 + j * cw + 2, y - 14, cw - 4, 28, { text: q.toFixed(2), size: 12.5, tone: j === 0 ? "s4" : j === 1 ? "s1" : "s3", alpha: u })); }); } },
+    { how: 4, title: "Move the threshold to the prevalence", dur: 5,
+      text: `Sliding $t$ from 0.5 down to the prevalence ${T1.toFixed(2)} turns ${fc(C1.TP - C0.TP)} missed positives into hits and costs ${fc(C1.FP - C0.FP)} false alarms. TPR rises to ${f3(C1.tpr)}, balanced accuracy to ${f3(C1.ba)}; accuracy falls to ${L.pct(C1.acc, 1)}.`,
+      draw(g, p) { const c = CS[Math.round(50 * g.seg(p, 0.1, 0.8))]; panel(g, c); confusion(g, c);
+        const x = RX(g); [["TPR", c.tpr], ["TNR", c.tnr], ["balanced accuracy", c.ba], ["G-mean", c.gm], ["accuracy", c.acc]].forEach(([k, v], r) =>
+          g.text(x, 176 + r * 17, `${k}: ${f3(v)}`, { size: 12, align: "left", mono: true, bold: r === 2 })); } },
+  ];
+  L.flow({ title: "Watch balanced accuracy and G-mean being computed from a test set", steps, height: (w) => Math.max(270, Math.min(280, w * 0.4)) });
+})();
 </script>
 </body></html>
