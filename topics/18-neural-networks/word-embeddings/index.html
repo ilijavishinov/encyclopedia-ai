@@ -144,5 +144,83 @@ function draw() {
   L.readout("#ro", { vocabulary: vocab.length, "training pairs": pairs.length, "SGD steps": steps.toLocaleString(), "avg loss": lossAvg === null ? "–" : L.fmt(lossAvg, 3) });
 }
 build(); trainSteps(20000); draw();
+
+// ---- mechanism flow: skip-gram with negative sampling on the lab's corpus, own seeded copy (same start as the lab) ----
+(() => {
+  const voc = vocab.slice(), ix = { ...idx }, PR = pairs.slice(), NEG = build.neg.slice(), LR = 0.05, K = 5, d = 16;
+  const R0 = L.Random(5), Vf = voc.map(() => L.range(d).map(() => R0.n(0, 0.1))), Uf = voc.map(() => new Array(d).fill(0)), Rs = L.Random(77);
+  const cp = () => ({ V: Vf.map((r) => r.slice()), U: Uf.map((r) => r.slice()) });
+  function sgd(w, c, negs) { const v = Vf[w], gv = new Array(d).fill(0);
+    for (const [t, lab] of [[c, 1], ...negs.map((n) => [n, 0])]) { const u = Uf[t], g = L.sigmoid(L.dot(u, v)) - lab; for (let k = 0; k < d; k++) { gv[k] += g * u[k]; u[k] -= LR * g * v[k]; } }
+    for (let k = 0; k < d; k++) v[k] -= LR * gv[k]; }
+  const run = (n) => { for (let s = 0; s < n; s++) { const [w, c] = PR[Rs.int(PR.length)]; sgd(w, c, L.range(K).map(() => Rs.categorical(NEG))); } };
+  const S0 = cp(); run(2000); const S1 = cp();
+  // the worked update at step 2000: pair (dog, cat) with five seeded negatives
+  const W = ix.dog, Cc = ix.cat, NG = L.range(K).map(() => { let n; do n = Rs.categorical(NEG); while (n === W || n === Cc); return n; }), sc = (S, a, b) => L.sigmoid(L.dot(S.U[b], S.V[a]));
+  const before = { pos: sc(S1, W, Cc), neg: NG.map((n) => sc(S1, W, n)) }; sgd(W, Cc, NG); const S1b = cp();
+  const after = { pos: sc(S1b, W, Cc), neg: NG.map((n) => sc(S1b, W, n)) };
+  run(18000 - 1); const S2 = cp();
+  const content = voc.map((w, i) => i).filter((i) => !STOP.has(voc[i]));
+  function proj(S) { const E = content.map((i) => unit(S.V[i])), mu = E[0].map((_, k) => L.mean(E.map((e) => e[k]))), C = E.map((e) => e.map((v, k) => v - mu[k]));
+    const eg = L.eigSym(L.matmul(L.T(C), C)), o = L.range(d).sort((a, b) => eg.values[b] - eg.values[a]), pc = [eg.vectors.map((r) => r[o[0]]), eg.vectors.map((r) => r[o[1]])];
+    return C.map((e) => [L.dot(e, pc[0]), L.dot(e, pc[1])]); }
+  const MAPS = [[0, proj(S0)], [2000, proj(S1)], [20000, proj(S2)]];
+  const cosS = (S, a, b) => L.dot(unit(S.V[a]), unit(S.V[b]));
+  const NN = content.filter((i) => i !== W).map((i) => [voc[i], cosS(S2, W, i)]).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const an = (() => { const u = (w) => unit(S2.V[ix[w]]), q = u("king").map((v, k) => v - u("man")[k] + u("woman")[k]); return content.filter((i) => !["king", "man", "woman"].includes(voc[i])).map((i) => [voc[i], L.dot(unit(q), unit(S2.V[i]))]).sort((a, b) => b[1] - a[1]).slice(0, 3); })();
+  const GC = { royal: "s7", person: "s1", animal: "s3", food: "s2", place: "s5" }, grp = (w) => Object.keys(GROUPS).find((g) => GROUPS[g].includes(w)), tone = (w) => GC[grp(w)] || "axis";
+  const f2 = (v) => v.toFixed(2).replace("-", "−");
+  function strip(g, x, y, w, h, v, mx = 0.3, alpha = 1) { const cw = w / v.length; g.ctx.save(); g.ctx.globalAlpha = alpha; v.forEach((q, k) => { g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(q / mx, -1, 1))); g.ctx.fillRect(x + k * cw, y, cw - 1, h); }); g.ctx.restore(); }
+  const SENT = "the dog chases the cat in the park".split(" "), CW = SENT.filter((w) => !STOP.has(w));
+  const steps = [
+    { how: 0, title: "Every word starts as a random vector", dur: 3.5,
+      text: `The lab's corpus has ${voc.length} words. Each gets a random 16-number vector (red +, blue −), the same start as the lab; context vectors start at 0. Before training, dog is no closer to cat ($\\cos=${f2(cosS(S0, W, Cc))}$) than to bread ($\\cos=${f2(cosS(S0, W, ix.bread))}$).`,
+      draw(g, p) { const ws = ["dog", "cat", "king", "queen", "bread", "paris"], x0 = 90, w = Math.min(g.W - x0 - 20, 420), rh = (g.H - 40) / ws.length;
+        ws.forEach((s, k) => { const u = g.seg(p, k * 0.12, k * 0.12 + 0.3), y = 20 + k * rh; g.text(x0 - 10, y + rh * 0.35, s, { size: 13, bold: true, align: "right", color: tone(s) }); strip(g, x0, y, w, rh * 0.7, S0.V[ix[s]], 0.25, u); }); } },
+    { how: 1, title: "Slide a window: real (word, context) pairs", dur: 4.5,
+      text: "Common little words (the, in, a …) are dropped, as in the lab. A window of 2 slides over what is left; each centre word is paired with every word within 2 places. These pairs are the positive examples.",
+      draw(g, p) { const n = CW.length, k = Math.min(n - 1, Math.floor(p * n)), cw = Math.min(110, (g.W - 40) / n), x0 = (g.W - n * cw) / 2, y = 50;
+        SENT.forEach((s, j) => g.text(g.W / 2 + (j - SENT.length / 2 + 0.5) * Math.min(70, g.W / 9), 18, s, { size: 12.5, color: STOP.has(s) ? "ink2" : "ink", alpha: STOP.has(s) ? 0.5 : 1 }));
+        const lo = Math.max(0, k - 2), hi = Math.min(n - 1, k + 2);
+        g.box(x0 + lo * cw + 2, y - 4, (hi - lo + 1) * cw - 4, 38, { fill: g.a("accent", 0.08), stroke: "accent", r: 8, dash: [4, 3] });
+        CW.forEach((s, j) => g.box(x0 + j * cw + 8, y, cw - 16, 30, { tone: j === k ? tone(s) : null, text: s, size: 13, alpha: j >= lo && j <= hi ? 1 : 0.4 }));
+        const out = []; for (let c = 0; c <= k; c++) for (let j = Math.max(0, c - 2); j <= Math.min(n - 1, c + 2); j++) if (j !== c) out.push([CW[c], CW[j], c === k]);
+        out.forEach(([a, b, now], q) => g.chip(x0 + (q % 4) * ((n * cw) / 4), 112 + Math.floor(q / 4) * 28, `(${a}, ${b})`, { tone: now ? "accent" : "ink2", align: "left", size: 12 }));
+        g.text(g.W / 2, g.H - 14, `pairs from this sentence so far: ${out.length} · whole corpus: ${PR.length}`, { size: 12, color: "ink2" }); } },
+    { how: 1, title: "Positive pair: raise the dot product", dur: 4.5,
+      text: `One SGD step on the pair (dog, cat), after 2,000 steps of this copy. The score $\\sigma(\\mathbf u_{\\text{cat}}^\\top\\mathbf v_{\\text{dog}})=${f2(before.pos)}$ should be 1, so both vectors are nudged toward each other: ${f2(after.pos)}. One step is small; thousands add up.`,
+      draw(g, p) { const x0 = 120, w = Math.min(g.W - x0 - 90, 440), u = g.seg(p, 0.45, 0.85), V0 = S1.V[W], U0 = S1.U[Cc], V1 = S1b.V[W], U1 = S1b.U[Cc], mix = (a, b) => a.map((q, k) => g.lerp(q, b[k], u));
+        const vv = mix(V0, V1), uu = mix(U0, U1), pr = vv.map((q, k) => q * uu[k]), mx = Math.max(...V0.map(Math.abs), ...U0.map(Math.abs));
+        [["v dog (word)", vv, 30], ["u cat (context)", uu, 70], ["products", pr, 120]].forEach(([s, v, y], k) => { g.text(x0 - 10, y + 12, s, { size: 12, align: "right", bold: k < 2 }); strip(g, x0, y, w, 24, v, k === 2 ? Math.max(...pr.map(Math.abs)) : mx); });
+        const s = L.sigmoid(L.sum(pr)); g.text(x0, 176, `sum = ${f2(L.sum(pr))}   →   σ = ${f2(s)}`, { size: 14, bold: true, align: "left", mono: true });
+        g.box(x0, 196, w, 14, { fill: "surface", stroke: "axis", r: 7, lw: 1 }); g.box(x0, 196, Math.max(14, w * s), 14, { tone: "good", r: 7 });
+        g.text(x0, 232, "target 1: real context", { size: 12, align: "left", color: "good", bold: true }); } },
+    { how: 2, title: `Negative samples: lower ${K} random scores`, dur: 4.5,
+      text: `In the same step, ${K} words are drawn at random (frequent words more often, by count$^{0.75}$) and treated as fake contexts with target 0. Their scores with dog are pushed down a little: words are learned by contrast.`,
+      draw(g, p) { const x0 = 120, w = Math.min(g.W - x0 - 80, 420), u = g.seg(p, 0.4, 0.85), rh = Math.min(36, (g.H - 60) / (K + 1));
+        [["cat", before.pos, after.pos, true], ...NG.map((n, k) => [voc[n], before.neg[k], after.neg[k], false])].forEach(([s, b, a, pos], k) => { const y = 24 + k * rh, v = g.lerp(b, a, u);
+          g.text(x0 - 10, y + rh * 0.35, s, { size: 12.5, bold: true, align: "right", color: pos ? "good" : "bad" }); g.box(x0, y, w, rh * 0.7, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+          g.box(x0, y, Math.max(3, w * v), rh * 0.7, { tone: pos ? "good" : "bad", r: 4 }); g.text(x0 + w + 8, y + rh * 0.35, `${f2(b)} → ${f2(a)}`, { size: 11.5, mono: true, align: "left", alpha: u > 0.9 ? 1 : 0.6 }); });
+        g.text(x0, g.H - 14, "bars: σ(u_c · v_dog), the chance that c is a real context of dog", { size: 11.5, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Repeat: clusters form", dur: 5,
+      text: "Two random pairs a step, 20,000 steps. The word vectors projected to 2-D (PCA) after 0, 2,000 and 20,000 steps, coloured by the lab's groups: words that share contexts drift together.",
+      draw(g, p) { const n = MAPS.length, w = (g.W - 20 - 10 * (n - 1)) / n, s = Math.min(w, g.H - 44);
+        MAPS.forEach(([it, Y], j) => { const u = g.seg(p, j * 0.3, j * 0.3 + 0.3), x0 = 10 + j * (w + 10) + (w - s) / 2, y0 = 26, xs = Y.map((q) => q[0]), ys = Y.map((q) => q[1]);
+          const lx = [Math.min(...xs), Math.max(...xs)], ly = [Math.min(...ys), Math.max(...ys)];
+          g.text(x0 + s / 2, 12, `after ${it.toLocaleString("en")} steps`, { size: 12, bold: true, alpha: Math.max(0.3, u) });
+          g.box(x0, y0, s, s, { fill: "surface", stroke: "grid", r: 4, lw: 1, alpha: u });
+          Y.forEach((q, k) => { const wd = voc[content[k]], px = x0 + 8 + ((q[0] - lx[0]) / (lx[1] - lx[0] || 1)) * (s - 16), py = y0 + 8 + ((ly[1] - q[1]) / (ly[1] - ly[0] || 1)) * (s - 16);
+            g.dot(px, py, 3.5, { tone: tone(wd), alpha: u }); if (["dog", "cat", "king", "queen", "paris", "bread"].includes(wd)) g.text(px + 5, py - 7, wd, { size: 10.5, align: "left", alpha: u }); }); }); } },
+    { how: 3, title: "Use the vectors: neighbours and analogies", dur: 4.5,
+      text: `Nearest words to dog by cosine, and the analogy $\\text{king}-\\text{man}+\\text{woman}$ in this copy. On so tiny a corpus the analogy usually misses queen (see the lab's Try this); it needs millions of sentences.`,
+      draw(g, p) { const x0 = 110, w = Math.min(g.W / 2 - x0 - 10, 220);
+        g.text(10, 18, "nearest to dog", { size: 12.5, bold: true, align: "left" });
+        NN.forEach(([s, c], k) => { const y = 36 + k * 30, u = g.seg(p, k * 0.08, k * 0.08 + 0.3); g.text(x0 - 10, y + 10, s, { size: 12.5, bold: true, align: "right", color: tone(s) });
+          g.box(x0, y, Math.max(3, w * Math.max(0, c) * u), 20, { tone: tone(s), r: 4 }); g.text(x0 + w * Math.max(0, c) * u + 6, y + 10, f2(c), { size: 11.5, mono: true, align: "left", alpha: u }); });
+        const x1 = g.W / 2 + 20, v = g.seg(p, 0.5, 0.9); g.text(x1, 18, "king − man + woman ≈", { size: 12.5, bold: true, align: "left", alpha: v });
+        an.forEach(([s, c], k) => g.chip(x1, 50 + k * 30, `${s}  ${f2(c)}`, { tone: tone(s), align: "left", alpha: v })); } },
+  ];
+  L.flow({ title: "Watch word2vec learn: pairs from a window, pull real contexts, push random ones", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

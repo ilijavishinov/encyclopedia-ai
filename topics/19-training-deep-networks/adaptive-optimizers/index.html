@@ -142,5 +142,82 @@ function draw() {
 const loop = L.loop(() => { if (shown >= STEPS) shown = 0; shown++; draw(); if (shown >= STEPS) return false; });
 L.playButton(ui.els.play, loop, ["▶ Run the race", "⏸ Pause"]);
 tune(); draw();
+
+// ---- mechanism flow: the lab's default valley (45°, condition number 1,000, no noise): AdamW's bookkeeping for one step, Shampoo's matrix, then the race ----
+(() => {
+  const DEG = ui.v.rot, KAP = 10 ** ui.v.kap, a = (DEG * Math.PI) / 180, C = Math.cos(a), S = Math.sin(a), k = 1 / KAP, LRA = best.adam.lr, LRS0 = best.shampoo.lr, LRG = best.sgd.lr, TT = 1, TS = 5;
+  const grad = ([x, y]) => { const v = C * x + S * y, u = -S * x + C * y, gv = k * v, gu = u; return [C * gv - S * gu, S * gv + C * gu]; };
+  const lossAt = ([x, y]) => { const v = C * x + S * y, u = -S * x + C * y; return 0.5 * (u * u + k * v * v); };
+  // AdamW by hand for TT steps (same formulas and schedule as the lab's run(); no weight decay here)
+  let w = [-S * 1 + C * -1.3, C * 1 + S * -1.3]; const W0 = w.slice(); let m = [0, 0], v = [0, 0]; const AD = [];
+  for (let t = 1; t <= TT; t++) { const g = grad(w), m1 = m.map((q, i) => 0.9 * q + 0.1 * g[i]), v1 = v.map((q, i) => 0.999 * q + 0.001 * g[i] ** 2), b1 = 1 - 0.9 ** t, b2 = 1 - 0.999 ** t;
+    const d = m1.map((q, i) => q / b1 / (Math.sqrt(v1[i] / b2) + 1e-12)), e = LRA * (1 - (t - 1) / STEPS), w1 = w.map((q, i) => q - e * d[i]);
+    AD.push({ t, w, g, m0: m, v0: v, m: m1, v: v1, mh: m1.map((q) => q / b1), vh: v1.map((q) => q / b2), d, e, w1 }); w = w1; m = m1; v = v1; }
+  const A = AD[TT - 1];
+  // Shampoo for TT steps: matrix memory P = Σ g gᵀ
+  let ws = W0.slice(), P = [[0, 0], [0, 0]]; const SH = [];
+  for (let t = 1; t <= TS; t++) { const g = grad(ws); P = [[P[0][0] + g[0] * g[0], P[0][1] + g[0] * g[1]], [P[1][0] + g[1] * g[0], P[1][1] + g[1] * g[1]]];
+    const [l1, l2, c, s] = eig2(P[0][0], P[0][1], P[1][1]), a1 = (c * g[0] + s * g[1]) / Math.sqrt(l1 + 1e-12), a2 = (-s * g[0] + c * g[1]) / Math.sqrt(Math.max(l2, 0) + 1e-12), d = [c * a1 - s * a2, s * a1 + c * a2], e = LRS0 * (1 - (t - 1) / STEPS);
+    SH.push({ g, P: P.map((r) => r.slice()), l1, l2, c, s, d, w: ws, w1: ws.map((q, i) => q - e * d[i]) }); ws = SH[t - 1].w1; }
+  const B = SH[TS - 1], n0 = makeNoise()[0], RACE = [["sgd", LRG], ["adam", LRA], ["shampoo", LRS0]].map(([o, lr]) => ({ o, lr, r: run(o, lr, DEG, KAP, 0, n0, true) }));
+  const f2 = (q) => (Math.abs(q) < 0.005 && q !== 0 ? q.toExponential(1).replace("e-", "e−").replace("-", "−") : q.toFixed(2).replace("-", "−")), vec = (q) => `(${f2(q[0])}, ${f2(q[1])})`;
+  const box = (g) => { const s = g.H - 20; return { x: 10, y: 10, s }; }, XL = 2.2;
+  const map = (b, [x, y]) => [b.x + ((x + XL) / (2 * XL)) * b.s, b.y + ((XL - y) / (2 * XL)) * b.s];
+  function valley(g) { const b = box(g); g.box(b.x, b.y, b.s, b.s, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(b.x, b.y, b.s, b.s); g.ctx.clip();
+    [0.005, 0.05, 0.2, 0.5, 1].forEach((c) => g.line(L.range(121).map((j) => { const th = (2 * Math.PI * j) / 120, u = Math.sqrt(2 * c) * Math.cos(th), vv = Math.sqrt(2 * c * KAP) * Math.sin(th); return map(b, [C * vv - S * u, S * vv + C * u]); }), { color: "ink2", lw: 0.8, alpha: 0.6 }));
+    g.ctx.restore(); const z = map(b, [0, 0]); g.text(z[0] + 8, z[1] + 12, "minimum", { size: 11, color: "ink2", align: "left" }); g.text(z[0], z[1], "×", { size: 14, bold: true }); return b; }
+  // arrow from a point in a direction, fixed length on screen
+  const dirArrow = (g, b, w0, d, len, tone, label, u = 1) => { const p0 = map(b, w0), n = Math.hypot(d[0], d[1]) || 1, p1 = [p0[0] + (len * d[0]) / n, p0[1] - (len * d[1]) / n];
+    g.arrow(p0[0], p0[1], p1[0], p1[1], { color: tone, lw: 2.4, p: u }); if (label) g.text(p1[0] + 6 * Math.sign(d[0] || 1), p1[1] - 10, label, { size: 11.5, bold: true, color: tone, align: d[0] >= 0 ? "left" : "right", alpha: u }); };
+  const RX = (g) => box(g).s + 30, clip = (g, fn) => { const b = box(g); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(b.x, b.y, b.s, b.s); g.ctx.clip(); fn(); g.ctx.restore(); };
+  const bars = (g, x, y, vals, names, tone, { w = 150, max = Math.max(...vals.map(Math.abs)), u = 1 } = {}) => vals.forEach((q, i) => { const yy = y + i * 24, bw = (Math.abs(q) / (max || 1)) * w * u;
+    g.text(x, yy + 8, names[i], { size: 11.5, align: "left", mono: true }); g.box(x + 34, yy, Math.max(2, bw), 16, { fill: tone, stroke: tone, r: 3, lw: 0 }); g.text(x + 40 + Math.max(2, bw), yy + 8, f2(q), { size: 11.5, mono: true, align: "left" }); });
+  const pathTo = (g, b, pts, tone) => clip(g, () => g.line(pts.map((q) => map(b, q)), { color: tone, lw: 2 }));
+  const steps = [
+    { how: 0, title: "The gradient at the current point", dur: 4,
+      text: `The lab's default valley: tilted 45°, 1,000 times steeper across than along (lines: equal loss). At the start (dot) the gradient (red) points straight across the steep wall, not along the valley toward the minimum.`,
+      draw(g, p) { const b = valley(g); const p0 = map(b, A.w); g.dot(p0[0], p0[1], 5.5, { tone: "s2", stroke: "ink" });
+        dirArrow(g, b, A.w, A.g.map((q) => -q), 60, "bad", "−g", g.seg(p, 0.2, 0.6));
+        const x = RX(g); g.text(x, 24, `step t = ${TT}`, { size: 13, bold: true, align: "left" }); g.text(x, 50, `w = ${vec(A.w)}`, { size: 12, align: "left", mono: true });
+        g.chip(x, 78, `g = ${vec(A.g)}`, { tone: "bad", align: "left", mono: true, alpha: g.seg(p, 0.4, 0.7) }); g.text(x, 108, `loss ${lossAt(A.w).toExponential(2).replace("e-", "e−")}`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 1, title: "Remember the typical size: v (squares)", dur: 4,
+      text: "AdamW keeps a fading average of each weight's squared gradient, $v\\leftarrow0.999\\,v+0.001\\,g^2$. It starts at 0, so it is divided by $1-0.999^t$ (here 0.001): $\\hat v=g^2$. Both weights see the same size, since the wall runs diagonally across both.",
+      draw(g, p) { valley(g); const x = RX(g), u = g.seg(p, 0.2, 0.7); g.text(x, 22, "v before → after", { size: 12.5, bold: true, align: "left" });
+        bars(g, x, 36, A.v0, ["v₁", "v₂"], "s5", { max: Math.max(...A.v) }); bars(g, x, 96, A.v.map((q, i) => g.lerp(A.v0[i], q, u)), ["v₁", "v₂"], "s5", { max: Math.max(...A.v) });
+        g.text(x, 160, `bias-corrected √v̂ = ${vec(A.vh.map(Math.sqrt))}`, { size: 12, align: "left", mono: true, alpha: u }); } },
+    { how: 2, title: "Smooth the gradient: momentum m", dur: 3.5,
+      text: "The gradient itself is averaged too: $m\\leftarrow0.9\\,m+0.1\\,g$, corrected the same way, so on the first step $\\hat m=g$. On later steps this average smooths out noise and zigzags.",
+      draw(g, p) { valley(g); const x = RX(g), u = g.seg(p, 0.2, 0.7); g.text(x, 22, "m before → after", { size: 12.5, bold: true, align: "left" });
+        const mx = Math.max(...A.m.map(Math.abs), ...A.m0.map(Math.abs)); bars(g, x, 36, A.m0, ["m₁", "m₂"], "s2", { max: mx }); bars(g, x, 96, A.m.map((q, i) => g.lerp(A.m0[i], q, u)), ["m₁", "m₂"], "s2", { max: mx });
+        g.text(x, 160, `m̂ = ${vec(A.mh)}`, { size: 12, align: "left", mono: true, alpha: u }); } },
+    { how: 3, title: "Divide, weight by weight", dur: 4.5,
+      text: `The step is $\\hat m/\\sqrt{\\hat v}$ per weight: ${vec(A.d)} on the first step, a full-size move for every weight. But dividing weight by weight cannot turn the direction: it still points straight across the valley, like $-g$.`,
+      draw(g, p) { const b = valley(g); const p0 = map(b, A.w); g.dot(p0[0], p0[1], 5.5, { tone: "s2", stroke: "ink" });
+        dirArrow(g, b, A.w, A.d.map((q) => -q), 95, "s2", "AdamW", g.seg(p, 0.3, 0.7)); dirArrow(g, b, A.w, A.g.map((q) => -q), 50, "bad", "−g");
+        const x = RX(g); g.text(x, 24, "m̂ / √v̂ per weight", { size: 12.5, bold: true, align: "left" }); g.chip(x, 50, `d = ${vec(A.d)}`, { tone: "s2", align: "left", mono: true, alpha: g.seg(p, 0.3, 0.7) });
+        g.wrap(x, 74, "arrows show directions only (same length)", g.W - x - 8, { size: 11.5, color: "ink2" }); } },
+    { how: 4, title: "Scale by the learning rate and step", dur: 3.5,
+      text: `The tuned learning rate ${LRA.toPrecision(2)} (falling linearly over 100 steps) times $d$ gives the step: right across the valley to the far wall. This toy has no weight decay (with it, $\\eta\\lambda w$ would be subtracted too).`,
+      draw(g, p) { const b = valley(g), u = g.seg(p, 0.2, 0.8); const p0 = map(b, A.w), p1 = map(b, A.w1);
+        g.arrow(p0[0], p0[1], g.lerp(p0[0], p1[0], u), g.lerp(p0[1], p1[1], u), { color: "s2", lw: 2.4 }); g.dot(p0[0], p0[1], 4, { tone: "s2" }); if (u > 0.95) g.dot(p1[0], p1[1], 5.5, { tone: "s2", stroke: "ink" });
+        const x = RX(g); g.text(x, 24, `w ← w − ${A.e.toPrecision(2)} · d`, { size: 12.5, bold: true, align: "left", mono: true }); g.chip(x, 52, `w = ${vec(A.w1)}`, { tone: "s2", align: "left", mono: true, alpha: u });
+        g.text(x, 82, `loss ${lossAt(A.w).toExponential(2).replace("e-", "e−")} → ${lossAt(A.w1).toExponential(2).replace("e-", "e−")}`, { size: 12, align: "left", alpha: u }); } },
+    { how: 3, title: "Shampoo: remember a matrix, rescale per direction", dur: 4.5,
+      text: `Shampoo, after ${TS} of its own steps, sums $gg^\\top$: a 2×2 matrix that records <i>which direction</i> gradients take. Its eigenvectors are the valley's axes; $(\\sum gg^\\top)^{-1/2}g$ rescales along them, so the step turns toward the minimum.`,
+      draw(g, p) { const b = valley(g); pathTo(g, b, SH.map((q) => q.w), "s3"); const p0 = map(b, B.w); g.dot(p0[0], p0[1], 5.5, { tone: "s3", stroke: "ink" });
+        dirArrow(g, b, B.w, B.g.map((q) => -q), 60, "bad", "−g"); dirArrow(g, b, B.w, B.d.map((q) => -q), 60, "s3", "Shampoo", g.seg(p, 0.5, 0.85));
+        const x = RX(g), u = g.seg(p, 0.1, 0.4); g.text(x, 22, `Σ g gᵀ after ${TS} steps`, { size: 12.5, bold: true, align: "left", alpha: u });
+        B.P.forEach((r, i) => r.forEach((q, j) => g.box(x + j * 74, 36 + i * 30, 70, 26, { tone: "s3", text: q.toExponential(1).replace("e-", "e−"), size: 11.5, alpha: u })));
+        g.text(x, 112, `eigenvector: (${f2(B.c)}, ${f2(B.s)})`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.3, 0.6) });
+        g.text(x, 134, `eigenvalues ${B.l1.toExponential(1).replace("e-", "e−")}, ${B.l2.toExponential(1).replace("e-", "e−")}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.3, 0.6) }); } },
+    { how: 4, title: "Repeat for 100 steps", dur: 5,
+      text: "All three with their own tuned learning rates, as in the lab's race. Momentum and AdamW zigzag across the diagonal valley; Shampoo follows it. Final losses on the right.",
+      draw(g, p) { const b = valley(g), k = Math.max(1, Math.floor(p * STEPS)), x = RX(g);
+        RACE.forEach(({ o, r }, j) => { pathTo(g, b, r.path.slice(0, k + 1), OPT[o].col); const e = map(b, r.path[k]); clip(g, () => g.dot(e[0], e[1], 4.5, { tone: OPT[o].col }));
+          g.text(x, 24 + j * 24, `${OPT[o].name}: ${(10 ** r.ls[k]).toExponential(1).replace("e-", "e−")}`, { size: 12, bold: true, align: "left", color: OPT[o].col }); });
+        g.text(x, 104, `step ${k} of ${STEPS}`, { size: 12, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch AdamW and Shampoo compute a step, then race", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

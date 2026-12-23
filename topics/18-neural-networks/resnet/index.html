@@ -115,5 +115,96 @@ function draw(force) {
 }
 init(); { const a = trainStep(nets.plain), b = trainStep(nets.res); gnorm = { plain: a.gn, res: b.gn }; } draw(true);
 L.preview(ui.els.play, () => { const a = trainStep(nets.plain), b = trainStep(nets.res); step++; if (step % 5 === 0) hist.push([step, a.loss, b.loss]); gnorm = { plain: a.gn, res: b.gn }; return step < 200; }, init, { draw: () => draw(true), text: "The charts show an example run of 200 training steps. ▶ starts from the beginning and goes on to 3,000." });
+
+// ---- mechanism flow: one spiral point through a 30-block plain net and a 30-block residual net (own untrained copies, lab's start) ----
+(() => {
+  const DF = 30, x0 = L.data.spiral(240, L.Random(5)), PT = x0.X[0], YT = x0.y[0];
+  const mk = (res, R) => { const s = Math.sqrt(1 / W), rs = res ? 0.5 : 1; return { res, Win: L.range(W).map(() => [R.n(0, 1.5), R.n(0, 1.5)]), bin: L.range(W).map(() => R.n(0, 0.5)), Ws: L.range(DF).map(() => L.range(W).map(() => L.range(W).map(() => R.n(0, s * rs)))), bs: L.range(DF).map(() => new Array(W).fill(0)), wo: L.range(W).map(() => R.n(0, 0.3)), bo: 0 }; };
+  function run(n) {   // forward (tanh) and backward for the one point; returns states, block outputs and gradients
+    let a = n.Win.map((w, j) => Math.tanh(w[0] * PT[0] + w[1] * PT[1] + n.bin[j])); const As = [a], Fs = [];
+    for (let l = 0; l < DF; l++) { const f = n.Ws[l].map((w, j) => Math.tanh(L.dot(w, a) + n.bs[l][j])); Fs.push(f); a = n.res ? a.map((v, j) => v + f[j]) : f; As.push(a); }
+    const out = L.dot(n.wo, a) + n.bo, p = L.sigmoid(out); let da = n.wo.map((w) => (p - YT) * w); const G = new Array(DF + 1), back = new Array(DF);
+    G[DF] = da;
+    for (let l = DF - 1; l >= 0; l--) { const dz = da.map((v, j) => v * (1 - Fs[l][j] ** 2)), bk = L.range(W).map((k) => L.sum(L.range(W).map((j) => n.Ws[l][j][k] * dz[j]))); back[l] = bk; da = n.res ? da.map((v, k) => v + bk[k]) : bk; G[l] = da; }
+    return { As, Fs, G, back, p, nrm: G.map((g) => Math.hypot(...g)) };
+  }
+  const PL = run(mk(false, L.Random(9))), RS = run(mk(true, L.Random(9)));
+  const f2 = (v) => v.toFixed(2).replace("-", "−"), sci = (v) => v.toExponential(1).replace("e-", "e−");
+  // a vector drawn as a column of 12 cells (red +, blue −) with values
+  function col(g, x, y, w, h, v, { mx = 1, alpha = 1, label, nums = true, tone = "ink" } = {}) { const ch = h / v.length;
+    g.ctx.save(); g.ctx.globalAlpha = alpha; v.forEach((q, i) => { g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(q / mx, -1, 1))); g.ctx.fillRect(x, y + i * ch, w, ch - 1); }); g.ctx.restore();
+    if (nums && ch >= 13) v.forEach((q, i) => g.text(x + w / 2, y + (i + 0.5) * ch, f2(q), { size: Math.min(11, ch * 0.62), mono: true, alpha }));
+    if (label) g.text(x + w / 2, y - 12, label, { size: 12, bold: true, alpha: Math.max(alpha, 0.3), color: tone }); }
+  const top = 34, ht = (g) => g.H - top - 30;
+  const steps = [
+    { how: 0, title: "A block computes a small correction", dur: 4,
+      text: "A spiral point $(" + f2(PT[0]) + ", " + f2(PT[1]) + ")$ enters a copy of the lab's residual net (12 units, tanh, 30 blocks, untrained start). Block 1 computes $F(\\mathbf h)=\\tanh(W_1\\mathbf h+b_1)$ from the state $\\mathbf h$.",
+      draw(g, p) { const cw = Math.min(70, g.W * 0.12), h = ht(g), x1 = g.W * 0.12, x2 = g.W * 0.62;
+        col(g, x1, top, cw, h, RS.As[0], { label: "h (entering)" });
+        const u = g.seg(p, 0.2, 0.6); g.arrow(x1 + cw + 10, top + h / 2, x2 - 10, top + h / 2, { p: u, lw: 2 });
+        g.box((x1 + cw + x2) / 2 - 62, top + h / 2 - 50, 124, 34, { tone: "s3", text: "tanh(W₁h + b₁)", size: 12, alpha: u });
+        col(g, x2, top, cw, h, RS.Fs[0], { label: "F(h)", alpha: g.seg(p, 0.55, 0.9) });
+        g.wrap(x2 + cw + 14, top + 10, "small weights at the start, so most entries of F(h) are near 0", g.W - x2 - cw - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 1, title: "The block outputs h + F(h)", dur: 4,
+      text: "The shortcut carries $\\mathbf h$ around the layers and adds the correction: block 1 outputs $\\mathbf h+F(\\mathbf h)$. The input passes through almost unchanged; the block only has to learn the difference. A plain block would pass on $F(\\mathbf h)$ alone.",
+      draw(g, p) { const cw = Math.min(64, g.W * 0.11), h = ht(g), xs = [0.08, 0.33, 0.6].map((f) => f * g.W);
+        col(g, xs[0], top, cw, h, RS.As[0], { label: "h" }); g.text((xs[0] + cw + xs[1]) / 2, top + h / 2, "+", { size: 22, bold: true });
+        col(g, xs[1], top, cw, h, RS.Fs[0], { label: "F(h)" }); g.text((xs[1] + cw + xs[2]) / 2, top + h / 2, "=", { size: 22, bold: true, alpha: g.seg(p, 0.3, 0.5) });
+        col(g, xs[2], top, cw, h, RS.As[1], { label: "h + F(h)", alpha: g.seg(p, 0.35, 0.7) });
+        const d = Math.hypot(...RS.Fs[0]) / Math.hypot(...RS.As[0]);
+        g.wrap(xs[2] + cw + 14, top + 10, `size of the change: ‖F(h)‖ / ‖h‖ = ${f2(d)}`, g.W - xs[2] - cw - 22, { size: 12, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Backward through the sum: plus one", dur: 4.5,
+      text: "Going back through the last block, the gradient $\\mathbf g$ arriving from above splits: one copy goes straight down the shortcut, one goes through the layers ($J^\\top\\mathbf g$). They add up. A plain block keeps only $J^\\top\\mathbf g$, which is smaller here.",
+      draw(g, p) { const cw = Math.min(64, g.W * 0.11), h = ht(g), xs = [0.06, 0.31, 0.56].map((f) => f * g.W), l = DF - 1, gu = RS.G[l + 1], bk = RS.back[l], gin = RS.G[l], mx = Math.max(...gu.map(Math.abs), ...gin.map(Math.abs));
+        col(g, xs[0], top, cw, h, gu, { label: "g (from above)", mx, nums: false }); g.text((xs[0] + cw + xs[1]) / 2, top + h / 2, "+", { size: 22, bold: true, alpha: g.seg(p, 0.2, 0.4) });
+        col(g, xs[1], top, cw, h, bk, { label: "Jᵀg (layers)", mx, nums: false, alpha: g.seg(p, 0.15, 0.45) }); g.text((xs[1] + cw + xs[2]) / 2, top + h / 2, "=", { size: 22, bold: true, alpha: g.seg(p, 0.45, 0.6) });
+        col(g, xs[2], top, cw, h, gin, { label: "g into block", mx, nums: false, alpha: g.seg(p, 0.5, 0.75) });
+        const x = xs[2] + cw + 14, w = g.W - x - 8, u = g.seg(p, 0.7, 1);
+        g.text(x, top + 8, "lengths:", { size: 12, bold: true, align: "left", alpha: u });
+        [["‖g‖", Math.hypot(...gu)], ["‖Jᵀg‖", Math.hypot(...bk)], ["‖g + Jᵀg‖", Math.hypot(...gin)]].forEach(([s, v], k) => g.text(x, top + 32 + 22 * k, `${s} = ${sci(v)}`, { size: 12, align: "left", mono: true, alpha: u, max: w }));
+        g.wrap(x, top + 112, "the shortcut copy alone is never smaller than g", w, { size: 12, color: "ink2", alpha: u }); } },
+    { how: 3, title: "Stack 30 blocks: the forward pass", dur: 5,
+      text: "The point's state after every block (columns: blocks 0 to 30, rows: the 12 units). In the residual net each block nudges the state, so neighbouring columns look alike. The plain net replaces the state 30 times over.",
+      draw(g, p) { const k = Math.min(DF, Math.floor(p * (DF + 0.99))), x = 84, w = g.W - x - 12, hh = (g.H - 70) / 2;
+        [["plain", PL, "s4"], ["residual", RS, "s3"]].forEach(([nm, N, tone], r) => { const y = 24 + r * (hh + 30), cw = w / (DF + 1), ch = hh / W, mx = Math.max(...N.As.flat().map(Math.abs));
+          g.text(10, y + hh / 2, nm, { size: 13, bold: true, align: "left", color: tone });
+          N.As.forEach((a, l) => { if (l > k) return; a.forEach((q, i) => { g.ctx.fillStyle = L.rgbStr(L.div(q / mx)); g.ctx.fillRect(x + l * cw, y + i * ch, cw - 1, ch - 1); }); });
+          g.text(x, y + hh + 10, "0", { size: 10.5, color: "ink2" }); g.text(x + w - cw / 2, y + hh + 10, "30", { size: 10.5, color: "ink2" });
+          if (k < DF) g.text(x + w / 2, y + hh + 10, `block ${k}`, { size: 11, color: "ink2" }); }); } },
+    { how: 2, title: "Stack 30 blocks: the gradient on its way back", dur: 5,
+      text: `Size of $\\partial\\mathcal L/\\partial\\mathbf h_l$ for this point, from block 30 back to the input, relative to block 30 (log scale). Untrained, the plain net's gradient already shrinks to ${sci(PL.nrm[0] / PL.nrm[DF])}; the residual one stays at ${f2(RS.nrm[0] / RS.nrm[DF])}×.`,
+      draw(g, p) { gbars(g, p, PL, RS); } },
+    { how: 3, title: "After 200 training steps", dur: 5,
+      text: "The same picture after both nets trained 200 steps with Adam (as in the lab's preview; this copy trains only when you get here). Now the plain net's early layers get almost no gradient; the residual net's still do. Accuracies below (the plain one varies with the random mini-batches).",
+      draw(g, p) { const m = trained(); if (!m) return wait(g); gbars(g, p, m.PL, m.RS, `accuracy on the 240 points: plain ${L.pct(m.aP, 0)}, residual ${L.pct(m.aR, 0)}`); } },
+  ];
+  function gbars(g, p, A, B, note) { const k = Math.floor(p * (DF + 0.99)), x = 58, w = g.W - x - 14, y = 34, h = g.H - 84, ra = A.nrm.map((v) => v / A.nrm[DF]), rb = B.nrm.map((v) => v / B.nrm[DF]);
+    const lo = Math.min(-2, Math.floor(Math.log10(Math.min(...ra, ...rb)))), hi = Math.max(1, Math.ceil(Math.log10(Math.max(...ra, ...rb)))), st = Math.ceil((hi - lo) / 5);
+    const Y = (v) => y + h - ((L.clamp(Math.log10(v + 1e-300), lo, hi) - lo) / (hi - lo)) * h, bw = w / (DF + 1);
+    for (let e = hi; e >= lo; e -= st) { g.line([[x, Y(10 ** e)], [x + w, Y(10 ** e)]], { color: "grid", lw: 1 }); g.text(x - 6, Y(10 ** e), `1e${e}`.replace("-", "−"), { size: 10.5, color: "ink2", align: "right" }); }
+    [[ra, "s4", -0.22], [rb, "s3", 0.22]].forEach(([N, tone, off]) => N.forEach((v, l) => { if (l < DF - k) return; const bx = x + (l + 0.5 + off) * bw - bw * 0.2; g.box(bx, Y(v), bw * 0.4, y + h - Y(v), { fill: tone, stroke: tone, r: 1, lw: 0.5 }); }));
+    g.text(x, y + h + 12, "input", { size: 11, color: "ink2", align: "left" }); g.text(x + w, y + h + 12, "block 30", { size: 11, color: "ink2", align: "right" });
+    g.text(x + w / 2, y + h + 12, "← gradient travels this way", { size: 11, color: "ink2" });
+    g.text(x, 14, "plain", { size: 12, bold: true, color: "s4", align: "left" }); g.text(x + 50, 14, "residual", { size: 12, bold: true, color: "s3", align: "left" });
+    g.text(x + 120, 14, "size relative to block 30", { size: 11.5, color: "ink2", align: "left" });
+    if (note) g.text(x + w / 2, g.H - 12, note, { size: 12, bold: true, alpha: g.seg(p, 0.85, 1) }); }
+  // 200 Adam steps of both 30-block nets take a few seconds: done only when step 6 is first shown, in short slices
+  let TR = null, job = null, api = null;
+  function trained() {
+    if (TR) return TR;
+    if (!job) { job = { a: mk(false, L.Random(9)), b: mk(true, L.Random(9)), it: 0 };
+      const swap = (fn) => { const k = ui.v.act; ui.v.act = "tanh"; try { return fn(); } finally { ui.v.act = k; } };
+      const slice = () => { const t0 = performance.now(); swap(() => { while (job.it < 200 && performance.now() - t0 < 25) { trainStep(job.a); trainStep(job.b); job.it++; } });
+        if (job.it < 200) { if (api) api.redraw(); return void setTimeout(slice, 0); }
+        TR = swap(() => ({ PL: run(job.a), RS: run(job.b), aP: acc(job.a), aR: acc(job.b) })); if (api) api.redraw(); };
+      setTimeout(slice, 0); }
+    return null;
+  }
+  const wait = (g) => { const w = Math.min(320, g.W - 40), x = (g.W - w) / 2, y = g.H / 2, q = job ? job.it / 200 : 0;
+    g.text(g.W / 2, y - 26, "Training both copies …", { size: 13, bold: true });
+    g.box(x, y - 6, w, 12, { fill: "surface", stroke: "axis", r: 6, lw: 1 }); g.box(x, y - 6, Math.max(12, w * q), 12, { tone: "accent", r: 6 });
+    g.text(g.W / 2, y + 26, `${Math.round(200 * q)} of 200 training steps`, { size: 12, color: "ink2" }); };
+  api = L.flow({ title: "Watch a residual block work: forward with a shortcut, backward with a plus-one", steps, height: (w) => Math.max(320, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>

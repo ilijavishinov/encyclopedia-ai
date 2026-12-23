@@ -135,5 +135,64 @@ function draw() {
   L.readout("#ro", { "training step": step, "name a new person from 1 photo: raw distance": L.pct(sx.acc, 0), "name a new person from 1 photo: learned": L.pct(sz.acc, 0), "guessing": L.pct(1 / NEWP, 0), [ui.v.loss === "con" ? "non-matching pairs still inside the margin" : "triplets that still teach something"]: L.pct(active, 0) });
 }
 init(); trainN(STEPS); draw();
+
+// ---- mechanism flow: one triplet through the shared network, the contrastive pull and push, then one-shot naming (snapshot of the lab's default run) ----
+(() => {
+  const E0 = +ui.v.E, m = MARGIN.con, Qf = L.Random(31), N0 = new NN.Net([D, 32, E0], ["tanh", "linear"], L.Random(seed + 9));
+  const emb = (N, x) => N.forward(x).slice(), dd = (a, b) => Math.sqrt(dist2(a, b));
+  const A = photo(world.train[0], Qf), Pp = photo(world.train[0], Qf), cand = world.train.slice(1).map((f) => photo(f, Qf));
+  const Ng = cand[L.argmin(cand.map((x) => Math.abs(dd(emb(N0, A), emb(N0, x)) - m / 2)))], TRI = [A, Pp, Ng];   // a negative that starts inside the margin
+  const Z0 = TRI.map((x) => emb(N0, x)), Z1 = TRI.map((x) => emb(net, x));
+  const d0 = [dd(Z0[0], Z0[1]), dd(Z0[0], Z0[2])], d1 = [dd(Z1[0], Z1[1]), dd(Z1[0], Z1[2])], raw = [dd(A, Pp), dd(A, Ng)];
+  const lossP = (d) => d * d, lossN = (d) => Math.max(0, m - d) ** 2;
+  const MAP = [plane(world.X.map((f) => f.map((x) => emb(N0, x)))), plane(world.X.map((f) => f.map((x) => emb(net, x))))];
+  const Q = world.X[2][1], refs = world.X.map((f) => f[0]), dR = refs.map((r) => dd(Q, r)), dL = refs.map((r) => dd(emb(net, Q), emb(net, r)));
+  const f2 = (v) => v.toFixed(2).replace("-", "−"), TN = ["anchor", "positive (same person)", "negative (other person)"], TT = ["s6", "s6", "s8"];
+  function curve(g, x, y, w, h, v, tone, alpha = 1) { const mx = 4.5; g.box(x, y, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1, alpha });
+    g.line(v.map((q, i) => [x + 4 + (i / (D - 1)) * (w - 8), y + h / 2 - (q / mx) * (h / 2 - 3)]), { color: tone, lw: 2, alpha }); }
+  function vec(g, x, y, w, v, tone, alpha = 1) { const cw = w / v.length; v.forEach((q, i) => { g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(q / 2, -1, 1))); g.ctx.fillRect(x + i * cw, y, cw - 2, 22); g.ctx.restore();
+    g.text(x + (i + 0.5) * cw, y + 11, f2(q), { size: 10.5, mono: true, alpha }); }); g.box(x - 2, y - 2, w + 2, 26, { fill: "rgba(0,0,0,0)", stroke: tone, r: 3, lw: 1.5, alpha }); }
+  function triplet(g, p, Z) { const rh = (g.H - 40) / 3, cw = Math.min(150, g.W * 0.24), nx = cw + 60, nw = Math.min(140, g.W * 0.2), vx = nx + nw + 50, vw = Math.min(g.W - vx - 10, 230);
+    TRI.forEach((x, k) => { const y = 24 + k * rh, u = g.seg(p, 0.15 + 0.2 * k, 0.4 + 0.2 * k);
+      g.text(10, y - 8, TN[k], { size: 11.5, align: "left", bold: true, color: TT[k] }); curve(g, 10, y, cw, rh - 30, x, TT[k]);
+      g.arrow(cw + 16, y + (rh - 30) / 2, nx - 4, g.H / 2, { p: u, color: TT[k], lw: 1.6 }); g.arrow(nx + nw + 4, g.H / 2, vx - 6, y + (rh - 30) / 2, { p: u, color: TT[k], lw: 1.6 });
+      if (u > 0.95) vec(g, vx, y + (rh - 30) / 2 - 11, vw, Z[k], TT[k]); });
+    g.box(nx, g.H / 2 - 40, nw, 80, { tone: "accent", text: "f_θ", sub: `16 → 32 tanh → ${E0}`, size: 15 }); g.text(nx + nw / 2, g.H / 2 + 54, "one network, shared weights", { size: 11, color: "ink2" }); }
+  function line(g, p, d, y, title, show = true) { const x0 = 40, w = g.W - 90, mx = Math.max(m * 1.3, ...d) * 1.05, X = (v) => x0 + (v / mx) * w;
+    g.text(x0, y - 34, title, { size: 12.5, bold: true, align: "left" });
+    g.line([[x0, y], [x0 + w, y]], { color: "axis", lw: 1 }); g.line([[X(m), y - 22], [X(m), y + 22]], { color: "ink2", lw: 1.2, dash: [4, 3] }); g.text(X(m), y + 32, `margin m = ${m}`, { size: 11, color: "ink2" });
+    g.dot(x0, y, 7, { tone: "s6", stroke: "ink", label: "anchor", lsize: 11 });
+    [[d[0], "s6", "positive"], [d[1], "s8", "negative"]].forEach(([v, tone, nm], k) => { const u = show ? g.seg(p, 0.1 + 0.2 * k, 0.35 + 0.2 * k) : 1; g.dot(X(v * u), y, 7, { tone, alpha: Math.max(u, 0.2) }); g.text(X(v * u), y - 16, `${nm} d = ${f2(v)}`, { size: 11.5, color: tone, bold: true, alpha: u }); }); return X; }
+  const steps = [
+    { how: 0, title: "Same network for every input", dur: 4,
+      text: `Three photos of training people: two of the same person in different light, one of someone else. Each goes through the same network (here at its untrained start), which turns 16 brightness values into an embedding of ${E0} numbers.`,
+      draw(g, p) { triplet(g, p, Z0); } },
+    { how: 1, title: "Measure distances between embeddings", dur: 3.5,
+      text: `Distances in the embedding: anchor to positive ${f2(d0[0])}, anchor to negative ${f2(d0[1])}. The untrained network does not yet know which differences matter${d0[1] < d0[0] ? ": the other person is even closer" : ""} (raw curves: ${f2(raw[0])} and ${f2(raw[1])}).`,
+      draw(g, p) { line(g, p, d0, g.H * 0.45, "untrained embedding: distances from the anchor"); } },
+    { how: 2, title: "Contrastive loss: pull together, push apart", dur: 4.5,
+      text: `The matching pair pays $d^2=${f2(lossP(d0[0]))}$ and is pulled in. The other pair pays $\\max(0,m-d)^2=${f2(lossN(d0[1]))}$ and is pushed out, but only while it is inside the margin $m=${m}$. The gradient moves the shared weights, not the points.`,
+      draw(g, p) { const y = g.H * 0.45, X = line(g, p, d0, y, "contrastive loss of this triplet's two pairs", false), u = g.seg(p, 0.2, 0.7);
+        g.arrow(X(d0[0]), y + 40, X(d0[0]) - Math.min(80, X(d0[0]) - 50) * u, y + 40, { color: "s6", lw: 2.4, p: u > 0 ? 1 : 0 }); g.text(X(d0[0]), y + 58, `pull · loss ${f2(lossP(d0[0]))}`, { size: 11.5, color: "s6", bold: true, alpha: u });
+        if (d0[1] < m) { g.arrow(X(d0[1]), y + 40, X(d0[1]) + 60 * u, y + 40, { color: "s8", lw: 2.4, p: u > 0 ? 1 : 0 }); g.text(X(d0[1]) + 30, y + 74, `push · loss ${f2(lossN(d0[1]))}`, { size: 11.5, color: "s8", bold: true, alpha: u }); }
+        else g.text(X(d0[1]), y + 58, "outside the margin: no loss", { size: 11.5, color: "s8", alpha: u }); } },
+    { how: 3, title: "Repeat over many pairs from 20 people", dur: 5,
+      text: `The lab trains 400 steps on batches of 8 training people × 4 photos. Afterwards the same triplet sits at ${f2(d1[0])} and ${f2(d1[1])}, and photos of 6 people never seen in training (bottom) form groups: the network learned to ignore the lighting.`,
+      draw(g, p) { const yl = 52; line(g, 1, d1, yl, "trained embedding: same triplet", false);
+        const s = Math.min(g.H - yl - 70, (g.W - 40) / 2 - 10), y0 = yl + 50;
+        MAP.forEach((F, w) => { const x0 = 10 + w * (g.W / 2), all = F.flat(), xs = all.map((v) => v[0]), ys = all.map((v) => v[1]), lx = [Math.min(...xs), Math.max(...xs)], ly = [Math.min(...ys), Math.max(...ys)], u = w ? g.seg(p, 0.3, 0.7) : 1;
+          const P = (v) => [x0 + 8 + ((v[0] - lx[0]) / (lx[1] - lx[0] || 1)) * (s - 16), y0 + 18 + ((ly[1] - v[1]) / (ly[1] - ly[0] || 1)) * (s - 26)];
+          g.box(x0, y0, s, s, { fill: "surface", stroke: "grid", r: 4, lw: 1, alpha: u }); g.text(x0 + 6, y0 + 10, w ? "after training: new people" : "untrained: new people", { size: 11.5, bold: true, align: "left", alpha: u });
+          F.forEach((f, i) => f.forEach((v, k) => { const [px, py] = P(v); g.dot(px, py, k ? 2.8 : 5.5, { tone: CV[i], alpha: u * (k ? 0.8 : 1), stroke: k ? null : "ink" }); })); }); } },
+    { how: 4, title: "New person: embed one photo, take the nearest", dur: 4.5,
+      text: `One reference photo per new person is embedded. A new photo of person 3 is named after the nearest reference. Raw distance picks person ${L.argmin(dR) + 1}; the learned distance picks person ${L.argmin(dL) + 1}. A threshold on the distance would also reject strangers.`,
+      draw(g, p) { const x0 = 150, w = g.W - x0 - 20, rows = [["raw distance", dR], ["learned distance", dL]], bh = (g.H - 60) / 2;
+        rows.forEach(([nm, d], r) => { const y = 20 + r * (bh + 20), mx = Math.max(...d), k = L.argmin(d), bw = w / NEWP, u = g.seg(p, r * 0.4, r * 0.4 + 0.4);
+          g.text(10, y + bh / 2 - 8, nm, { size: 12.5, bold: true, align: "left" }); g.text(10, y + bh / 2 + 10, `nearest: person ${k + 1}`, { size: 12, align: "left", color: k === 2 ? "good" : "bad", bold: true, alpha: u });
+          d.forEach((v, i) => { const h = (v / mx) * (bh - 30) * u, x = x0 + i * bw; g.box(x + 6, y + bh - 14 - h, bw - 12, Math.max(1, h), { fill: CV[i], stroke: i === k ? "ink" : CV[i], lw: i === k ? 2.5 : 0.5, r: 3 });
+            g.text(x + bw / 2, y + bh - 3, `person ${i + 1}`, { size: 10.5, color: "ink2" }); g.text(x + bw / 2, y + bh - 22 - h, f2(v), { size: 10.5, mono: true, alpha: u }); }); }); } },
+  ];
+  L.flow({ title: "Watch a Siamese network learn, then recognise a new person", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

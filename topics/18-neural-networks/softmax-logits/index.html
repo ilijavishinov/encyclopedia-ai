@@ -92,5 +92,55 @@ function draw() {
   L.readout("#ro", { "top class prob": ok ? L.pct(Math.max(...p), 1) : "NaN", "entropy / log 5": ok ? L.pct(H / Math.log(5), 0) : "NaN", "loss −log p(true) (nats)": ok ? L.fmt(lse - zz[t] / T, 3) : "NaN", "p(cat) / p(dog)": ok ? L.fmt(p[0] / p[1], 3) : "NaN", "log-sum-exp": L.fmt(lse, 4), "Σ gradient": ok ? L.fmt(Math.abs(L.sum(gr)) < 1e-12 ? 0 : L.sum(gr), 2) : "NaN" });
 }
 draw();
+
+// ---- mechanism flow: the lab's starting logits through softmax, cross-entropy and sampling, one operation per step ----
+(() => {
+  const Z = Z0.slice(), M = Math.max(...Z), SH = Z.map((v) => v - M), EX = SH.map(Math.exp), S = L.sum(EX), P = EX.map((e) => e / S), Y = 0;
+  const G = P.map((v, k) => v - (k === Y ? 1 : 0)), LOSS = -Math.log(P[Y]);
+  const PT = [0.5, 1, 2].map((T) => softmax(Z, T, false)), Rs = L.Random(12), DRAWS = L.range(24).map(() => { let u = Rs.u(), k = 0; while (k < 4 && u > P[k]) { u -= P[k]; k++; } return k; });
+  const f2 = (v) => v.toFixed(2).replace("-", "−"), f3 = (v) => v.toFixed(3).replace("-", "−");
+  // one row of five bars with a zero line; vals in [lo, hi]
+  function row(g, y, h, vals, { lo, hi, tone = "s1", label, fmt = f2, alpha = 1, u = 1, tones } = {}) {
+    const x0 = 96, w = g.W - x0 - 14, cw = w / 5, Y0 = y + (hi / (hi - lo)) * h, sc = h / (hi - lo);
+    if (label) g.wrap(8, y + h / 2 - 14, label, x0 - 14, { size: 11.5, color: "ink2", maxLines: 3 });
+    g.line([[x0, Y0], [x0 + w, Y0]], { color: "axis", lw: 1, alpha });
+    vals.forEach((v, k) => { const x = x0 + k * cw + cw * 0.22, bh = v * sc * u, t = tones ? tones[k] : tone;
+      g.box(x, bh >= 0 ? Y0 - bh : Y0, cw * 0.56, Math.max(1, Math.abs(bh)), { fill: t, stroke: t, r: 3, lw: 0, alpha });
+      g.text(x + cw * 0.28, bh >= 0 ? Y0 - bh - 9 : Y0 - bh + 9, fmt(v), { size: 11.5, mono: true, alpha: alpha * Math.min(1, u * 2) }); });
+    return { x0, cw }; }
+  const names = (g, y) => { const x0 = 96, cw = (g.W - x0 - 14) / 5; NAMES.forEach((n, k) => g.text(x0 + (k + 0.5) * cw, y, n, { size: 12.5, bold: true, color: k === Y ? "s2" : "ink" })); };
+  const steps = [
+    { how: 0, title: "The network outputs logits", dur: 3,
+      text: "The lab's starting logits for five classes. They are raw scores: any real numbers, negative allowed, and they do not sum to anything in particular.",
+      draw(g, p) { names(g, g.H - 14); row(g, 24, g.H - 70, Z, { lo: -2, hi: 3, label: "logit z", u: g.seg(p, 0, 0.6), fmt: (v) => v.toFixed(1).replace("-", "−") }); } },
+    { how: 1, title: "Subtract the largest logit", dur: 3.5,
+      text: `With $T=1$ dividing changes nothing. Then the largest logit ($m=${M}$) is subtracted from all: the biggest becomes 0, so no exponential can overflow. Only gaps matter, so the result is unchanged.`,
+      draw(g, p) { names(g, g.H - 14); const u = g.seg(p, 0.2, 0.8); row(g, 24, g.H - 70, Z.map((v, k) => v - M * u), { lo: -4, hi: 3, label: `z − ${M}`, fmt: (v) => v.toFixed(1).replace("-", "−") });
+        g.text(g.W - 14, 30, `shift: −${(M * u).toFixed(1)}`, { size: 12, align: "right", bold: true, color: "accent-ink" }); } },
+    { how: 2, title: "Exponentiate", dur: 3.5,
+      text: `Each shifted logit goes through $e^{x}$: all become positive, the top one is exactly 1, and each unit of gap divides by $e\\approx2.72$. Their sum is ${f3(S)}.`,
+      draw(g, p) { names(g, g.H - 14); row(g, 30, g.H - 80, EX, { lo: 0, hi: 1.15, label: "e^(z − m)", fmt: f3, u: g.seg(p, 0.1, 0.7) });
+        g.text(g.W - 14, 16, `sum = ${f3(S)}`, { size: 12.5, align: "right", bold: true, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Normalise: divide by the sum", dur: 3.5,
+      text: `Dividing by ${f3(S)} gives probabilities that add up to 1: cat ${L.pct(P[0], 1)}, dog ${L.pct(P[1], 1)}. Cat over dog is $e^{2-1}=2.72$ times, as the lab's readout says.`,
+      draw(g, p) { names(g, g.H - 14); const u = g.seg(p, 0.1, 0.8); row(g, 30, g.H - 80, EX.map((e, k) => g.lerp(e, P[k], u)), { lo: 0, hi: 1.15, label: "p = e / sum", fmt: (v) => (u > 0.95 ? L.pct(v, 1) : f3(v)) });
+        g.text(g.W - 14, 16, u > 0.95 ? "sum = 100%" : "", { size: 12.5, align: "right", bold: true }); } },
+    { how: 3, title: "Training: loss and gradient", dur: 4.5,
+      text: `If the true class is cat, the loss is $-\\log p_{\\text{cat}}=${f3(LOSS)}$ nats. Its gradient on the logits is $p-\\text{onehot}$: cat gets $${f2(G[0])}$, every other class its own probability. Training moves against it: cat up, the rest down.`,
+      draw(g, p) { names(g, g.H - 14); const h = (g.H - 70) / 2;
+        row(g, 18, h - 10, P, { lo: 0, hi: 1, label: "p", fmt: (v) => L.pct(v, 0) });
+        row(g, 18 + h + 8, h, G, { lo: -1, hi: 0.5, tones: G.map((v, k) => (k === Y ? "s2" : "s1")), label: "gradient p − onehot(cat)", u: g.seg(p, 0.15, 0.7) });
+        g.text(g.W - 14, 14, `loss = −log ${f3(P[0])} = ${f3(LOSS)}`, { size: 12, align: "right", bold: true, alpha: g.seg(p, 0.6, 0.9), mono: true }); } },
+    { how: 4, title: "Predict or sample", dur: 5,
+      text: "For a label, take the argmax: cat. A language model samples from $p$ instead; temperature reshapes $p$ first ($T=0.5$ sharper, $T=2$ flatter) but keeps the order. Below: 24 seeded draws at $T=1$.",
+      draw(g, p) { const x0 = 96, cw = (g.W - x0 - 14) / 5, h = g.H * 0.48; names(g, h + 30);
+        ["T = 0.5", "T = 1", "T = 2"].forEach((s, j) => { g.text(8 + 0 * j, 30 + j * 18, s, { size: 11.5, align: "left", color: ["s4", "s1", "s3"][j], bold: true }); });
+        PT.forEach((q, j) => q.forEach((v, k) => { const x = x0 + k * cw + cw * (0.2 + 0.2 * j), bh = v * (h - 10); g.box(x, 16 + h - bh, cw * 0.18, Math.max(1, bh), { fill: ["s4", "s1", "s3"][j], stroke: ["s4", "s1", "s3"][j], r: 2, lw: 0 }); }));
+        const n = Math.floor(g.seg(p, 0.2, 0.95) * DRAWS.length), cnt = [0, 0, 0, 0, 0];
+        DRAWS.slice(0, n).forEach((k) => { const c = cnt[k]++; g.dot(x0 + (k + 0.5) * cw + ((c % 4) - 1.5) * 15, h + 56 + Math.floor(c / 4) * 15, 6, { tone: "s1" }); });
+        g.text(8, h + 56, `samples: ${n}`, { size: 11.5, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch softmax run: shift, exponentiate, normalise, then learn or sample", steps, height: (w) => Math.max(300, Math.min(350, w * 0.5)) });
+})();
 </script>
 </body></html>

@@ -112,5 +112,104 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { epochCD(); if (epoch % 10 === 0) { ll = exactLL(); hist.push([epoch, ll.avg]); chains = chains.map((v) => samp(pv(samp(ph(v))))); } return epoch < MAXE; }, init, { draw });
+
+// ---- mechanism flow: one CD-1 update on one pattern, then the weights over training and a Gibbs chain (own copy, same start as the lab's default) ----
+(() => {
+  const NHF = 8, LRF = 0.3;
+  const R = L.Random(3), Rs = L.Random(7);       // same seeds and order as the lab's init, so this copy follows the lab's default run
+  const P = { W: L.range(NHF).map(() => L.range(NV).map(() => R.n(0, 0.1))), b: new Array(NV).fill(0), c: new Array(NHF).fill(0) }, ep = { n: 0 };
+  const phF = (Q, v) => Q.c.map((cj, j) => { let s = cj; for (let i = 0; i < NV; i++) s += Q.W[j][i] * v[i]; return s; });
+  const pvF = (Q, h) => Q.b.map((bi, i) => { let s = bi; for (let j = 0; j < NHF; j++) s += Q.W[j][i] * h[j]; return s; });
+  const sm = (Rr, p) => p.map((q) => (Rr.u() < q ? 1 : 0)), sg = (a) => a.map(sig);
+  function epochF() {
+    const dW = L.zeros(NHF, NV), db = new Array(NV).fill(0), dc = new Array(NHF).fill(0), n = BS.length;
+    BS.forEach((v0) => { const h0 = sg(phF(P, v0)), vk = sm(Rs, sg(pvF(P, sm(Rs, h0)))), hp = sg(phF(P, vk));
+      for (let j = 0; j < NHF; j++) { dc[j] += h0[j] - hp[j]; for (let i = 0; i < NV; i++) dW[j][i] += h0[j] * v0[i] - hp[j] * vk[i]; }
+      for (let i = 0; i < NV; i++) db[i] += v0[i] - vk[i]; });
+    for (let j = 0; j < NHF; j++) { P.c[j] += (LRF / n) * dc[j]; for (let i = 0; i < NV; i++) P.W[j][i] += (LRF / n) * dW[j][i]; }
+    for (let i = 0; i < NV; i++) P.b[i] += (LRF / n) * db[i];
+    ep.n++;
+  }
+  function llF(Q) { const T = []; for (let m = 0; m < 1 << NHF; m++) { let s = 0; const a = Q.b.slice(); for (let j = 0; j < NHF; j++) if ((m >> j) & 1) { s += Q.c[j]; for (let i = 0; i < NV; i++) a[i] += Q.W[j][i]; } a.forEach((x) => (s += sp(x))); T.push(s); }
+    const lz = L.logsumexp(T), lp = BS.map((v) => { let s = L.dot(Q.b, v); phF(Q, v).forEach((x) => (s += sp(x))); return s - lz; }); return [L.mean(lp), L.sum(lp.map(Math.exp))]; }
+  const copy = () => { const [ll, mass] = llF(P); return { W: P.W.map((r) => r.slice()), b: P.b.slice(), c: P.c.slice(), ll, mass, ep: ep.n }; };
+  const S0 = copy(), MID = 200, END = 1000;
+  for (; ep.n < MID;) epochF();
+  const SM = copy();
+  // the CD-1 example: one pattern, epoch 200, its own random draws
+  const Rx = L.Random(21), V0 = BS.find((v) => v.join("") === "1111000000001111"), a0 = phF(SM, V0), H0 = sg(a0), h0 = sm(Rx, H0);
+  const PV1 = sg(pvF(SM, h0)), V1 = sm(Rx, PV1), H1 = sg(phF(SM, V1));
+  const POS = H0.map((h) => V0.map((v) => h * v)), NEG = H1.map((h) => V1.map((v) => h * v)), DIF = POS.map((r, j) => r.map((x, i) => x - NEG[j][i]));
+  const J = L.argmax(H0);
+  let LATE = null;   // epochs 200 → 1000 and the Gibbs chain: computed when first shown
+  function late() {
+    if (LATE) return LATE;
+    for (; ep.n < END;) epochF();
+    const SE = copy(), Rg2 = L.Random(5); let v = L.range(NV).map(() => (Rg2.u() < 0.5 ? 1 : 0)); const chain = [v];
+    for (let k = 0; k < 9; k++) { v = sm(Rg2, sg(pvF(SE, sm(Rg2, sg(phF(SE, v)))))); chain.push(v); }
+    return (LATE = { SE, chain });
+  }
+  const f2 = (v) => v.toFixed(2).replace("-", "−");
+  const pix = (g, x, y, s, vals, { prob = false, alpha = 1, hl = false } = {}) => { const on = L.hex2rgb(L.col("ink")), off = L.mix(on, L.hex2rgb(L.col("surface")), 0.85), cs = s / 4;
+    g.ctx.save(); g.ctx.globalAlpha = alpha;
+    vals.forEach((q, i) => { g.ctx.fillStyle = L.rgbStr(prob ? L.mix(off, on, q) : q > 0.5 ? on : off); g.ctx.fillRect(x + (i % 4) * cs + 1, y + Math.floor(i / 4) * cs + 1, cs - 2, cs - 2); });
+    g.ctx.restore(); if (hl) g.box(x - 3, y - 3, s + 6, s + 6, { fill: "rgba(0,0,0,0)", stroke: "accent", lw: 2, r: 4, alpha }); };
+  const divTile = (g, x, y, w, h, M, mx) => { const R0 = M.length, C0 = M[0].length, cw = w / C0, ch = h / R0;
+    M.forEach((r, j) => r.forEach((v, i) => { g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(v / mx, -1, 1))); g.ctx.fillRect(x + i * cw, y + j * ch, cw - 0.6, ch - 0.6); })); };
+  const lay = (g) => { const gs = Math.min(g.W * 0.17, g.H * 0.4), cx = [0.12, 0.37, 0.63, 0.88].map((f) => f * g.W), r = Math.min(13, (g.H - 70) / 8 / 2.3);
+    return { gs, cx, gy: (g.H - 30 - gs) / 2, r, hy: (j) => 26 + r + j * ((g.H - 70 - 2 * r) / 7) }; };
+  function wires(g, a, colIdx, from, alpha) { const { gs, cx, gy, hy } = a, gx = cx[from] - gs / 2;
+    for (let i = 0; i < NV; i++) for (let j = 0; j < NHF; j++) { const px = from < colIdx ? gx + gs : gx, py = gy + (Math.floor(i / 4) + 0.5) * (gs / 4); g.line([[px, py], [cx[colIdx] + (from < colIdx ? -a.r : a.r), hy(j)]], { color: "axis", lw: 0.6, alpha: 0.12 * alpha }); } }
+  function hid(g, a, col, probs, samp, u, us) { probs.forEach((q, j) => { const x = a.cx[col], y = a.hy(j), on = samp && samp[j];
+    g.dot(x, y, a.r, { fill: g.a("accent", 0.12 + 0.5 * q), alpha: u }); g.ring(x, y, a.r, { tone: us > 0.5 && on ? "ink" : "axis", lw: us > 0.5 && on ? 2.6 : 1, alpha: u });
+    g.text(x, y + 0.5, q.toFixed(2).replace(/^0/, ""), { size: 10, mono: true, alpha: u }); }); }
+  const heads = (g, a, n, labels) => labels.slice(0, n).forEach((s, k) => g.text(a.cx[k], 12, s, { size: 12, bold: true }));
+  const HL = ["v (data)", "h", "v′ (dream)", "h′"];
+  function chainPic(g, p, upto) { const a = lay(g), { gs, cx, gy } = a;
+    heads(g, a, upto + 1, HL);
+    pix(g, cx[0] - gs / 2, gy, gs, V0, { hl: upto === 0 });
+    if (upto >= 1) { const u = upto === 1 ? g.seg(p, 0, 0.3) : 1; wires(g, a, 1, 0, u); hid(g, a, 1, H0, h0, upto === 1 ? g.seg(p, 0.1, 0.4) : 1, upto === 1 ? g.seg(p, 0.6, 0.8) : 1); }
+    if (upto >= 2) { const u = upto === 2 ? g.seg(p, 0, 0.3) : 1; wires(g, a, 1, 2, u); const us = upto === 2 ? g.seg(p, 0.55, 0.8) : 1;
+      pix(g, cx[2] - gs / 2, gy, gs, us < 1 ? PV1 : V1, { prob: us < 1, alpha: u, hl: upto === 2 }); }
+    if (upto >= 3) { const u = upto === 3 ? g.seg(p, 0, 0.4) : 1; wires(g, a, 3, 2, u); hid(g, a, 3, H1, null, u, 0); }
+    return a; }
+  const steps = [
+    { how: 0, title: "Clamp a pattern, switch on hidden units", dur: 4.5,
+      text: "One CD-1 update of a copy of the lab's RBM (8 hidden units, same start, at epoch 200). A two-bar pattern is clamped on $v$. Each hidden unit gets $p=\\sigma(c_j+W_j\\cdot v)$, then flips a coin: thick ring = on.",
+      draw(g, p) { const a = chainPic(g, p, 1); g.text(g.W / 2, g.H - 14, `unit ${J + 1}: σ(${f2(a0[J])}) = ${H0[J].toFixed(2)}   ·   on: ${h0.reduce((s, x) => s + x, 0)} of ${NHF}`, { size: 12, alpha: g.seg(p, 0.5, 0.8), mono: true }); } },
+    { how: 1, title: "Reconstruct the pixels from the hidden units", dur: 4.5,
+      text: "Going back down, every pixel gets $p(v_i=1\\mid h)=\\sigma(b_i+\\sum_j W_{ji}h_j)$ (grey levels), and then is sampled. The result $v'$ is the model's own \u201cdream\u201d started from the data.",
+      draw(g, p) { chainPic(g, p, 2); const ok = VALID.has(V1.join("")), diff = V1.filter((x, i) => x !== V0[i]).length;
+        g.text(g.W / 2, g.H - 14, `dream differs from the data in ${diff} of 16 pixels${ok ? " (still a valid pattern)" : ""}`, { size: 12, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 1, title: "And up once more", dur: 3.5,
+      text: "The hidden probabilities are computed again, now from the dream $v'$. One trip down and up is one step of block Gibbs sampling; CD-$k$ would repeat it $k$ times. A whole layer is sampled at once, since units in a layer do not talk to each other.",
+      draw(g, p) { chainPic(g, p, 3); } },
+    { how: 2, title: "Data minus dream: the weight update", dur: 4.5,
+      text: "$W_{ji}$ moves by $p(h_j)\\,v_i$ on the data minus $p(h'_j)\\,v'_i$ on the dream. Red cells of the difference grow, blue ones shrink. The real update sums this over all 30 patterns and scales it by 0.3/30.",
+      draw(g, p) { const w = (g.W - 60) / 3, h = Math.min(w * 0.8, g.H - 100), y = 40;
+        [["⟨v h⟩ data", POS], ["⟨v h⟩ dream", NEG], ["difference = ΔW", DIF]].forEach(([t, M], k) => { const x = 10 + k * (w + 20), u = g.seg(p, k * 0.3, k * 0.3 + 0.3);
+          g.text(x + w / 2, 22, t, { size: 12.5, bold: true, alpha: Math.max(0.25, u) });
+          g.ctx.save(); g.ctx.globalAlpha = u; divTile(g, x, y, w, h, M, 1); g.ctx.restore();
+          if (k < 2) g.text(x + w + 10, y + h / 2, k ? "=" : "−", { size: 18, bold: true, alpha: g.seg(p, 0.3 + 0.3 * k, 0.4 + 0.3 * k) }); });
+        g.text(10, y + h + 18, "rows: hidden units 1–8 · columns: pixels 1–16, row by row", { size: 11.5, color: "ink2", align: "left" });
+        const k = L.argmax(DIF.map((r) => Math.max(...r))), i = L.argmax(DIF[k]);
+        g.text(10, y + h + 40, `largest increase: unit ${k + 1}, pixel ${i + 1}: ${POS[k][i].toFixed(2)} − ${NEG[k][i].toFixed(2)} = +${DIF[k][i].toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Repeat over the data, epoch after epoch", dur: 4.5,
+      text: `The weights of the 8 hidden units as 4×4 images (red +, blue −) at epochs 0, ${MID} and ${END}, with the exact log-likelihood. Each unit becomes a detector for some rows or columns.`,
+      draw(g, p) { const Lt = late(), rows = [S0, SM, Lt.SE], lw = 110, ts = Math.min((g.W - lw - 20) / 8 - 8, (g.H - 40) / 3 - 22);
+        rows.forEach((S, r) => { const y = 16 + r * (ts + 24), u = g.seg(p, r * 0.3, r * 0.3 + 0.3), mx = Math.max(1e-6, ...S.W.flat().map(Math.abs));
+          g.text(10, y + ts / 2 - 9, `epoch ${S.ep}`, { size: 12.5, bold: true, align: "left", alpha: Math.max(0.25, u) });
+          g.text(10, y + ts / 2 + 9, `log-lik ${f2(S.ll)}`, { size: 11.5, align: "left", color: "ink2", alpha: Math.max(0.25, u) });
+          g.ctx.save(); g.ctx.globalAlpha = u; S.W.forEach((wr, j) => divTile(g, lw + j * (ts + 8), y, ts, ts, L.range(4).map((q) => wr.slice(4 * q, 4 * q + 4)), mx)); g.ctx.restore(); }); } },
+    { how: 3, title: "Dreaming: run the Gibbs chain freely", dur: 4.5,
+      text: `After ${END} epochs the RBM generates on its own: start from random pixels and go up and down again and again (one image per round trip). Below: the exact probability it gives the 30 valid patterns.`,
+      draw(g, p) { const Lt = late(), n = Lt.chain.length, s = Math.min((g.W - 20) / 5 - 16, (g.H - 50) / 2 - 30);
+        Lt.chain.forEach((v, k) => { const u = g.seg(p, k / n, (k + 1) / n), x = 10 + (k % 5) * (s + 16) + 8, y = 22 + Math.floor(k / 5) * (s + 38);
+          pix(g, x, y, s, v, { alpha: u }); g.text(x + s / 2, y + s + 12, k ? `round ${k}` : "random start", { size: 11.5, color: "ink2", alpha: u });
+          if (k && VALID.has(v.join(""))) g.chip(x + s / 2, y + s + 28, "valid", { tone: "good", size: 10.5, alpha: u }); });
+        g.text(g.W / 2, g.H - 12, `probability on the 30 valid patterns after ${END} epochs: ${L.pct(Lt.SE.mass)}`, { size: 12, bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch an RBM learn: up, down, up, then nudge the weights", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>
