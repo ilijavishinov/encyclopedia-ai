@@ -136,5 +136,88 @@ function drawCurves() {
   L.legend("#leg2", [{ label: "true motion", color: L.col("s3"), kind: "dot" }, { label: "estimate (×)", color: L.col("s8"), kind: "dot" }, ...Object.keys(METHODS).map((m) => ({ label: METHODS[m], color: L.col(MC[m]), kind: "line" })), { label: "always answering “no motion”", color: L.col("ink2"), kind: "dash" }]);
 }
 setWaves(); compute(); sweep(); draw();
+
+// ---- mechanism flow: the lab's default frames (two objects, speed 1) and its red window; then Horn–Schunck and coarse to fine ----
+(() => {
+  const A0 = A, B0 = B, T0 = T, P0 = pt.slice(), r = ui.v.win, z = new Float32Array(N), d = derivatives(A0, B0, W, H, z, z), i0 = P0[1] * W + P0[0];
+  const win = []; for (let y = P0[1] - r; y <= P0[1] + r; y++) for (let x = P0[0] - r; x <= P0[0] + r; x++) win.push(y * W + x);
+  const av = (f) => L.mean(win.map(f)), sxx = av((i) => d.x[i] ** 2) + 1e-4, syy = av((i) => d.y[i] ** 2) + 1e-4, sxy = av((i) => d.x[i] * d.y[i]), sxt = av((i) => d.x[i] * d.t[i]), syt = av((i) => d.y[i] * d.t[i]), det = sxx * syy - sxy * sxy;
+  const LK = [-(syy * sxt - sxy * syt) / det, -(sxx * syt - sxy * sxt) / det], TU = [T0.u[i0], T0.v[i0]];
+  // Horn–Schunck with snapshots (same iteration as the lab's horn())
+  const a2 = ui.v.alpha ** 2, HS = [], at = [1, 10, 40, 160]; { let u = new Float32Array(N), v = new Float32Array(N); for (let k = 1; k <= 160; k++) { const U = smooth(u, W, H, 1), V = smooth(v, W, H, 1); for (let i = 0; i < N; i++) { const q = (d.x[i] * U[i] + d.y[i] * V[i] + d.t[i]) / (a2 + d.x[i] ** 2 + d.y[i] ** 2); u[i] = U[i] - d.x[i] * q; v[i] = V[i] - d.y[i] * q; } if (at.includes(k)) HS.push({ k, u: u.slice(), v: v.slice(), e: epe({ u, v }, T0) }); } }
+  // coarse to fine at speed 5 (the lab's speed slider), same pyramid as the lab's
+  const SP = 5, A5 = frame(0, "zoom", SP, 21), B5 = frame(1, "zoom", SP, 22), T5 = truth("zoom", SP), LV = [[A5, B5, W, H]]; for (let k = 0; k < 2; k++) { const [a, b, w, h] = LV[k]; LV.push([half(a, w, h), half(b, w, h), w >> 1, h >> 1]); }
+  const PY = []; { let f = null, pw, ph; for (let k = 2; k >= 0; k--) { const [a, b, w, h] = LV[k], u = new Float32Array(w * h), v = new Float32Array(w * h); if (f) for (let i = 0; i < w * h; i++) { const x = ((i % w) + 0.5) / 2 - 0.5, y = (((i / w) | 0) + 0.5) / 2 - 0.5; u[i] = 2 * sample(f.u, pw, ph, x, y); v[i] = 2 * sample(f.v, pw, ph, x, y); } f = lucas(a, b, w, h, u, v, r, 3); pw = w; ph = h; PY.push({ w, h, a, u: f.u.slice(), v: f.v.slice() }); } }
+  const ePY = epe(PY[2], T5), eLK5 = epe(lucas(A5, B5, W, H, new Float32Array(N), new Float32Array(N), r, 1), T5);
+  const cache = {}, grey = (key, a, w, h) => cache[key] || (cache[key] = (() => { const c = document.createElement("canvas"); c.width = w; c.height = h; const cx = c.getContext("2d"), im = cx.createImageData(w, h); for (let i = 0; i < w * h; i++) { const g = L.clamp(a[i], 0, 1) * 255; im.data.set([g, g, g, 255], 4 * i); } cx.putImageData(im, 0, 0); return c; })());
+  const put = (g, c, sx, sy, sw, sh, x, y, w, h) => { const ctx = g.ctx; ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(c, sx, sy, sw, sh, x, y, w, h); ctx.restore(); g.line([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { close: true, color: "axis", lw: 1 }); };
+  const field = (g, x0, y0, s, u, v, w, h, step, sc, alpha = 1) => { for (let y = 2; y < h; y += step) for (let x = 2; x < w; x += step) { const i = y * w + x, n = Math.hypot(u[i], v[i]); if (n * sc > 1.2) g.arrow(x0 + (x + 0.5) * s, y0 + (y + 0.5) * s, x0 + (x + 0.5 + u[i] * sc / s) * s, y0 + (y + 0.5 + v[i] * sc / s) * s, { color: "s4", lw: 1.5, head: 4, alpha }); } };
+  const lab = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 11.5, align: "left", bold: true, color: "ink2", ...o });
+  const f2 = (q) => q.toFixed(2), f3 = (q) => q.toFixed(3);
+  const LIM = 2.2;
+  function plane(g, x0, y0, sz, { n = win.length, show = true } = {}) {
+    const s = sz / (2 * LIM), cx = x0 + sz / 2, cy = y0 + sz / 2, ctx = g.ctx;
+    g.box(x0, y0, sz, sz, { fill: "surface", stroke: "axis", r: 2 }); g.line([[x0, cy], [x0 + sz, cy]], { color: "grid" }); g.line([[cx, y0], [cx, y0 + sz]], { color: "grid" });
+    g.text(x0 + sz - 4, cy - 8, "u →", { size: 10.5, align: "right", color: "ink2" }); g.text(cx + 6, y0 + sz - 8, "v ↓", { size: 10.5, align: "left", color: "ink2" });
+    ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, sz, sz); ctx.clip();
+    const gm = Math.max(...win.map((i) => Math.hypot(d.x[i], d.y[i])));
+    win.slice(0, n).forEach((i) => { const a = d.x[i], b = d.y[i], n2 = a * a + b * b; if (n2 < 1e-8) return; const px = (-d.t[i] * a) / n2, py = (-d.t[i] * b) / n2, nn = Math.sqrt(n2), l = 3 * LIM, c = i === i0;
+      g.line([[cx + (px - (b / nn) * l) * s, cy + (py + (a / nn) * l) * s], [cx + (px + (b / nn) * l) * s, cy + (py - (a / nn) * l) * s]], { color: c ? "s8" : "ink2", lw: c ? 2.4 : 1, alpha: c ? 1 : 0.1 + 0.5 * (nn / gm) ** 2 }); });
+    ctx.restore();
+    if (show) g.dot(cx + TU[0] * s, cy + TU[1] * s, 6, { tone: "s3" });
+    return (u, v) => [cx + u * s, cy + v * s];
+  }
+  const steps = [
+    { how: 0, title: "Measure brightness changes in space and time", dur: 4.5,
+      text: `Around the red window's centre (${P0[0]}, ${P0[1]}) inside the disc, each pixel compares its neighbours to the right and below ($I_x$, $I_y$) and frame 2 with frame 1 ($I_t$). At the centre: $I_x$ = ${f3(d.x[i0])}, $I_y$ = ${f3(d.y[i0])}, $I_t$ = ${f3(d.t[i0])}.`,
+      draw(g, p) {
+        const S = Math.min(2.1, (g.W * 0.32) / W), y0 = 28, M = 2 * r + 5, zs = Math.min(120, g.H * 0.36), cx0 = P0[0] - r - 2, cy0 = P0[1] - r - 2;
+        put(g, grey("A", A0, W, H), 0, 0, W, H, 14, y0, W * S, H * S); lab(g, 14, 14, "frame 1");
+        g.line([[14 + (P0[0] - r) * S, y0 + (P0[1] - r) * S], [14 + (P0[0] + r + 1) * S, y0 + (P0[1] - r) * S], [14 + (P0[0] + r + 1) * S, y0 + (P0[1] + r + 1) * S], [14 + (P0[0] - r) * S, y0 + (P0[1] + r + 1) * S]], { close: true, color: "s8", lw: 2 });
+        const fl = Math.floor(p * 8) % 2, x1 = 14 + W * S + 24; put(g, grey(fl ? "B" : "A", fl ? B0 : A0, W, H), cx0, cy0, M, M, x1, y0, zs, zs); lab(g, x1, 14, `zoom, frame ${fl + 1} (flickers)`);
+        const y2 = y0 + Math.max(H * S, zs) + 30, sz = Math.min((g.W - 28 - 2 * 16 - 230) / 3, g.H - y2 - 12); ["Iₓ (right)", "I_y (down)", "Iₜ (time)"].forEach((s, k) => { const u = g.seg(p, 0.15 + 0.2 * k, 0.35 + 0.2 * k), M2 = L.range(2 * r + 1).map((a) => L.range(2 * r + 1).map((b) => [d.x, d.y, d.t][k][(P0[1] - r + a) * W + P0[0] - r + b]));
+          if (u > 0) { g.matrix(14 + k * (sz + 16), y2, sz, sz, M2, { diverge: true, alpha: u, hl: [[r, r]] }); g.text(14 + k * (sz + 16) + sz / 2, y2 - 10, ["I_x (right)", "I_y (down)", "I_t (time)"][k], { size: 11, color: "ink2", alpha: u, bold: true }); } });
+        const x3 = 14 + 3 * (sz + 16) + 6; g.wrap(x3, y2, "the 9 × 9 window; blue = positive, orange = negative; framed: centre pixel", g.W - x3 - 12, { size: 11, color: "ink2" });
+      } },
+    { how: 1, title: "One pixel, one equation, one line of motions", dur: 4.5,
+      text: `If the moving disc keeps its brightness, $I_x u + I_y v + I_t = 0$. For one pixel that is one equation for two unknowns: a whole line of possible motions $(u,v)$ (red). Each of the ${win.length} pixels of the window draws its own line; the green dot is the true motion (${f2(TU[0])}, ${f2(TU[1])}).`,
+      draw(g, p) {
+        const sz = g.H - 30; plane(g, 14, 16, sz, { n: Math.max(1, Math.floor(g.seg(p, 0.3, 0.95) * win.length)), show: p > 0.9 });
+        const x = 14 + sz + 26; lab(g, x, 30, "centre pixel:"); g.text(x, 56, `${f3(d.x[i0])} u + ${f3(d.y[i0])} v + ${f3(d.t[i0])} = 0`, { size: 12, mono: true, align: "left", max: g.W - x - 10 });
+        g.text(x, 86, "its line is red; the grey lines", { size: 12, align: "left", alpha: g.seg(p, 0.3, 0.5) }); g.text(x, 104, "come from the other window pixels", { size: 12, align: "left", alpha: g.seg(p, 0.3, 0.5), max: g.W - x - 10 });
+      } },
+    { how: 2, title: "Lucas–Kanade: one motion for the whole window", dur: 4.5,
+      text: `All pixels of the window are assumed to share one motion, so the lines are solved together by least squares, a 2 × 2 system of window averages. Result (${f2(LK[0])}, ${f2(LK[1])}) against the true (${f2(TU[0])}, ${f2(TU[1])}): the lines cross near the green dot.`,
+      draw(g, p) {
+        const sz = g.H - 30, P = plane(g, 14, 16, sz), u = g.seg(p, 0.55, 0.85), [ex, ey] = P(g.lerp(0, LK[0], u), g.lerp(0, LK[1], u));
+        if (u > 0) { g.line([[ex - 6, ey - 6], [ex + 6, ey + 6]], { color: "s8", lw: 2.6 }); g.line([[ex - 6, ey + 6], [ex + 6, ey - 6]], { color: "s8", lw: 2.6 }); }
+        const x = 14 + sz + 26, w = g.W - x - 10, a = g.seg(p, 0.05, 0.4);
+        lab(g, x, 26, "window averages (× 1000)", { alpha: a }); const f3 = (q) => (1000 * q).toFixed(2);
+        g.text(x, 52, `[${f3(sxx)}  ${f3(sxy)}] [u]     [${f3(sxt)}]`, { size: 11.5, mono: true, align: "left", alpha: a, max: w });
+        g.text(x, 70, `[${f3(sxy)}  ${f3(syy)}] [v] = − [${f3(syt)}]`, { size: 11.5, mono: true, align: "left", alpha: a, max: w });
+        g.text(x, 98, "rows: Σ Ix², Σ IxIy / Σ IxIy, Σ Iy²", { size: 10.5, align: "left", color: "ink2", alpha: a, max: w });
+        g.text(x, 130, `estimate (×): (${f2(LK[0])}, ${f2(LK[1])})`, { size: 12.5, align: "left", bold: true, alpha: u, max: w }); g.text(x, 152, `true (•): (${f2(TU[0])}, ${f2(TU[1])})`, { size: 12.5, align: "left", alpha: u, max: w });
+      } },
+    { how: 3, title: "Horn–Schunck: smooth flow for the whole image", dur: 5,
+      text: `Instead of a window, every pixel's flow is pulled towards the average of its neighbours while still fitting its own equation, repeated over the whole image (α = ${ui.v.alpha}). Average error after 1, 10, 40 and 160 rounds: ${HS.map((q) => f2(q.e)).join(", ")} px.`,
+      draw(g, p) {
+        const s = Math.min((g.W - 200) / W, (g.H - 50) / H), y0 = 28, k = Math.min(3, Math.floor(g.seg(p, 0.05, 0.95) * 4)), q = HS[k];
+        put(g, grey("A", A0, W, H), 0, 0, W, H, 14, y0, W * s, H * s); field(g, 14, y0, s, q.u, q.v, W, H, 6, 5 * s);
+        lab(g, 14, 14, `after ${q.k} round${q.k > 1 ? "s" : ""}`);
+        const x = 14 + W * s + 24; HS.forEach((h, j) => g.text(x, 40 + j * 24, `${h.k} rounds: error ${f2(h.e)} px`, { size: 12, align: "left", bold: j === k, color: j <= k ? "ink" : "ink2", max: g.W - x - 8 }));
+        g.text(x, 150, "arrows: estimated flow (×5)", { size: 10.5, align: "left", color: "ink2", max: g.W - x - 8 });
+      } },
+    { how: 4, title: "Coarse to fine for fast motion", dur: 5,
+      text: `Own frames: the camera moves forward at speed 5, as in the lab's third "Try this". The linear equation breaks down: plain Lucas–Kanade is off by ${f2(eLK5)} px. Shrunk 4 times, 5 px become 1.25; the flow found there is doubled, used as a start on the next finer level, and corrected. Error: ${f2(ePY)} px.`,
+      draw(g, p) {
+        const tot = W + W / 2 + W / 4, s = Math.min((g.W - 60) / tot, (g.H - 60) / H), y0 = 30; let x = 14;
+        [0, 1, 2].forEach((k) => { const q = PY[k], sc = s, u = g.seg(p, k * 0.3, k * 0.3 + 0.3);
+          put(g, grey("L" + k, q.a, q.w, q.h), 0, 0, q.w, q.h, x, y0, q.w * sc, q.h * sc); field(g, x, y0, sc, q.u, q.v, q.w, q.h, k === 2 ? 8 : k === 1 ? 4 : 2, 1.4 * sc, u);
+          lab(g, x, 16, `${q.w} × ${q.h}`, { alpha: Math.max(0.3, u) }); if (k < 2) g.arrow(x + q.w * sc + 4, y0 + 20, x + q.w * sc + 16, y0 + 20, { p: g.seg(p, k * 0.3 + 0.25, k * 0.3 + 0.32), head: 5 }); x += q.w * sc + 20; });
+        g.text(14, y0 + H * s + 20, `plain Lucas–Kanade ${f2(eLK5)} px → coarse to fine ${f2(ePY)} px`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.85, 1), max: g.W - 28 });
+      } },
+  ];
+  L.flow({ title: "Watch optical flow being computed: derivatives, lines, Lucas–Kanade, Horn–Schunck, coarse to fine", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

@@ -140,5 +140,108 @@ function draw() {
   L.readout("#ro", { step, "boxes shown to the user": S.shown, "objects found": `${S.found} of ${objs.length}`, duplicates: S.dup, "wrong boxes": S.wrong, "target changes so far": L.sum(hist.map((h) => h[2])) });
 }
 init(); while (step < MAX) train(); draw();
+
+// ---- mechanism flow: the lab's 4 objects and 10 queries (default settings, seed 4): outputs, cost matrix, matching, training, test time ----
+(() => {
+  const O = objs.map((o) => o.slice()), snap = (Q) => Q.map((k) => ({ z: k.z.slice(), s: k.s.slice() }));
+  const FIN = snap(q), keep = [q, step, hist, last, rng], SN = {}, at = [0, 10, 40];
+  init(); SN[0] = snap(q); while (step < 40) { train(); if (at.includes(step)) SN[step] = snap(q); } [q, step, hist, last, rng] = keep;
+  SN[300] = FIN; const T = [0, 10, 40, 300];
+  const costOf = (Q) => O.map((o) => Q.map((k) => -L.softmax(k.s)[o[4]] + boxLoss(boxOf(k.z), o)));
+  const C0 = costOf(SN[0]), A0 = hungarian(C0), tot0 = L.sum(A0.map((j, i) => C0[i][j]));
+  const matchOf = (Q) => { const a = Array(Q.length).fill(-1); hungarian(costOf(Q)).forEach((j, i) => (a[j] = i)); return a; };
+  const MA = Object.fromEntries(T.map((t) => [t, matchOf(SN[t])]));
+  const nq = FIN.length, keptF = FIN.map((k) => L.argmax(L.softmax(k.s)) < 3), nKept = keptF.filter(Boolean).length;
+  function frame(g) { const iw = Math.min(g.W * 0.56, (g.H - 40) * W), ih = iw / W; return { x0: 12, y0: 26, iw, ih, X: (u) => 12 + (u / W) * iw, Y: (v) => 26 + (1 - v) * ih }; }
+  function image(g, F, alpha = 1) {
+    g.box(F.x0, F.y0, F.iw, F.ih, { fill: "grid", stroke: "axis", r: 2, alpha: 0.6 * alpha });
+    O.forEach(([x, y, w, h, c]) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = 0.4 * alpha; ctx.fillStyle = g.c(COL[c]); ctx.beginPath();
+      if (c === 0) ctx.ellipse(F.X(x), F.Y(y), (w / 2 / W) * F.iw, (h / 2) * F.ih, 0, 0, 7); else if (c === 1) ctx.rect(F.X(x - w / 2), F.Y(y + h / 2), (w / W) * F.iw, h * F.ih);
+      else { ctx.moveTo(F.X(x - w / 2), F.Y(y - h / 2)); ctx.lineTo(F.X(x), F.Y(y + h / 2)); ctx.lineTo(F.X(x + w / 2), F.Y(y - h / 2)); ctx.closePath(); }
+      ctx.fill(); ctx.restore(); });
+  }
+  function qbox(g, F, b, k, { cls, alpha = 1, label = true } = {}) {
+    const on = cls < 3, pts = [[-1, -1], [1, -1], [1, 1], [-1, 1], [-1, -1]].map(([u, v]) => [F.X(b[0] + u * b[2] / 2), F.Y(b[1] + v * b[3] / 2)]);
+    g.line(pts, { color: on ? COL[cls] : "ink2", lw: on ? 2.6 : 1, dash: on ? null : [3, 4], alpha: (on ? 1 : 0.7) * alpha });
+    if (label) g.text(F.X(b[0] - b[2] / 2) + 4, F.Y(b[1] - b[3] / 2) - 8, String(k + 1), { size: 11, bold: on, color: on ? "ink" : "ink2", alpha, align: "left" });
+  }
+  const cellOf = (u, v) => O.findIndex(([x, y, w, h]) => Math.abs(u - x) < w / 2 && Math.abs(v - y) < h / 2);
+  const GR = 6, GC = 9;
+  function feat(g, x, y, w, h, { hl = -1, alpha = 1 } = {}) {
+    const cw = w / GC, ch = h / GR;
+    for (let r = 0; r < GR; r++) for (let c = 0; c < GC; c++) { const o = cellOf(((c + 0.5) / GC) * W, 1 - (r + 0.5) / GR); g.box(x + c * cw + 1, y + r * ch + 1, cw - 2, ch - 2, { fill: o >= 0 ? COL[O[o][4]] : "grid", stroke: r * GC + c === hl ? "ink" : "surface", lw: r * GC + c === hl ? 2 : 1, alpha: (o >= 0 ? 0.55 : 0.8) * alpha, r: 2 }); }
+    return (r, c) => [x + (c + 0.5) * cw, y + (r + 0.5) * ch];
+  }
+  const right = (g, F) => F.x0 + F.iw + 22;
+  const steps = [
+    { how: 0, title: "Image → grid of features → encoder", dur: 4,
+      text: "A CNN shrinks the image to a coarse grid of feature vectors (here 6 × 9 cells, coloured by what they cover). In the encoder every cell attends to every other cell. (The lab skips the real networks: each query's box and class are learned directly.)",
+      draw(g, p) {
+        const F = frame(g); image(g, F); g.text(F.x0 + F.iw / 2, 13, "image with 4 objects", { size: 11.5, bold: true });
+        const x = right(g, F), w = g.W - x - 12, h = w * GR / GC, y = F.y0 + 20, u = g.seg(p, 0, 0.3);
+        g.arrow(F.x0 + F.iw + 4, F.y0 + F.ih / 2, x - 4, y + h / 2, { p: u });
+        g.text(x + w / 2, y - 10, "CNN feature grid", { size: 11.5, bold: true, alpha: u });
+        const cell = feat(g, x, y, w, h, { hl: 2 * GC + 3, alpha: u }), v = g.seg(p, 0.35, 0.85), src = cell(2, 3);
+        for (let r = 0; r < GR; r++) for (let c = 0; c < GC; c++) if (r * GC + c !== 2 * GC + 3 && (r * GC + c) / (GR * GC) < v) g.line([src, cell(r, c)], { color: "ink", lw: 0.7, alpha: 0.35 });
+        g.wrap(x, y + h + 14, "encoder: one cell attends to all 54", w, { size: 11.5, color: "ink2", maxLines: 2, alpha: v });
+      } },
+    { how: 1, title: "10 object queries ask the decoder", dur: 4,
+      text: "Ten learned query vectors enter the decoder. By cross-attention each one reads the feature grid, by self-attention the queries see each other, so two of them can agree not to report the same object.",
+      draw(g, p) {
+        const gx = 14, gw = g.W * 0.42, gh = gw * GR / GC, gy = (g.H - gh) / 2 + 6, cell = feat(g, gx, gy, gw, gh);
+        g.text(gx + gw / 2, gy - 12, "encoded features", { size: 11.5, bold: true });
+        const qx = g.W * 0.62, qw = g.W - qx - 16, qs = L.range(nq).map((k) => [qx + (k % 5 + 0.5) * qw / 5, gy + 20 + Math.floor(k / 5) * 70]), u = g.seg(p, 0.1, 0.55), v = g.seg(p, 0.55, 0.95);
+        SN[0].forEach((k, j) => { const b = boxOf(k.z), cc = Math.min(GC - 1, Math.floor((b[0] / W) * GC)), rr = Math.min(GR - 1, Math.floor((1 - b[1]) * GR));
+          g.line([qs[j], cell(rr, cc)], { color: "accent", lw: 1, alpha: 0.5 * u }); });
+        for (let a = 0; a < nq; a++) for (let b = a + 1; b < nq; b++) g.arrow(...qs[a], ...qs[b], { p: v, bend: 0.25, alpha: 0.18, head: 0, color: "s7" });
+        qs.forEach(([x, y], j) => { g.dot(x, y, 13, { tone: "ink2" }); g.text(x, y, `q${j + 1}`, { size: 10.5, bold: true, color: "#ffffff" }); });
+        g.text(qx + qw / 2, gy + 125, "lines: cross-attention · arcs: self-attention", { size: 11, color: "ink2", max: qw + 20 });
+      } },
+    { how: 2, title: "Each query outputs a box and a class", dur: 3.5,
+      text: "At the start the queries are random: 10 boxes and, for each, 4 probabilities (disc, box, triangle, no object). The bars on the right are those probabilities; a dashed box means its best class is no object.",
+      draw(g, p) {
+        const F = frame(g); image(g, F);
+        SN[0].forEach((k, j) => { const u = g.seg(p, j * 0.06, j * 0.06 + 0.3); qbox(g, F, boxOf(k.z), j, { cls: L.argmax(L.softmax(k.s)), alpha: u }); });
+        const x = right(g, F), w = g.W - x - 12, rh = (F.ih) / nq;
+        SN[0].forEach((k, j) => { const pr = L.softmax(k.s), y = F.y0 + j * rh, u = g.seg(p, j * 0.06, j * 0.06 + 0.3);
+          g.text(x, y + rh / 2, `q${j + 1}`, { size: 11, align: "left", alpha: u });
+          pr.forEach((v, c) => g.box(x + 30 + c * (w - 30) / 4, y + rh * 0.2, Math.max(1, v * (w - 30) / 4 - 3), rh * 0.6, { fill: c < 3 ? COL[c] : "ink2", stroke: c < 3 ? COL[c] : "ink2", r: 2, alpha: u })); });
+        ["disc", "box", "tri.", "∅"].forEach((s, c) => g.text(x + 30 + (c + 0.5) * (w - 30) / 4, F.y0 - 10, s, { size: 10.5, color: c < 3 ? COL[c] : "ink2", bold: true }));
+      } },
+    { how: 3, title: "Cost of every pair, then the cheapest one-to-one match", dur: 5,
+      text: `Each cell is the cost of letting a query explain an object: minus its class probability, plus how far its box is (L1 + GIoU). The Hungarian algorithm picks one query per object so that the total, here ${L.fmt(tot0, 3)}, is as small as possible. The other ${nq - O.length} queries get no object.`,
+      draw(g, p) {
+        const x = 78, y = 34, w = g.W - x - 14, h = Math.min(4 * 44, g.H - 110), k = Math.floor(g.seg(p, 0.35, 0.9) * 4.99);
+        const flat = C0.flat(), m = g.matrix(x, y, w, h, C0, { lo: Math.max(...flat), hi: Math.min(...flat), tone: "s4", labels: true, digits: 1, hl: A0.slice(0, k).map((j, i) => [i, j]) });
+        O.forEach((o, i) => g.text(x - 8, m.cell(i, 0)[1], CLS[o[4]], { size: 11.5, align: "right", color: COL[o[4]], bold: true }));
+        L.range(nq).forEach((j) => g.text(m.cell(0, j)[0], y - 10, `q${j + 1}`, { size: 10.5, color: "ink2", bold: A0.slice(0, k).includes(j) }));
+        g.text(x, y + h + 22, "stronger colour = cheaper", { size: 11, align: "left", color: "ink2" });
+        A0.slice(0, k).forEach((j, i) => g.chip(x + 120 + i * ((w - 120) / 4), y + h + 22, `${CLS[O[i][4]]} → q${j + 1}`, { tone: COL[O[i][4]], align: "left", size: 11 }));
+        g.text(g.W - 14, y + h + 50, `total cost ${L.fmt(tot0, 3)}`, { size: 12, align: "right", bold: true, alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 4, title: "Train: matched queries learn their object, the rest learn ∅", dur: 5,
+      text: "The loss pulls each matched query's box onto its object and raises its class; every other query is pushed towards no object. The match is recomputed at every step. Shown: steps 0, 10, 40 and the end of the lab's 300 steps.",
+      draw(g, p) {
+        const F = frame(g); image(g, F); const seg = Math.min(2.999, p * 3), s = Math.floor(seg), f = g.ease(seg - s), A = SN[T[s]], B = SN[T[s + 1]], MAt = MA[T[f < 0.5 ? s : s + 1]];
+        const stp = Math.round(g.lerp(T[s], T[s + 1], f));
+        A.forEach((k, j) => { const a = boxOf(k.z), b = boxOf(B[j].z), bx = a.map((v, d) => g.lerp(v, b[d], f)), pa = L.softmax(k.s), pb = L.softmax(B[j].s), pr = pa.map((v, c) => g.lerp(v, pb[c], f));
+          qbox(g, F, bx, j, { cls: L.argmax(pr) }); const i = MAt[j]; if (i >= 0) g.line([[F.X(bx[0]), F.Y(bx[1])], [F.X(O[i][0]), F.Y(O[i][1])]], { color: "ink", lw: 1.4 }); });
+        const x = right(g, F), w = g.W - x - 12; g.text(x, F.y0 + 10, `training step ${stp}`, { size: 13, align: "left", bold: true });
+        const shown = A.map((k, j) => L.argmax(L.softmax(k.s).map((v, c) => g.lerp(v, L.softmax(B[j].s)[c], f))) < 3).filter(Boolean).length;
+        g.wrap(x, F.y0 + 34, `${shown} of ${nq} queries currently name a real class`, w, { size: 12 });
+        g.wrap(x, F.y0 + 80, "line to an object: this step's one-to-one match", w, { size: 11.5, color: "ink2" });
+      } },
+    { how: 5, title: "Test time: keep what is not ∅", dur: 3.5,
+      text: `After training, ${nKept} of the ${nq} queries name a real class, one per object; the other ${nq - nKept} say no object and are dropped. No anchors and no non-maximum suppression are needed, because duplicates were trained away.`,
+      draw(g, p) {
+        const F = frame(g); image(g, F); const u = g.seg(p, 0.2, 0.7);
+        FIN.forEach((k, j) => { const c = L.argmax(L.softmax(k.s)); qbox(g, F, boxOf(k.z), j, { cls: c, alpha: c < 3 ? 1 : 1 - u }); });
+        const x = right(g, F), w = g.W - x - 12;
+        FIN.map((k, j) => [j, L.softmax(k.s)]).filter(([j]) => keptF[j]).forEach(([j, pr], r) => { const c = L.argmax(pr); g.chip(x, F.y0 + 14 + r * 30, `q${j + 1}: ${CLS[c]} ${Math.round(100 * pr[c])}%`, { tone: COL[c], align: "left", alpha: g.seg(p, 0.5 + 0.1 * r, 0.65 + 0.1 * r) }); });
+        g.wrap(x, F.y0 + 30 + nKept * 30, `${nq - nKept} queries: no object`, w, { size: 12, color: "ink2", alpha: u });
+      } },
+  ];
+  L.flow({ title: "Watch DETR run: queries, cost matrix, one-to-one matching, training", steps, height: (w) => Math.max(320, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

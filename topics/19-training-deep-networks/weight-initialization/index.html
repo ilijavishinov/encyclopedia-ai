@@ -80,5 +80,108 @@ function draw() {
   L.readout("#ro", { "weight std": L.fmt({ small: 0.01, one: 1, xavier: Math.sqrt(2 / (W + W)), he: Math.sqrt(2 / W) }[ui.v.init], 4), "activation RMS at last layer": L.fmt(res.fstd[D - 1], 4), "gradient RMS at layer 1": L.fmt(res.gstd[0], 4), "width": W });
 }
 run(); draw();
+
+// ---- mechanism flow: one unit's variance, then the signal through 30 layers (own seeded sample, width 64 like the lab) ----
+(() => {
+  const R = L.Random(11), N = 64, Bf = 16, DL = 30;
+  const xs = L.range(N).map(() => R.n()), w1 = L.range(N).map(() => R.n()), wS = w1.map((v) => v / Math.sqrt(N));
+  const draws = (sd) => L.range(800).map(() => { let z = 0; for (let i = 0; i < N; i++) z += R.n() * R.n(0, sd); return z; });
+  const Z1 = draws(1), Zs = draws(1 / Math.sqrt(N)), msq = (a) => L.mean(a.map((v) => v * v));
+  const V1 = msq(Z1), Vs = msq(Zs), Rl = Zs.map((z) => Math.max(0, z)), Vr = msq(Rl), zeroFrac = Rl.filter((v) => v === 0).length / Rl.length;
+  function net(sd, f) {
+    const Ws = L.range(DL).map(() => L.range(N).map(() => L.range(N).map(() => R.n(0, sd))));
+    let H = L.range(Bf).map(() => L.range(N).map(() => R.n())); const rms = [Math.sqrt(msq(H.flat()))];
+    for (let l = 0; l < DL; l++) { H = H.map((x) => Ws[l].map((w) => f(L.dot(w, x)))); rms.push(Math.sqrt(msq(H.flat()))); }
+    return rms;
+  }
+  const lin = (z) => z, relu = (z) => Math.max(0, z);
+  const linBig = net(1, lin), linOk = net(1 / Math.sqrt(N), lin), reX = net(Math.sqrt(1 / N), relu), reH = net(Math.sqrt(2 / N), relu);
+  const f2 = (v) => L.fmt(v, 2);
+  const wMax = Math.max(...w1.slice(0, 16).map(Math.abs)), pMax = Math.max(...xs.slice(0, 16).map((v, i) => Math.abs(v * w1[i])));
+  function sbars(g, x, y, w, h, vals, max, tone, alpha = 1) {   // signed bars around a midline
+    const bw = w / vals.length, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    g.line([[x, y + h / 2], [x + w, y + h / 2]], { color: "axis", lw: 1 });
+    vals.forEach((v, k) => { const bh = L.clamp(v / max, -1, 1) * h / 2; ctx.fillStyle = g.c(tone); ctx.fillRect(x + k * bw + 1, y + h / 2 - Math.max(0, bh), bw - 2, Math.abs(bh)); });
+    ctx.restore();
+  }
+  function hist(g, x, y, w, h, data, lim, tone, { frac = 1, alpha = 1, ymax } = {}) {
+    const hg = L.histogram(data.slice(0, Math.max(1, Math.round(frac * data.length))).map((v) => L.clamp(v, -lim, lim)), -lim, lim, 40);
+    const m = ymax || Math.max(...hg.counts), bw = w / 40, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = g.c(tone);
+    hg.counts.forEach((c, k) => { const bh = Math.min(1, c / m) * h; ctx.fillRect(x + k * bw + 0.5, y + h - bh, bw - 1, bh); }); ctx.restore();
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+  }
+  function unit(g, p, ws, label) {
+    const x = 14, w = g.W * 0.42, k = 16, lab = (t, y) => g.text(x, y, t, { size: 11.5, align: "left", color: "ink2", bold: true });
+    lab("inputs x_i (first 16 of 64)", 18); sbars(g, x, 28, w, 44, xs.slice(0, k), 3, "s1", g.seg(p, 0, 0.2));
+    lab(`weights w_i  (${label})`, 88); sbars(g, x, 98, w, 44, ws.slice(0, k), wMax, "ink2", g.seg(p, 0.15, 0.35));
+    const pr = xs.map((v, i) => v * ws[i]);
+    lab("products w_i x_i", 158); sbars(g, x, 168, w, 44, pr.slice(0, k), pMax, "s3", g.seg(p, 0.3, 0.5));
+    const u = g.seg(p, 0.5, 0.65); g.arrow(x + w / 2, 216, x + w / 2, 240, { p: u });
+    g.chip(x + w / 2, 254, `z = sum of all 64 = ${f2(L.sum(pr))}`, { tone: "s1", alpha: u, mono: true });
+  }
+  const hx = (g) => g.W * 0.52, hw = (g) => g.W * 0.45;
+  function plot(g, curves, lo, hi, p, note) {
+    const x0 = 56, x1 = g.W - 140, y0 = 30, y1 = g.H - 40, X = (l) => x0 + (l / DL) * (x1 - x0), Y = (v) => y1 - ((L.clamp(Math.log10(v), lo, hi) - lo) / (hi - lo)) * (y1 - y0);
+    g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1.2 });
+    for (let t = Math.ceil(lo); t <= hi; t += Math.max(1, Math.round((hi - lo) / 6))) { g.text(x0 - 6, Y(10 ** t), t === 0 ? "1" : `1e${t}`, { size: 10.5, align: "right", color: "ink2" }); g.line([[x0, Y(10 ** t)], [x1, Y(10 ** t)]], { color: "grid", lw: 1 }); }
+    g.line([[x0, Y(1)], [x1, Y(1)]], { color: "axis", dash: [5, 4], lw: 1.2 });
+    [0, 10, 20, 30].forEach((l) => g.text(X(l), y1 + 12, String(l), { size: 10.5, color: "ink2" }));
+    g.text((x0 + x1) / 2, y1 + 28, "layer", { size: 11, color: "ink2" });
+    g.text(x0 - 6, y0 - 16, "activation RMS (log scale)", { size: 11, align: "left", color: "ink2" });
+    const upto = p * DL;
+    curves.forEach(([r, tone, name], c) => {
+      const pts = []; for (let l = 0; l <= Math.floor(upto); l++) pts.push([X(l), Y(r[l])]);
+      g.line(pts, { color: tone, lw: 2.4 });
+      const l = Math.floor(upto), [px, py] = [X(l), Y(r[l])]; g.dot(px, py, 4.5, { tone });
+      if (p >= 1) { g.text(x1 + 8, py, `${name}: ${L.fmt(r[DL], 2)}`, { size: 11.5, align: "left", color: tone, bold: true, max: 132 }); }
+    });
+    if (note) g.text(x0 + 8, y0 + 4, note, { size: 11.5, align: "left", color: "ink2" });
+  }
+  const steps = [
+    { how: 0, title: "One unit sums 64 weighted inputs", dur: 4,
+      text: "A unit multiplies each of its $n_{\\text{in}}=64$ inputs by a weight and adds them up. With inputs and weights drawn from N(0, 1), every product has variance 1, and 64 of them add up: $\\text{Var}(z)=64\\cdot1\\cdot1=64$. On 800 fresh draws we measure " + L.fmt(V1, 3) + ".",
+      draw(g, p) {
+        unit(g, p, w1, "N(0, 1)");
+        const x = hx(g), w = hw(g), u = g.seg(p, 0.55, 1);
+        g.text(x, 18, "z over 800 draws", { size: 11.5, align: "left", color: "ink2", bold: true });
+        hist(g, x, 34, w, g.H - 110, Z1, 30, "s2", { frac: Math.max(0.02, u) });
+        g.text(x, g.H - 62, "−30", { size: 10.5, align: "left", color: "ink2" }); g.text(x + w, g.H - 62, "+30", { size: 10.5, align: "right", color: "ink2" });
+        g.chip(x + w / 2, g.H - 34, `Var(z) = ${L.fmt(V1, 3)}: the signal grew 64×`, { tone: "bad", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "Shrink the weights to Var(w) = 1/64", dur: 3.5,
+      text: "Divide every weight by $\\sqrt{64}=8$, so $\\text{Var}(w)=1/n_{\\text{in}}$. The products are 8 times smaller and the sum has $\\text{Var}(z)=64\\cdot\\tfrac1{64}\\cdot1=1$: measured " + L.fmt(Vs, 3) + ". The unit passes the signal on at the size it came in.",
+      draw(g, p) {
+        unit(g, 1, wS, "Var 1/64");
+        const x = hx(g), w = hw(g), u = g.seg(p, 0.1, 0.8);
+        g.text(x, 18, "z over 800 draws", { size: 11.5, align: "left", color: "ink2", bold: true });
+        hist(g, x, 34, w, g.H - 110, Z1, 30, "s2", { alpha: 0.35 * (1 - u) });
+        hist(g, x, 34, w, g.H - 110, Zs, g.lerp(30, 4, u), "s1");
+        g.text(x, g.H - 62, `−${Math.round(g.lerp(30, 4, u))}`, { size: 10.5, align: "left", color: "ink2" }); g.text(x + w, g.H - 62, `+${Math.round(g.lerp(30, 4, u))}`, { size: 10.5, align: "right", color: "ink2" });
+        g.chip(x + w / 2, g.H - 34, `Var(z) = ${L.fmt(Vs, 3)}: size kept`, { tone: "good", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 1, title: "Stack 30 layers: the factors multiply", dur: 4.5,
+      text: "Each layer multiplies the signal's size by its own factor, so 30 layers multiply 30 factors. With N(0, 1) weights the RMS grows 8× per layer to about $8^{30}\\approx10^{27}$; with $\\text{Var}(w)=1/64$ it stays near 1. (Linear units, a seeded batch of 16 inputs.)",
+      draw(g, p) { plot(g, [[linBig, "bad", "N(0, 1)"], [linOk, "s1", "1/64"]], -2, 28, p, "linear units"); } },
+    { how: 2, title: "ReLU throws away half the signal", dur: 4,
+      text: "ReLU sets every negative $z$ to 0. Here " + Math.round(100 * zeroFrac) + "% of the 800 values become 0, and the average of $x^2$ drops from " + f2(Vs) + " to " + f2(Vr) + ". The next layer therefore receives half the signal, unless its weights are twice as big: $\\text{Var}(w)=2/n_{\\text{in}}$.",
+      draw(g, p) {
+        const w = g.W * 0.4, h = g.H - 120, y = 40, xa = 16, xb = g.W - 16 - w;
+        g.text(xa, 22, "z before ReLU", { size: 11.5, align: "left", color: "ink2", bold: true });
+        hist(g, xa, y, w, h, Zs, 4, "s1");
+        g.text(xa + w / 2, y + h + 16, `mean of z² = ${f2(Vs)}`, { size: 12, bold: true });
+        const u = g.seg(p, 0.15, 0.5); g.arrow(xa + w + 10, y + h / 2, xb - 10, y + h / 2, { p: u }); g.text((xa + w + xb) / 2, y + h / 2 - 14, "ReLU", { size: 12, bold: true, alpha: u });
+        const v = g.seg(p, 0.4, 0.8), ymax = Math.max(...L.histogram(Zs.map((q) => L.clamp(q, -4, 4)), -4, 4, 40).counts);
+        g.text(xb, 22, "x = max(0, z)", { size: 11.5, align: "left", color: "ink2", bold: true, alpha: v });
+        hist(g, xb, y, w, h, Rl, 4, "s1", { alpha: v, ymax: ymax * 1.0 });
+        g.chip(xb + w * 0.5, y + 10, `${Math.round(100 * zeroFrac)}% piled at 0 (bar cut off)`, { tone: "ink2", alpha: v, size: 10.5 });
+        g.text(xb + w / 2, y + h + 16, `mean of x² = ${f2(Vr)}`, { size: 12, bold: true, alpha: v });
+        g.chip(g.W / 2, g.H - 26, `${f2(Vr)} / ${f2(Vs)} ≈ ½  →  double the weight variance: 2/64`, { tone: "accent", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Check: the scale layer by layer", dur: 4.5,
+      text: "The same 30-layer ReLU network, once with Xavier ($\\text{Var}(w)=1/64$ here, as fan-in equals fan-out) and once with He ($2/64$). Xavier loses about 30% of the RMS per layer and ends near " + L.fmt(reX[DL], 2) + "; He stays roughly flat at " + L.fmt(reH[DL], 2) + ". Numbers come from this flow's own seeded sample.",
+      draw(g, p) { plot(g, [[reX, "bad", "Xavier"], [reH, "s1", "He"]], -6, 1, p, "ReLU units"); } },
+  ];
+  L.flow({ title: "Watch the signal's size through one unit, then through 30 layers", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

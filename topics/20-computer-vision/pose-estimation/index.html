@@ -201,5 +201,71 @@ P.interact({
 });
 function init() { place(); }
 init(); draw();
+
+// ---- mechanism flow: the lab's two people (8 px cells, noise 0.04): grid, heatmaps, peak reading, top-down, bottom-up with nearest joint and with affinity fields ----
+(() => {
+  const S8 = 8, PE = people.map((p) => p.map((q) => q.slice())), DET = dets.map((d) => d.map((q) => ({ ...q, p: q.p.slice() }))), J = 4;
+  const HM = heat(J, S8), nx = HM.nx, ny = HM.ny, hv = (x, y) => (x < 0 || y < 0 || x >= nx || y >= ny ? 0 : HM.M[y * nx + x]);
+  // one peak of the right wrist, read in two ways
+  const pk = DET[J].find((q) => q.who === 0) || DET[J][0], cx = Math.floor(pk.p[0] / S8), cy = Math.floor(pk.p[1] / S8);
+  let mx = cx, my = cy; for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) if (hv(x, y) > hv(mx, my)) { mx = x; my = y; }
+  const truePk = PE[pk.who][J], pArg = decode(hv, mx, my, S8, "arg"), pDark = decode(hv, mx, my, S8, "dark"), eA = Math.hypot(pArg[0] - truePk[0], pArg[1] - truePk[1]), eD = Math.hypot(pDark[0] - truePk[0], pDark[1] - truePk[1]);
+  function conn(mode) { const out = []; LIMBS.forEach(([a, b], l) => { const pairs = []; DET[a].forEach((A, i) => DET[b].forEach((B, j) => { const dx = B.p[0] - A.p[0], dy = B.p[1] - A.p[1], len = Math.hypot(dx, dy) || 1; let sc = -len; if (mode === "paf") { sc = 0; for (let q = 0; q < 12; q++) { const u = (q + 0.5) / 12, v = paf(l, S8, Math.floor((A.p[0] + u * dx) / S8), Math.floor((A.p[1] + u * dy) / S8)); sc += (v[0] * dx + v[1] * dy) / len / 12; } } pairs.push([sc, i, j]); }));
+      pairs.sort((x, y) => y[0] - x[0]); const ua = {}, ub = {}; for (const [sc, i, j] of pairs) if (!ua[i] && !ub[j] && (mode === "near" ? sc > -90 : sc > 0.25)) { ua[i] = ub[j] = 1; out.push({ l, i, j, sc, wrong: DET[a][i].who !== DET[b][j].who }); } });
+    const sk = DET[1].map((n) => { const Jt = new Array(14).fill(null); Jt[1] = n; return Jt; }); for (let pass = 0; pass < 14; pass++) for (const m of out) { const [a, b] = LIMBS[m.l]; sk.forEach((Jt, k) => { if (Jt[a] && Jt[a] === DET[a][m.i]) { Jt[b] = DET[b][m.j]; m.skel = k; } }); }
+    const ok = PE.map((p) => Math.max(0, ...sk.map((Jt) => oks(Jt, p)))); return { out, ok, wrong: out.filter((m) => m.wrong).length }; }
+  const NEAR = conn("near"), PAF = conn("paf");
+  const heatOf = (j, who) => { const keep = people; people = [PE[who]]; const h = heat(j, S8); people = keep; return h; };
+  const TD = [0, 1].map((k) => heatOf(J, k)), THUMB = [0, 3, 11, 13].map((j) => heat(j, S8)), PAFV = []; for (let y = 0; y * S8 < H; y++) for (let x = 0; x * S8 < W; x++) PAFV.push([x, y, paf(3, S8, x, y)]);
+  const frame = (g, wf = 0.74) => { const s = Math.min((g.W * wf) / W, (g.H - 36) / H); return { s, x0: 12, y0: 26, X: (x) => 12 + x * s, Y: (y) => 26 + y * s }; };
+  function bodies(g, F, alpha = 1, only = null) { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha; ctx.lineCap = "round"; ctx.strokeStyle = g.c("grid"); ctx.fillStyle = g.c("grid");
+    PE.forEach((p, k) => { if (only !== null && only !== k) return; LIMBS.forEach(([a, b]) => { ctx.lineWidth = F.s * (a === 1 && b > 7 ? 15 : 10); ctx.beginPath(); ctx.moveTo(F.X(p[a][0]), F.Y(p[a][1])); ctx.lineTo(F.X(p[b][0]), F.Y(p[b][1])); ctx.stroke(); }); ctx.beginPath(); ctx.arc(F.X(p[0][0]), F.Y(p[0][1]), 11 * F.s, 0, 7); ctx.fill(); }); ctx.restore();
+    g.line([[F.x0, F.y0], [F.X(W), F.y0], [F.X(W), F.Y(H)], [F.x0, F.Y(H)]], { close: true, color: "axis", lw: 1 }); }
+  function heatmap(g, F, h, alpha = 1, ox = 0, oy = 0) { const ctx = g.ctx, w = h.s * F.s; ctx.save(); ctx.fillStyle = g.c("s2"); for (let y = 0; y < h.ny; y++) for (let x = 0; x < h.nx; x++) { const v = h.M[y * h.nx + x]; if (v > 0.04) { ctx.globalAlpha = alpha * Math.min(0.9, v * 0.9); ctx.fillRect(F.x0 + ox + x * w, F.y0 + oy + y * w, w + 0.5, w + 0.5); } } ctx.restore(); }
+  function limbs(g, F, R, u = 1) { R.out.forEach((m, k) => { if (k / R.out.length > u) return; const [a, b] = LIMBS[m.l], A = DET[a][m.i].p, B = DET[b][m.j].p, col = m.skel === 0 ? "s1" : m.skel === 1 ? "s3" : "ink2"; g.line([[F.X(A[0]), F.Y(A[1])], [F.X(B[0]), F.Y(B[1])]], { color: col, lw: 3 }); if (m.wrong) g.line([[F.X(A[0]), F.Y(A[1])], [F.X(B[0]), F.Y(B[1])]], { color: "s8", lw: 3, dash: [5, 5] }); }); }
+  const dotsAll = (g, F, a = 1) => DET.forEach((d) => d.forEach((q) => g.dot(F.X(q.p[0]), F.Y(q.p[1]), 3.5, { tone: "ink", alpha: a })));
+  const side = (F) => F.X(W) + 18, txt = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 12, align: "left", max: g.W - x - 8, ...o });
+  const steps = [
+    { how: 0, title: "Image → features on a coarse grid", dur: 3.5,
+      text: `The backbone turns the ${W} × ${H} image into features on a grid of ${nx} × ${ny} cells, one per 8 × 8 pixels. (The lab does not run a network: it simulates its output, a Gaussian bump around each true joint plus noise.)`,
+      draw(g, p) { const F = frame(g); bodies(g, F); const u = g.seg(p, 0.1, 0.8);
+        for (let x = 0; x <= nx * u; x++) g.line([[F.X(x * S8), F.y0], [F.X(x * S8), F.Y(H)]], { color: "axis", lw: 0.6, alpha: 0.6 }); for (let y = 0; y <= ny * u; y++) g.line([[F.x0, F.Y(y * S8)], [F.X(W), F.Y(y * S8)]], { color: "axis", lw: 0.6, alpha: 0.6 });
+        g.text(F.x0, 13, "two overlapping people", { size: 11.5, align: "left", bold: true, color: "ink2" }); const x = side(F); txt(g, x, 40, `${nx} × ${ny} cells`, { bold: true }); txt(g, x, 62, "cell side 8 px", {}); } },
+    { how: 1, title: "One heatmap per joint type", dur: 4,
+      text: `The network outputs 14 maps, one per joint type. Shown: the right-wrist map, with one bump for each person's right wrist. In training the target is exactly such a bump (spread σ = ${SIG} px) around the labelled joint.`,
+      draw(g, p) { const F = frame(g); bodies(g, F, 0.8); heatmap(g, F, HM, g.seg(p, 0.1, 0.6)); PE.forEach((q) => g.ring(F.X(q[J][0]), F.Y(q[J][1]), 5, { tone: "ink2", lw: 1.3 }));
+        g.text(F.x0, 13, "heatmap: right wrist (orange)", { size: 11.5, align: "left", bold: true, color: "ink2" }); const x = side(F), u = g.seg(p, 0.55, 0.95);
+        [0, 3, 11, 13].forEach((j, k) => { const h = THUMB[k], sc = Math.min((g.W - x - 14) / W, ((g.H - 30) / 4 - 16) / H), y0 = 30 + k * (H * sc + 16); txt(g, x, y0 - 6, NAMES[j], { size: 10.5, color: "ink2", alpha: u }); g.box(x, y0, W * sc, H * sc, { fill: "surface", stroke: "axis", r: 1, alpha: u }); heatmap(g, { x0: x, y0, s: sc }, h, u); }); } },
+    { how: 2, title: "Find the peak, read it between cells", dur: 4.5,
+      text: `The brightest cell is a peak. Its centre is off the true wrist by ${eA.toFixed(1)} px. Fitting a parabola to the logarithm of the cell and its neighbours puts the peak between the cells: ${eD.toFixed(1)} px off. (The lab reads cell centres by default.)`,
+      draw(g, p) { const z = Math.min(46, (g.H - 50) / 5), x0 = 20, y0 = 30, u = g.seg(p, 0.35, 0.7), v = g.seg(p, 0.7, 1);
+        for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) { const val = hv(mx + i, my + j); g.box(x0 + (i + 2) * z, y0 + (j + 2) * z, z - 2, z - 2, { fill: g.a("s2", L.clamp(val, 0, 1) * 0.85 + 0.04), stroke: i === 0 && j === 0 ? "ink" : "grid", lw: i === 0 && j === 0 ? 2 : 1, r: 2 }); g.text(x0 + (i + 2.5) * z - 1, y0 + (j + 2.5) * z - 1, val.toFixed(2), { size: 10.5, mono: true, alpha: g.seg(p, 0, 0.3) }); }
+        const P = (q) => [x0 + ((q[0] / S8) - (mx - 2)) * z, y0 + ((q[1] / S8) - (my - 2)) * z];
+        g.dot(...P(truePk), 6, { tone: "s3" }); const a = P(pArg), d = P(pDark);
+        g.dot(...a, 5, { tone: "s4", alpha: u }); g.dot(...d, 5, { tone: "s8", alpha: v });
+        g.text(x0, 18, "5 × 5 cells of the right-wrist map around the peak", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const x = x0 + 5 * z + 26; txt(g, x, 50, "● true wrist", { color: "s3", bold: true }); txt(g, x, 76, `● cell centre: ${eA.toFixed(1)} px off`, { color: "s4", bold: true, alpha: u }); txt(g, x, 102, `● parabola fit: ${eD.toFixed(1)} px off`, { color: "s8", bold: true, alpha: v }); } },
+    { how: 3, title: "Top-down: one crop per person", dur: 4,
+      text: "A top-down method first detects each person, cuts out the box and runs the heatmap network once per crop. Each crop then has only one right wrist, so there is nothing to connect, but two people cost two runs, twenty people twenty.",
+      draw(g, p) { const F = frame(g, 0.5); bodies(g, F); const bb = PE.map((q) => { const xs = q.map((t) => t[0]), ys = q.map((t) => t[1]); return [Math.min(...xs) - 12, Math.min(...ys) - 14, Math.max(...xs) + 12, Math.max(...ys) + 8]; });
+        bb.forEach((b, k) => { const u = g.seg(p, k * 0.2, k * 0.2 + 0.25); g.line([[F.X(b[0]), F.Y(b[1])], [F.X(b[2]), F.Y(b[1])], [F.X(b[2]), F.Y(b[3])], [F.X(b[0]), F.Y(b[3])]], { close: true, color: k ? "s3" : "s1", lw: 2.2, alpha: u }); });
+        const x = F.X(W) + 20, cw = (g.W - x - 24) / 2; bb.forEach((b, k) => { const u = g.seg(p, 0.45 + k * 0.2, 0.7 + k * 0.2), sc = Math.min(cw / (b[2] - b[0]), (g.H - 60) / (b[3] - b[1])), X0 = x + k * (cw + 10), ctx = g.ctx;
+          const G = { s: sc, x0: X0 - b[0] * sc, y0: 30 - b[1] * sc, X: (t) => X0 + (t - b[0]) * sc, Y: (t) => 30 + (t - b[1]) * sc };
+          ctx.save(); ctx.beginPath(); ctx.rect(X0, 30, (b[2] - b[0]) * sc, (b[3] - b[1]) * sc); ctx.clip(); ctx.globalAlpha = u; bodies(g, G, u, k); heatmap(g, G, TD[k], u); ctx.restore();
+          g.line([[X0, 30], [X0 + (b[2] - b[0]) * sc, 30], [X0 + (b[2] - b[0]) * sc, 30 + (b[3] - b[1]) * sc], [X0, 30 + (b[3] - b[1]) * sc]], { close: true, color: k ? "s3" : "s1", lw: 2, alpha: u });
+          g.text(X0, 18, `crop ${k + 1}: run ${k + 1}`, { size: 11.5, align: "left", bold: true, alpha: u }); }); } },
+    { how: 4, title: "Bottom-up: all joints, then connect them (nearest joint)", dur: 4.5,
+      text: `Bottom-up finds all ${DET.flat().length} joints of both people in one run, then must decide which elbow goes with which wrist. Joining each joint to the nearest one of the next type gets ${NEAR.wrong} of ${NEAR.out.length} limbs wrong (dashed red): OKS ${NEAR.ok.map((v) => v.toFixed(2)).join(" / ")}.`,
+      draw(g, p) { const F = frame(g); bodies(g, F, 0.7); dotsAll(g, F, g.seg(p, 0, 0.3)); limbs(g, F, NEAR, g.seg(p, 0.3, 0.95));
+        g.text(F.x0, 13, "detected joints, joined to the nearest", { size: 11.5, align: "left", bold: true, color: "ink2" }); const x = side(F); txt(g, x, 40, `wrong limbs: ${NEAR.wrong}`, { bold: true, color: "s8", alpha: g.seg(p, 0.8, 1) }); txt(g, x, 64, `of ${NEAR.out.length}`, { alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Bottom-up with part affinity fields", dur: 5,
+      text: `The network also paints, for each limb type, small arrows along every limb (orange: right forearm). A candidate pair scores the arrows' agreement with the line between the two joints, summed at 12 points. Now ${PAF.wrong} wrong limbs; OKS ${PAF.ok.map((v) => v.toFixed(2)).join(" / ")}.`,
+      draw(g, p) { const F = frame(g); bodies(g, F, 0.7); const u = g.seg(p, 0, 0.4);
+        PAFV.forEach(([x, y, v]) => { const m = Math.hypot(v[0], v[1]); if (m > 0.25) { const X = (x + 0.5) * S8, Y = (y + 0.5) * S8; g.arrow(F.X(X - v[0] * 3.2), F.Y(Y - v[1] * 3.2), F.X(X + v[0] * 3.6), F.Y(Y + v[1] * 3.6), { color: "s2", lw: 1.3, head: 4, alpha: u }); } });
+        dotsAll(g, F); limbs(g, F, PAF, g.seg(p, 0.4, 0.95));
+        g.text(F.x0, 13, "affinity field of the right forearm + joined skeletons", { size: 11.5, align: "left", bold: true, color: "ink2" }); const x = side(F); txt(g, x, 40, `wrong limbs: ${PAF.wrong}`, { bold: true, color: PAF.wrong ? "s8" : "s3", alpha: g.seg(p, 0.85, 1) }); txt(g, x, 64, "blue / green: the two skeletons", { size: 11, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch pose estimation run: heatmaps, peaks, and two ways to build skeletons", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

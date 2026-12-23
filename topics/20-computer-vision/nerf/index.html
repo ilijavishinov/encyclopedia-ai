@@ -161,5 +161,101 @@ const loop = L.loop(() => { for (let i = 0; i < 3 && step < STEPS; i++) trainSte
 L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
 Pb.interact({ down: (x) => { pixel = L.clamp(Math.floor(x), 0, PX - 1); draw(); return true; }, drag: (x) => { pixel = L.clamp(Math.floor(x), 0, PX - 1); draw(); } });
 init(); draw();
+
+// ---- mechanism flow: one ray of a training photo, its samples, encoding, front-to-back blending, and updates on that ray ----
+(() => {
+  const NC = ui.v.cams, NS = ui.v.ns, dt = (FAR - NEAR) / NS, LF = ui.v.freq;
+  const hits = (r) => { const seg = []; let prev = 0; for (let i = 0; i < 400; i++) { const t = NEAR + ((i + 0.5) * (FAR - NEAR)) / 400, q = world(r[0] + t * r[2], r[1] + t * r[3]), on = q[0] > 0 ? q[1] * 7 + q[3] : 0; if (on && on !== prev) seg.push(t); prev = on; } return seg.length; };
+  let CI = 0, PI = 24; outer: for (let c = 0; c < NC; c++) for (let px = 14; px < 34; px++) if (hits(rayOf((c / NC) * 2 * Math.PI, px)) >= 2) { CI = c; PI = px; break outer; }
+  const ang = (CI / NC) * 2 * Math.PI, ray = rayOf(ang, PI), target = trueColor(ray), strip = L.range(PX).map((p) => trueColor(rayOf(ang, p)));
+  const ts = L.range(NS).map((i) => NEAR + (i + 0.5) * dt), pts = ts.map((t) => [ray[0] + t * ray[2], ray[1] + t * ray[3]]);
+  // the true fog along the ray (what a perfect network would answer)
+  const tru = pts.map(([x, y]) => world(x, y)); let Tt = 1; const TT = [], WW = [], CC = [[0, 0, 0]];
+  tru.forEach((q) => { const a = 1 - Math.exp(-q[0] * dt); TT.push(Tt); WW.push(Tt * a); CC.push(CC[CC.length - 1].map((v, k) => v + Tt * a * q[k + 1])); Tt *= 1 - a; });
+  const Cend = CC[NS].map((v) => v + Tt), first = tru.findIndex((q) => q[0] > 0), ex = pts[first < 0 ? 10 : first];
+  const enc = [ex[0], ex[1]]; for (let l = 0, f = Math.PI / 2; l < LF; l++, f *= 2) enc.push(Math.sin(f * ex[0]), Math.cos(f * ex[0]), Math.sin(f * ex[1]), Math.cos(f * ex[1]));
+  encode(ex[0], ex[1], 0); forward(1); const o0 = A[2].slice(0, 4), sg0 = 10 * softplus(o0[0]), c0 = [1, 2, 3].map((k) => sig(o0[k]));
+  // 40 Adam updates of a copy of the lab's (barely trained) network on this single ray
+  const keep = net, cp = (a) => a.map((p) => Float32Array.from(p)); net = { ...keep, P: cp(keep.P), M: keep.P.map((p) => new Float32Array(p.length)), V: keep.P.map((p) => new Float32Array(p.length)), G: keep.P.map((p) => new Float32Array(p.length)), t: 0 };
+  net.W = net.P.slice(0, 3); const TR = [];
+  for (let k = 0; k <= 40; k++) { const r = render([ray], NS, false, [target]), o = r.out[0]; TR.push({ C: o.C.slice(), w: o.w.slice(), err: Math.sqrt(r.err) });
+    net.t++; const b1 = 1 - 0.9 ** net.t, b2 = 1 - 0.999 ** net.t; net.P.forEach((p, j) => { const m = net.M[j], v = net.V[j], g = net.G[j]; for (let i = 0; i < p.length; i++) { m[i] += 0.1 * (g[i] - m[i]); v[i] += 0.001 * (g[i] * g[i] - v[i]); if (k < 40) p[i] -= (0.008 * m[i]) / b1 / (Math.sqrt(v[i] / b2) + 1e-8); g[i] = 0; } }); }
+  net = keep;
+  let gref = null, wimg = null, wkey = ""; const WORLD = () => { const k = gref.c("surface"); if (wimg && wkey === k) return wimg; const c = document.createElement("canvas"); c.width = c.height = 120; const cx = c.getContext("2d"), im = cx.createImageData(120, 120);
+    for (let j = 0; j < 120; j++) for (let i = 0; i < 120; i++) { const q = world(-1 + (i + 0.5) / 60, 1 - (j + 0.5) / 60), bg = L.hex2rgb(k); im.data.set(q[0] ? [...q.slice(1).map((v) => 255 * v), 255] : [...bg, 255], 4 * (j * 120 + i)); } cx.putImageData(im, 0, 0); wkey = k; return (wimg = c); };
+  const css = (c) => `rgb(${c.map((v) => Math.round(255 * L.clamp(v, 0, 1))).join(",")})`;
+  function scene(g, { cams = 1, rayP = 0, samp = 0, hl = -1, wts = null } = {}) {
+    const sz = g.H - 24, ext = 2.15, s = sz / (2 * ext), cx = 12 + sz / 2, cy = 12 + sz / 2, X = (x) => cx + x * s, Y = (y) => cy - y * s, ctx = g.ctx;
+    g.box(12, 12, sz, sz, { fill: "surface", stroke: "axis", r: 4 });
+    ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(WORLD(), X(-1), Y(1), 2 * s, 2 * s); ctx.restore();
+    for (let c = 0; c < NC; c++) { if (c / NC > cams) continue; const a = (c / NC) * 2 * Math.PI, x = CAM * Math.cos(a), y = CAM * Math.sin(a); g.dot(X(x), Y(y), c === CI ? 6 : 4, { tone: c === CI ? "s2" : "ink2" }); g.line([[X(x), Y(y)], [X(x - 0.22 * Math.cos(a)), Y(y - 0.22 * Math.sin(a))]], { color: c === CI ? "s2" : "ink2", lw: 2 }); }
+    if (rayP > 0) { const e = NEAR + (FAR - NEAR) * rayP; g.line([[X(ray[0]), Y(ray[1])], [X(ray[0] + e * ray[2]), Y(ray[1] + e * ray[3])]], { color: "s2", lw: 1.8 }); }
+    pts.forEach(([x, y], i) => { if (i / NS >= samp) return; const r = wts ? 1.5 + 9 * Math.sqrt(wts[i]) : 2.6; g.dot(X(x), Y(y), r, { tone: "s2", alpha: wts ? 0.9 : 0.8 }); if (i === hl) g.ring(X(x), Y(y), 8, { tone: "ink", lw: 2 }); });
+    return 12 + sz + 22;
+  }
+  const lab = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 11.5, align: "left", bold: true, color: "ink2", ...o });
+  const swatch = (g, x, y, w, h, c, a = 1) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = css(c); ctx.fillRect(x, y, w, h); ctx.restore(); g.line([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { close: true, color: "axis", lw: 1, alpha: a }); };
+  const steps = [
+    { how: 0, title: "Photos from known camera positions", dur: 4,
+      text: `The lab's flat world (three objects) is photographed by ${NC} cameras on a circle, positions known. Each photo is a strip of ${PX} pixels; on the right the photo of the orange camera. NeRF never sees the world on the left, only such photos.`,
+      draw(g, p) {
+        gref = g; const x0 = scene(g, { cams: g.seg(p, 0, 0.6) }), w = g.W - x0 - 14, u = g.seg(p, 0.55, 0.9);
+        lab(g, x0, 30, `photo of the orange camera, ${PX} pixels`, { alpha: u, max: w });
+        strip.forEach((c, i) => swatch(g, x0 + (i * w) / PX, 44, w / PX + 0.5, 34, c, u));
+      } },
+    { how: 1, title: "One pixel → one ray → points along it", dur: 4,
+      text: `Pixel ${PI + 1} of that photo is followed into the world: a ray from the camera through the pixel. Between distance ${NEAR} and ${FAR}, ${NS} points are placed on it (in training with a little random jitter, here evenly).`,
+      draw(g, p) {
+        gref = g; const x0 = scene(g, { rayP: g.seg(p, 0, 0.4), samp: g.seg(p, 0.35, 0.9) }), w = g.W - x0 - 14;
+        lab(g, x0, 30, "the photo, chosen pixel framed", { max: w }); strip.forEach((c, i) => swatch(g, x0 + (i * w) / PX, 44, w / PX + 0.5, 34, c));
+        g.line([[x0 + (PI * w) / PX, 42], [x0 + ((PI + 1) * w) / PX, 42], [x0 + ((PI + 1) * w) / PX, 80], [x0 + (PI * w) / PX, 80]], { close: true, color: "ink", lw: 2 });
+        g.text(x0, 110, `${Math.round(g.seg(p, 0.35, 0.9) * NS)} of ${NS} sample points, spacing ${dt.toFixed(3)}`, { size: 12, align: "left", max: w });
+      } },
+    { how: 2, title: "Encode the position, ask the network", dur: 4.5,
+      text: `The ringed point (${ex[0].toFixed(2)}, ${ex[1].toFixed(2)}) becomes ${enc.length} numbers: x, y and sines and cosines at ${LF} doubling frequencies, so the network can draw sharp edges. The network answers a density σ and a colour. Here the lab's network after its ${step} warm-up steps, next to the true fog.`,
+      draw(g, p) {
+        gref = g; const x0 = scene(g, { rayP: 1, samp: 1, hl: first }), w = g.W - x0 - 14, u = g.seg(p, 0.05, 0.5), v = g.seg(p, 0.55, 0.9);
+        lab(g, x0, 24, `encoding: ${enc.length} numbers in [−1, 1]`, { max: w });
+        const bw = w / enc.length, ctx = g.ctx, mid = 92; g.line([[x0, mid], [x0 + w, mid]], { color: "axis", lw: 1 });
+        enc.forEach((e, k) => { if (k / enc.length > u) return; const h = e * 46, c = k < 2 ? "ink2" : ["s1", "s1", "s3", "s3"][(k - 2) % 4]; ctx.save(); ctx.fillStyle = g.c(c); ctx.fillRect(x0 + k * bw + 1, mid - Math.max(0, h), bw - 2, Math.abs(h)); ctx.restore(); });
+        g.text(x0, 150, "x, y   |   sin, cos of x (blue) and y (green), frequency ×2 each group", { size: 10.5, align: "left", color: "ink2", max: w });
+        lab(g, x0, 182, "network output", { alpha: v });
+        g.text(x0, 206, `density σ = ${sg0.toFixed(2)}`, { size: 12.5, align: "left", alpha: v, mono: true });
+        g.text(x0, 228, "colour", { size: 12.5, align: "left", alpha: v, mono: true }); swatch(g, x0 + 56, 218, 40, 20, c0, v);
+        g.text(x0 + 104, 228, `(${c0.map((c) => c.toFixed(2)).join(", ")})`, { size: 11.5, align: "left", alpha: v, mono: true, max: w - 104 });
+        g.text(x0, 256, `true fog here: σ = ${world(...ex)[0]}, colour`, { size: 12, align: "left", alpha: v, color: "ink2", max: w - 50 }); swatch(g, x0 + Math.min(w - 44, 210), 246, 40, 20, world(...ex).slice(1), v);
+      } },
+    { how: 3, title: "Blend front to back", dur: 5,
+      text: `Each point stops a share $\\alpha_i=1-e^{-\\sigma_i\\delta}$ of the light that is left, $T_i$. Its weight is $w_i=T_i\\alpha_i$; the pixel is $\\sum_i w_i\\mathbf c_i$ plus the leftover light times white. Shown with the true fog: the first object takes nearly all the weight, the one behind it gets none.`,
+      draw(g, p) {
+        gref = g; const k = Math.min(NS, Math.floor(g.seg(p, 0.05, 0.85) * NS)), x0 = scene(g, { rayP: 1, samp: 1, wts: WW.map((v, i) => (i < k ? v : 0)) }), w = g.W - x0 - 14, hh = 70, y1 = 36;
+        lab(g, x0, 20, "light left T (line) and weights w (bars)", { max: w });
+        g.line([[x0, y1 + hh], [x0 + w, y1 + hh]], { color: "axis", lw: 1 });
+        WW.forEach((v, i) => { if (i >= k) return; g.box(x0 + (i * w) / NS + 1, y1 + hh * (1 - v), w / NS - 2, hh * v, { fill: "s2", stroke: "s2", r: 1 }); });
+        g.line(TT.slice(0, k).map((T, i) => [x0 + ((i + 0.5) * w) / NS, y1 + hh * (1 - T)]), { color: "s1", lw: 2.2 });
+        tru.forEach((q, i) => { if (q[0] > 0) swatch(g, x0 + (i * w) / NS, y1 + hh + 6, w / NS, 8, q.slice(1), 0.8); });
+        g.text(x0, y1 + hh + 28, "true colour where the fog is", { size: 10.5, align: "left", color: "ink2" });
+        lab(g, x0, y1 + hh + 58, "pixel so far");
+        swatch(g, x0 + 100, y1 + hh + 46, 44, 24, k >= NS ? Cend : CC[k].map((v) => v + (k < NS ? 0 : 0)));
+        g.text(x0 + 152, y1 + hh + 58, `light left ${(k < NS ? TT[k] : Tt).toFixed(2)}`, { size: 12, align: "left", max: w - 152 });
+        lab(g, x0, y1 + hh + 96, "photo pixel", { alpha: g.seg(p, 0.85, 1) }); swatch(g, x0 + 100, y1 + hh + 84, 44, 24, target, g.seg(p, 0.85, 1));
+      } },
+    { how: 4, title: "Compare, backpropagate, update, repeat", dur: 5,
+      text: `The network's pixel is compared with the photo; the error flows back and Adam updates the weights. 40 updates on this one ray (the lab: 64 rays per step) cut the error from ${TR[0].err.toFixed(2)} to ${TR[40].err.toFixed(3)}, but the fog may sit anywhere on the ray: only rays from other cameras pin down the depth.`,
+      draw(g, p) {
+        gref = g; const k = Math.min(40, Math.round(g.seg(p, 0.05, 0.9) * 40)), S = TR[k], x0 = scene(g, { rayP: 1, samp: 1, wts: S.w }), w = g.W - x0 - 14, hh = 70, y1 = 36;
+        lab(g, x0, 14, `update ${k} of 40: weights along the ray`, { max: w });
+        g.line([[x0, y1 + hh], [x0 + w, y1 + hh]], { color: "axis", lw: 1 });
+        const wm = Math.max(...S.w, 0.05); S.w.forEach((v, i) => g.box(x0 + (i * w) / NS + 1, y1 + hh * (1 - v / wm), w / NS - 2, hh * v / wm, { fill: "s2", stroke: "s2", r: 1 })); g.text(x0 + w, y1 - 4, `tallest = ${wm.toFixed(2)}`, { size: 10.5, align: "right", color: "ink2" });
+        tru.forEach((q, i) => { if (q[0] > 0) swatch(g, x0 + (i * w) / NS, y1 + hh + 6, w / NS, 8, q.slice(1), 0.8); });
+        lab(g, x0, y1 + hh + 46, "network pixel"); swatch(g, x0 + 110, y1 + hh + 34, 44, 24, S.C);
+        lab(g, x0, y1 + hh + 80, "photo pixel"); swatch(g, x0 + 110, y1 + hh + 68, 44, 24, target);
+        g.text(x0, y1 + hh + 112, `error (RMS over R, G, B): ${S.err.toFixed(3)}`, { size: 12.5, align: "left", bold: true, max: w });
+        const ex = TR.slice(0, k + 1).map((q) => q.err), m = TR[0].err || 1, yy = y1 + hh + 124, gh = Math.max(20, g.H - yy - 16);
+        g.line(ex.map((e, i) => [x0 + (i / 40) * w, yy + gh * (1 - e / m)]), { color: "s1", lw: 2 });
+      } },
+  ];
+  L.flow({ title: "Watch NeRF render and learn one ray: photo, ray, encoding, blending, update", steps, height: (w) => Math.max(320, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

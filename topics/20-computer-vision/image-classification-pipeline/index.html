@@ -153,5 +153,88 @@ function draw() {
   L.readout("#ro", { "training accuracy": L.pct(h[1]), "new photos, correct pipeline": L.pct(h[2]), "new photos, as deployed": L.pct(dep), "weights": ((net.h ? net.h * (D + 1) : 0) + 4 * ((net.h || D) + 1)).toLocaleString("en"), epoch });
 }
 reset(); for (let i = 0; i < EPOCHS; i++) trainEpoch(); draw();
+
+// ---- mechanism flow: one test photo through the lab's pipeline and its trained network (default settings, as at page load) ----
+(() => {
+  const k0 = test.findIndex((t) => t.y === 1 && L.argmax(forward(input(t, "ok")).p) === 1), T0 = test[k0 < 0 ? 0 : k0];
+  const sm = T0.sm, cr = crop(sm, WS, 3, 0, false, 1), x = input(T0, "ok"), fw = forward(x), MU = mu.slice(), SD = sd.slice();
+  const n = fw.f.length, z = [0, 1, 2, 3].map((k) => { let s = net.b2[k]; for (let i = 0; i < n; i++) s += net.W2[k * n + i] * fw.f[i]; return s; });
+  const Rg = L.Random(77), tr = train[1], augs = L.range(6).map(() => augment(tr.sm, Rg, "all"));
+  const CM = [], PR = test.map((q) => L.argmax(forward(input(q, "ok")).p)); { const C = L.zeros(4, 4); test.forEach((q, i) => { C[q.y][PR[i]]++; CM.push(C.map((r) => r.slice())); }); }
+  const accF = L.sum(CM[NT - 1].map((r, i) => r[i])) / NT;
+  function canv(a, w, h, f) { const c = document.createElement("canvas"); c.width = w; c.height = h; const cx = c.getContext("2d"), im = cx.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) { for (let k = 0; k < 3; k++) im.data[4 * i + k] = L.clamp(Math.round(f(a[3 * i + k])), 0, 255); im.data[4 * i + 3] = 255; } cx.putImageData(im, 0, 0); return c; }
+  const C_PH = canv(T0.px, W, H, (v) => v), C_SM = canv(sm, WS, S, (v) => 255 * v), C_CR = canv(cr, S, S, (v) => 255 * v), C_N = canv(x, S, S, (v) => 128 + 56 * v), C_AUG = augs.map((a) => canv(a, S, S, (v) => 255 * v)), C_TR = canv(crop(tr.sm, WS, 3, 0, false, 1), S, S, (v) => 255 * v);
+  const img = (g, c, x0, y0, w, h, alpha = 1) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingEnabled = false; ctx.drawImage(c, x0, y0, w, h); ctx.restore(); g.line([[x0, y0], [x0 + w, y0], [x0 + w, y0 + h], [x0, y0 + h], [x0, y0]], { color: "axis", lw: 1, alpha }); };
+  const f2 = (v) => v.toFixed(2), px = (a, w, X, Y) => [0, 1, 2].map((c) => a[3 * (Y * w + X) + c]);
+  const lab = (g, x0, y0, s) => g.text(x0, y0, s, { size: 11.5, align: "left", bold: true, color: "ink2" });
+  const PX = [10, 8], rawB = [0, 1].flatMap((dy) => [0, 1].map((dx) => T0.px[3 * ((2 * PX[1] + dy) * W + 2 * (PX[0]) + dx)]));
+  const steps = [
+    { how: 0, title: "Decode and shrink the photo", dur: 4,
+      text: "The camera delivers 44 × 32 pixels with values 0–255. Every block of 2 × 2 pixels is averaged into one, giving 22 × 16 values between 0 and 1. Red channel of the framed block at column " + (2 * PX[0] + 1) + ", row " + (2 * PX[1] + 1) + ": " + rawB.map((v) => Math.round(v)).join(", ") + " → " + f2(sm[3 * (PX[1] * WS + PX[0])]) + ".",
+      draw(g, p) {
+        const s = Math.min(5.5, (g.W * 0.48) / W), pw = W * s, ph = H * s, y0 = 34;
+        lab(g, 14, 18, "photo 44 × 32"); img(g, C_PH, 14, y0, pw, ph);
+        const k = Math.min(WS * S - 1, Math.floor(g.seg(p, 0.05, 0.7) * WS * S)), bx = p > 0.75 ? PX[0] : k % WS, by = p > 0.75 ? PX[1] : Math.floor(k / WS);
+        const fr = (x, y, w) => g.line([[x, y], [x + w, y], [x + w, y + w], [x, y + w]], { close: true, color: "ink", lw: 2 }); fr(14 + 2 * bx * s, y0 + 2 * by * s, 2 * s);
+        const x2 = g.W - 14 - pw; lab(g, x2, 18, "shrunk to 22 × 16"); img(g, C_SM, x2, y0, pw, ph, g.seg(p, 0.05, 0.2));
+        fr(x2 + bx * 2 * s, y0 + by * 2 * s, 2 * s);
+        g.arrow(14 + pw + 8, y0 + ph / 2, x2 - 8, y0 + ph / 2, { p: g.seg(p, 0, 0.2) });
+        g.text(g.W / 2, y0 + ph + 26, `red channel of the block: (${rawB.map((v) => Math.round(v)).join(" + ")}) / 4 / 255 = ${f2(sm[3 * (PX[1] * WS + PX[0])])}`, { size: 12, alpha: g.seg(p, 0.75, 0.95), max: g.W - 20 });
+      } },
+    { how: 1, title: "Cut out the centre square", dur: 3.5,
+      text: "The network expects 16 × 16. When testing, the middle 16 columns are kept (3 are cut off on each side). When training, the window may be placed at random (dashed), which already is a first kind of augmentation.",
+      draw(g, p) {
+        const s = Math.min(11, (g.W * 0.5) / WS), y0 = 34; lab(g, 14, 18, "22 × 16"); img(g, C_SM, 14, y0, WS * s, S * s);
+        const rect = (ox, o) => g.line([[14 + ox * s, y0], [14 + (ox + S) * s, y0], [14 + (ox + S) * s, y0 + S * s], [14 + ox * s, y0 + S * s]], { close: true, ...o });
+        [0, 6, 1].forEach((ox, q) => rect(ox + 0.12 * q, { color: "ink", dash: [4, 4], lw: 1.5, alpha: g.seg(p, 0.55 + 0.1 * q, 0.65 + 0.1 * q) * 0.8 }));
+        const u = g.seg(p, 0.05, 0.35); rect(3, { color: "s4", lw: 3, alpha: u });
+        const x2 = g.W - 14 - S * s; lab(g, x2, 18, "centre crop 16 × 16"); g.arrow(14 + WS * s + 8, y0 + S * s / 2, x2 - 8, y0 + S * s / 2, { p: g.seg(p, 0.3, 0.5) }); img(g, C_CR, x2, y0, S * s, S * s, g.seg(p, 0.4, 0.55));
+      } },
+    { how: 2, title: "Normalise each colour channel", dur: 4,
+      text: `From every value the channel's mean over the training photos is subtracted, then it is divided by the channel's standard deviation: red ${f2(MU[0])} ± ${f2(SD[0])}, green ${f2(MU[1])} ± ${f2(SD[1])}, blue ${f2(MU[2])} ± ${f2(SD[2])}. The network now gets numbers around 0 (grey in the picture).`,
+      draw(g, p) {
+        const s = Math.min(10, (g.H - 90) / S), y0 = 34, Q = [8, 8], a = px(cr, S, ...Q), b = px(x, S, ...Q); lab(g, 14, 18, "crop, values 0–1"); img(g, C_CR, 14, y0, S * s, S * s);
+        const x2 = g.W - 14 - S * s; lab(g, x2, 18, "what the network gets"); img(g, C_N, x2, y0, S * s, S * s, g.seg(p, 0.5, 0.8));
+        [14, x2].forEach((xx) => g.line([[xx + Q[0] * s, y0 + Q[1] * s], [xx + (Q[0] + 1) * s, y0 + Q[1] * s], [xx + (Q[0] + 1) * s, y0 + (Q[1] + 1) * s], [xx + Q[0] * s, y0 + (Q[1] + 1) * s]], { color: "ink", lw: 2, close: true }));
+        const cx = g.W / 2, nm = ["R", "G", "B"], tn = ["s2", "s3", "s1"];
+        g.text(cx, y0 + 10, "pixel (9, 9)", { size: 12, bold: true });
+        nm.forEach((c, k) => { const yy = y0 + 40 + k * 34, u = g.seg(p, 0.15 + 0.15 * k, 0.35 + 0.15 * k);
+          g.text(cx, yy, `${c}: (${f2(a[k])} − ${f2(MU[k])}) / ${f2(SD[k])} = ${f2(b[k])}`, { size: 12.5, mono: true, color: tn[k], alpha: Math.max(0.2, u), max: x2 - 14 - S * s - 20 }); });
+      } },
+    { how: 3, title: "Augment (training only)", dur: 4,
+      text: "During training every pass shows each photo in a new version: shifted, sometimes mirrored, brighter or darker. These are 6 versions of one training photo, made by the lab's own augmentation function. The label stays the same, so the network learns to ignore these changes.",
+      draw(g, p) {
+        const bw = Math.min(110, (g.H - 90) / 2), y0 = 40, big = bw * 1.4, gx = g.W - 14 - 3 * bw - 2 * 16;
+        lab(g, 14, 20, "training photo"); img(g, C_TR, 14, y0 + bw - big / 2, big, big);
+        g.arrow(14 + big + 10, y0 + bw, gx - 10, y0 + bw, { p: g.seg(p, 0, 0.15) });
+        C_AUG.forEach((c, k) => { const u = g.seg(p, 0.1 + 0.13 * k, 0.25 + 0.13 * k), xx = gx + (k % 3) * (bw + 16), yy = y0 + Math.floor(k / 3) * (bw + 22); img(g, c, xx, yy, bw, bw, u); g.text(xx + bw / 2, yy + bw + 10, `version ${k + 1}`, { size: 10.5, color: "ink2", alpha: u }); });
+        g.text(gx, 20, "random shift, flip, brightness; label stays \"" + NAMES[tr.y] + "\"", { size: 11.5, align: "left", color: "ink2", max: g.W - gx - 10 });
+      } },
+    { how: 4, title: "Network and softmax", dur: 4.5,
+      text: `The 16 · 16 · 3 = 768 numbers go into 24 hidden units (ReLU: ${fw.f.filter((v) => v > 0).length} of them fire), then into 4 scores. Softmax turns the scores into probabilities that sum to 1: "${NAMES[L.argmax(fw.p)]}" gets ${L.pct(Math.max(...fw.p), 0)}.`,
+      draw(g, p) {
+        const y0 = 40, s = Math.min(10, (g.H - 90) / S), hh = S * s; img(g, C_N, 14, y0, hh, hh); lab(g, 14, 22, "768 inputs");
+        const x1 = 14 + hh + 30, w1 = g.W * 0.3, u1 = g.seg(p, 0.1, 0.4), mf = Math.max(...fw.f, 1e-9);
+        g.arrow(14 + hh + 4, y0 + hh / 2, x1 - 4, y0 + hh / 2, { p: u1 }); lab(g, x1, 22, "24 hidden features (ReLU)");
+        g.bars(x1, y0, w1, hh, Array.from(fw.f).map((v) => v * u1), { max: mf, tone: "s5" });
+        const x2 = x1 + w1 + 30, w2 = g.W - x2 - 14, u2 = g.seg(p, 0.45, 0.7), u3 = g.seg(p, 0.7, 0.95), rh = hh / 4, zm = Math.max(...z.map(Math.abs));
+        g.arrow(x1 + w1 + 4, y0 + hh / 2, x2 - 4, y0 + hh / 2, { p: u2 }); lab(g, x2, 22, "score → probability");
+        NAMES.forEach((nm, k) => { const yy = y0 + k * rh;
+          g.text(x2, yy + 9, `${nm}: score ${z[k].toFixed(1)}`, { size: 11.5, align: "left", alpha: u2, bold: k === L.argmax(fw.p), max: w2 });
+          g.box(x2, yy + 18, Math.max(1, w2 * fw.p[k] * u3), rh * 0.35, { fill: k === T0.y ? "s3" : "s2", stroke: k === T0.y ? "s3" : "s2", r: 3 });
+          g.text(x2 + Math.max(1, w2 * fw.p[k] * u3) + 4, yy + 18 + rh * 0.17, L.pct(fw.p[k], 0), { size: 11, align: "left", alpha: u3 }); });
+      } },
+    { how: 5, title: "Evaluate on new photos", dur: 4.5,
+      text: `The same pipeline runs on all ${NT} test photos, none of them used in training. Each one adds a count to the confusion matrix (rows: truth, columns: prediction). Diagonal = correct: ${L.pct(accF, 0)}, as in the lab after its default run.`,
+      draw(g, p) {
+        const k = Math.min(NT - 1, Math.floor(g.seg(p, 0.05, 0.9) * NT)), C = CM[k], sz = Math.min(g.H - 80, 230), x0 = (g.W - sz) / 2 + 30, y0 = 40;
+        const m = g.matrix(x0, y0, sz, sz, C, { lo: 0, hi: NT / 4, tone: "s1", hl: [[test[k].y, PR[k]]] });
+        C.forEach((r, i) => { g.text(x0 - 8, m.cell(i, 0)[1], NAMES[i], { size: 11.5, align: "right" }); g.text(m.cell(0, i)[0], y0 - 12, NAMES[i], { size: 11, color: "ink2" }); r.forEach((v, j) => g.text(...m.cell(i, j), String(v), { size: 13, bold: i === j })); });
+        const okk = L.sum(C.map((r, i) => r[i])); g.text(14, g.H - 18, `${k + 1} of ${NT} photos: ${okk} correct (${L.pct(okk / (k + 1), 0)})`, { size: 12.5, align: "left", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch one photo go through the pipeline: shrink, crop, normalise, network, evaluate", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

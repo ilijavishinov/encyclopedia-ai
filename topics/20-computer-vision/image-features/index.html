@@ -147,5 +147,122 @@ function draw() {
   const ok = M.filter((m) => m.ok).length; L.readout("#ro", { "keypoints A / B": `${kA.length} / ${K.B.length}`, "accepted matches": M.length, "correct": M.length ? `${ok} (${L.pct(ok / M.length, 0)})` : "0", "selected: best / second distance": s ? L.fmt(s.ratio, 2) : "–" });
 }
 scene(); run(); draw();
+
+// ---- mechanism flow: the lab's image A (and B: turned 25°, light × 0.7) through gradient, Canny, HOG, SIFT and matching ----
+(() => {
+  const A0 = A, B0 = B.slice(), KA = K.sift, KB = K.B, MM = M, S0 = sel >= 0 ? sel : 0, P0 = KA[S0], m0 = MM.find((m) => m.i === S0), nOk = MM.filter((m) => m.ok).length;
+  const Gd = grad(blur(A0, W, H, 1), W, H);
+  // Canny, split into its two stages (same rule as the lab's canny(), σ 1, threshold 0.06)
+  const hi = 0.06, e = new Uint8Array(W * H), seeds = [];
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { const i = y * W + x, d = Math.round(Gd.t[i] / (Math.PI / 4)) & 3, o = [1, W + 1, W, W - 1][d]; if (Gd.m[i] > 0.4 * hi && Gd.m[i] >= Gd.m[i + o] && Gd.m[i] > Gd.m[i - o]) { e[i] = 1; if (Gd.m[i] > hi) { e[i] = 2; seeds.push(i); } } }
+  const fin = e.map((v) => +(v === 2)), order = [], st = seeds.slice(); while (st.length) { const i = st.pop(); for (const o of [1, -1, W, -W, W + 1, W - 1, -W + 1, -W - 1]) if (e[i + o] === 1 && !fin[i + o]) { fin[i + o] = 1; order.push(i + o); st.push(i + o); } }
+  const nWeak = e.filter((v) => v === 1).length, nStrong = seeds.length, nFin = seeds.length + order.length;
+  const HG = hog(A0), tile = L.argmax(HG.C.map((c) => L.sum(Array.from(c)))), tx = (tile % HG.nx) * 8, ty = ((tile / HG.nx) | 0) * 8;
+  const G0 = [blur(A0, W, H, 1.5)]; for (let i = 1; i < 4; i++) { const a = 1.6 * 2 ** ((i - 1) / 3), b = 1.6 * 2 ** (i / 3); G0.push(blur(G0[i - 1], W, H, Math.sqrt(b * b - a * a))); }
+  const D0 = [1, 2, 3].map((i) => G0[i].map((v, k) => v - G0[i - 1][k])), dMax = Math.max(...D0.flatMap((d) => [Math.max(...d), -Math.min(...d)]));
+  const dist0 = KB.map((q, j) => [Math.sqrt(L.sum(P0.d.map((v, k) => (v - q.d[k]) ** 2))), j]).sort((a, b) => a[0] - b[0]), nb = KB[dist0[0][1]];
+  const dist = [dist0[0], dist0.find(([, j]) => Math.hypot(KB[j].x - nb.x, KB[j].y - nb.y) > 2)];
+  const cache = {}, mk = (key, w, h, f) => { const k = key + g0c(); if (cache[k]) return cache[k]; const c = document.createElement("canvas"); c.width = w; c.height = h; const cx = c.getContext("2d"), im = cx.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) { const v = f(i); for (let q = 0; q < 4; q++) im.data[4 * i + q] = v[q]; } cx.putImageData(im, 0, 0); return (cache[k] = c); };
+  let gref = null; const g0c = () => (gref ? gref.c("s1") + gref.c("s2") + gref.c("surface") : "");
+  const rgb = (n) => L.hex2rgb(gref.c(n));
+  const grey = (im, key) => mk(key, W, H, (i) => { const v = L.clamp(im[i], 0, 1) * 255; return [v, v, v, 255]; });
+  const put = (g, c, x, y, w, h, alpha = 1) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha; ctx.imageSmoothingEnabled = false; ctx.drawImage(c, x, y, w, h); ctx.restore(); };
+  const deg = (t) => Math.round((t * 180) / Math.PI);
+  const steps = [
+    { how: 0, title: "Gradient: strength and direction at every pixel", dur: 4,
+      text: "After a slight blur (σ 1), each pixel compares its right and left neighbour ($g_x$) and the ones below and above ($g_y$). Each arrow points uphill in brightness, its length is the strength $\\sqrt{g_x^2+g_y^2}$.",
+      draw(g, p) {
+        gref = g; const s = Math.min((g.W * 0.38) / W, (g.H - 60) / H), cw = 22, chh = 16, cx0 = L.clamp(Math.round(P0.x) - 11, 1, W - cw - 1), cy0 = L.clamp(Math.round(P0.y) - 8, 1, H - chh - 1);
+        put(g, grey(A0, "A"), 14, 30, W * s, H * s); g.text(14, 16, "image A, 128 × 96", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        g.line([[14 + cx0 * s, 30 + cy0 * s], [14 + (cx0 + cw) * s, 30 + cy0 * s], [14 + (cx0 + cw) * s, 30 + (cy0 + chh) * s], [14 + cx0 * s, 30 + (cy0 + chh) * s]], { close: true, color: "s1", lw: 2 });
+        const x2 = 14 + W * s + 24, z = Math.min((g.W - x2 - 14) / cw, (g.H - 70) / chh), ctx = g.ctx;
+        ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(grey(A0, "A"), cx0, cy0, cw, chh, x2, 30, cw * z, chh * z); ctx.restore();
+        const u = g.seg(p, 0.2, 0.9), top = Math.max(...L.range(cw * chh).map((k) => Gd.m[(cy0 + ((k / cw) | 0)) * W + cx0 + (k % cw)]));
+        let best = 0, bi = 0;
+        for (let yy = 0; yy < chh; yy++) for (let xx = 0; xx < cw; xx++) { const i = (cy0 + yy) * W + cx0 + xx, m = Gd.m[i]; if (m > best) { best = m; bi = i; } if ((xx + yy) % 2 || m < 0.12 * top || (yy * cw + xx) / (cw * chh) > u) continue;
+          const l = (0.95 * z * m) / top, X = x2 + (xx + 0.5) * z, Y = 30 + (yy + 0.5) * z; g.arrow(X - 0.5 * l * Math.cos(Gd.t[i]), Y - 0.5 * l * Math.sin(Gd.t[i]), X + 0.5 * l * Math.cos(Gd.t[i]), Y + 0.5 * l * Math.sin(Gd.t[i]), { color: "s1", lw: 1.4, head: 4 }); }
+        const gx = (blurA[bi + 1] - blurA[bi - 1]) / 2, gy = (blurA[bi + W] - blurA[bi - W]) / 2;
+        g.text(x2, 30 + chh * z + 16, `strongest pixel: gx = ${gx.toFixed(3)}, gy = ${gy.toFixed(3)} → strength ${best.toFixed(3)}, direction ${deg(Gd.t[bi])}°`, { size: 11.5, align: "left", alpha: g.seg(p, 0.85, 1), max: g.W - x2 - 8 });
+      } },
+    { how: 1, title: "Canny: thin ridges, then follow from strong to weak", dur: 5,
+      text: `Only pixels at the top of a strength ridge (stronger than both neighbours across the edge) survive: ${nStrong} strong ones above 0.06 and ${nWeak} weak ones above 0.024. Edges grow from the strong pixels into connected weak ones (${order.length} added); isolated weak pixels are dropped. Result: ${nFin} edge pixels.`,
+      draw(g, p) {
+        gref = g; const s = Math.min((g.W - 48) / (3 * W), (g.H - 50) / H), w = W * s, h = H * s, y0 = 30, xs = [14, 24 + w, 34 + 2 * w];
+        const top = Math.max(...Gd.m);
+        put(g, mk("str", W, H, (i) => { const c = rgb("s1"); return [...c, Math.round(255 * Math.min(1, (Gd.m[i] / top) * 1.6))]; }), xs[0], y0, w, h);
+        g.text(xs[0], 16, "1 gradient strength", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const u1 = g.seg(p, 0.1, 0.3); put(g, mk("ridge", W, H, (i) => (e[i] === 2 ? [...rgb("s2"), 255] : e[i] === 1 ? [...rgb("s1"), 140] : [0, 0, 0, 0])), xs[1], y0, w, h, u1);
+        g.text(xs[1], 16, "2 ridge tops: strong / weak", { size: 11.5, align: "left", bold: true, color: "ink2", alpha: u1 });
+        const u2 = g.seg(p, 0.35, 0.95), k = Math.floor(u2 * order.length), ctx = g.ctx;
+        if (u2 > 0) { ctx.save(); ctx.fillStyle = g.c("s2"); seeds.forEach((i) => ctx.fillRect(xs[2] + (i % W) * s, y0 + ((i / W) | 0) * s, s, s)); ctx.fillStyle = g.c("s3"); for (let q = 0; q < k; q++) { const i = order[q]; ctx.fillRect(xs[2] + (i % W) * s, y0 + ((i / W) | 0) * s, s, s); } ctx.restore(); }
+        g.text(xs[2], 16, "3 grown edges", { size: 11.5, align: "left", bold: true, color: "ink2", alpha: Math.max(0.3, u2) });
+        [0, 1, 2].forEach((q) => g.line([[xs[q], y0], [xs[q] + w, y0], [xs[q] + w, y0 + h], [xs[q], y0 + h]], { close: true, color: "axis", lw: 1 }));
+        g.text(xs[2], y0 + h + 16, `seeds + ${k} followed (green)`, { size: 11.5, align: "left", alpha: u2, max: w + 10 });
+      } },
+    { how: 2, title: "HOG: a direction histogram per 8 × 8 tile", dur: 4.5,
+      text: "In the tile with the most gradient, every pixel votes for one of 9 directions (0–180°), weighted by its strength. Then the histogram is divided by the total strength of its 2 × 2 block of tiles, so that dimmer light gives the same numbers. Short bars on the image show all 192 tiles.",
+      draw(g, p) {
+        gref = g; const s = Math.min((g.W * 0.4) / W, (g.H - 60) / H), y0 = 30, ctx = g.ctx;
+        put(g, grey(A0, "A"), 14, y0, W * s, H * s, 0.7); const topN = Math.max(...HG.N.map((v) => Math.max(...v))), u3 = g.seg(p, 0.75, 1);
+        HG.N.forEach((v, i) => { const X = 14 + ((i % HG.nx) * 8 + 4) * s, Y = y0 + (((i / HG.nx) | 0) * 8 + 4) * s; v.forEach((q, b) => { const t = ((b + 0.5) / 9) * Math.PI + Math.PI / 2, l = (3.8 * s * q) / topN; if (l > 0.5 * s) g.line([[X - l * Math.cos(t), Y - l * Math.sin(t)], [X + l * Math.cos(t), Y + l * Math.sin(t)]], { color: "s4", lw: 1.4, alpha: u3 }); }); });
+        g.line([[14 + tx * s, y0 + ty * s], [14 + (tx + 8) * s, y0 + ty * s], [14 + (tx + 8) * s, y0 + (ty + 8) * s], [14 + tx * s, y0 + (ty + 8) * s]], { close: true, color: "s1", lw: 2.5 });
+        g.text(14, 16, "image A with the busiest tile", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const x2 = 14 + W * s + 26, z = Math.min(13, (g.H - 70) / 8);
+        ctx.save(); ctx.imageSmoothingEnabled = false; ctx.drawImage(grey(A0, "A"), tx, ty, 8, 8, x2, y0, 8 * z, 8 * z); ctx.restore();
+        const u = g.seg(p, 0, 0.35), topm = Math.max(...L.range(64).map((k) => Gd.m[(ty + (k >> 3)) * W + tx + (k & 7)]));
+        for (let k = 0; k < 64 * u; k++) { const i = (ty + (k >> 3)) * W + tx + (k & 7), l = (0.45 * z * Gd.m[i]) / topm, X = x2 + ((k & 7) + 0.5) * z, Y = y0 + ((k >> 3) + 0.5) * z, t = Gd.t[i]; if (l > 1) g.line([[X - l * Math.cos(t), Y - l * Math.sin(t)], [X + l * Math.cos(t), Y + l * Math.sin(t)]], { color: "s1", lw: 1.6 }); }
+        const x3 = x2 + 8 * z + 20, w3 = g.W - x3 - 14, v = g.seg(p, 0.3, 0.7), raw = Array.from(HG.C[tile]), nr = Array.from(HG.N[tile]), mr = Math.max(...raw);
+        g.text(x3, 16, "9 direction bins", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        g.bars(x3, y0, w3, 70, raw.map((q) => q * v), { max: mr, tone: "s1", labels: ["10°", "", "50°", "", "90°", "", "130°", "", "170°"] });
+        g.text(x3, y0 + 100, "after block normalisation", { size: 11.5, align: "left", bold: true, color: "ink2", alpha: g.seg(p, 0.6, 0.75) });
+        g.bars(x3, y0 + 110, w3, 50, nr, { max: Math.max(...nr), tone: "s4", alpha: g.seg(p, 0.6, 0.75) });
+      } },
+    { how: 3, title: "SIFT keypoints: extremes of blur differences", dur: 4.5,
+      text: `The image is blurred more and more; neighbouring levels are subtracted (difference of Gaussians). A keypoint is more extreme than its 26 neighbours in position and blur level. Over 3 octaves image A gets ${KA.length}; ring size = scale.`,
+      draw(g, p) {
+        gref = g; const s1 = Math.min((g.W * 0.2) / W, (g.H - 70) / (2 * H)), w1 = W * s1, h1 = H * s1, y0 = 30;
+        [1, 2, 3].forEach((i, q) => { const u = g.seg(p, 0.05 + q * 0.1, 0.2 + q * 0.1); put(g, grey(G0[i], "G" + i), 14 + q * (w1 + 8), y0, w1, h1, u); g.text(14 + q * (w1 + 8) + w1 / 2, y0 + h1 + 10, `blur σ ${(1.6 * 2 ** (i / 3)).toFixed(1)}`, { size: 10.5, color: "ink2", alpha: u }); });
+        g.text(14, 16, "blurred copies", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const y1 = y0 + h1 + 36; g.text(14, y1 - 8, "differences", { size: 11.5, align: "left", bold: true, color: "ink2", alpha: g.seg(p, 0.35, 0.5) });
+        [0, 1, 2].forEach((q) => { const u = g.seg(p, 0.35 + q * 0.08, 0.5 + q * 0.08); put(g, mk("D" + q, W, H, (i) => { const v = D0[q][i] / dMax, c = rgb(v > 0 ? "s1" : "s2"); return [...c, Math.round(255 * Math.min(1, Math.abs(v) * 2.2))]; }), 14 + q * (w1 + 8), y1, w1, h1, u); });
+        const x2 = 14 + 3 * (w1 + 8) + 16, s2 = Math.min((g.W - x2 - 14) / W, (g.H - 50) / H), u = g.seg(p, 0.6, 0.95);
+        put(g, grey(A0, "A"), x2, y0, W * s2, H * s2); g.text(x2, 16, `keypoints on image A: ${Math.round(u * KA.length)}`, { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const ctx = g.ctx; ctx.save(); ctx.beginPath(); ctx.rect(x2, y0, W * s2, H * s2); ctx.clip();
+        KA.slice(0, Math.round(u * KA.length)).forEach((q) => g.ring(x2 + q.x * s2, y0 + q.y * s2, 2 * q.r * s2, { tone: "s4", lw: 1.2 })); ctx.restore();
+      } },
+    { how: 4, title: "SIFT fingerprint: 4 × 4 tiles × 8 directions", dur: 4.5,
+      text: `Around the chosen keypoint the window is turned to its main gradient direction (${deg(P0.th)}°), so a turned photo gives the same window. In each of its 4 × 4 tiles the gradients go into 8 direction bins: 128 numbers, scaled to length 1.`,
+      draw(g, p) {
+        gref = g; const r = P0.r, half = 6 * r, sz = Math.min(g.H - 60, g.W * 0.42), z = sz / (2 * half * 1.45), y0 = 30, x0 = 14, ctx = g.ctx, cx = x0 + sz / 2, cy = y0 + sz / 2;
+        ctx.save(); ctx.beginPath(); ctx.rect(x0, y0, sz, sz); ctx.clip(); ctx.imageSmoothingEnabled = false; ctx.drawImage(grey(A0, "A"), x0 + sz / 2 - P0.x * z, y0 + sz / 2 - P0.y * z, W * z, H * z); ctx.restore();
+        g.line([[x0, y0], [x0 + sz, y0], [x0 + sz, y0 + sz], [x0, y0 + sz]], { close: true, color: "axis", lw: 1 });
+        const th = g.lerp(0, P0.th, g.seg(p, 0.05, 0.35)), c = Math.cos(th), sn = Math.sin(th), Pt = (a, b) => [cx + (c * a - sn * b) * z, cy + (sn * a + c * b) * z];
+        for (let k = 0; k <= 4; k++) { const v = -half + k * 3 * r; g.line([Pt(-half, v), Pt(half, v)], { color: "s1", lw: 1.2 }); g.line([Pt(v, -half), Pt(v, half)], { color: "s1", lw: 1.2 }); }
+        g.arrow(cx, cy, ...Pt(half * 0.9, 0), { color: "s4", lw: 2.2 });
+        g.text(x0, 16, `keypoint at (${Math.round(P0.x)}, ${Math.round(P0.y)}), scale ${r.toFixed(1)}`, { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const x2 = x0 + sz + 24, cs = Math.min((g.W - x2 - 14) / 4, (g.H - 60) / 4), u = g.seg(p, 0.4, 0.95), mxd = Math.max(...P0.d);
+        g.text(x2, 16, "128 numbers (4 × 4 tiles × 8 directions)", { size: 11.5, align: "left", bold: true, color: "ink2", max: g.W - x2 - 8 });
+        for (let V = 0; V < 4; V++) for (let U = 0; U < 4; U++) { const X = x2 + (U + 0.5) * cs, Y = y0 + (V + 0.5) * cs, on = (V * 4 + U) / 16 < u;
+          g.box(x2 + U * cs + 2, y0 + V * cs + 2, cs - 4, cs - 4, { fill: "surface", stroke: "axis", r: 3, lw: 1 });
+          if (on) for (let q = 0; q < 8; q++) { const v = P0.d[(V * 4 + U) * 8 + q] / mxd, t = P0.th + (q / 8) * 2 * Math.PI, l = v * (cs / 2 - 5); if (l > 0.5) g.line([[X, Y], [X + l * Math.cos(t), Y + l * Math.sin(t)]], { color: "s1", lw: 2 }); } }
+      } },
+    { how: 5, title: "Match: nearest fingerprint, checked against the second nearest", dur: 5,
+      text: `The chosen fingerprint is compared with all ${KB.length} in image B. Nearest distance ${dist[0][0].toFixed(2)}, second nearest ${dist[1][0].toFixed(2)}: ratio ${(dist[0][0] / dist[1][0]).toFixed(2)} < 0.8, so the match is accepted. Over all points: ${MM.length} matches, ${nOk} right (as in the lab).`,
+      draw(g, p) {
+        gref = g; const s = Math.min((g.W - 40) / (2 * W), (g.H - 60) / H), w = W * s, h = H * s, y0 = 30, xb = 26 + w;
+        put(g, grey(A0, "A"), 14, y0, w, h); put(g, grey(B0, "B"), xb, y0, w, h);
+        g.text(14, 16, "image A", { size: 11.5, align: "left", bold: true, color: "ink2" }); g.text(xb, 16, "image B: turned 25°, light × 0.7", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const u = g.seg(p, 0.05, 0.4), v = g.seg(p, 0.5, 0.95), ctx = g.ctx;
+        g.ring(14 + P0.x * s, y0 + P0.y * s, 2 * P0.r * s, { tone: "s1", lw: 2.5 });
+        [1, 0].forEach((k) => { const q = KB[dist[k][1]]; g.ring(xb + q.x * s, y0 + q.y * s, 2 * q.r * s, { tone: k ? "ink2" : "s1", lw: 2, alpha: u }); g.text(xb + q.x * s, y0 + q.y * s - 2 * q.r * s - 8, `${k ? "2nd" : "1st"}: ${dist[k][0].toFixed(2)}`, { size: 11, bold: true, alpha: u, color: k ? "ink2" : "ink" }); });
+        MM.forEach((m, k) => { if (k / MM.length > v) return; const a = KA[m.i], b = KB[m.j]; g.line([[14 + a.x * s, y0 + a.y * s], [xb + b.x * s, y0 + b.y * s]], { color: m.ok ? "s3" : "s8", lw: m.i === S0 ? 2.6 : 1.1, alpha: 0.8 }); });
+        const shown = MM.filter((m, k) => k / MM.length <= v), okk = shown.filter((m) => m.ok).length;
+        g.text(14, y0 + h + 18, `accepted: ${shown.length}, right (green): ${okk}, wrong (red): ${shown.length - okk}`, { size: 12, align: "left", bold: true, alpha: v });
+      } },
+  ];
+  const blurA = blur(A0, W, H, 1);
+  L.flow({ title: "Watch classical features run: gradient, Canny, HOG, SIFT keypoints, fingerprint, matching", steps, height: (w) => Math.max(300, Math.min(350, w * 0.5)) });
+})();
 </script>
 </body></html>

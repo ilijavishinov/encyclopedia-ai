@@ -138,5 +138,84 @@ function bars(s) { // the three feature sets side by side; filled in shortly aft
   L.legend("#leg2", Object.keys(FEATS).map((k) => ({ label: LABEL[k], color: L.col(FCOL[k]) })));
 }
 setup(); draw();
+
+// ---- mechanism flow: the lab's test picture (noise 50) through the toy U-Net: shrink, enlarge, skips, per-pixel scores, instances ----
+(() => {
+  const P = test, nb = makeNet("both"), nc = makeNet("coarse"); while (nb.t < STEPS) trainStep(nb); while (nc.t < STEPS) trainStep(nc);
+  const predB = predict(nb, P), predC = predict(nc, P), insC = components(predB.map((v) => +(v === 2))), insS = split(predB.map((v) => +(v === 2)));
+  const sB = score(predB, P, insS), sC = score(predC, P, components(predC.map((v) => +(v === 2)))), sCC = score(predB, P, insC);
+  const small = (s) => { const w = Math.ceil(W / s), h = Math.ceil(H / s), B = new Float32Array(3 * w * h), n = new Float32Array(w * h); for (let i = 0; i < N; i++) { const k = Math.floor(Math.floor(i / W) / s) * w + Math.floor((i % W) / s); n[k]++; for (let c = 0; c < 3; c++) B[3 * k + c] += P.rgb[3 * i + c]; } for (let k = 0; k < w * h; k++) for (let c = 0; c < 3; c++) B[3 * k + c] /= n[k]; return { w, h, B }; };
+  const SM = [1, 2, 4, 8].map((s) => (s === 1 ? { w: W, h: H, B: P.rgb } : small(s))), UP = [1, 2, 4, 8].map((s) => map(P, s));
+  // a sheep pixel right at a border, so that fine and coarse maps disagree
+  const cand = L.range(N).filter((i) => P.y[i] === 2 && predB[i] === 2 && predC[i] !== 2 && i % W > 4 && i % W < W - 4);
+  const PIX = cand.length ? cand[(cand.length / 2) | 0] : L.range(N).find((i) => P.y[i] === 2), pu = PIX % W, pv = (PIX / W) | 0;
+  const pb = Array.from(forward(nb, UP, PIX)), hb = Array.from(nb.h).slice(0, HID), xin = Array.from(nb.x).slice(0, 12), pc = Array.from(forward(nc, [UP[3]], PIX));
+  let gref = null; const cache = {};
+  const cnv = (key, w, h, f) => { const k = key + (gref ? gref.c("s1") + gref.c("s6") : ""); if (cache[k]) return cache[k]; const c = document.createElement("canvas"); c.width = w; c.height = h; const cx = c.getContext("2d"), im = cx.createImageData(w, h); for (let i = 0; i < w * h; i++) { const v = f(i); im.data.set([v[0], v[1], v[2], v[3] ?? 255], 4 * i); } cx.putImageData(im, 0, 0); return (cache[k] = c); };
+  const photo = (k) => cnv("ph" + k, SM[k].w, SM[k].h, (i) => [0, 1, 2].map((c) => L.clamp((SM[k].B[3 * i + c] + 1) * 128, 0, 255)));
+  const upimg = (k) => cnv("up" + k, W, H, (i) => [0, 1, 2].map((c) => L.clamp((UP[k][3 * i + c] + 1) * 128, 0, 255)));
+  const CC = ["s6", "s1", "s4"], clsimg = (key, pred, upto = N) => cnv(key + upto, W, H, (i) => (i < upto ? L.hex2rgb(gref.c(CC[pred[i]])) : [0, 0, 0, 0]));
+  const PAL = ["s4", "s8", "s7", "s2", "s3", "s5"], insimg = (key, lab) => cnv(key, W, H, (i) => (lab[i] >= 0 ? L.hex2rgb(gref.c(PAL[lab[i] % 6])) : [...L.hex2rgb(gref.c("grid")), 255]));
+  const put = (g, c, x, y, w, h, a = 1) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = a; ctx.imageSmoothingEnabled = false; ctx.drawImage(c, x, y, w, h); ctx.restore(); g.line([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], { close: true, color: "axis", lw: 1, alpha: a }); };
+  const mark = (g, x, y, s) => g.ring(x + (pu + 0.5) * s, y + (pv + 0.5) * s, 6, { tone: "ink", lw: 2 });
+  const capt = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 11.5, align: "left", bold: true, color: "ink2", ...o });
+  const steps = [
+    { how: 0, title: "Encoder: shrink step by step", dur: 4,
+      text: "The 96 × 56 picture is halved three times, to 12 × 7. Each coarse cell summarises a large area, so it knows that it lies in water or in the flock, but not where the edge runs. (In the lab the encoder is a plain block average, the pooling part of a CNN without learned filters.)",
+      draw(g, p) {
+        gref = g; const s = Math.min(3.2, (g.W - 70) / (W * 1.875)), y0 = 34; let x = 14;
+        [0, 1, 2, 3].forEach((k) => { const u = g.seg(p, k * 0.22, k * 0.22 + 0.2), w = SM[k].w * s * (W / SM[k].w) / 2 ** k, h = SM[k].h * s * (H / SM[k].h) / 2 ** k;
+          put(g, photo(k), x, y0, (W * s) / 2 ** k, (H * s) / 2 ** k, u); capt(g, x, y0 + (H * s) / 2 ** k + 14, `${SM[k].w} × ${SM[k].h}`, { alpha: u });
+          if (k < 3) g.arrow(x + (W * s) / 2 ** k + 3, y0 + 12, x + (W * s) / 2 ** k + 15, y0 + 12, { p: g.seg(p, k * 0.22 + 0.15, k * 0.22 + 0.25), head: 5 });
+          x += (W * s) / 2 ** k + 18; });
+        capt(g, 14, 18, "picture → coarser and coarser maps");
+      } },
+    { how: 1, title: "Decoder: enlarge the coarse map", dur: 4,
+      text: `The 12 × 7 map is enlarged back to 96 × 56 (smoothly, between cells). Classifying each pixel from it alone gives blobs: mean IoU ${L.fmt(sC.miou, 2)}, and only ${L.pct(sC.edge, 0)} of the pixels near a border are right. This is a network without skip connections.`,
+      draw(g, p) {
+        gref = g; const s = Math.min(3, (g.W - 60) / (2 * W + 12 + 12)), y0 = 34, ws = 12 * s * 1.6, x1 = 14 + ws + 30, x2 = x1 + W * s + 20;
+        put(g, photo(3), 14, y0 + 40, ws, (7 * ws) / 12); capt(g, 14, y0 + 30, "12 × 7");
+        g.arrow(14 + ws + 4, y0 + 40 + ws * 0.3, x1 - 4, y0 + 40 + ws * 0.3, { p: g.seg(p, 0, 0.25) });
+        put(g, upimg(3), x1, y0, W * s, H * s, g.seg(p, 0.1, 0.35)); capt(g, x1, 18, "enlarged to 96 × 56");
+        put(g, clsimg("pc", predC), x2, y0, W * s, H * s, g.seg(p, 0.45, 0.75)); capt(g, x2, 18, "classified from it alone", { alpha: g.seg(p, 0.45, 0.75) });
+        g.text(x2, y0 + H * s + 16, `mean IoU ${L.fmt(sC.miou, 2)}: blob outlines`, { size: 12, align: "left", alpha: g.seg(p, 0.75, 0.95) });
+      } },
+    { how: 2, title: "Skip connections: fine and coarse maps side by side", dur: 4.5,
+      text: "The fine maps from early in the encoder are handed straight to the decoder. So every pixel gets 12 numbers: its own colour (sharp but noisy) and the colour of its 2 × 2, 4 × 4 and 8 × 8 surroundings (calm but blurry). The ringed pixel is a sheep pixel at the edge of a sheep.",
+      draw(g, p) {
+        gref = g; const s = Math.min(1.9, (g.W * 0.62) / (2 * W + 10)), y0 = 34, nm = ["own pixel", "2 × 2 around", "4 × 4 around", "8 × 8 around"];
+        [0, 1, 2, 3].forEach((k) => { const x = 14 + (k % 2) * (W * s + 10), y = y0 + Math.floor(k / 2) * (H * s + 26), u = g.seg(p, k * 0.12, k * 0.12 + 0.2);
+          put(g, upimg(k), x, y, W * s, H * s, u); mark(g, x, y, s); capt(g, x, y - 7, nm[k], { alpha: u, size: 11 }); });
+        const x3 = 14 + 2 * (W * s + 10) + 30, w3 = g.W - x3 - 14, v = g.seg(p, 0.5, 0.9);
+        capt(g, x3, 18, "12 numbers of the ringed pixel");
+        xin.forEach((val, k) => { const y = y0 + 4 + k * ((g.H - 70) / 12), c = ["s2", "s3", "s1"][k % 3];
+          if (k % 3 === 0) g.text(x3, y + 6, nm[k / 3], { size: 10.5, align: "left", color: "ink2", alpha: v });
+          const bw = (w3 - 80) * Math.abs(val) / 1.2 * v; g.box(x3 + 80, y, Math.max(1, bw), (g.H - 70) / 12 - 4, { fill: c, stroke: c, r: 2, alpha: Math.max(0.15, v) }); });
+        g.text(x3, g.H - 14, "bars: R, G, B (length = |value|)", { size: 10.5, align: "left", color: "ink2", max: w3 });
+      } },
+    { how: 3, title: "1 × 1 layers: scores per pixel, then softmax", dur: 4.5,
+      text: `The same small network (12 → 10 → 3) runs at every pixel. For the ringed pixel it says sheep with ${L.pct(pb[2], 0)}; from the coarse map alone it said only ${L.pct(pc[2], 0)}. Over the whole picture mean IoU rises from ${L.fmt(sC.miou, 2)} to ${L.fmt(sB.miou, 2)}.`,
+      draw(g, p) {
+        gref = g; const x0 = 14, y0 = 40, cw = g.W * 0.36, hh = g.H - 90;
+        capt(g, x0, 18, "ringed pixel: 12 → 10 → 3", { max: cw });
+        g.bars(x0, y0, cw * 0.45, hh * 0.5, hb.map((v) => Math.abs(v) * g.seg(p, 0, 0.3)), { max: 1, tone: "s5" }); g.text(x0 + cw * 0.22, y0 + hh * 0.5 + 12, "hidden |h|", { size: 10.5, color: "ink2" });
+        const u = g.seg(p, 0.25, 0.5); g.arrow(x0 + cw * 0.47, y0 + hh * 0.25, x0 + cw * 0.58, y0 + hh * 0.25, { p: u });
+        NAMES.forEach((nm, k) => { const y = y0 + k * 30; g.text(x0 + cw * 0.6, y + 6, nm, { size: 11.5, align: "left", alpha: u }); g.box(x0 + cw * 0.6 + 58, y, Math.max(1, (cw * 0.4 - 60) * pb[k] * u), 14, { fill: CC[k], stroke: CC[k], r: 3 }); g.text(x0 + cw * 0.6 + 58, y + 24, L.pct(pb[k], 0), { size: 10.5, align: "left", color: "ink2", alpha: u }); });
+        const s = Math.min((g.W - cw - 50) / W, (g.H - 60) / H), x2 = g.W - 14 - W * s, k = Math.floor(g.seg(p, 0.45, 0.95) * N);
+        capt(g, x2, 18, `prediction, pixel by pixel: mean IoU ${L.fmt(sB.miou, 2)}`, { alpha: g.seg(p, 0.45, 0.6), max: W * s });
+        put(g, clsimg("pb", predB, k >= N - 1 ? N : Math.floor(k / W) * W), x2, y0 - 6, W * s, H * s); mark(g, x2, y0 - 6, s);
+      } },
+    { how: 4, title: "Instances: patches, or one sheep per centre", dur: 5,
+      text: `Nearly every pixel has the right class, yet one sheep per connected patch gives ${insC.n} objects for ${P.n} sheep: touching sheep merge. Centres (peaks of the distance to the border), each pixel joining the nearest, give ${insS.n}; panoptic quality ${L.fmt(sCC.pq, 2)} → ${L.fmt(sB.pq, 2)}.`,
+      draw(g, p) {
+        gref = g; const s = Math.min((g.W - 48) / (2 * W), (g.H - 64) / H), y0 = 34, x2 = 34 + W * s, u = g.seg(p, 0.45, 0.85);
+        put(g, insimg("cc", insC.lab), 14, y0, W * s, H * s, g.seg(p, 0, 0.3)); capt(g, 14, 18, `connected patches: ${insC.n} objects`);
+        put(g, insimg("sp", insS.lab), x2, y0, W * s, H * s, u); capt(g, x2, 18, `one per centre: ${insS.n} objects`, { alpha: Math.max(0.3, u) });
+        insS.peaks.forEach((q, k) => g.dot(x2 + (q % W + 0.5) * s, y0 + (((q / W) | 0) + 0.5) * s, 4, { tone: "ink", alpha: g.seg(p, 0.3 + 0.03 * k, 0.4 + 0.03 * k) }));
+        g.text(14, y0 + H * s + 18, `truth: ${P.n} sheep · black dots: centres found`, { size: 12, align: "left", color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a toy U-Net segment the lab's picture: shrink, enlarge, skips, per-pixel scores, instances", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

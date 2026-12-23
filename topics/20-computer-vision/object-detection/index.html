@@ -154,5 +154,80 @@ function draw(fast) {
 }
 const ANCHORS = L.sum(SIZES.flatMap((s) => RATIOS.map((r) => (Math.floor((W - Math.round(s * Math.sqrt(r))) / STRIDE) + 1) * (Math.floor((H - Math.round(s / Math.sqrt(r))) / STRIDE) + 1))));
 scene(); draw();
+
+// ---- mechanism flow: the lab's start scene, anchors → scores → refinement → threshold → NMS → evaluation ----
+(() => {
+  const OB = objs.map((o) => o.slice()), IM = im, f = scorer(IM), TH = 0.5, OV = 0.4, TAU = 0.5;
+  const anchors = []; for (const s of SIZES) for (const r of RATIOS) { const w = Math.round(s * Math.sqrt(r)), h = Math.round(s / Math.sqrt(r)); for (let y = 0; y + h <= H; y += STRIDE) for (let x = 0; x + w <= W; x += STRIDE) anchors.push([x, y, x + w, y + h, f(x, y, x + w, y + h)]); }
+  const raw = anchors.filter((a) => a[4] > 0.05), heat = {}; anchors.forEach((a) => { const k = Math.round((a[0] + a[2]) / 2) + "," + Math.round((a[1] + a[3]) / 2); heat[k] = Math.max(heat[k] || 0, a[4]); });
+  const HEAT = Object.entries(heat).map(([k, v]) => [...k.split(",").map(Number), v]);
+  // replay the lab's refinement for the best raw anchor that it actually moves
+  const path = (b0) => { const b = b0.slice(), P = [b.slice()]; for (let it = 0; it < 6; it++) { let best = b[4], mv = null; for (let e = 0; e < 4; e++) for (const d of [-2, -1, 1, 2]) { const q = b.slice(0, 4); q[e] += d; if (q[0] < 0 || q[1] < 0 || q[2] > W || q[3] > H || q[2] - q[0] < 5 || q[3] - q[1] < 5) continue; const p = f(...q); if (p > best) { best = p; mv = [...q, p]; } } if (!mv) break; for (let k = 0; k < 5; k++) b[k] = mv[k]; P.push(b.slice()); } return P; };
+  const sorted = raw.slice().sort((a, b) => b[4] - a[4]); let RP = path(sorted[0]); for (const a of sorted.slice(0, 60)) { const q = path(a); if (q.length >= 4 && Math.max(...OB.map((o) => iou(q.at(-1), o))) > Math.max(...OB.map((o) => iou(a, o))) + 0.1) { RP = q; break; } }
+  const iouT = (b) => Math.max(...OB.map((o) => iou(b, o)));
+  const ref = cands, kept = ref.filter((d) => d[4] >= TH), rounds = [], left = kept.map((b) => b.slice());
+  while (left.length) { const b = left.shift(), gone = left.filter((q) => iou(b, q) > OV); rounds.push({ b, gone }); for (const q of gone) left.splice(left.indexOf(q), 1); }
+  const fin = rounds.map((r) => r.b), mt = match(fin, OB, TAU), nOK = mt.filter((k) => k >= 0).length;
+  let gref = null, ci = null, ck = ""; const IMG = () => { const k = gref.c("surface"); if (ci && ck === k) return ci; const c = document.createElement("canvas"); c.width = W; c.height = H; const cx = c.getContext("2d"), d = cx.createImageData(W, H); for (let i = 0; i < W * H; i++) { const v = L.clamp(IM[i], 0, 1) * 235; d.data.set([v, v, v, 255], 4 * i); } cx.putImageData(d, 0, 0); ck = k; return (ci = c); };
+  const frame = (g) => { const s = Math.min((g.W * 0.6) / W, (g.H - 40) / H); return { s, x0: 12, y0: 28, X: (x) => 12 + x * s, Y: (y) => 28 + y * s }; };
+  const pic = (g, F, a = 1) => { const ctx = g.ctx; ctx.save(); ctx.globalAlpha = a; ctx.imageSmoothingEnabled = false; ctx.drawImage(IMG(), F.x0, F.y0, W * F.s, H * F.s); ctx.restore(); };
+  const bx = (g, F, b, o = {}) => g.line([[F.X(b[0]), F.Y(b[1])], [F.X(b[2]), F.Y(b[1])], [F.X(b[2]), F.Y(b[3])], [F.X(b[0]), F.Y(b[3])]], { close: true, lw: 2, ...o });
+  const side = (g, F) => F.x0 + W * F.s + 22;
+  const ln = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 12, align: "left", max: g.W - x - 10, ...o });
+  const steps = [
+    { how: 0, title: "Lay anchor boxes over the image", dur: 4,
+      text: `At every 3rd pixel, 12 anchors are placed: 4 sizes (9, 13, 18, 25 pixels) × 3 shapes (wide, square, tall). On this 96 × 64 image that makes ${ANCHORS.toLocaleString("en")} candidate boxes. One position's 12 anchors are drawn; the dots are the other positions.`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F); g.text(F.x0, 14, `the lab's start scene: ${OB.length} objects`, { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const u = g.seg(p, 0.45, 0.95); for (let y = 6; y < H; y += STRIDE * 2) for (let x = 6; x < W; x += STRIDE * 2) if ((x + y * W) / (W * H) < u) g.dot(F.X(x), F.Y(y), 2, { tone: "s1", alpha: 0.85 });
+        const cx = 48, cy = 32; let k = 0; for (const s of SIZES) for (const r of RATIOS) { const w = Math.round(s * Math.sqrt(r)), h = Math.round(s / Math.sqrt(r)); if (k++ / 12 <= g.seg(p, 0, 0.45)) bx(g, F, [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], { color: "s1", lw: 1.2, alpha: 0.85 }); }
+        const x = side(g, F); ln(g, x, 40, "4 sizes × 3 shapes = 12 per position", { bold: true }); ln(g, x, 66, `total: ${ANCHORS.toLocaleString("en")} anchors`, { alpha: u });
+      } },
+    { how: 1, title: "Score every anchor", dur: 4,
+      text: `Each anchor gets an objectness score: in the lab, how much brighter its inside is than a thin frame around it, squashed to 0–1 (a trained network would compute this score from features). ${raw.length.toLocaleString("en")} anchors score above 0.05; the brightest spots sit on the objects.`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F, 0.55); const u = g.seg(p, 0.05, 0.7), mx = Math.max(...HEAT.map((h) => h[2]));
+        HEAT.forEach(([x, y, v]) => { if (v > 0.002 && (x / W) < u * 1.05) g.dot(F.X(x), F.Y(y), 1 + 4 * Math.sqrt(v / mx), { tone: "s2", alpha: 0.3 + 0.7 * Math.sqrt(v / mx) }); });
+        g.text(F.x0, 14, "best score at each anchor centre (dot size)", { size: 11.5, align: "left", bold: true, color: "ink2" });
+        const a = sorted[0], x = side(g, F), v = g.seg(p, 0.7, 1); bx(g, F, a, { color: "s3", alpha: v });
+        ln(g, x, 40, "highest-scoring anchor", { bold: true, alpha: v }); ln(g, x, 64, `[${a.slice(0, 4).join(", ")}]`, { mono: true, alpha: v }); ln(g, x, 88, `score ${a[4].toFixed(2)}`, { alpha: v });
+      } },
+    { how: 2, title: "Box regression: nudge the edges", dur: 4.5,
+      text: `Anchors sit on a coarse grid, so even a good one fits loosely. The lab moves one edge at a time by 1–2 pixels while the score rises (a trained detector predicts the four corrections at once). This anchor: IoU with its object ${iouT(RP[0]).toFixed(2)} → ${iouT(RP.at(-1)).toFixed(2)} in ${RP.length - 1} moves.`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F); const k = Math.min(RP.length - 1, Math.floor(g.seg(p, 0.1, 0.9) * RP.length)), b = RP[k];
+        bx(g, F, RP[0], { color: "ink2", dash: [4, 3], lw: 1.5 }); bx(g, F, b, { color: "s3", lw: 2.6 });
+        const x = side(g, F); g.text(F.x0, 14, "dashed: anchor · green: after the moves", { size: 11.5, align: "left", bold: true, color: "ink2", max: W * F.s });
+        RP.forEach((q, i) => { if (i > k) return; ln(g, x, 32 + i * 22, `${i ? "move " + i : "anchor"}: score ${q[4].toFixed(2)}, IoU ${iouT(q).toFixed(2)}`, { bold: i === k, size: 11.5 }); });
+      } },
+    { how: 3, title: "Drop boxes below the score threshold", dur: 3.5,
+      text: `After refinement, all boxes with a score below 0.5 are dropped. ${kept.length} boxes remain for ${OB.length} objects: every object is covered, but many times over, because neighbouring anchors on the same object all score high.`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F); const u = g.seg(p, 0.35, 0.8);
+        ref.slice(0, 400).forEach((d) => { if (d[4] < TH) { if (u < 1) bx(g, F, d, { color: "ink2", lw: 0.6, alpha: 0.35 * (1 - u) }); } else bx(g, F, d, { color: "s8", lw: 0.9, alpha: 0.75 }); });
+        const x = side(g, F); ln(g, x, 40, `${ref.length.toLocaleString("en")} refined boxes above 0.05`, {}); ln(g, x, 66, `${kept.length} with score ≥ 0.5`, { bold: true, alpha: g.seg(p, 0.5, 0.8) });
+      } },
+    { how: 4, title: "Non-maximum suppression", dur: 5.5,
+      text: `Take the best remaining box and keep it; delete every other box that overlaps it by IoU > 0.4; repeat. Here ${rounds.length} rounds turn ${kept.length} boxes into ${fin.length}. (The lab keeps all duplicates unless "NMS" is chosen.)`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F); const R = Math.min(rounds.length, g.seg(p, 0.05, 0.95) * rounds.length), r = Math.floor(R), fr = R - r, gone = new Set();
+        rounds.forEach((q, i) => { if (i < r) q.gone.forEach((b) => gone.add(b)); });
+        kept.forEach((d) => { const k = rounds.findIndex((q) => q.b[0] === d[0] && q.b[1] === d[1] && q.b[2] === d[2] && q.b[3] === d[3] && q.b[4] === d[4]); if (k >= 0 && k < r) return; if ([...gone].some((b) => b[0] === d[0] && b[1] === d[1] && b[2] === d[2] && b[3] === d[3])) return; bx(g, F, d, { color: "s8", lw: 0.9, alpha: 0.6 }); });
+        if (r < rounds.length) { const q = rounds[r]; bx(g, F, q.b, { color: "s3", lw: 3 }); q.gone.forEach((b) => bx(g, F, b, { color: "s8", lw: 1.2, alpha: 1 - fr })); }
+        rounds.slice(0, r).forEach((q) => bx(g, F, q.b, { color: "s3", lw: 2.6 }));
+        const x = side(g, F); ln(g, x, 30, `round ${Math.min(rounds.length, r + 1)} of ${rounds.length}`, { bold: true });
+        rounds.slice(0, Math.min(rounds.length, r + 1)).forEach((q, i) => ln(g, x, 54 + i * 21, `keep ${q.b[4].toFixed(2)}, delete ${q.gone.length}`, { size: 11.5, color: i === r ? "ink" : "ink2" }));
+      } },
+    { how: 5, title: "Evaluate: match boxes to true objects", dur: 4,
+      text: `Best box first, each one claims the unclaimed true object it overlaps most, if IoU ≥ 0.5. Here ${nOK} of ${fin.length} boxes are correct and ${OB.length - new Set(mt.filter((k) => k >= 0)).size} objects are missed. Over 40 scenes and all thresholds this becomes the precision–recall curve and AP of the lab.`,
+      draw(g, p) {
+        gref = g; const F = frame(g); pic(g, F, 0.8); OB.forEach((o) => bx(g, F, o, { color: "s4", dash: [5, 4], lw: 2 }));
+        const x = side(g, F); ln(g, x, 30, "box → object, IoU", { bold: true });
+        fin.forEach((b, i) => { const u = g.seg(p, 0.1 + i * 0.12, 0.25 + i * 0.12), ok = mt[i] >= 0; bx(g, F, b, { color: ok ? "s3" : "s8", lw: 2.4, alpha: u }); ln(g, x, 54 + i * 22, `score ${b[4].toFixed(2)}: ${ok ? `object ${mt[i] + 1}, IoU ${iou(b, OB[mt[i]]).toFixed(2)}` : "false alarm"}`, { size: 11.5, alpha: u, color: ok ? "ink" : "s8" }); });
+        g.text(F.x0, 14, "dashed: true objects", { size: 11.5, align: "left", bold: true, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a detector run: anchors, scores, refinement, threshold, NMS, evaluation", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

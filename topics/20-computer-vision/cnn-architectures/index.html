@@ -136,5 +136,83 @@ function draw() {
   if (id !== "lenet") Ps.vline(Math.log10(net.macs), { color: L.col("s2"), dash: [5, 4] });
 }
 draw();
+
+// ---- mechanism flow: one 224-pixel image through VGG-16, layer by layer (reuses the lab's build() and colours) ----
+(() => {
+  const net = build("vgg", 224, 1, false, false), Ls = net.layers, n = Ls.length;
+  const gapN = build("vgg", 224, 1, true, false), sepN = build("vgg", 224, 1, true, true);
+  const c2 = Ls[1], fc1 = Ls.findIndex((l) => l.type === "fc"), F = Ls[fc1], fcW = L.sum(Ls.filter((l) => l.type === "fc").map((l) => l.params)), fcM = L.sum(Ls.filter((l) => l.type === "fc").map((l) => l.macs));
+  const stageEnds = Ls.map((l, i) => i).filter((i) => Ls[i].type === "pool");
+  const maxLog = Math.log2(225), cm = Math.log2(4097);
+  const sx = (g, i) => 12 + (i + 0.5) * (g.W - 24) / n;
+  function strip(g, { upto = n, hl = [], tok = -1, lab = null } = {}) {
+    const y = 78, cw = (g.W - 24) / n;
+    Ls.forEach((l, i) => { if (i >= upto) return; const h = (0.12 + Math.log2(l.side + 1)) / maxLog * 92, w = (0.2 + 0.75 * Math.log2(l.c + 1) / cm) * cw;
+      g.box(sx(g, i) - w / 2, y - h / 2, w, h, { fill: TYPE[l.type][0], stroke: hl.includes(i) ? "ink" : "surface", lw: hl.includes(i) ? 2.2 : 1, r: 2, alpha: hl.length && !hl.includes(i) ? 0.35 : 0.85 }); });
+    if (tok >= 0) g.dot(sx(g, Math.min(tok, n - 1)), y - 54, 5, { tone: "accent" });
+    if (lab) lab.forEach((i) => g.text(sx(g, i), y + 58, `${Ls[i].side}×${Ls[i].side}×${Ls[i].c}`, { size: 10.5, color: "ink2", max: cw * 3 }));
+  }
+  const big2 = (v) => (v >= 1e9 ? (v / 1e9).toFixed(2) + " bn" : (v / 1e6).toFixed(1) + " M");
+  const steps = [
+    { how: 0, title: "The image flows through five stages", dur: 4.5,
+      text: "A 224 × 224 × 3 image enters VGG-16. Each stage of 3×3 convolutions ends with a 2×2 pooling that halves the side, while the channels double from 64 to 512. Height of a box = side of the feature map, width = channels (log scales, colours as in the lab).",
+      draw(g, p) {
+        const k = Math.floor(p * n * 1.02); strip(g, { upto: Math.min(n, k + 1), tok: k, lab: stageEnds.filter((i) => i <= k) });
+        g.text(12, 16, "input 224×224×3", { size: 11.5, align: "left", bold: true });
+        const y = 170; g.text(12, y, "stage outputs:", { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.2, 0.4) });
+        stageEnds.forEach((i, s) => g.chip(12 + s * ((g.W - 24) / 5), y + 28, `${Ls[i].side}×${Ls[i].side}×${Ls[i].c}`, { tone: "s1", align: "left", alpha: k >= i ? 1 : 0.15, size: 11 }));
+        g.text(12, y + 66, "then 3 fully connected layers: 25,088 → 4096 → 4096 → 1000 class scores", { size: 12, align: "left", alpha: g.seg(p, 0.85, 1), max: g.W - 24 });
+      } },
+    { how: 1, title: "Early layer: few weights, used everywhere", dur: 4.5,
+      text: "The second 3×3 convolution has only $3\\cdot3\\cdot64\\cdot64=36{,}864$ weights. But the same filter is applied at every one of the $224\\cdot224=50{,}176$ positions, so it costs " + big2(c2.macs).replace(" bn", " billion") + " multiplications for one image.",
+      draw(g, p) {
+        strip(g, { hl: [1] });
+        const gx = 20, gy = 150, N = 12, cs = Math.min(15, (g.H - gy - 16) / N), k = Math.floor(p * N * N * 0.999), r = Math.floor(k / N), c = k % N;
+        for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) g.ctx.fillStyle = g.a("s1", a * N + b <= k ? 0.4 : 0.1), g.ctx.fillRect(gx + b * cs + 0.5, gy + a * cs + 0.5, cs - 1, cs - 1);
+        g.box(gx + (Math.min(N - 3, Math.max(0, c - 1))) * cs, gy + Math.min(N - 3, Math.max(0, r - 1)) * cs, 3 * cs, 3 * cs, { fill: "accent", stroke: "ink", alpha: 0.5, r: 1 });
+        g.text(gx + N * cs / 2, gy + N * cs + 10, "same 3×3 filter, slid over all positions", { size: 10.5, color: "ink2" });
+        const x = gx + N * cs + 30, L2 = [[`weights: 3·3·64·64 = ${(9 * 64 * 64).toLocaleString("en")} (+ 64 biases)`, 0], [`positions: 224·224 = ${(224 * 224).toLocaleString("en")}`, 0.3], [`multiplications: ${big2(c2.macs)}`, 0.6], [`= ${(100 * c2.macs / net.macs).toFixed(0)}% of all multiplications, ${(100 * c2.params / net.params).toFixed(2)}% of the weights`, 0.8]];
+        L2.forEach(([s, a], q) => g.text(x, gy + 10 + q * 28, s, { size: 12.5, align: "left", bold: q === 2, alpha: g.seg(p, a, a + 0.15), max: g.W - x - 10 }));
+      } },
+    { how: 2, title: "Late layer: many weights, used once", dur: 4.5,
+      text: "The last feature map, 7 × 7 × 512, is flattened into 25,088 numbers. The first fully connected layer links each of them to each of 4096 outputs: " + big2(F.params).replace(" M", " million") + " weights, each used once. The three fully connected layers hold " + Math.round(100 * fcW / net.params) + "% of all weights and do " + (100 * fcM / net.macs).toFixed(1) + "% of the multiplications.",
+      draw(g, p) {
+        strip(g, { hl: [fc1, fc1 + 1, fc1 + 2] });
+        const gy = 150, cs = 11;
+        for (let a = 0; a < 7; a++) for (let b = 0; b < 7; b++) { const u = g.seg(p, 0, 0.3); g.ctx.fillStyle = g.a("s1", 0.55); g.ctx.fillRect(g.lerp(20 + b * cs, 20 + (a * 7 + b) * 2.2, u), g.lerp(gy + a * cs, gy + 90, u), g.lerp(cs - 1, 2, u), g.lerp(cs - 1, 14, u)); }
+        g.text(20, gy + 116, "flattened: 7·7·512 = 25,088 inputs", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.25, 0.4) });
+        const mx = 150, mw = Math.min(260, g.W - mx - 200), u = g.seg(p, 0.35, 0.7);
+        g.box(mx, gy, mw * u, 90, { tone: "s2", r: 2 });
+        g.text(mx + mw / 2, gy + 45, "weight matrix 25,088 × 4096", { size: 12, bold: true, alpha: u });
+        const x = mx + mw + 20;
+        [[`fully connected 1: ${big2(F.params)} weights`, 0.55], [`its multiplications: ${big2(F.macs)}`, 0.68], [`all 3 FC layers: ${Math.round(100 * fcW / net.params)}% of ${big2(net.params)} weights`, 0.8], [`but ${(100 * fcM / net.macs).toFixed(1)}% of the multiplications`, 0.9]].forEach(([s, a], q) => g.text(x, gy + 8 + q * 26, s, { size: 12, align: "left", alpha: g.seg(p, a, a + 0.1), max: g.W - x - 8, bold: q === 2 }));
+      } },
+    { how: 3, title: "The receptive field grows layer by layer", dur: 4.5,
+      text: "One unit of the first 3×3 layer sees 3 × 3 pixels. Each further 3×3 layer adds 2 steps of the current grid, and every pooling doubles the step size. After the last pooling one unit sees " + net.layers[fc1 - 1].rf + " pixels, nearly the whole 224-pixel image.",
+      draw(g, p) {
+        const k = Math.min(fc1 - 1, Math.floor(p * fc1 * 1.02)); strip(g, { hl: [k] });
+        const top = 146, sz = Math.min(g.H - top - 14, 220), x0 = 30, sc = sz / 224;
+        g.box(x0, top, sz, sz, { fill: "surface", stroke: "axis", r: 0 }); g.text(x0 + sz / 2, top + sz / 2, "224 × 224 image", { size: 11, color: "ink2" });
+        for (let i = 0; i <= k; i++) { const r = Math.min(Ls[i].rf, 224) * sc, on = i === k; g.box(x0 + sz / 2 - r / 2, top + sz / 2 - r / 2, r, r, { fill: on ? "accent" : "surface", stroke: on ? "ink" : "axis", alpha: on ? 0.35 : 0.5, r: 0, lw: on ? 2 : 0.7 }); }
+        const x = x0 + sz + 30;
+        g.text(x, top + 10, `layer ${k + 1}: ${Ls[k].name}`, { size: 12.5, align: "left", bold: true, max: g.W - x - 8 });
+        g.text(x, top + 36, `one unit sees ${Ls[k].rf} × ${Ls[k].rf} pixels`, { size: 12.5, align: "left", max: g.W - x - 8 });
+        g.text(x, top + 62, `grid step: ${224 / Ls[k].side | 0} pixels`, { size: 12, align: "left", color: "ink2", max: g.W - x - 8 });
+      } },
+    { how: 4, title: "Two tricks that cut the cost", dur: 5,
+      text: "Global average pooling (one average per channel) instead of the hidden fully connected layers drops the weights from " + big2(net.params).replace(" M", " million") + " to " + big2(gapN.params).replace(" M", " million") + ". Splitting each 3×3 convolution into depthwise 3×3 + 1×1 cuts the multiplications from " + big2(gapN.macs).replace(" bn", " billion") + " to " + big2(sepN.macs).replace(" bn", " billion") + " (the lab's two tick boxes).",
+      draw(g, p) {
+        const rows = [["VGG-16 as built", net, 0], ["+ global average pooling", gapN, 0.25], ["+ depthwise + 1×1", sepN, 0.6]];
+        const y0 = 40, bh = 22, xl = 200, bw = (g.W - xl - 30) / 2;
+        g.text(xl + bw / 2, 20, "weights", { size: 12, bold: true, color: "s7" }); g.text(xl + bw * 1.5 + 10, 20, "multiplications per image", { size: 12, bold: true, color: "s4" });
+        rows.forEach(([name, m, a], q) => { const u = g.seg(p, a, a + 0.3), y = y0 + q * 72;
+          g.text(14, y + bh, name, { size: 12.5, align: "left", bold: true, alpha: u, max: xl - 20 });
+          g.box(xl, y, Math.max(3, bw * m.params / net.params) * u, bh, { fill: "s7", stroke: "s7", r: 3 }); g.text(xl, y + bh + 14, big2(m.params), { size: 11.5, align: "left", alpha: u });
+          g.box(xl + bw + 10, y, Math.max(3, bw * m.macs / net.macs) * u, bh, { fill: "s4", stroke: "s4", r: 3 }); g.text(xl + bw + 10, y + bh + 14, big2(m.macs), { size: 11.5, align: "left", alpha: u }); });
+        g.text(14, y0 + 3 * 72 + 6, "depthwise: one 3×3 filter per channel (9·C weights), then a 1×1 mixes the channels (C·C′)", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1), max: g.W - 28 });
+      } },
+  ];
+  L.flow({ title: "Watch an image pass through VGG-16: shapes, costs and receptive field", steps, height: (w) => Math.max(320, Math.min(350, w * 0.5)) });
+})();
 </script>
 </body></html>
