@@ -114,5 +114,97 @@ function draw() {
 }
 draw();
 L.preview(ui.els.play, () => { iterate(); return it < 80; }, reset, { draw, also: [ui.els.one] });
+// ---- mechanism flow: one PPO iteration on 12 sampled actions, then a few more (own seeded batches, same reward and update as the lab) ----
+(() => {
+  const N = 12, EPS = 0.2, EP = 10, LR = 0.03, Rn = L.Random(9), SH = [0, 1, 3, 7, 11, 19];
+  let m = -0.2, l = Math.log(0.8); const aM = [0, 0], aV = [0, 0]; let aT = 0; const its = [];
+  for (let k = 0; k < 20; k++) {
+    const s = Math.exp(l), A = L.range(N).map(() => m + s * Rn.n()), Rw = A.map(rew), mr = L.mean(Rw), sd = L.std(Rw) || 1, adv = Rw.map((r) => (r - mr) / sd), lp0 = A.map((a) => logp(a, m, l));
+    const ep = [{ m, l, r: A.map(() => 1), on: A.map(() => true) }], m0 = m, l0 = l;
+    for (let e = 0; e < EP; e++) {
+      let gm = 0, gl = 0; const r = [], on = [];
+      A.forEach((a, i) => { const ri = Math.exp(logp(a, m, l) - lp0[i]), act = adv[i] > 0 ? ri < 1 + EPS : ri > 1 - EPS; r.push(ri); on.push(act); if (!act) return;
+        const sg = Math.exp(l); gm += (ri * adv[i] * (a - m)) / (sg * sg) / N; gl += (ri * adv[i] * (((a - m) / sg) ** 2 - 1)) / N; });
+      if (e) { ep[e].r = r; ep[e].on = on; } aT++; const gr = [gm, gl];
+      for (let q = 0; q < 2; q++) { aM[q] = 0.9 * aM[q] + 0.1 * gr[q]; aV[q] = 0.999 * aV[q] + 0.001 * gr[q] * gr[q]; }
+      const st = (q) => (LR * aM[q] / (1 - 0.9 ** aT)) / (Math.sqrt(aV[q] / (1 - 0.999 ** aT)) + 1e-8);
+      m += st(0); l = L.clamp(l + st(1), Math.log(0.02), Math.log(3)); ep.push({ m, l });
+    }
+    const rf = A.map((a, i) => Math.exp(logp(a, m, l) - lp0[i])); ep[EP].r = rf; ep[EP].on = rf.map((ri, i) => (adv[i] > 0 ? ri < 1 + EPS : ri > 1 - EPS));
+    its.push({ A, Rw, adv, ep, m0, l0, m, l });
+  }
+  const I0 = its[0], pdf = (a, mm, sd) => Math.exp(-0.5 * ((a - mm) / sd) ** 2) / (sd * Math.sqrt(2 * Math.PI));
+  const ord = L.range(N).sort((i, j) => I0.A[i] - I0.A[j]);
+  function axes(g, x, y, w, h, { pol = [], samp = 0, rewOn = 1 } = {}) {
+    const X = (a) => x + ((a + 4) / 8) * w, Y = (v) => y + h - v * h * 0.85;
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+    [-4, -2, 0, 2, 4].forEach((a) => g.text(X(a), y + h + 10, String(a), { size: 10.5, color: "ink2" }));
+    g.line(L.range(161).map((k) => { const a = -4 + k / 20; return [X(a), Y(rew(a))]; }), { color: "s3", lw: 2, alpha: rewOn });
+    pol.forEach(([mm, ll, al, dash]) => { const s = Math.exp(ll), pk = pdf(mm, mm, s), sc = 0.9 / Math.max(pk, 0.5);
+      g.line(L.range(161).map((k) => { const a = -4 + k / 20; return [X(a), Y(sc * pdf(a, mm, s))]; }), { color: dash ? "axis" : "s1", lw: 2, alpha: al, dash: dash ? [5, 4] : null }); });
+    return { X, Y };
+  }
+  const steps = [
+    { how: 0, title: "Run the old policy: sample a batch", dur: 4,
+      text: `The policy is a Gaussian over actions with $\\mu=-0.2$, $\\sigma=0.8$ (blue); green is the reward. It draws ${N} actions (the lab uses a batch of 64; 12 keep the picture readable) and receives their rewards.`,
+      draw(g, p) {
+        const x = 30, w = g.W - 60, y = 20, h = g.H - 60, { X, Y } = axes(g, x, y, w, h, { pol: [[I0.m0, I0.l0, 1]] });
+        I0.A.forEach((a, i) => { const u = g.seg(p, 0.1 + 0.05 * i, 0.3 + 0.05 * i), v = g.seg(p, 0.75, 0.95);
+          g.dot(X(a), g.lerp(Y(0.9), y + h, u), 4.5, { tone: "s1", alpha: u });
+          g.line([[X(a), y + h], [X(a), Y(I0.Rw[i])]], { color: "s3", lw: 1, alpha: v * 0.7, dash: [2, 2] }); g.dot(X(a), Y(I0.Rw[i]), 3.5, { tone: "s3", alpha: v }); });
+        g.text(x + w - 4, y + 8, "reward(a)", { size: 11.5, color: "s3", align: "right", bold: true }); g.text(X(-0.2), Y(0.95), "π_old", { size: 11.5, color: "s1", bold: true });
+      } },
+    { how: 0, title: "Advantage: better or worse than average", dur: 3.5,
+      text: `Each reward minus the batch mean, divided by the spread, gives $\\hat A$. Actions near a bump of the reward get $\\hat A>0$, the rest $\\hat A<0$. Bars are sorted by action $a$ (small labels).`,
+      draw(g, p) {
+        const x = 40, w = g.W - 80, y = 30, h = g.H - 90, bw = w / N, mx = Math.max(...I0.adv.map(Math.abs)), z = y + h / 2;
+        g.line([[x, z], [x + w, z]], { color: "axis", lw: 1 });
+        ord.forEach((i, k) => { const v = I0.adv[i], u = g.seg(p, 0.05 * k, 0.35 + 0.05 * k), hh = (v / mx) * (h / 2) * u;
+          g.ctx.fillStyle = g.c(v > 0 ? "good" : "bad"); g.ctx.fillRect(x + k * bw + 4, v > 0 ? z - hh : z, bw - 8, Math.abs(hh));
+          g.text(x + (k + 0.5) * bw, v > 0 ? z + 12 : z - 12, I0.A[i].toFixed(1), { size: 10.5, color: "ink2" });
+          g.text(x + (k + 0.5) * bw, v > 0 ? z - hh - 10 : z - hh + 10, v.toFixed(2), { size: 10.5, mono: true, alpha: u }); });
+        g.text(x, y - 14, "Â per sample (label under/over the axis: the action a)", { size: 11.5, align: "left", bold: true });
+      } },
+    { how: 1, title: "Epochs on the same batch: the ratio drifts", dur: 5,
+      text: `${EP} Adam steps reuse the same ${N} actions. After each, $r=\\pi_\\theta(a)/\\pi_{\\text{old}}(a)$ is recomputed. Good actions become likelier ($r>1$), bad ones less likely ($r<1$); the lines mark the fence $1\\pm${EPS}$.`,
+      draw(g, p) {
+        const e = Math.min(EP, Math.floor(g.seg(p, 0, 0.9) * (EP + 1))), E = I0.ep[e], x = 40, w = g.W - 80, X = (r) => x + ((r - 0.4) / 1.2) * w, y0 = 50, dy = (g.H - 110) / N;
+        [1 - EPS, 1, 1 + EPS].forEach((r) => g.line([[X(r), y0 - 14], [X(r), y0 + N * dy]], { color: r === 1 ? "axis" : "ink", lw: 1, dash: r === 1 ? [3, 3] : null }));
+        [0.4, 0.6, 0.8, 1, 1.2, 1.4, 1.6].forEach((r) => g.text(X(r), y0 + N * dy + 12, r.toFixed(1), { size: 10.5, color: "ink2" }));
+        ord.forEach((i, k) => { const r = L.clamp(E.r[i], 0.4, 1.6), yy = y0 + k * dy + dy / 2;
+          g.line([[X(1), yy], [X(r), yy]], { color: I0.adv[i] > 0 ? "good" : "bad", lw: 2, alpha: 0.5 });
+          g.dot(X(r), yy, 4.5, { tone: I0.adv[i] > 0 ? "good" : "bad", stroke: E.on[i] ? null : "ink", lw: 2 }); });
+        g.text(x, 22, `epoch ${e} of ${EP}: μ = ${E.m.toFixed(2)}, σ = ${Math.exp(E.l).toFixed(2)}`, { size: 12.5, bold: true, align: "left" });
+        g.text(x + w, 22, `outside the fence: ${E.on.filter((o) => !o).length}`, { size: 12, align: "right" });
+      } },
+    { how: 2, title: "Clip: samples past the fence stop pushing", dur: 4.5,
+      text: `Each sample adds $\\min(r\\hat A,\\ \\text{clip}(r,0.8,1.2)\\hat A)$. Where that is flat, its gradient is zero. After the ${EP} epochs, ${I0.ep[EP].on.filter((o) => !o).length} of ${N} samples sit on a flat part (ringed); the others still pull.`,
+      draw(g, p) {
+        const E = I0.ep[EP], pw = (g.W - 60) / 2, h = g.H - 80;
+        [[1, "good", "Â > 0"], [-1, "bad", "Â < 0"]].forEach(([sg, tone, nm], k) => {
+          const x = 20 + k * (pw + 20), y = 30, X = (r) => x + (r / 2) * pw, mxA = Math.max(...I0.adv.map(Math.abs)), Y = (v) => y + h / 2 - (v / (2 * mxA)) * (h / 2);
+          g.box(x, y, pw, h, { fill: "surface", stroke: "axis", r: 4, lw: 1 }); g.text(x + 8, y + 12, nm, { size: 12, bold: true, align: "left" });
+          [1 - EPS, 1 + EPS].forEach((r) => g.line([[X(r), y], [X(r), y + h]], { color: "grid", lw: 1 }));
+          const ex = sg * Math.max(...I0.adv.filter((a) => a * sg > 0).map(Math.abs));
+          g.line(L.range(81).map((q) => { const r = q / 40; return [X(r), Y(Math.min(r * ex, L.clamp(r, 1 - EPS, 1 + EPS) * ex))]; }), { color: "s1", lw: 2.2, alpha: g.seg(p, 0, 0.3) });
+          g.text(x + pw - 6, y + h - 10, "r →", { size: 10.5, color: "ink2", align: "right" });
+          L.range(N).filter((i) => I0.adv[i] * sg > 0).forEach((i, q) => { const r = L.clamp(E.r[i], 0, 2), A = I0.adv[i], u = g.seg(p, 0.3 + 0.04 * q, 0.6 + 0.04 * q);
+            g.dot(X(r), Y(Math.min(r * A, L.clamp(r, 1 - EPS, 1 + EPS) * A)), 4.5, { tone, alpha: u }); if (!E.on[i]) g.ring(X(r), Y(Math.min(r * A, L.clamp(r, 1 - EPS, 1 + EPS) * A)), 8, { tone: "ink", alpha: g.seg(p, 0.7, 0.9) }); });
+        });
+        g.text(20, g.H - 26, "blue: the clipped objective for the largest |Â| in each group", { size: 11, align: "left", color: "ink2" });
+      } },
+    { how: 3, title: "Replace the old policy and repeat", dur: 6,
+      text: `The new policy becomes $\\pi_{\\text{old}}$ and samples a fresh batch. After iterations ${SH.map((k) => k + 1).join(", ")} the mean is ${SH.map((k) => its[k].m.toFixed(2)).join(", ")}: it creeps to the big bump in small fenced steps, and $\\sigma$ shrinks to ${Math.exp(its[19].l).toFixed(2)}.`,
+      draw(g, p) {
+        const j = Math.min(SH.length - 1, Math.floor(g.seg(p, 0, 0.9) * SH.length)), k = SH[j], x = 30, w = g.W - 60, y = 20, h = g.H - 60;
+        const pol = SH.slice(0, j + 1).map((q) => [its[q].m, its[q].l, q === k ? 1 : 0.35, q < k]); pol.unshift([its[0].m0, its[0].l0, 0.35, true]);
+        const { X, Y } = axes(g, x, y, w, h, { pol });
+        its[k].A.forEach((a) => g.dot(X(a), y + h - 4, 3.5, { tone: "s1", alpha: 0.7 }));
+        g.text(x + 4, y + 8, `iteration ${k + 1}: μ = ${its[k].m.toFixed(2)}, σ = ${Math.exp(its[k].l).toFixed(2)}`, { size: 12.5, bold: true, align: "left" });
+        g.text(x + 4, y + 28, "dashed: earlier policies; dots: this batch", { size: 11, align: "left", color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch PPO run: sample, compute ratios, clip, repeat", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -111,5 +111,100 @@ function draw() {
 let tick = 0; const loop = L.loop(() => { if ((tick = (tick + 1) % 20)) return; tNow++; bel = tNow < T ? sim[tNow].p : 0.5; draw(); if (tNow >= T) return false; });
 L.playButton(ui.els.play, loop, ["▶ Play the episode", "⏸ Pause"]); { const f = ui.els.play.onclick; ui.els.play.onclick = (e) => { if (tNow >= T) { tNow = 0; bel = 0.5; draw(); } return f && f(e); }; }
 run(); draw();
+// ---- mechanism flow: belief updates and the upper edge of plan lines, step by step (reuses the lab's plan, upper, heard) ----
+(() => {
+  const acc = 0.85, pen = 100, cost = 1, b1 = heard(0.5, acc, true), b2 = heard(b1, acc, true);
+  const H = [1, 2, 3, 5, 40].map((k) => ({ k, S: plan(acc, pen, cost, k) })), P40 = H.at(-1).S;
+  const seq = [true, false, true, true], walk = [0.5]; seq.forEach((l) => walk.push(heard(walk.at(-1), acc, l)));
+  const notch = (n) => 1 / (1 + ((1 - acc) / acc) ** n);
+  // value lines over belief p = P(tiger left); l.v = [value if tiger left, value if tiger right]
+  function vplot(g, x, y, w, h, S, { u = 1, edge = 0, mark = null, lo, hi, all = null } = {}) {
+    const env = (p) => Math.max(...S.map((l) => val(l, p)));
+    if (lo == null) { const vs = S.flatMap((l) => l.v); lo = Math.min(...vs); hi = Math.max(...vs); }
+    const Y = (v) => y + h - ((v - lo) / (hi - lo || 1)) * h, X = (p) => x + p * w;
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis", lw: 1 });
+    g.text(x, y + h + 11, "0", { size: 10.5, color: "ink2" }); g.text(x + w, y + h + 11, "1", { size: 10.5, color: "ink2" });
+    g.text(x + w / 2, y + h + 13, "belief: tiger on the left", { size: 10.5, color: "ink2" });
+    g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(x, y - 4, w + 2, h + 6); g.ctx.clip();
+    (all || S).forEach((l, i) => g.line([[X(0), Y(l.v[1])], [X(g.lerp(0, 1, u)), Y(g.lerp(l.v[1], l.v[0], u))]], { color: COL[l.a], lw: 1.4, alpha: edge ? 0.45 : 0.9 }));
+    if (edge > 0) { const pts = L.range(101).map((i) => i / 100).filter((p) => p <= edge); for (let i = 1; i < pts.length; i++) { const a = onTop(S, (pts[i - 1] + pts[i]) / 2).a; g.line([[X(pts[i - 1]), Y(env(pts[i - 1]))], [X(pts[i]), Y(env(pts[i]))]], { color: COL[a], lw: 3.5 }); } }
+    g.ctx.restore();
+    if (mark != null) { const t = onTop(S, mark); g.line([[X(mark), y + h], [X(mark), Y(val(t, mark))]], { color: "ink", lw: 1, dash: [3, 3] }); g.dot(X(mark), Y(val(t, mark)), 5.5, { tone: "ink" }); }
+    return { X, Y };
+  }
+  function doors(g, x, y, w, p, { label = true, bh = 90 } = {}) {
+    [[p, "left door"], [1 - p, "right door"]].forEach(([q, nm], k) => { const bx = x + k * (w / 2 + 6), bw = w / 2 - 6;
+      g.box(bx, y, bw, bh, { fill: "surface", stroke: "axis", r: 4 });
+      g.ctx.save(); g.ctx.fillStyle = g.a("s8", 0.35); g.ctx.fillRect(bx + 1, y + bh - bh * q, bw - 2, bh * q - 1); g.ctx.restore();
+      if (label) { g.text(bx + bw / 2, y + 18, nm, { size: 12, bold: true }); g.text(bx + bw / 2, y + 40, `tiger ${(100 * q).toFixed(0)}%`, { size: 12.5, mono: true }); } });
+  }
+  const pc = (v) => `${(100 * v).toFixed(0)}%`;
+  const steps = [
+    { how: 0, title: "Start with a belief", dur: 2.5,
+      text: "Nothing has been heard yet, so the tiger is equally likely behind either door: belief $b=0.5$. The shading shows the tiger probability behind each door.",
+      draw(g, p) { doors(g, g.W * 0.2, 30, g.W * 0.6, 0.5, { bh: g.H - 110 }); g.text(g.W / 2, g.H - 40, "b = P(tiger left) = 0.50", { size: 14, bold: true, mono: true, alpha: g.seg(p, 0.3, 0.7) }); } },
+    { how: 1, title: "Listen, hear a growl, apply Bayes' rule", dur: 5,
+      text: `Listening costs ${cost}. The ears are right ${pc(acc)} of the time. A growl on the left gives $b'=0.425/(0.425+0.075)=${b1.toFixed(2)}$; a second left growl gives ${b2.toFixed(2)}.`,
+      draw(g, p) {
+        const u1 = g.seg(p, 0.1, 0.45), u2 = g.seg(p, 0.6, 0.9), b = u2 > 0 ? g.lerp(b1, b2, u2) : g.lerp(0.5, b1, u1);
+        doors(g, 14, 40, g.W * 0.44, b);
+        g.chip(14 + g.W * 0.11, 150, u2 > 0 ? "2nd growl: left" : "growl: left", { tone: "s1", alpha: g.seg(p, 0, 0.1) });
+        const x = g.W * 0.53, w = g.W * 0.44;
+        g.text(x, 40, "Bayes' rule", { size: 12.5, bold: true, align: "left" });
+        g.text(x, 66, `prior 0.50 × 0.85 = ${(0.5 * acc).toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u1 });
+        g.text(x, 86, `other 0.50 × 0.15 = ${(0.5 * (1 - acc)).toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u1 });
+        g.text(x, 110, `b = ${(0.5 * acc).toFixed(3)} / ${(0.5).toFixed(3)} = ${b1.toFixed(3)}`, { size: 12, mono: true, align: "left", bold: true, alpha: u1 });
+        g.text(x, 146, `prior ${b1.toFixed(3)} × 0.85 = ${(b1 * acc).toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u2 });
+        g.text(x, 166, `other ${(1 - b1).toFixed(3)} × 0.15 = ${((1 - b1) * (1 - acc)).toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u2 });
+        g.text(x, 190, `b = ${b2.toFixed(3)}`, { size: 12, mono: true, align: "left", bold: true, alpha: u2 });
+        g.wrap(x, 220, "a right growl would undo one left growl exactly", w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.9, 1) });
+      } },
+    { how: 2, title: "The belief is the state", dur: 4,
+      text: "You always know your own belief, so the problem becomes an MDP whose state is a number between 0 and 1. Here each growl moves it one notch: 50%, 85%, 97%, 99.4% … to the right after left growls, mirrored for right growls.",
+      draw(g, p) {
+        const x = 30, w = g.W - 60, y = g.H * 0.55;
+        g.line([[x, y], [x + w, y]], { color: "axis", lw: 2 });
+        for (let n = -4; n <= 4; n++) { const q = notch(n), u = g.seg(p, 0.1 + 0.08 * Math.abs(n), 0.3 + 0.08 * Math.abs(n));
+          g.dot(x + q * w, y, 5, { tone: "s1", alpha: u }); if (Math.abs(n) <= 2) g.text(x + q * w, y + 22, pc(q), { size: 11, alpha: u, color: "ink2" }); }
+        g.text(x, y + 44, "tiger surely right", { size: 11, align: "left", color: "ink2" }); g.text(x + w, y + 44, "tiger surely left", { size: 11, align: "right", color: "ink2" });
+        const u = g.seg(p, 0.6, 0.95);
+        g.arrow(x + 0.5 * w, y - 12, x + b1 * w, y - 12, { p: u, bend: -0.25, color: "s1" }); g.text(x + 0.68 * w, y - 52, "growl left", { size: 11.5, alpha: u });
+        g.arrow(x + 0.5 * w, y - 12, x + (1 - b1) * w, y - 12, { p: u, bend: 0.25, color: "s1" }); g.text(x + 0.32 * w, y - 52, "growl right", { size: 11.5, alpha: u });
+      } },
+    { how: 3, title: "Every plan is a straight line over the belief", dur: 4,
+      text: `With one step to go there are three plans. "Open left" is worth $-${pen}$ if the tiger is left and $+10$ if not; in between the value is the belief-weighted mix: a straight line. "Listen" is worth $-${cost}$ everywhere.`,
+      draw(g, p) {
+        const S = H[0].S, x = 50, w = g.W * 0.55, y = 24, h = g.H - 70;
+        const { X, Y } = vplot(g, x, y, w, h, S, { u: g.seg(p, 0, 0.6) });
+        S.forEach((l, i) => g.chip(x + w + 14, 50 + 30 * i, `${ACT[l.a]}: [${l.v.map((v) => v.toFixed(0)).join(", ")}]`, { tone: COL[l.a], align: "left", alpha: g.seg(p, 0.5 + 0.1 * i, 0.7 + 0.1 * i) }));
+        g.wrap(x + w + 14, 150, "[value if tiger left, value if tiger right]", g.W - x - w - 24, { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+        g.text(x - 6, Y(10), "10", { size: 10.5, align: "right", color: "ink2" }); g.text(x - 6, Y(-100), "−100", { size: 10.5, align: "right", color: "ink2" });
+      } },
+    { how: 4, title: "Keep the upper edge, plan further ahead", dur: 5,
+      text: `Planning one more step combines every line with what each growl leads to, which creates new lines; only those on the upper edge are kept. Kept lines: ${H.map((h) => h.S.length).join(", ")} after ${H.map((h) => h.k).join(", ")} steps ahead.`,
+      draw(g, p) {
+        const k = Math.min(H.length - 1, Math.floor(g.seg(p, 0, 0.85) * H.length)), S = H[k].S, x = 50, w = g.W * 0.62, y = 24, h = g.H - 70;
+        const vs = S.flatMap((l) => l.v), lo = Math.max(Math.min(...vs), -40), hi = Math.max(...vs) + 2;
+        vplot(g, x, y, w, h, S, { edge: 1, lo, hi });
+        g.text(x + w + 16, 40, `${H[k].k} step${H[k].k > 1 ? "s" : ""} ahead`, { size: 13, bold: true, align: "left" });
+        g.text(x + w + 16, 62, `${S.length} lines kept`, { size: 12.5, align: "left" });
+        ACT.forEach((a, i) => g.chip(x + w + 16, 100 + 26 * i, a, { tone: COL[i], align: "left" }));
+      } },
+    { how: 5, title: "Act: read off the line on top at your belief", dur: 5.5,
+      text: "An example run with a made-up sequence of growls: left, right, left, left. At 50% and 85% the top line says listen; at 97% (two growls ahead) it says open the right door. The tiger is left, so that earns +10.",
+      draw(g, p) {
+        const k = Math.min(walk.length - 1, Math.floor(g.seg(p, 0, 0.9) * walk.length)), b = walk[k], a = onTop(P40, b).a;
+        const vs = P40.flatMap((l) => l.v), x = 50, w = g.W * 0.5, y = 24, h = g.H - 70;
+        vplot(g, x, y, w, h, P40, { edge: 1, mark: b, lo: Math.max(Math.min(...vs), -40), hi: Math.max(...vs) + 2 });
+        const tx = x + w + 24;
+        walk.slice(0, k + 1).forEach((q, i) => { const ai = onTop(P40, q).a, yy = 36 + 34 * i;
+          g.text(tx, yy, `b = ${pc(q)}`, { size: 12, mono: true, align: "left", alpha: i === k ? 1 : 0.55 });
+          g.chip(tx + 78, yy, ACT[ai], { tone: COL[ai], align: "left", alpha: i === k ? 1 : 0.55 });
+          if (ai === LISTEN && i < seq.length) g.text(tx + 170, yy, `→ hears ${seq[i] ? "left" : "right"}`, { size: 11, align: "left", color: "ink2", alpha: i === k ? 1 : 0.55 }); });
+        if (a !== LISTEN) g.chip(tx, 36 + 34 * walk.length + 6, "gold: +10", { tone: "good", align: "left", alpha: g.seg(p, 0.9, 1) });
+      } },
+  ];
+  L.flow({ title: "Watch a POMDP agent plan and act on beliefs", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

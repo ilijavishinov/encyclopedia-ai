@@ -156,5 +156,103 @@ function draw() {
   L.readout("#ro", { "iterations until error < 0.01": S.snaps.length - 1, "policy optimal after iteration": S.optAt, "total work (units)": S.snaps.at(-1).work, "work: value / policy iteration": `${res.vi.snaps.at(-1).work} / ${res.pi.snaps.at(-1).work}`, "now: largest error in V": L.fmt(gap(s.V, Vstar), 3), "now: states with a suboptimal action": `${wrong} of 441` });
 }
 init(); draw();
+// ---- mechanism flow: policy iteration on the car-rental model, step by step (reuses the lab's model, improve and evalSweep) ----
+(() => {
+  const [si, sj] = [17, 4], S0 = res.pi.snaps.map((s) => ({ V: s.V, pi: s.pi })), NIT = S0.length - 1;
+  const acts = L.range(NA).map((a) => a - 5).filter((a) => a <= si && -a <= sj);
+  const V0 = new Float64Array(M * M); expectNext(V0); const q0 = acts.map((a) => backup(si, sj, a));
+  const p1 = new Int8Array(M * M); let V = improve(V0, p1); const sw = [V];
+  for (let s = 0; s < 400; s++) { const nV = evalSweep(V, p1), d = gap(nV, V); V = nV; sw.push(V); if (d < 1e-3 * (1 - ui.v.g)) break; }
+  const vSel = sw.map((v) => v[si * M + sj]);
+  expectNext(V); const q1 = acts.map((a) => backup(si, sj, a)), m1 = Math.max(...q1), l1 = q1.map((v) => v - m1);
+  const a0 = acts[L.argmax(q0)], a1 = acts[L.argmax(q1)];
+  const chg = S0.map((s, n) => (n < 2 ? 0 : L.range(M * M).filter((c) => s.pi[c] !== S0[n - 1].pi[c]).length));
+  chg[1] = L.range(M * M).filter((c) => S0[1].pi[c] !== 0).length;
+  const vHi = Math.max(...S0[NIT].V), vLo = Math.min(...S0[NIT].V);
+  const x0 = clip20(si - a1), y0 = clip20(sj + a1), PA = L.range(M).map((k) => mod.a.P[x0 * M + k]), PB = L.range(M).map((k) => mod.b.P[y0 * M + k]);
+  // 21×21 grid: rows are cars at A (top = 20), columns cars at B, like the lab's maps
+  function grid(g, x, y, s, col, { upto = 441, hl = null, title } = {}) {
+    const c = s / M, ctx = g.ctx;
+    for (let r = 0; r < M; r++) for (let k = 0; k < M; k++) { const i = M - 1 - r, n = i * M + k;
+      ctx.fillStyle = n < upto || upto >= 441 ? col(n) : g.c("grid"); ctx.fillRect(x + k * c, y + r * c, c - 0.6, c - 0.6);
+      if (hl && hl(n)) { ctx.strokeStyle = g.c("ink"); ctx.lineWidth = 1; ctx.strokeRect(x + k * c + 0.5, y + r * c + 0.5, c - 1.6, c - 1.6); } }
+    ctx.strokeStyle = g.c("ink"); ctx.lineWidth = 2; ctx.strokeRect(x + sj * c, y + (M - 1 - si) * c, c, c);
+    if (title) g.text(x + s / 2, y - 9, title, { size: 11.5, bold: true, max: s + 30 });
+    g.text(x + s / 2, y + s + 10, "cars at B →", { size: 10.5, color: "ink2" });
+  }
+  const pcol = (pi) => (n) => L.rgbStr(L.div(pi[n] / 6.5)), vcol = (Vv) => (n) => L.rgbStr(L.seq(0.08 + 0.85 * L.clamp((Vv[n] - vLo) / (vHi - vLo), 0, 1)));
+  const gsz = (g) => Math.min(g.H - 56, g.W * 0.42);
+  function qbars(g, x, y, w, h, vals, best, u, lab) {
+    const lo = Math.min(...vals), hi = Math.max(...vals), mn = Math.min(0, lo), span = Math.max(hi, 0) - mn || 1, bw = w / vals.length, zero = y + h * (Math.max(hi, 0) / span);
+    g.line([[x, zero], [x + w, zero]], { color: "axis", lw: 1 });
+    vals.forEach((v, k) => { const top = y + h * ((Math.max(hi, 0) - Math.max(v, 0)) / span), bot = y + h * ((Math.max(hi, 0) - Math.min(v, 0)) / span);
+      const hh = (bot - top) * L.clamp(u * vals.length - k, 0, 1);
+      g.ctx.fillStyle = g.c(acts[k] === best ? "s3" : "s1"); g.ctx.fillRect(x + k * bw + 2, v >= 0 ? zero - hh : zero, bw - 4, hh);
+      g.text(x + (k + 0.5) * bw, y + h + 10, String(acts[k]), { size: 10.5, color: acts[k] === best ? "ink" : "ink2", bold: acts[k] === best }); });
+    g.text(x + w / 2, y + h + 25, lab, { size: 10.5, color: "ink2" });
+  }
+  const steps = [
+    { how: 0, title: "The model: one evening, one move", dur: 4,
+      text: `Take the evening with ${si} cars at A and ${sj} at B. Moving $a=${a1}$ car${a1 === 1 ? "" : "s"} leaves ${x0} and ${y0}. Customers and returns are Poisson, so tomorrow's car counts have the known distributions on the right. Expected reward: $r = ${(mod.a.r[x0] + mod.b.r[y0] - ui.v.cost * Math.abs(a1)).toFixed(1)}$.`,
+      draw(g, p) {
+        const w = g.W * 0.36;
+        g.box(12, 20, w, 46, { tone: "s1", text: `evening: ${si} at A, ${sj} at B`, sub: "state s", size: 12.5 });
+        g.arrow(12 + w / 2, 70, 12 + w / 2, 104, { p: g.seg(p, 0, 0.2) });
+        g.box(12, 108, w, 46, { tone: "s3", text: `move a = ${a1} car${a1 === 1 ? "" : "s"} A → B`, sub: `cost ${ui.v.cost} per car`, size: 12.5, alpha: g.seg(p, 0.1, 0.3) });
+        g.arrow(12 + w / 2, 158, 12 + w / 2, 192, { p: g.seg(p, 0.25, 0.45) });
+        g.box(12, 196, w, 46, { tone: "s1", text: `morning: ${x0} at A, ${y0} at B`, sub: "rentals earn 10 each", size: 12.5, alpha: g.seg(p, 0.3, 0.5) });
+        g.text(12 + w / 2, 262, `r(s,a) = ${(mod.a.r[x0] + mod.b.r[y0] - ui.v.cost * Math.abs(a1)).toFixed(1)}`, { size: 13, bold: true, mono: true, alpha: g.seg(p, 0.45, 0.6) });
+        const bx = g.W * 0.45, bw = g.W * 0.52, bh = (g.H - 90) / 2, u = g.seg(p, 0.5, 0.9);
+        [[PA, `P(cars at A tomorrow), λ out ${ui.v.lam}, in 3`], [PB, "P(cars at B tomorrow), λ out 4, in 2"]].forEach(([P, t], k) => { const y = 26 + k * (bh + 40);
+          g.text(bx, y - 10, t, { size: 11.5, align: "left", bold: true, alpha: u });
+          g.bars(bx, y, bw, bh, P, { tone: "s1", alpha: u, labels: L.range(M).map((c) => (c % 5 ? "" : String(c))) }); });
+      } },
+    { how: 1, title: "Start with V = 0", dur: 2.5,
+      text: "There are 21 × 21 = 441 evenings (cars at A, cars at B). Before any computation every evening is worth 0. The outlined cell is the evening from step 1.",
+      draw(g, p) {
+        const s = gsz(g), x = (g.W - s) / 2; grid(g, x, 28, s, () => L.rgbStr(L.seq(0.05)), { title: "values V: all 0" });
+        g.text(x - 8, 28 + s / 2, "cars at A ↑", { size: 10.5, color: "ink2", align: "right" });
+      } },
+    { how: 2, title: "Improve: try every move, keep the best", dur: 4.5,
+      text: `With $V=0$ only today's reward counts. In the outlined evening the ${acts.length} possible moves score from ${Math.min(...q0).toFixed(0)} to ${Math.max(...q0).toFixed(0)}; the best is $a=${a0}$. Doing this in all 441 evenings gives the first policy $\\pi_1$.`,
+      draw(g, p) {
+        const s = gsz(g), x = g.W - s - 16; qbars(g, 20, 40, g.W - s - 60, g.H - 110, q0, a0, g.seg(p, 0, 0.45), "cars moved A → B");
+        g.text(20, 20, `r(s,a) + γ·0 in the outlined evening`, { size: 11.5, align: "left", bold: true });
+        grid(g, x, 28, s, pcol(S0[1].pi), { upto: Math.floor(g.seg(p, 0.45, 1) * 441), title: "policy π₁: cars to move" });
+      } },
+    { how: 3, title: "Evaluate: sweep again with the policy fixed", dur: 5,
+      text: `Now each evening uses only the move $\\pi_1$ chose, and $V$ is updated with the same formula again and again. The outlined value climbs from ${vSel[0].toFixed(0)} to ${vSel.at(-1).toFixed(0)} in ${sw.length} sweeps, when it no longer moves.`,
+      draw(g, p) {
+        const s = gsz(g), x = g.W - s - 16, k = Math.min(sw.length - 1, Math.floor(g.seg(p, 0.05, 0.9) * sw.length));
+        grid(g, x, 28, s, vcol(sw[k]), { title: `V after sweep ${k + 1} of ${sw.length}` });
+        const cx = 40, cw = g.W - s - 80, cy = 40, ch = g.H - 110, hi = vSel.at(-1) * 1.05;
+        g.line([[cx, cy], [cx, cy + ch], [cx + cw, cy + ch]], { color: "axis", lw: 1 });
+        g.line(vSel.slice(0, k + 1).map((v, n) => [cx + (cw * n) / (sw.length - 1), cy + ch - (ch * v) / hi]), { color: "s1", lw: 2.2 });
+        g.dot(cx + (cw * k) / (sw.length - 1), cy + ch - (ch * vSel[k]) / hi, 4.5, { tone: "s1" });
+        g.text(cx, cy - 14, `V of the outlined evening: ${vSel[k].toFixed(1)}`, { size: 12, align: "left", bold: true });
+        g.text(cx + cw / 2, cy + ch + 14, "sweep", { size: 10.5, color: "ink2" });
+      } },
+    { how: 2, title: "Improve again, judged with the new V", dur: 4,
+      text: `Tomorrow is now worth something, so moves are compared by $r+\\gamma\\sum P\\,V$. Bars show what each move loses against the best. In the outlined evening the best move is now $a=${a1}$; ${chg[2]} of 441 evenings change their move.`,
+      draw(g, p) {
+        const s = gsz(g), x = g.W - s - 16; qbars(g, 20, 40, g.W - s - 60, g.H - 110, l1, a1, g.seg(p, 0, 0.45), "cars moved A → B");
+        g.text(20, 20, "value of each move minus the best one", { size: 11.5, align: "left", bold: true });
+        const on = g.seg(p, 0.5, 0.8) > 0;
+        grid(g, x, 28, s, pcol(on ? S0[2].pi : S0[1].pi), { title: on ? "policy π₂ (changed cells outlined)" : "policy π₁", hl: on ? (n) => S0[2].pi[n] !== S0[1].pi[n] : null });
+      } },
+    { how: 4, title: "Repeat until the plan stops changing", dur: 4.5,
+      text: `Each round evaluates the new plan fully and improves it. Changed evenings per round: ${chg.slice(2).join(", ")}. Round ${NIT} changes nothing, so $\\pi_${NIT}$ is optimal (this is $k=\\infty$, the lab's default).`,
+      draw(g, p) {
+        const n = NIT, s = Math.min((g.W - 30) / n - 14, g.H - 80);
+        const y0 = Math.max(36, (g.H - s) / 2 - 20);
+        for (let k = 1; k <= n; k++) { const x = 15 + (k - 1) * (s + 14), u = g.seg(p, (k - 1) / n * 0.8, (k - 1) / n * 0.8 + 0.2);
+          if (u <= 0) continue; g.ctx.save(); g.ctx.globalAlpha = u;
+          grid(g, x, y0, s, pcol(S0[k].pi), { title: `π${"₀₁₂₃₄₅₆₇₈₉"[k] || k}`, hl: k > 1 ? (c) => S0[k].pi[c] !== S0[k - 1].pi[c] : null });
+          g.ctx.restore();
+          g.chip(x + s / 2, y0 + s + 32, k === 1 ? "first plan" : `${chg[k]} changed`, { tone: k > 1 && !chg[k] ? "good" : "s1", alpha: u }); }
+      } },
+  ];
+  L.flow({ title: "Watch policy iteration run: improve, evaluate, repeat", steps, height: (w) => Math.max(310, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

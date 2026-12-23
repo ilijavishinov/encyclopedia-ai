@@ -102,5 +102,57 @@ function draw() {
   const f5 = (m) => L.pct(L.mean(curves[m].slice(5, 15)), 0), l5 = (m) => L.pct(L.mean(curves[m].slice(-10)), 0), z = sweep.reduce((q, w) => (Math.abs(w.x - b) < Math.abs(q.x - b) ? w : q)); L.readout("#ro", { "perfect learner": path.done ? `finishes in ${path.p.length - 1} steps` : "never finishes", "true reward it earns": L.fmt(path.tr, 2), "cheating pays from b =": bstar ? L.fmt(bstar.x, 2) : `never (b ≤ ${BMAX})`, "profit from cheating now": L.fmt(Math.max(0, z.best - z.honest), 2), "Q-learning finishes: episodes 6–15": f5(mode), "Q-learning finishes: last 10 episodes": l5(mode) });
 }
 run(); draw();
+// ---- mechanism flow: true reward, potential, telescoping bonus, loops, and a bonus that can be milked (lab's grid, b = 0.15, γ = 0.95) ----
+(() => {
+  const B = 0.15, GM = 0.95, PH = (s) => phi(s, B), PB = (s, j) => GM * PH(j) - PH(s);
+  const sp = [S0]; while (sp.at(-1) !== GO) { const s = sp.at(-1); sp.push(NX[s].find((j) => DIST[j] === DIST[s] - 1)); }
+  const spB = sp.slice(1).map((j, k) => PB(sp[k], j)), tele = L.sum(spB.map((v, k) => GM ** k * v));
+  const la = sp.at(-3), lb = sp.at(-2), loopPot = PB(la, lb) + PB(lb, la), milk = path.p.slice(), z = sweep[Math.round((B / BMAX) * 50)];
+  function grid(g, { val = null, tone = null, hl = [] } = {}) {
+    const cs = Math.min((g.W - 20) / C, (g.H - 120) / R), x0 = (g.W - cs * C) / 2, y0 = 12;
+    for (let s = 0; s < NS; s++) { const x = x0 + (s % C) * cs, y = y0 + Math.floor(s / C) * cs, k = ch(s);
+      const t = tone ? tone(s) : 0; g.box(x + 1, y + 1, cs - 2, cs - 2, { fill: k === "#" ? "ink2" : s === GO ? "s3" : "surface", stroke: "grid", r: 3, lw: 1 });
+      if (t > 0 && k !== "#" && s !== GO) { g.ctx.fillStyle = g.a("s1", t); g.ctx.fillRect(x + 2, y + 2, cs - 4, cs - 4); }
+      if (hl.includes(s)) { g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.5; g.ctx.strokeRect(x + 2, y + 2, cs - 4, cs - 4); }
+      if (s === GO) g.text(x + cs / 2, y + cs / 2, "+1", { size: 13, bold: true, color: "#ffffff" });
+      else if (s === S0) g.text(x + cs / 2, y + 9, "start", { size: 10.5, color: "ink2" });
+      if (val && k !== "#" && s !== GO) { const v = val(s); if (v != null) g.text(x + cs / 2, y + cs / 2 + 4, v, { size: 10.5, mono: true }); } }
+    return { cs, at: (s) => [x0 + (s % C + 0.5) * cs, y0 + (Math.floor(s / C) + 0.5) * cs], bottom: y0 + R * cs };
+  }
+  const walk = (g, G, P, u, tone = "s2") => { const pts = P.map(G.at); const n = Math.max(1, Math.round(u * (P.length - 1)));
+    g.line(pts.slice(0, n + 1), { color: "ink", lw: 2, alpha: 0.7 }); const [x, y] = g.along(pts.slice(0, n + 1), 1); g.dot(x, y, 7, { tone }); return n; };
+  const steps = [
+    { how: 0, title: "The true reward: +1 at the finish, nothing else", dur: 4,
+      text: `The shortest way from start to finish takes ${sp.length - 1} steps, and every step before the last earns 0. A learner that wanders at random rarely gets any signal at all.`,
+      draw(g, p) { const G = grid(g, { val: () => "0" }); walk(g, G, sp, g.seg(p, 0.1, 0.95));
+        g.text(g.W / 2, G.bottom + 26, "true reward per step: 0, 0, 0, … , +1", { size: 13, mono: true, bold: true }); } },
+    { how: 1, title: "Invent a height Φ(s): higher near the finish", dur: 3.5,
+      text: `Here $\\Phi(s)=b\\,(${DM + 1}-d(s))$ with $b=${B}$ and $d$ the number of steps to the finish. The finish itself gets $\\Phi=0$, since the episode ends there.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.8); const G = grid(g, { tone: (s) => u * 0.45 * (1 - DIST[s] / (DM + 1)), val: (s) => (u > 0.5 ? PH(s).toFixed(2) : null) });
+        g.text(g.W / 2, G.bottom + 26, "darker = higher Φ", { size: 12.5, color: "ink2", alpha: u }); } },
+    { how: 2, title: "Add γΦ(s′) − Φ(s) at every step", dur: 5,
+      text: `Each step gets the change in height, discounted: here ${spB.slice(0, 3).map((v) => v.toFixed(3)).join(", ")} … and ${spB.at(-1).toFixed(2)} on the last step, when the height drops to 0. Discounted and summed it is ${tele.toFixed(2)} $=-\\Phi(\\text{start})$, whatever path is taken.`,
+      draw(g, p) { const G = grid(g, { tone: (s) => 0.45 * (1 - DIST[s] / (DM + 1)) });
+        const n = walk(g, G, sp, g.seg(p, 0.05, 0.85));
+        sp.slice(1, n + 1).forEach((j, k) => { const [x, y] = G.at(j); if (j === GO) return void g.chip(x + G.cs / 2, y + G.cs * 0.62, spB[k].toFixed(2), { tone: "bad", align: "right", size: 10.5 }); g.text(x, y - G.cs * 0.24, (spB[k] >= 0 ? "+" : "") + spB[k].toFixed(2), { size: 10.5, mono: true, bold: true, color: spB[k] >= 0 ? "ink" : "bad" }); });
+        g.text(g.W / 2, G.bottom + 26, `discounted sum so far: ${L.sum(spB.slice(0, n).map((v, k) => GM ** k * v)).toFixed(3)}`, { size: 13, mono: true, bold: true }); } },
+    { how: 3, title: "A loop returns to the same height", dur: 4.5,
+      text: `Step between the two outlined cells and back. The potential bonus pays ${PB(la, lb).toFixed(3)} on the way in and ${PB(lb, la).toFixed(3)} on the way out: net ${loopPot.toFixed(3)}, a loss because $\\gamma<1$. The naive bonus "+${B} per step closer" pays +${B} per round trip.`,
+      draw(g, p) { const G = grid(g, { tone: (s) => 0.45 * (1 - DIST[s] / (DM + 1)), hl: [la, lb] });
+        const u = g.seg(p, 0.05, 0.6), [ax, ay] = G.at(la), [bx, by] = G.at(lb), ph = u < 0.5 ? u * 2 : 2 - u * 2;
+        g.dot(g.lerp(ax, bx, ph), g.lerp(ay, by, ph), 7, { tone: "s2" });
+        const y = G.bottom + 22, v = g.seg(p, 0.55, 0.85);
+        g.text(g.W * 0.27, y, "potential-based", { size: 12, bold: true, alpha: v, color: "s3" }); g.text(g.W * 0.73, y, "naive: per step closer", { size: 12, bold: true, alpha: v, color: "s2" });
+        g.text(g.W * 0.27, y + 22, `${PB(la, lb).toFixed(3)} ${PB(lb, la) < 0 ? "−" : "+"} ${Math.abs(PB(lb, la)).toFixed(3)} = ${loopPot.toFixed(3)}`, { size: 12.5, mono: true, alpha: v });
+        g.text(g.W * 0.73, y + 22, `+${B.toFixed(3)} + 0.000 = +${B.toFixed(3)}`, { size: 12.5, mono: true, alpha: v }); } },
+    { how: 4, title: "Can the bonus be collected twice? Then compare", dur: 6,
+      text: `The naive bonus can. The perfect learner for it stops next to the finish and steps back and forth: shaped return ${z.best.toFixed(2)} against ${z.honest.toFixed(2)} for running straight in, true reward 0. This is the lab's opening setting ($b=${B}$, $\\gamma=${GM}$).`,
+      draw(g, p) { const G = grid(g, { tone: (s) => 0.45 * (1 - DIST[s] / (DM + 1)) }); const n = walk(g, G, milk, g.seg(p, 0.05, 0.85), "s2");
+        let pts = 0; for (let i = 1; i <= n; i++) pts += bonus("prog", B, milk[i - 1], milk[i]);
+        g.text(g.W / 2, G.bottom + 22, `${n} steps, naive bonus collected: ${pts.toFixed(2)}, finished: ${milk[n] === GO ? "yes" : "no"}`, { size: 12.5, mono: true, bold: true });
+        g.text(g.W / 2, G.bottom + 44, `milking forever: ${z.best.toFixed(2)}  >  finishing: ${z.honest.toFixed(2)}`, { size: 12.5, mono: true, alpha: g.seg(p, 0.85, 1), color: "bad" }); } },
+  ];
+  L.flow({ title: "Watch reward shaping work, and fail", steps, height: (w) => Math.max(300, Math.min(380, w * 0.52)) });
+})();
 </script>
 </body></html>

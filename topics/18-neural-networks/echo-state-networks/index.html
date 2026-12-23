@@ -112,5 +112,50 @@ function draw() {
   L.readout("#ro", { "test NRMSE": L.fmt(res.err, 3), "baseline: repeat current value": L.fmt(res.base, 3), "memory capacity Σ r²": L.fmt(L.sum(res.mc), 3) + ` (max ${net.N})`, "trained parameters": net.N + 1, "fixed random weights": net.N * Math.min(net.N, 10) + 2 * net.N });
 }
 build(); compute(); draw();
+// ---- mechanism flow: build the reservoir, drive it, wash out, fit the readout, predict (the lab's reservoir at its opening settings) ----
+(() => {
+  const NET = net, S = res.S, h = ui.v.h, rho = ui.v.rho, [w] = ridge(S, WASH, WASH + TR, [(t) => MG[t + h]]), R0 = { err: res.err, base: res.base, yt: res.yt, yp: res.yp };
+  const NS0 = 24, ang = (i) => (i / NS0) * 2 * Math.PI - Math.PI / 2, edges = []; NET.rows.slice(0, NS0).forEach((r, i) => r.forEach(([j, a]) => { if (j < NS0) edges.push([i, j, a]); }));
+  const NEU = [0, 1, 2, 3, 4, 5], top = L.range(NET.N).sort((a, b) => Math.abs(w[b + 1]) - Math.abs(w[a + 1])).slice(0, 3);
+  function trace(g, x, y, ww, hh, f, t0, t1, { color = "s1", lw = 1.5, alpha = 1, lo = -2.5, hi = 2.5, upto = t1 } = {}) {
+    const pts = []; for (let t = t0; t <= Math.min(upto, t1); t++) pts.push([x + ((t - t0) / (t1 - t0)) * ww, y + hh - ((L.clamp(f(t), lo, hi) - lo) / (hi - lo)) * hh]); g.line(pts, { color, lw, alpha }); }
+  const lab = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 11.5, align: "left", ...o });
+  const steps = [
+    { how: 0, title: "A random, fixed reservoir", dur: 4,
+      text: `${NET.N} neurons, each with 10 random incoming weights. The matrix is rescaled so that its largest eigenvalue has magnitude 1, then multiplied by $\\rho=${rho}$. Shown: the first ${NS0} neurons and the links among them. These weights are never trained.`,
+      draw(g, p) { const cx = g.W * 0.3, cy = g.H / 2, r = Math.min(g.H / 2 - 30, g.W * 0.25), P = (i) => [cx + r * Math.cos(ang(i)), cy + r * Math.sin(ang(i))];
+        edges.forEach(([i, j, a], k) => { const u = g.seg(p, (k / edges.length) * 0.7, (k / edges.length) * 0.7 + 0.2); if (u > 0) g.line([P(j), P(i)], { color: a > 0 ? "s2" : "s1", lw: 0.6 + Math.min(2, Math.abs(a)), alpha: 0.6 * u }); });
+        L.range(NS0).forEach((i) => g.dot(...P(i), 5, { fill: "surface", stroke: "ink", lw: 1.2 }));
+        const x = g.W * 0.62; lab(g, x, 40, "W: sparse random", { bold: true, size: 12.5 }); lab(g, x, 64, "10 inputs per neuron", { color: "ink2" });
+        lab(g, x, 98, "rescale: largest |eigenvalue| → 1", { alpha: g.seg(p, 0.6, 0.8) }); lab(g, x, 122, `times ρ = ${rho}`, { alpha: g.seg(p, 0.7, 0.9), mono: true, bold: true });
+        lab(g, x, 156, "orange: positive, blue: negative", { color: "ink2", size: 10.5 }); } },
+    { how: 1, title: "Drive it with the input", dur: 5,
+      text: "Each step every neuron mixes the current input (through a random input weight) with the previous states of its 10 neighbours: $x(t)=(1-a)\\,x(t-1)+a\\tanh(\\rho Wx(t-1)+w_{in}u(t)+b)$, here with leak $a=1$. Each neuron echoes the input history differently.",
+      draw(g, p) { const x0 = 40, ww = g.W - 60, t0 = WASH, t1 = WASH + 150, upto = t0 + Math.round(g.seg(p, 0, 0.95) * 150), hh = (g.H - 70) / 2;
+        lab(g, x0, 14, "input u(t): Mackey–Glass series", { bold: true }); trace(g, x0, 22, ww, hh * 0.8, (t) => MG[t], t0, t1, { color: "ink2", lw: 2, upto });
+        lab(g, x0, 30 + hh, "6 of the neuron states x(t)", { bold: true }); NEU.forEach((i, k) => trace(g, x0, 38 + hh, ww, hh, (t) => S[t][i], t0, t1, { color: `s${k + 1}`, lo: -1, hi: 1, upto }));
+        const cx = x0 + ((upto - t0) / 150) * ww; g.line([[cx, 20], [cx, g.H - 20]], { color: "ink", lw: 1, dash: [3, 3] }); } },
+    { how: 2, title: "Wash out the starting state", dur: 4,
+      text: `The states start at 0, an arbitrary choice that has nothing to do with the input. The first ${WASH} steps (shaded) are thrown away; after that the states depend only on the input history. The next ${TR} steps are recorded for training.`,
+      draw(g, p) { const x0 = 40, ww = g.W - 60, t1 = WASH + 150, y = 40, hh = g.H - 90, X = (t) => x0 + (t / t1) * ww;
+        g.ctx.fillStyle = g.a("s8", 0.12 * g.seg(p, 0.3, 0.6)); g.ctx.fillRect(x0, y, X(WASH) - x0, hh); lab(g, x0 + 4, y - 12, `washout: steps 0–${WASH - 1}`, { bold: true, alpha: g.seg(p, 0.3, 0.6), color: "s8" });
+        lab(g, X(WASH) + 6, y - 12, "recorded for training →", { bold: true, alpha: g.seg(p, 0.6, 0.9) });
+        NEU.forEach((i, k) => trace(g, x0, y, ww, hh, (t) => S[t][i], 0, t1, { color: `s${k + 1}`, lo: -1, hi: 1, upto: Math.round(g.seg(p, 0, 0.5) * t1) })); } },
+    { how: 3, title: "Fit only the readout: one ridge regression", dur: 4.5,
+      text: `Stack the ${TR} recorded state vectors (plus a 1 for the bias) and solve one ridge regression for the target ${h} steps ahead. Result: ${NET.N + 1} weights, the only trained numbers. The bars show them; the largest belong to neurons ${top.join(", ")}.`,
+      draw(g, p) { const x0 = 20, y0 = 30, mw = Math.min(g.W * 0.34, 220), mh = g.H - 70, rows = 24, cols = 30, M = L.range(rows).map((r) => L.range(cols).map((c) => S[WASH + r * 40][c]));
+        g.matrix(x0, y0, mw, mh, M, { diverge: true, lo: -1, hi: 1 }); g.text(x0 + mw / 2, y0 - 12, "states: time × neuron (part)", { size: 11, bold: true });
+        g.arrow(x0 + mw + 8, y0 + mh / 2, x0 + mw + 48, y0 + mh / 2, { p: g.seg(p, 0.2, 0.4) }); g.text(x0 + mw + 28, y0 + mh / 2 - 12, "ridge", { size: 11, bold: true });
+        const bx = x0 + mw + 60, bw = g.W - bx - 16, mx = Math.max(...w.slice(1).map(Math.abs)), u = g.seg(p, 0.4, 0.9), zy = y0 + mh / 2;
+        g.line([[bx, zy], [bx + bw, zy]], { color: "axis", lw: 1 }); w.slice(1).forEach((v, k) => { const hh = (v / mx) * (mh / 2) * u; g.ctx.fillStyle = g.c(top.includes(k) ? "s3" : "s1"); g.ctx.fillRect(bx + (k / NET.N) * bw, v > 0 ? zy - hh : zy, Math.max(1, bw / NET.N - 0.8), Math.abs(hh)); });
+        g.text(bx + bw / 2, y0 - 12, `W_out: ${NET.N} weights + bias ${w[0].toFixed(2)}`, { size: 11, bold: true }); } },
+    { how: 4, title: "Predict on new input", dur: 4.5,
+      text: `On the ${TE} test steps the reservoir keeps running and $y(t)=W_{\\text{out}}[1;x(t)]$ predicts the series ${h} steps ahead. Test NRMSE ${R0.err.toFixed(3)}, against ${R0.base.toFixed(2)} for repeating the current value.`,
+      draw(g, p) { const x0 = 40, ww = g.W - 60, y = 30, hh = g.H - 70, n = 250, upto = Math.round(g.seg(p, 0, 0.95) * (n - 1));
+        trace(g, x0, y, ww, hh, (t) => R0.yt[t], 0, n - 1, { color: "ink2", lw: 5, alpha: 0.35 }); trace(g, x0, y, ww, hh, (t) => R0.yp[t], 0, n - 1, { color: "s1", lw: 1.8, upto });
+        lab(g, x0, 14, `grey: target ${h} steps ahead · blue: readout prediction`, { bold: true }); g.text(x0 + ww / 2, g.H - 12, "test time step", { size: 10.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch an echo state network: random reservoir, trained readout", steps, height: (w) => Math.max(280, Math.min(340, w * 0.47)) });
+})();
 </script>
 </body></html>

@@ -107,5 +107,50 @@ function draw() {
   L.readout("#ro", { "house": res.act[0].toFixed(2), "boat": res.act[1].toFixed(2), "rectangle → house coupling": L.pct(res.c[0][0], 0), "triangle → house coupling": L.pct(res.c[1][0], 0), "bag-of-parts detector": "house ✓ boat ✓ (always)" });
 }
 load(); compute(); draw();
+// ---- mechanism flow: routing by agreement on the house preset, then on the upside-down roof (reuses the lab's compute) ----
+(() => {
+  const keep = parts, R0 = res, snap = (r) => ({ P: r.P, votes: r.votes, trace: r.trace, pose: r.pose });
+  const HS = snap(R0); parts = JSON.parse(JSON.stringify(PRESETS.upside)); compute(); const UP = snap(res); parts = keep; res = R0;
+  const names = ["rect", "tri"], NMS = ["rectangle", "triangle"], CW = ["s1", "s2"], f2 = (v) => v.toFixed(2);
+  function scene(g, S, { votes = [0, 0], cpl = null, whole = -1, alpha = 1 } = {}) {
+    const w = Math.min(g.W * 0.5, (g.H - 20) * 1.39), h = w / 1.39, x0 = 10, y0 = (g.H - h) / 2, k = w / 3.2, X = (x) => x0 + (x + 1.6) * k, Y = (y) => y0 + (1.15 - y) * k;
+    g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 6, lw: 1 });
+    const poly = (pose, shape, o) => g.line(SHAPE[shape].map((q) => compose(pose, q)).map(([a, b]) => [X(a), Y(b)]), { close: true, ...o });
+    if (whole >= 0) names.forEach((s) => poly(compose(S.pose[whole], WHOLES[whole].rel[s]), s, { color: CW[whole], lw: 4, alpha }));
+    names.forEach((s, i) => { poly(S.P[i], s, { fill: g.a("ink2", 0.35), color: "ink", lw: 1.4 }); g.text(X(S.P[i][0]), Y(S.P[i][1]), NMS[i], { size: 10.5 }); });
+    [0, 1].forEach((j) => { if (votes[j] <= 0) return; S.votes.forEach((vs, i) => names.forEach((s) => poly(compose(vs[j], WHOLES[j].rel[s]), s, { color: CW[j], lw: 1.4, dash: [5, 4], alpha: votes[j] * (cpl ? 0.15 + 0.85 * cpl[i][j] : 1) }))); });
+    return x0 + w + 16;
+  }
+  const tx = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 12, align: "left", ...o });
+  function table(g, x, y, c, a, u = 1) {
+    tx(g, x, y, "coupling c", { bold: true, alpha: u }); tx(g, x + 110, y, "house", { color: CW[0], bold: true, alpha: u }); tx(g, x + 170, y, "boat", { color: CW[1], bold: true, alpha: u });
+    NMS.forEach((n, i) => { tx(g, x, y + 22 + 20 * i, n, { alpha: u }); [0, 1].forEach((j) => tx(g, x + 110 + 60 * j, y + 22 + 20 * i, f2(c[i][j]), { mono: true, alpha: u })); });
+    if (a) { tx(g, x, y + 76, "length ‖v‖", { bold: true, alpha: u }); [0, 1].forEach((j) => { tx(g, x + 110 + 60 * j, y + 76, f2(a[j]), { mono: true, bold: true, alpha: u }); g.box(x + 110 + 60 * j, y + 88, 48 * a[j] / 0.8 * u, 8, { tone: CW[j], r: 2 }); }); }
+  }
+  const T = HS.trace, it3 = Math.min(ui.v.iters, T.length) - 1;
+  const steps = [
+    { how: 0, title: "Part capsules report their poses", dur: 3,
+      text: "Two lower capsules have found a rectangle and a triangle. Each outputs a pose: position and angle (in the lab, encoded as a vector of random features).",
+      draw(g, p) { const x = scene(g, HS); NMS.forEach((n, i) => tx(g, x, 40 + 24 * i, `${n}: (${f2(HS.P[i][0])}, ${f2(HS.P[i][1])}), ${Math.round((HS.P[i][2] * 180) / Math.PI)}°`, { mono: true, size: 11.5, alpha: g.seg(p, 0.2 + 0.2 * i, 0.4 + 0.2 * i) })); } },
+    { how: 1, title: "Each part votes for each whole", dur: 4,
+      text: "Each part applies its part-to-whole transform: \u201cif I am the roof, the house is here\u201d. Dashed outlines are the votes for a house (blue) and a boat (orange). Both house votes land in the same place; the boat votes do not.",
+      draw(g, p) { const x = scene(g, HS, { votes: [g.seg(p, 0.1, 0.45), g.seg(p, 0.5, 0.85)] }); tx(g, x, 40, "votes û(j|i) = W(ij) u(i)", { bold: true });
+        tx(g, x, 66, "house: the two votes coincide", { color: CW[0], alpha: g.seg(p, 0.3, 0.5) }); tx(g, x, 88, "boat: the two votes differ", { color: CW[1], alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 2, title: "Start with equal coupling", dur: 3,
+      text: "Routing logits start at 0, so the softmax gives every part a coupling of 0.5 to each whole: each vote is sent half to the house, half to the boat.",
+      draw(g, p) { const x = scene(g, HS, { votes: [1, 1], cpl: T[0].c }); table(g, x, 40, T[0].c, null, g.seg(p, 0.2, 0.6)); } },
+    { how: 3, title: "Sum the weighted votes and squash", dur: 4,
+      text: `Each whole adds its weighted votes, $s_j=\\sum_i c_{ij}\\hat u_{j|i}$, and squashes the sum to length $\\|s\\|^2/(1+\\|s\\|^2)$. Round 1: house ${f2(T[0].act[0])}, boat ${f2(T[0].act[1])}. Agreeing votes add up to a longer sum.`,
+      draw(g, p) { const x = scene(g, HS, { votes: [1, 1], cpl: T[0].c }); table(g, x, 40, T[0].c, T[0].act.map((a) => a * g.seg(p, 0.2, 0.8))); } },
+    { how: 4, title: "Agreement raises coupling: route again", dur: 5.5,
+      text: `Each part raises its logit by the dot product of its vote with the whole's output, then 3–4 repeat. Rounds ${T.map((_, k) => k + 1).join(", ")}: house ${T.map((t) => f2(t.act[0])).join(", ")}; boat ${T.map((t) => f2(t.act[1])).join(", ")}. The lab's default stops after ${it3 + 1}.`,
+      draw(g, p) { const k = Math.min(T.length - 1, 1 + Math.floor(g.seg(p, 0, 0.9) * (T.length - 1))), x = scene(g, HS, { votes: [1, 1], cpl: T[k].c, whole: T[k].act[0] > 0.5 ? 0 : -1, alpha: 0.6 });
+        tx(g, x, 24, `round ${k + 1}`, { bold: true, size: 13 }); table(g, x, 50, T[k].c, T[k].act); } },
+    { how: 4, title: "Same parts, wrong arrangement", dur: 4.5,
+      text: `Turn the roof upside down. The parts are the same, so a pooling detector still says house. But now the two house votes disagree too, and after ${it3 + 1} rounds the house capsule is only ${f2(UP.trace[it3].act[0])} (boat ${f2(UP.trace[it3].act[1])}).`,
+      draw(g, p) { const x = scene(g, UP, { votes: [g.seg(p, 0.1, 0.4), g.seg(p, 0.1, 0.4)], cpl: UP.trace[it3].c }); table(g, x, 40, UP.trace[it3].c, UP.trace[it3].act, g.seg(p, 0.4, 0.8)); } },
+  ];
+  L.flow({ title: "Watch capsules route by agreement", steps, height: (w) => Math.max(260, Math.min(320, w * 0.45)) });
+})();
 </script>
 </body></html>

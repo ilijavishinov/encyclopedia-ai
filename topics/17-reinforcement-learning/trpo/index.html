@@ -129,5 +129,65 @@ function draw() {
   L.readout("#ro", { "update": it, "TRPO: P(stay) in room 1 / room 2": `${L.fmt(p[0], 2)} / ${L.fmt(p[1], 2)}`, "TRPO return now": L.fmt(e.J, 3), "halvings in the line search": ok ? back : "no step accepted", "updates to 90% of the best: gradient / natural / TRPO (mean curve)": `${hit(mean.pg)} / ${hit(mean.npg)} / ${hit(mean.trpo)}`, "after 60 updates (same order)": ["pg", "npg", "trpo"].map((k) => L.fmt(mean[k][T], 2)).join(" / ") });
 }
 init(); draw();
+// ---- mechanism flow: one TRPO update in the two-room world, step by step (reuses the lab's batch, plan and run at the opening settings) ----
+(() => {
+  const o0 = { delta: 0.01, lr: 10 ** 0.7, N: 200 }, RUN = run("trpo", 3, o0, true);
+  const tries = (k) => { const pl = plan(RUN.path[k], RUN.bs[k], o0.delta), out = []; for (let j = 0; j < 12; j++) { const t = pl.at(0.5 ** j), ok = pl.gain(t) > 0 && pl.kl(t) <= o0.delta; out.push({ x: 0.5 ** j, t, ok, gain: pl.gain(t), kl: pl.kl(t) }); if (ok) break; } return out; };
+  let U = L.range(T).find((k) => tries(k).length > 1 && tries(k).at(-1).ok); if (U == null) U = 0;
+  const f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3);
+  const mk = (k) => { const th = RUN.path[k], b = RUN.bs[k], pl = plan(th, b, o0.delta);
+    const ring = L.range(73).map((q) => { const a = (q / 72) * 2 * Math.PI, v = [Math.cos(a), Math.sin(a)], at = (m) => [th[0] + m * v[0], th[1] + m * v[1]]; let lo = 0, hi = 16; if (pl.kl(at(hi)) < o0.delta) return at(hi);
+      for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (pl.kl(at(m)) < o0.delta) lo = m; else hi = m; } return at(lo); });
+    return { th, b, pl, ring, full: pl.at(1), TR: tries(k) }; };
+  const K0 = mk(0), KU = mk(U); let th = K0.th, b = K0.b, pl = K0.pl, ring = K0.ring, full = K0.full; const p = pl.p, TR = KU.TR;
+  const XL = [-5, 7], YL = [-3.5, 9.3], NX = 48, NY = 44, JG = L.range(NY).map((r) => L.range(NX).map((c) => J(XL[0] + ((c + 0.5) / NX) * 12, YL[1] - ((r + 0.5) / NY) * 12.8)));
+  function plane(g, { path = null, upto = 0, u = false } = {}) {
+    if (!u) ({ th, ring } = K0);
+    const s = Math.min(g.H - 50, g.W * 0.5), x0 = g.W - s - 14, y0 = 14, X = (t) => x0 + ((t - XL[0]) / 12) * s, Y = (t) => y0 + ((YL[1] - t) / 12.8) * s;
+    const cw = s / NX, chh = s / NY; for (let r = 0; r < NY; r++) for (let c = 0; c < NX; c++) { g.ctx.fillStyle = L.rgbStr(L.seq(0.02 + 0.6 * (JG[r][c] / BEST) ** 2)); g.ctx.fillRect(x0 + c * cw, y0 + r * chh, cw + 0.5, chh + 0.5); }
+    g.ctx.strokeStyle = g.c("axis"); g.ctx.strokeRect(x0, y0, s, s);
+    g.text(x0 + s / 2, y0 + s + 12, "θ₁: stay in room 1", { size: 10.5, color: "ink2" }); g.text(x0 - 6, y0 + 10, "θ₂ ↑", { size: 10.5, color: "ink2", align: "right" });
+    g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(x0, y0, s, s); g.ctx.clip();
+    if (path) { g.line(path.slice(0, upto + 1).map(([a, c]) => [X(a), Y(c)]), { color: "s1", lw: 2.4 }); path.slice(0, upto + 1).forEach(([a, c]) => g.dot(X(a), Y(c), 2.5, { tone: "s1" })); }
+    g.ctx.restore(); return { X, Y, x0, s };
+  }
+  const arrowTo = (g, P, v, len, opt) => g.arrow(P.X(th[0]), P.Y(th[1]), P.X(th[0]) + (v[0] / Math.hypot(...v)) * len, P.Y(th[1]) - (v[1] / Math.hypot(...v)) * len, opt);
+  const lt = (g, y, s, o = {}) => g.text(16, y, s, { size: 12, align: "left", ...o });
+  const steps = [
+    { how: 0, title: "Collect a batch and estimate advantages", dur: 4,
+      text: `The first update of the lab's TRPO run, at the start (black dot). The policy stays in room 1 with chance ${f2(p[0])}, in room 2 with ${f2(p[1])}. From 200 steps it counts each (room, action) and its noisy advantage.`,
+      draw(g, P0) { const P = plane(g); g.dot(P.X(th[0]), P.Y(th[1]), 6, { tone: "ink" });
+        const cols = ["stay", "leave"]; lt(g, 24, "share of the batch  ·  advantage Â", { bold: true });
+        [0, 1].forEach((s) => cols.forEach((a, k) => { const y = 54 + (2 * s + k) * 30, u = g.seg(P0, 0.1 + 0.15 * (2 * s + k), 0.3 + 0.15 * (2 * s + k)), A = b.A[s][k];
+          lt(g, y, `room ${s + 1}, ${a}`, { alpha: u }); g.text(140, y, f3(b.w[s][k]), { size: 12, mono: true, align: "left", alpha: u });
+          g.chip(200, y, (A >= 0 ? "+" : "") + f2(A), { tone: A >= 0 ? "good" : "bad", align: "left", alpha: u, mono: true }); })); } },
+    { how: 1, title: "Gradient g and Fisher F", dur: 4,
+      text: `The ordinary gradient is $g=(${f3(pl.g[0])},\\ ${f3(pl.g[1])})$. $F$ (diagonal here, one entry per room) says how much behaviour reacts: $(${f3(pl.F[0])},\\ ${f3(pl.F[1])})$. Room 2 is rarely seen, so its parameter hardly matters to the batch.`,
+      draw(g, P0) { const P = plane(g); g.dot(P.X(th[0]), P.Y(th[1]), 6, { tone: "ink" }); arrowTo(g, P, pl.g, 60, { p: g.seg(P0, 0.1, 0.5), color: "s4", lw: 2.6 });
+        lt(g, 30, `g = (${f3(pl.g[0])}, ${f3(pl.g[1])})`, { mono: true, color: "s4", bold: true }); lt(g, 60, `F = diag(${f3(pl.F[0])}, ${f3(pl.F[1])})`, { mono: true, alpha: g.seg(P0, 0.5, 0.8) });
+        g.wrap(16, 90, "amber arrow: direction of the ordinary gradient", g.W - P.s - 50, { size: 11.5, color: "ink2" }); } },
+    { how: 2, title: "Natural direction F⁻¹g", dur: 4,
+      text: `Dividing each component by its $F$ boosts the parameter the batch barely reacts to: $F^{-1}g=(${f2(pl.dir[0])},\\ ${f2(pl.dir[1])})$. The black arrow turns toward room 2. (With two parameters $F$ is inverted directly; big networks use conjugate gradient.)`,
+      draw(g, P0) { const P = plane(g); g.dot(P.X(th[0]), P.Y(th[1]), 6, { tone: "ink" }); arrowTo(g, P, pl.g, 60, { color: "s4", lw: 2.2, alpha: 0.6 }); arrowTo(g, P, pl.dir, 60, { p: g.seg(P0, 0.2, 0.6), color: "ink", lw: 2.6 });
+        lt(g, 30, `F⁻¹g = (${f2(pl.dir[0])}, ${f2(pl.dir[1])})`, { mono: true, bold: true }); lt(g, 56, `= (${f3(pl.g[0])}/${f3(pl.F[0])}, ${f3(pl.g[1])}/${f3(pl.F[1])})`, { mono: true, size: 11, color: "ink2", max: g.W - P.s - 40 }); } },
+    { how: 3, title: "Step to the edge of the KL budget", dur: 4,
+      text: `The black outline holds all parameters whose behaviour differs by KL $\\le\\delta=0.01$ on this batch. The step length $\\beta=\\sqrt{2\\delta/g^\\top F^{-1}g}=${f2(pl.beta)}$ puts the full step right on that edge.`,
+      draw(g, P0) { const P = plane(g); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(P.x0, 14, P.s, P.s); g.ctx.clip(); g.line(ring.map(([a, c]) => [P.X(a), P.Y(c)]), { color: "ink", lw: 2, alpha: g.seg(P0, 0, 0.4), close: true }); g.ctx.restore();
+        g.dot(P.X(th[0]), P.Y(th[1]), 6, { tone: "ink" }); g.arrow(P.X(th[0]), P.Y(th[1]), P.X(full[0]), P.Y(full[1]), { p: g.seg(P0, 0.4, 0.8), color: "ink", lw: 2.6 });
+        lt(g, 30, `β = ${f2(pl.beta)}`, { mono: true, bold: true }); lt(g, 56, `full step: θ = (${f2(full[0])}, ${f2(full[1])})`, { mono: true, alpha: g.seg(P0, 0.7, 0.9) }); } },
+    { how: 4, title: "Line search on the real batch", dur: 5,
+      text: `A candidate needs a positive surrogate gain and KL within budget, else the step is halved. The first update passes at full length; update ${U + 1} (shown) is the first that does not: ${TR.map((t) => `${t.x === 1 ? "full" : t.x === 0.5 ? "half" : "1/" + Math.round(1 / t.x)} ${t.ok ? "accepted" : "rejected"}`).join(", ")}.`,
+      draw(g, P0) { ({ th, ring } = KU); const P = plane(g, { u: true }); g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(P.x0, 14, P.s, P.s); g.ctx.clip(); g.line(ring.map(([a, c]) => [P.X(a), P.Y(c)]), { color: "ink", lw: 1.5, alpha: 0.6, close: true }); g.ctx.restore();
+        g.dot(P.X(th[0]), P.Y(th[1]), 6, { tone: "ink" });
+        TR.forEach((t, k) => { const u = g.seg(P0, 0.1 + 0.25 * k, 0.3 + 0.25 * k), [x, y] = [P.X(t.t[0]), P.Y(t.t[1])];
+          g.dot(x, y, 6, { tone: t.ok ? "s1" : "s8", alpha: u }); if (!t.ok) g.text(x, y - 12, "✕", { size: 13, bold: true, color: "s8", alpha: u });
+          lt(g, 30 + k * 46, `${t.x === 1 ? "full step" : "× " + t.x}`, { bold: true, alpha: u }); lt(g, 48 + k * 46, `gain ${t.gain >= 0 ? "+" : ""}${t.gain.toFixed(4)}, KL ${t.kl.toFixed(4)}`, { mono: true, size: 11, alpha: u, color: t.ok ? "ink" : "s8" }); }); } },
+    { how: 4, title: "Repeat: a new batch every update", dur: 5,
+      text: `The accepted point becomes the new policy, it collects a fresh batch and the circle is redrawn there. Return per step: ${f2(RUN.js[0])} at the start, ${f2(RUN.js[10])} after 10 updates, ${f2(RUN.js[30])} after 30 (best possible ${f2(BEST)}).`,
+      draw(g, P0) { th = K0.th; const k = Math.round(g.seg(P0, 0, 0.9) * 30), P = plane(g, { path: RUN.path, upto: k }); const t = RUN.path[k]; g.dot(P.X(t[0]), P.Y(t[1]), 6, { tone: "s1" });
+        lt(g, 30, `update ${k}`, { bold: true }); lt(g, 56, `return per step ${f3(RUN.js[k])}`, { mono: true }); lt(g, 80, `P(stay): ${f2(sig(t[0]))} / ${f2(sig(t[1]))}`, { mono: true }); } },
+  ];
+  L.flow({ title: "Watch one TRPO update: gradient, natural direction, trust region, line search", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

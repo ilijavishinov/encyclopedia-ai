@@ -153,5 +153,70 @@ function draw() {
   L.readout("#ro", o);
 }
 train(); doSweep(); draw();
+// ---- mechanism flow: one SARSA update on the cliff, with the Q-values of the lab's trained SARSA learners ----
+(() => {
+  const Q = Float64Array.from(res[0].Q), eps = 0.1, al = 0.5, AR = ["up", "right", "down", "left"], ARW = ["↑", "→", "↓", "←"];
+  const S = 26, A = 1, S1 = NEXT[S][A], A1 = 2, gA = L.argmax(L.range(4).map((k) => Q[4 * S + k])), gA1 = L.argmax(L.range(4).map((k) => Q[4 * S1 + k]));
+  const q = (s) => L.range(4).map((k) => Q[4 * s + k]), old = Q[4 * S + A], qs1 = q(S1), mx = Math.max(...qs1);
+  const tg = [-1 + qs1[A1], -1 + (1 - eps) * mx + (eps / 4) * L.sum(qs1), -1 + mx], nw = old + al * (tg[0] - old);
+  const paths = [0, 1, 2].map((k) => greedyPath(res[k].Q)), f1 = (v) => v.toFixed(1);
+  function grid(g, { agent = null, mark = [], path = null, pcol = "s1", flash = false } = {}) {
+    const cs = Math.min((g.W - 20) / Wd, (g.H - 140) / H), x0 = (g.W - cs * Wd) / 2, y0 = 8, at = (s) => [x0 + (s % Wd + 0.5) * cs, y0 + (Math.floor(s / Wd) + 0.5) * cs];
+    for (let s = 0; s < 48; s++) { const x = x0 + (s % Wd) * cs, y = y0 + Math.floor(s / Wd) * cs;
+      g.box(x + 1, y + 1, cs - 2, cs - 2, { fill: isCliff(s) ? g.a("s8", 0.5) : "surface", stroke: mark.includes(s) ? "ink" : "grid", lw: mark.includes(s) ? 2.2 : 1, r: 3 }); }
+    g.text(x0 + 6 * cs, y0 + 3.5 * cs, "the cliff: −100", { size: 12, bold: true });
+    g.text(x0 + 0.5 * cs, y0 + 3.5 * cs, "start", { size: 10.5 }); g.text(x0 + 11.5 * cs, y0 + 3.5 * cs, "goal", { size: 10.5 });
+    mark.forEach((s, k) => { const [x, y] = at(s); g.text(x, y - cs * 0.32, k ? "S′" : "S", { size: 11, bold: true }); });
+    if (path) g.line(path.map(at), { color: pcol, lw: 3.5 });
+    if (agent) g.dot(agent[0], agent[1], 8, { tone: flash ? "s8" : "ink" });
+    return { cs, at, bottom: y0 + H * cs };
+  }
+  function qrow(g, y, s, vals, pick, lab) {
+    g.text(16, y, lab, { size: 12, bold: true, align: "left" });
+    vals.forEach((v, k) => g.chip(150 + k * ((g.W - 170) / 4), y, `${ARW[k]} ${AR[k]}: ${f1(v)}`, { tone: k === pick ? "accent" : "ink2", align: "left", size: 11 }));
+  }
+  const mv = (G, a, b, u) => { const [x1, y1] = G.at(a), [x2, y2] = G.at(b); return [g0(x1, x2, u), g0(y1, y2, u)]; }, g0 = (a, b, u) => a + (b - a) * u;
+  const steps = [
+    { how: 0, title: "In S choose A, take it, get R and S′", dur: 4,
+      text: `Q-values: the lab's trained SARSA learners. Next to the cliff, ε-greedy picks "right" (${A === gA ? "the greedy action" : "an exploring step; greedy is " + AR[gA]}). It costs $R=-1$ and lands in $S'$.`,
+      draw(g, p) { const G = grid(g, { mark: [S] }); const u = g.seg(p, 0.4, 0.75); grid(g, { mark: u > 0.5 ? [S, S1] : [S], agent: mv(G, S, S1, u) });
+        qrow(g, G.bottom + 26, S, q(S), A, "Q(S, ·)"); g.chip(16, G.bottom + 60, "R = −1", { tone: "s2", align: "left", alpha: g.seg(p, 0.75, 0.9) }); } },
+    { how: 1, title: "Choose A′ now, with the same policy", dur: 4,
+      text: `Before any update, the next action is drawn. With chance $1-\\epsilon=0.9$ it is the greedy "${AR[gA1]}"; here the other 10% struck and $A'$ = down (chance $\\epsilon/4$ = 2.5%). Now $S,A,R,S',A'$ are known.`,
+      draw(g, p) { const G = grid(g, { mark: [S, S1], agent: G0(g, S1) }); const [x, y] = G.at(S1);
+        g.arrow(x, y + 6, x, y + G.cs * 0.95, { p: g.seg(p, 0.4, 0.7), color: "s8", lw: 2.5 });
+        qrow(g, G.bottom + 26, S1, qs1, A1, "Q(S′, ·)");
+        ["S", "A", "R", "S′", "A′"].forEach((t, k) => g.chip(16 + k * 46, G.bottom + 62, t, { tone: "s1", align: "left", alpha: g.seg(p, 0.1 * k + 0.5, 0.1 * k + 0.6) })); } },
+    { how: 2, title: "Move Q(S,A) toward R + Q(S′,A′)", dur: 4.5,
+      text: `Target $=-1+Q(S',\\text{down})=${f1(tg[0])}$ (the lab uses $\\gamma=1$). With $\\alpha=${al}$: $Q(S,A)\\leftarrow ${f1(old)}+${al}\\,(${f1(tg[0])}-(${f1(old)}))=${f1(nw)}$. The slip toward the cliff is charged to the step that led next to it.`,
+      draw(g, p) { const G = grid(g, { mark: [S, S1], agent: G0(g, S1) });
+        const x0 = 60, w = g.W - 120, y = G.bottom + 50, lo = Math.min(tg[0], old) - 5, hi = Math.max(old, 0), X = (v) => x0 + ((v - lo) / (hi - lo)) * w;
+        g.line([[x0, y], [x0 + w, y]], { color: "axis", lw: 1 });
+        g.dot(X(tg[0]), y, 6, { tone: "s8", label: `target ${f1(tg[0])}`, lsize: 11 });
+        g.dot(X(old), y, 6, { tone: "ink2", label: `old ${f1(old)}`, lsize: 11 });
+        const u = g.seg(p, 0.3, 0.8); g.arrow(X(old), y - 12, X(g.lerp(old, nw, u)), y - 12, { p: u > 0 ? 1 : 0, color: "s1" });
+        g.dot(X(g.lerp(old, nw, u)), y, 7, { tone: "s1", alpha: u }); g.text(X(nw), y - 26, `new ${f1(nw)}`, { size: 11.5, bold: true, alpha: g.seg(p, 0.75, 0.9) }); } },
+    { how: 3, title: "Really take A′ and continue", dur: 4,
+      text: "SARSA must now take the action it promised: down, over the edge. That costs $-100$ and sends it back to the start, where the next pair $(S',A')$, $(S'',A'')$ is formed and updated the same way.",
+      draw(g, p) { const G = grid(g, {}); const u = g.seg(p, 0.1, 0.45), fell = p > 0.45, v = g.seg(p, 0.6, 0.95);
+        const pos = !fell ? mv(G, S1, S1 + 12, u) : mv(G, S1 + 12, START, v); grid(g, { agent: pos, flash: fell && v < 0.3 });
+        g.chip(16, G.bottom + 30, "R = −100, back to start", { tone: "s8", align: "left", alpha: g.seg(p, 0.45, 0.6) }); } },
+    { how: 4, title: "Three ways to value the next step", dur: 4.5,
+      text: `Same transition, three targets. SARSA uses the action really drawn: ${f1(tg[0])}. Expected SARSA averages over the policy: ${f1(tg[1])}. Q-learning takes the best: ${f1(tg[2])}, so it never feels the 10% of random steps.`,
+      draw(g, p) { const nm = ["SARSA: Q(S′,A′)", "Expected SARSA: average", "Q-learning: max"], lo = Math.min(...tg) * 1.1, x0 = 210, w = g.W - x0 - 30;
+        g.text(16, 26, "target R + … for this one transition", { size: 12.5, bold: true, align: "left" });
+        tg.forEach((v, k) => { const y = 60 + k * 56, u = g.seg(p, 0.15 * k, 0.3 + 0.15 * k), bw = (v / lo) * w * u;
+          g.text(16, y + 14, nm[k], { size: 12, align: "left", color: COL[k], bold: true });
+          g.box(x0, y, Math.max(2, bw), 28, { tone: COL[k], r: 4 }); g.text(x0 + bw + 8, y + 14, f1(v), { size: 12, mono: true, align: "left", alpha: u }); });
+        g.text(x0, 60 + 3 * 56 + 6, "longer bar = lower target", { size: 11, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Repeat for 500 episodes: different routes", dur: 4.5,
+      text: `After training, the greedy routes differ: SARSA ${paths[0].length - 1} steps, Expected SARSA ${paths[1].length - 1}, Q-learning ${paths[2].length - 1} along the edge. SARSA keeps distance because its own random steps are counted in its values.`,
+      draw(g, p) { const G = grid(g, {}); [2, 1, 0].forEach((k, j) => { const u = g.seg(p, 0.3 * j, 0.3 * j + 0.3), P = paths[k], n = Math.max(1, Math.round(u * (P.length - 1)));
+          if (u > 0) g.line(P.slice(0, n + 1).map((s) => { const [x, y] = G.at(s); return [x, y + (k - 1) * 5]; }), { color: COL[k], lw: 3.5 }); });
+        ALG.forEach((a, k) => g.chip(16 + k * ((g.W - 30) / 3), G.bottom + 30, `${a}: ${paths[k].length - 1} steps`, { tone: COL[k], align: "left" })); } },
+  ];
+  function G0(g, s) { const cs = Math.min((g.W - 20) / Wd, (g.H - 140) / H), x0 = (g.W - cs * Wd) / 2; return [x0 + (s % Wd + 0.5) * cs, 8 + (Math.floor(s / Wd) + 0.5) * cs]; }
+  L.flow({ title: "Watch SARSA make one update on the cliff", steps, height: (w) => Math.max(320, Math.min(380, w * 0.52)) });
+})();
 </script>
 </body></html>
