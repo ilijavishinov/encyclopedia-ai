@@ -112,5 +112,167 @@ function draw() {
   L.readout("#ro", { "points read": seen, "BIRCH summaries": lv.length, "points per summary": L.fmt(seen / Math.max(1, lv.length), 1), "tree levels": depth(root), "loss ÷ best: BIRCH": glob ? L.fmt(bl, 3) : "…", "mini-batch": mb.h.length ? L.fmt(mb.h[mb.h.length - 1][1] / opt, 3) : "…", "full k-means": L.fmt(fh[fh.length - 1][1], 3) });
 }
 gen(); runAll(); draw();
+
+// ---- mechanism flow: BIRCH on the lab's stream (T = 0.25, at most 4 entries per node), then mini-batch k-means updates with b = 8 (reuses the lab's data, CF helpers, insert and globalStep) ----
+(() => {
+  const T = 0.25, BN = 4, MB = 8, NB = 60, bd0 = bd, f2 = (v) => L.fmt(v, 2), AB = "ABCDEFGH";
+  const mkCF = (p) => ({ n: 1, x: p[0], y: p[1], ss: p[0] ** 2 + p[1] ** 2 }), copyCF = (e) => ({ n: e.n, x: e.x, y: e.y, ss: e.ss });
+  const clone = (list) => list.map((e) => (e.child ? { ...copyCF(e), child: clone(e.child) } : copyCF(e)));
+  const route = (list, p) => { const path = []; for (;;) { const ds = list.map((e) => Math.sqrt(sq(p, cen(e)))), b = L.argmin(ds); path.push({ b, ds }); if (list[b].child) list = list[b].child; else return path; } };
+  let rt = [], sp = null, ab = null;
+  for (let k = 0; k < N; k++) {
+    const p = X[k], look = k >= 12 && !ab && depth(rt) === 2;
+    const info = look ? (() => { const before = clone(rt), path = route(before, p), e = before[path[0].b].child[path[1].b]; return { k, p, before, path, e, R0: radius(e), R1: radius(add(copyCF(e), mkCF(p))) }; })() : null;
+    const two = insert(rt, mkCF(p), T, BN); if (two) rt = two;
+    if (info && depth(rt) === 2) { info.after = clone(rt);
+      if (!sp && info.R1 > T && rt.length === info.before.length + 1) sp = info;   // a point that opens a new summary and makes its leaf split
+      else if (sp && info.R1 <= T && info.e.n >= 2) ab = info; }                  // the next point absorbed by a summary with N >= 2
+  }
+  bd = bd0; // the lab counts its own distance computations in bd; the flow's run must not change that
+  const lv = leaves(rt), glob = globalStep(lv), gl = loss(glob) / opt;
+  // the overflowing leaf in the split example, and the lab's split rule (farthest pair as seeds)
+  const A0 = sp.path[0].b, mid = clone(sp.before), node = mid[A0]; node.child.push(mkCF(sp.p)); add(node, mkCF(sp.p));
+  const c5 = node.child.map(cen); let fa = 0, fb = 1, fd = -1;
+  for (let i = 0; i < c5.length; i++) for (let j = 0; j < i; j++) { const v = sq(c5[i], c5[j]); if (v > fd) { fd = v; fa = i; fb = j; } }
+  const seedOf = c5.map((c, i) => (i === fa || (i !== fb && sq(c, c5[fa]) < sq(c, c5[fb])) ? fa : fb));
+  const comb = add(copyCF(sp.e), mkCF(sp.p)), abNew = add(copyCF(ab.e), mkCF(ab.p));
+  // mini-batch k-means from the lab's starting centres, batches drawn like the lab (seed 9)
+  const R9 = L.Random(9), C = start.map((c) => c.slice()), cnt = new Array(K).fill(0), batches = [], ups = [];
+  for (let t = 0; t < NB; t++) { const pts = L.range(MB).map(() => X[R9.int(N)]), z = pts.map((p) => near(p, C)[0]);
+    pts.forEach((p, i) => { const j = z[i], n = ++cnt[j], from = C[j].slice(); C[j][0] += (p[0] - C[j][0]) / n; C[j][1] += (p[1] - C[j][1]) / n; if (t < 2) ups.push({ t, i, p, j, n, from, to: C[j].slice() }); });
+    batches.push({ pts, z, C: C.map((c) => c.slice()), cnt: cnt.slice() }); }
+  const pos = [start.map((c) => c.slice())]; ups.forEach((u) => { const P2 = pos[pos.length - 1].map((c) => c.slice()); P2[u.j] = u.to.slice(); pos.push(P2); });
+  const lossAt = [], lossOf = (nb) => (lossAt[nb] ??= loss(batches[nb - 1].C) / opt); // memo: each batch's loss is computed once
+  const l0 = loss(start) / opt, l1 = lossOf(1), l10 = lossOf(10), lN = lossOf(NB);
+  // drawing helpers
+  const pl = (g) => { const pw = g.W * 0.62 - 14, ph = g.H - 22, s = Math.min(pw / 4, ph / 2.8), cx = 10 + pw / 2, cy = 11 + ph / 2; return { s, X: (v) => cx + v * s, Y: (v) => cy - v * s, x0: cx - 2 * s, y0: cy - 1.4 * s, w: 4 * s, h: 2.8 * s }; };
+  const frame = (g) => { const q = pl(g); g.box(q.x0, q.y0, q.w, q.h, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); return q; };
+  const pts = (g, q, upto) => { for (let k = 0; k < upto; k++) g.dot(q.X(X[k][0]), q.Y(X[k][1]), 2.4, { tone: "ink2", alpha: 0.75 }); };
+  const allPts = (g, q, a = 0.16) => { const c = g.ctx; c.save(); c.globalAlpha = a; c.fillStyle = g.c("ink2"); for (let k = 0; k < N; k++) c.fillRect(q.X(X[k][0]) - 0.9, q.Y(X[k][1]) - 0.9, 1.8, 1.8); c.restore(); };
+  function cf(g, q, e, { tone = "s1", alpha = 1, rr = null, c0 = null } = {}) {
+    const [x, y] = c0 || cen(e), r = Math.max(3, (rr ?? radius(e)) * q.s), c = g.ctx; c.save(); c.globalAlpha = alpha; c.beginPath(); c.arc(q.X(x), q.Y(y), r, 0, 7);
+    c.fillStyle = g.a(tone, 0.16); c.fill(); c.strokeStyle = g.c(tone); c.lineWidth = 1.2 + Math.min(2.5, e.n / 3); c.stroke(); c.restore(); g.dot(q.X(x), q.Y(y), 2.2, { tone, alpha });
+  }
+  const dash = (g, q, c, r, tone, lw = 1.5) => { const x = g.ctx; x.save(); x.setLineDash([4, 3]); x.beginPath(); x.arc(q.X(c[0]), q.Y(c[1]), r * q.s, 0, 7); x.strokeStyle = g.c(tone); x.lineWidth = lw; x.stroke(); x.restore(); };
+  const tag = (g, x, y, s, tone = "ink") => { g.box(x - 8, y - 8, 16, 16, { fill: tone, stroke: tone, r: 3 }); g.text(x, y + 0.5, s, { size: 10.5, bold: true, color: "surface" }); };
+  const newP = (g, q, p, a = 1) => { g.dot(q.X(p[0]), q.Y(p[1]), 5, { tone: "accent", alpha: a }); g.ring(q.X(p[0]), q.Y(p[1]), 10, { tone: "accent", alpha: a }); };
+  function treeP(g, snap, { rootD = null, leafD = null, pick = [-1, -1], over = -1, pair = null, glow = [] } = {}) {
+    const rx = g.W * 0.62 + 10, rw = g.W - rx - 8, top = 46, gap = 10, nodes = snap.map((e) => e.child), rows = L.sum(nodes.map((c) => c.length));
+    const rh = Math.min(24, (g.H - top - 10 - gap * (nodes.length - 1)) / rows), bw1 = Math.min(74, rw * 0.37), bw2 = Math.min(100, rw * 0.5), x2 = rx + rw - bw2;
+    g.text(rx, 12, "CF tree", { size: 12.5, bold: true, align: "left" }); g.text(rx, 30, `root → leaf nodes (≤ ${BN} entries)`, { size: 10.5, color: "ink2", align: "left", max: rw });
+    let y = top;
+    nodes.forEach((ch, a) => {
+      const h = ch.length * rh, ym = y + h / 2, onA = pick[0] === a, gl2 = glow.includes(a);
+      g.box(x2 - 4, y - 3, bw2 + 8, h + 6, { fill: "surface", stroke: over === a ? "bad" : gl2 ? "accent" : "axis", r: 6, lw: over === a || gl2 ? 2 : 1 });
+      ch.forEach((e, k) => { const on = onA && pick[1] === k, d = onA && leafD ? leafD[k] : null, pr = pair && pair[0] === a && (pair[1] === k || pair[2] === k);
+        g.box(x2, y + k * rh + 1, bw2, rh - 2, { tone: on ? "accent" : pr ? "bad" : null, text: d != null ? `N=${e.n} · d ${f2(d)}` : `N=${e.n}`, size: 11, r: 4, bold: on, lw: pr ? 2 : 1.5 }); });
+      g.line([[rx + bw1, ym], [x2 - 4, ym]], { color: onA ? "accent" : "axis", lw: onA ? 2 : 1.2 });
+      g.box(rx, ym - 12, bw1, 24, { tone: onA ? "accent" : null, text: rootD ? `${AB[a]} · d ${f2(rootD[a])}` : `${AB[a]} · N=${snap[a].n}`, size: 11, r: 5 });
+      y += h + gap;
+    });
+  }
+  const panel = (g) => { const rx = g.W * 0.62 + 10; return { rx, rw: g.W - rx - 8 }; };
+  const centres = (g, q, Cs, r = 7) => Cs.forEach((c, j) => g.dot(q.X(c[0]), q.Y(c[1]), r, { tone: CL[j], stroke: "surface", lw: 1.5 }));
+  const steps = [
+    { how: 0, title: "Drop the new point down the tree", dur: 4.5,
+      text: `BIRCH reads the lab's points once, in order; here with $T=${T}$ and at most ${BN} entries per node. Point ${sp.k + 1} arrives. At the root it is compared with the centroids of ${sp.before.length} entries (distances ${sp.path[0].ds.map(f2).join(" and ")}) and goes into entry ${AB[A0]}. In that leaf node it meets ${sp.path[1].ds.length} summaries; the closest is ${f2(sp.path[1].ds[sp.path[1].b])} away.`,
+      draw(g, p) {
+        const q = frame(g), S = sp.before, b = sp.path[1].b, u1 = g.seg(p, 0.08, 0.4), u2 = g.seg(p, 0.5, 0.85), P = [q.X(sp.p[0]), q.Y(sp.p[1])];
+        pts(g, q, sp.k); S.forEach((e, a) => e.child.forEach((f, k) => cf(g, q, f, { tone: u2 > 0 && a === A0 && k === b ? "accent" : "s1", alpha: u1 >= 1 && a !== A0 ? 0.35 : 1 })));
+        S.forEach((e, a) => { const c = cen(e), on = a === A0; if (u1 > 0 && u2 === 0) g.line([P, [g.lerp(P[0], q.X(c[0]), u1), g.lerp(P[1], q.Y(c[1]), u1)]], { color: on && u1 >= 1 ? "accent" : "ink2", lw: on && u1 >= 1 ? 2.2 : 1.2, dash: on && u1 >= 1 ? null : [4, 3] }); tag(g, q.X(c[0]), q.Y(c[1]), AB[a], on && u1 >= 1 ? "accent" : "ink"); });
+        if (u2 > 0) S[A0].child.forEach((f, k) => { const c = cen(f); g.line([P, [g.lerp(P[0], q.X(c[0]), u2), g.lerp(P[1], q.Y(c[1]), u2)]], { color: k === b && u2 >= 1 ? "accent" : "ink2", lw: k === b && u2 >= 1 ? 2.2 : 1.2, dash: k === b && u2 >= 1 ? null : [4, 3] }); });
+        newP(g, q, sp.p);
+        treeP(g, S, { rootD: u1 > 0 ? sp.path[0].ds : null, leafD: u2 > 0 ? sp.path[1].ds : null, pick: [u1 >= 1 ? A0 : -1, u2 >= 1 ? b : -1] });
+      } },
+    { how: 1, title: "Too far: open a new summary, split the full node", dur: 5.5,
+      text: `Absorbing point ${sp.k + 1} would give that summary the radius $R=${f2(sp.R1)}>T=${T}$ (dashed red), so the point opens a new summary with $N=1$. Leaf node ${AB[A0]} now holds ${node.child.length} entries, one more than allowed, so it splits like a B-tree node: the two entries farthest apart become seeds, every other entry joins the nearer seed, and the root gets a new entry.`,
+      draw(g, p) {
+        const q = frame(g), u1 = g.seg(p, 0, 0.22), u2 = g.seg(p, 0.28, 0.42), u3 = g.seg(p, 0.48, 0.66), u4 = g.seg(p, 0.7, 0.8), u5 = g.seg(p, 0.86, 0.98);
+        pts(g, q, sp.k + 1);
+        const snap = u2 > 0 ? mid : sp.before; snap.forEach((e, a) => e.child.forEach((f) => cf(g, q, f, { alpha: u3 > 0 && a !== A0 ? 0.3 : 1 })));
+        if (u2 === 0) { cf(g, q, sp.e, { tone: "accent" }); dash(g, q, cen(comb), sp.R1 * u1, "bad", 2); dash(g, q, cen(comb), T, "ink2", 1.2);
+          if (u1 >= 1) g.text(q.X(cen(comb)[0]), q.Y(cen(comb)[1]) - sp.R1 * q.s - 10, `R would be ${f2(sp.R1)} > ${T}`, { size: 11, bold: true, color: "bad" }); }
+        if (u3 > 0) { const a = c5[fa], b = c5[fb]; g.line([[q.X(a[0]), q.Y(a[1])], [g.lerp(q.X(a[0]), q.X(b[0]), u3), g.lerp(q.Y(a[1]), q.Y(b[1]), u3)]], { color: "bad", lw: 2, dash: [6, 4] });
+          if (u3 >= 1) g.chip(g.lerp(q.X(a[0]), q.X(b[0]), 0.62), g.lerp(q.Y(a[1]), q.Y(b[1]), 0.62), "farthest pair", { tone: "bad", size: 11 }); }
+        if (u4 > 0) c5.forEach((c, i) => { if (i === fa || i === fb) return; const s = c5[seedOf[i]]; g.line([[q.X(c[0]), q.Y(c[1])], [q.X(s[0]), q.Y(s[1])]], { color: "ink", lw: 1.4, alpha: u4 }); });
+        newP(g, q, sp.p, u2 > 0 ? 0.5 : 1);
+        if (u5 > 0) treeP(g, sp.after, { glow: [A0, A0 + 1] });
+        else treeP(g, u2 > 0 ? mid : sp.before, { pick: u2 > 0 ? [-1, -1] : [A0, sp.path[1].b], over: u2 > 0 ? A0 : -1, pair: u3 > 0 ? [A0, fa, fb] : null });
+      } },
+    { how: 1, title: "Close enough: absorb by adding three numbers", dur: 4.5,
+      text: `Point ${ab.k + 1} goes down the same way and ends at a summary with $N=${ab.e.n}$. A summary stores only $(N,\\,\\mathrm{LS},\\,\\mathrm{SS})$, so absorbing a point is plain addition. The new radius $\\sqrt{\\mathrm{SS}/N-\\|\\mathrm{LS}/N\\|^2}=${f2(ab.R1)}\\le T$, so the point is absorbed and can be forgotten.`,
+      draw(g, p) {
+        const q = frame(g), u = g.seg(p, 0.15, 0.5), S = ab.before, c0 = cen(ab.e), c1 = cen(abNew), cc = [g.lerp(c0[0], c1[0], u), g.lerp(c0[1], c1[1], u)];
+        pts(g, q, ab.k); S.forEach((e) => e.child.forEach((f) => { if (f !== ab.e) cf(g, q, f, { alpha: 0.45 }); }));
+        cf(g, q, abNew, { tone: "accent", rr: g.lerp(ab.R0, ab.R1, u), c0: cc }); dash(g, q, c1, T, "ink2", 1.2);
+        g.line([[q.X(ab.p[0]), q.Y(ab.p[1])], [q.X(cc[0]), q.Y(cc[1])]], { color: "accent", lw: 1.6, alpha: 1 - u * 0.6 }); newP(g, q, ab.p, 1 - 0.6 * u);
+        g.text(q.X(c1[0]), q.Y(c1[1]) + T * q.s + 11, `T = ${T}`, { size: 10.5, color: "ink2" });
+        const { rx, rw } = panel(g), cx = [rx + 8, rx + 22, rx + 42, rx + 42 + Math.min(114, rw - 72)], fm = (v) => L.fmt(v, 2), row = (y, sgn, e, a = 1, bold = false) => {
+          g.text(cx[0], y, sgn, { size: 12, align: "left", alpha: a, bold }); g.text(cx[1], y, String(e.n), { size: 11, mono: true, align: "left", alpha: a, bold });
+          g.text(cx[2], y, `(${fm(e.x)}, ${fm(e.y)})`, { size: 11, mono: true, align: "left", alpha: a, bold }); g.text(cx[3], y, fm(e.ss), { size: 11, mono: true, align: "left", alpha: a, bold }); };
+        g.text(rx, 12, "the summary's three numbers", { size: 12, bold: true, align: "left", max: rw });
+        g.text(cx[1], 38, "N", { size: 11, color: "ink2", align: "left" }); g.text(cx[2], 38, "LS", { size: 11, color: "ink2", align: "left" }); g.text(cx[3], 38, "SS", { size: 11, color: "ink2", align: "left" });
+        row(60, "", ab.e); row(82, "+", mkCF(ab.p), g.seg(p, 0.05, 0.2)); g.line([[rx + 6, 95], [rx + rw - 4, 95]], { color: "axis", lw: 1, alpha: u }); row(110, "=", abNew, u, true);
+        const v = g.seg(p, 0.55, 0.75), w2 = g.seg(p, 0.8, 0.95);
+        g.text(rx, 146, `centre LS/N = (${fm(c1[0])}, ${fm(c1[1])})`, { size: 11.5, align: "left", alpha: v, max: rw });
+        g.text(rx, 170, `R: ${f2(ab.R0)} → ${f2(ab.R1)}`, { size: 12, align: "left", alpha: v, mono: true });
+        g.chip(rx, 200, `${f2(ab.R1)} ≤ T = ${T}: absorb`, { tone: "good", align: "left", alpha: w2 });
+      } },
+    { how: 2, title: "After the whole stream: cluster the summaries", dur: 4.5,
+      text: `All ${N.toLocaleString("en")} points have been read once. The tree holds just ${lv.length} summaries. A weighted k-means with $K=${K}$ runs on their ${lv.length} centroids, each counted $N$ times (the lab's global step). The result is as good as clustering every point: its loss is ${L.fmt(gl, 3)} × the best known.`,
+      draw(g, p) {
+        const q = frame(g), u = g.seg(p, 0.35, 0.6), v = g.seg(p, 0.55, 0.85); allPts(g, q);
+        lv.forEach((e) => cf(g, q, e, { tone: u > 0.5 ? CL[near(cen(e), glob)[0] % 8] : "s1" }));
+        glob.forEach((c) => { const x = q.X(c[0]), y = q.Y(c[1]); g.line([[x - 7, y - 7], [x + 7, y + 7]], { color: "ink", lw: 3, alpha: v }); g.line([[x - 7, y + 7], [x + 7, y - 7]], { color: "ink", lw: 3, alpha: v }); });
+        const { rx, rw } = panel(g);
+        g.text(rx, 12, "one pass, then a small problem", { size: 12, bold: true, align: "left", max: rw });
+        g.text(rx, 40, `${N.toLocaleString("en")} points read`, { size: 12, align: "left" });
+        g.text(rx, 62, `→ ${lv.length} summaries`, { size: 12, align: "left", bold: true });
+        g.text(rx, 84, `tree depth ${depth(rt)}, ≤ ${BN} entries`, { size: 11.5, align: "left", color: "ink2", max: rw });
+        g.wrap(rx, 108, `weighted k-means, K = ${K}, on ${lv.length} centroids (weight = N)`, rw, { size: 12, alpha: u, maxLines: 3 });
+        g.chip(rx, 178, `loss ÷ best = ${L.fmt(gl, 3)}`, { tone: "good", align: "left", alpha: v });
+        g.text(rx, 206, "× = final centres", { size: 11, align: "left", color: "ink2", alpha: v });
+      } },
+    { how: 3, title: "Mini-batch: draw b points, give each to its nearest centre", dur: 4,
+      text: `Mini-batch k-means starts from the lab's ${K} starting centres (k-means++). It draws a batch of $b=${MB}$ random points (the lab's default is 32) and gives each to its nearest centre. Only these ${MB} points are read in this round.`,
+      draw(g, p) {
+        const q = frame(g), B0 = batches[0]; allPts(g, q); centres(g, q, start);
+        B0.pts.forEach((x, i) => { const u = g.seg(p, 0.05 + 0.07 * i, 0.3 + 0.07 * i), c = start[B0.z[i]]; if (u <= 0) return;
+          g.dot(q.X(x[0]), q.Y(x[1]), 4.5, { tone: "ink", alpha: u }); g.ring(q.X(x[0]), q.Y(x[1]), 8, { tone: "ink", alpha: u });
+          g.arrow(q.X(x[0]), q.Y(x[1]), q.X(c[0]), q.Y(c[1]), { p: g.seg(p, 0.15 + 0.07 * i, 0.4 + 0.07 * i), color: CL[B0.z[i]], lw: 2 }); });
+        const { rx, rw } = panel(g); g.text(rx, 12, `batch 1: ${MB} random points`, { size: 12, bold: true, align: "left", max: rw });
+        B0.pts.forEach((x, i) => { const u = g.seg(p, 0.15 + 0.07 * i, 0.4 + 0.07 * i), y = 40 + i * 25; if (u <= 0) return;
+          g.text(rx, y, `point ${i + 1} →`, { size: 11.5, align: "left", alpha: u }); g.chip(rx + 72, y, `centre ${B0.z[i] + 1}`, { tone: CL[B0.z[i]], align: "left", alpha: u, size: 11 }); });
+      } },
+    { how: 4, title: "Move each centre by 1/(points it has received)", dur: 6.5,
+      text: `Each centre counts its points $n_c$ and steps towards every new point by $1/n_c$, so it is always the running mean of everything it has received. The first point a centre gets has step 1/1: the centre jumps right onto it and the good start is lost. Centres that already hold points take smaller steps: 1/2, 1/3, … Shown: the ${ups.length} updates of batches 1 and 2.`,
+      draw(g, p) {
+        const q = frame(g), U = ups.length, ph = Math.min(U - 0.001, g.seg(p, 0.02, 0.97) * U), k = Math.floor(ph), f = g.seg(ph - k, 0.25, 0.85), u = ups[k];
+        allPts(g, q); const now = pos[k].map((c) => c.slice()); now[u.j] = [g.lerp(u.from[0], u.to[0], f), g.lerp(u.from[1], u.to[1], f)];
+        start.forEach((c, j) => { g.ring(q.X(c[0]), q.Y(c[1]), 5, { tone: "ink2", lw: 1.2 }); g.line([[q.X(c[0]), q.Y(c[1])], [q.X(now[j][0]), q.Y(now[j][1])]], { color: "ink2", lw: 1, dash: [3, 3] }); });
+        batches[u.t].pts.forEach((x, i) => g.dot(q.X(x[0]), q.Y(x[1]), 3.5, { tone: "ink", alpha: i === u.i ? 1 : 0.45 }));
+        g.line([[q.X(u.p[0]), q.Y(u.p[1])], [q.X(u.from[0]), q.Y(u.from[1])]], { color: CL[u.j], lw: 1.6, dash: [5, 3] }); g.ring(q.X(u.p[0]), q.Y(u.p[1]), 8, { tone: "ink" });
+        centres(g, q, now);
+        const { rx, rw } = panel(g), list = ups.filter((v) => v.t === u.t); g.text(rx, 12, `batch ${u.t + 1}: one point at a time`, { size: 12, bold: true, align: "left", max: rw });
+        list.forEach((v, r) => { if (v.i > u.i) return; const y = 40 + r * 25, on = v.i === u.i;
+          g.chip(rx, y, `c${v.j + 1}`, { tone: CL[v.j], align: "left", size: 11 }); g.text(rx + 34, y, `n = ${v.n}, step 1/${v.n}`, { size: 11.5, align: "left", bold: on, mono: true, max: rw - 36 }); });
+      } },
+    { how: 4, title: "Repeat: steps shrink, the centres settle", dur: 5,
+      text: `Batch after batch the counts grow, so the steps shrink and the centres stop wandering. After ${NB} batches (${NB * MB} points, ${Math.round((100 * NB * MB) / N)}% of the data) the loss is ${L.fmt(lN, 3)} × the best known, against ${L.fmt(l1, 2)} after batch 1 and ${L.fmt(l10, 2)} after batch 10 (${L.fmt(l0, 2)} at the start). Full k-means reads all ${N.toLocaleString("en")} points for every single step.`,
+      draw(g, p) {
+        const q = frame(g), nb = Math.max(1, Math.round(g.seg(p, 0.02, 0.9) * NB)); allPts(g, q);
+        L.range(K).forEach((j) => { const tr = [start[j], ...batches.slice(0, nb).map((b) => b.C[j])].map((c) => [q.X(c[0]), q.Y(c[1])]); g.line(tr, { color: "ink", lw: 1.5 }); g.ring(tr[0][0], tr[0][1], 4.5, { tone: "ink", lw: 1.4 }); });
+        centres(g, q, batches[nb - 1].C);
+        const { rx, rw } = panel(g), cx = rx + 28, cw = rw - 36, cy = 44, ch = Math.min(150, g.H - 130);
+        g.text(rx, 12, `after batch ${nb}: step 1/n_c`, { size: 12, bold: true, align: "left", max: rw });
+        g.line([[cx, cy], [cx, cy + ch], [cx + cw, cy + ch]], { color: "axis", lw: 1 }); g.text(cx - 5, cy, "1", { size: 10.5, align: "right", color: "ink2" }); g.text(cx - 5, cy + ch, "0", { size: 10.5, align: "right", color: "ink2" });
+        g.text(cx + cw / 2, cy + ch + 13, `batch 1 … ${NB}`, { size: 10.5, color: "ink2" });
+        L.range(K).forEach((j) => g.line(batches.slice(0, nb).map((b, t) => [cx + (t / (NB - 1)) * cw, cy + ch - (b.cnt[j] ? 1 / b.cnt[j] : 1) * ch]), { color: CL[j], lw: 1.6 }));
+        const lb = lossOf(nb);
+        g.text(rx, cy + ch + 40, `loss ÷ best: ${L.fmt(lb, 3)}`, { size: 12, align: "left", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch BIRCH and mini-batch k-means run", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -119,5 +119,82 @@ function draw() {
 }
 gen(); init(); E(); draw();
 L.preview(ui.els.play, () => { E(); M(); const n = hist.length; return n < 300 && !(n > 2 && Math.abs(hist[n - 1] - hist[n - 2]) < 1e-6); }, () => { init(); E(); }, { draw, also: [ui.els.e, ui.els.m] });
+
+// ---- mechanism flow: EM on a fixed sample of the lab's "3 stretched clusters" (30 points each), K = 3, using the lab's own E(), M() and loglik() ----
+(() => {
+  const K = 3, NPC = 30, cols = ["s1", "s2", "s3"], f2 = (v) => v.toFixed(2), f3 = (v) => L.fmt(v, 3);
+  const mk = (sd) => { const R = L.Random(sd), P = [], t = [], blob = (n, mu, S, k) => { for (let i = 0; i < n; i++) { P.push(R.mvn2(mu, S)); t.push(k); } };
+    blob(NPC, [-0.5, 0.4], [[0.12, 0.08], [0.08, 0.07]], 0); blob(NPC, [0.45, 0.35], [[0.02, -0.025], [-0.025, 0.06]], 1); blob(NPC, [0.1, -0.55], [[0.15, 0], [0, 0.008]], 2);
+    const idx = L.range(K).map(() => R.int(P.length)); return { P, t, idx, G0: idx.map((i) => ({ pi: 1 / K, mu: P[i].slice(), S: [[0.05, 0], [0, 0.05]] })) }; };
+  const keep = { X, G, gam, hist }; let D = null, ST = null;   // the lab's state is swapped out while the flow runs its sample, then put back
+  try {
+    for (let sd = 1; sd < 80 && !D; sd++) {
+      const d = mk(sd); X = d.P; G = d.G0; hist = []; const st = [{ G, ll: loglik() }]; E(); st[0].gam = gam;
+      for (let it = 0; it < 100; it++) { M(); E(); st.push({ G, gam, ll: hist[hist.length - 1] }); const n = hist.length; if (n > 2 && Math.abs(hist[n - 1] - hist[n - 2]) < 1e-6) break; }
+      const fin = st[st.length - 1], own = L.range(K).map((k) => L.argmax(L.range(K).map((c) => L.sum(d.t.map((tc, i) => (tc === c ? fin.gam[i][k] : 0)))))), hit = L.mean(d.t.map((tc, i) => +(own[L.argmax(fin.gam[i])] === tc)));
+      if (new Set(d.idx.map((i) => d.t[i])).size === 2 && new Set(own).size === K && hit > 0.93 && st.length > 6 && st.length < 45) { D = { ...d, own, hit }; ST = st; }
+    }
+  } finally { ({ X, G, gam, hist } = keep); }
+  const P = D.P, n = P.length, T = ST.length - 1, ex = L.argmin(ST[0].gam.map((r) => Math.abs(Math.max(...r) - 0.62))), dens = ST[0].G.map((c) => c.pi * L.mvnPdf2(P[ex][0], P[ex][1], c.mu, c.S));
+  const Nk = L.range(K).map((k) => L.sum(ST[0].gam.map((r) => r[k]))), xs = P.map((p) => p[0]), ys = P.map((p) => p[1]), b = [Math.min(...xs) - 0.25, Math.max(...xs) + 0.25, Math.min(...ys) - 0.25, Math.max(...ys) + 0.25];
+  const lay = (g) => { const w = g.W * 0.6 - 12, h = g.H - 16, s = Math.min(w / (b[1] - b[0]), h / (b[3] - b[2])), ox = 8 + (w - s * (b[1] - b[0])) / 2, oy = 8 + (h - s * (b[3] - b[2])) / 2;
+    return { s, X: (v) => ox + (v - b[0]) * s, Y: (v) => oy + (b[3] - v) * s, rx: g.W * 0.6 + 8, rw: g.W * 0.4 - 18 }; };
+  function ell(g, m, mu, S, k, tone, { lw = 2.2, dash = null, alpha = 1 } = {}) {
+    const a = S[0][0], bb = S[0][1], c = S[1][1], tr = (a + c) / 2, dd = Math.sqrt(((a - c) / 2) ** 2 + bb * bb), th = 0.5 * Math.atan2(2 * bb, a - c), x = g.ctx;
+    x.save(); x.globalAlpha = alpha; x.beginPath(); x.ellipse(m.X(mu[0]), m.Y(mu[1]), k * Math.sqrt(tr + dd) * m.s, k * Math.sqrt(Math.max(1e-9, tr - dd)) * m.s, -th, 0, 2 * Math.PI); x.strokeStyle = g.c(tone); x.lineWidth = lw; if (dash) x.setLineDash(dash); x.stroke(); x.restore(); }
+  const lerpG = (A, B, u) => A.map((c, k) => ({ pi: c.pi + (B[k].pi - c.pi) * u, mu: [0, 1].map((q) => c.mu[q] + (B[k].mu[q] - c.mu[q]) * u), S: [0, 1].map((r) => [0, 1].map((q) => c.S[r][q] + (B[k].S[r][q] - c.S[r][q]) * u)) }));
+  function scene(g, Gs, gm, { ga = 1, mark = true, piLab = true } = {}) { // points coloured by their responsibility mix, as in the lab
+    const m = lay(g), cr = cols.map((c) => L.hex2rgb(g.c(c))), grey = L.hex2rgb(g.c("ink2"));
+    P.forEach((p, i) => { const c = gm ? [0, 1, 2].map((ch) => L.sum(gm[i].map((v, k) => v * cr[k][ch]))) : grey, cc = gm ? c.map((v, ch) => grey[ch] + (v - grey[ch]) * ga) : grey; g.dot(m.X(p[0]), m.Y(p[1]), 3.8, { fill: L.rgbStr(cc) }); });
+    Gs.forEach((c, k) => { ell(g, m, c.mu, c.S, 1, cols[k]); ell(g, m, c.mu, c.S, 2, cols[k], { lw: 1.4, dash: [5, 4] });
+      if (mark) { const x = m.X(c.mu[0]), y = m.Y(c.mu[1]); g.line([[x - 6, y], [x + 6, y]], { color: cols[k], lw: 2.4 }); g.line([[x, y - 6], [x, y + 6]], { color: cols[k], lw: 2.4 }); }
+      if (piLab) g.text(m.X(c.mu[0]) + 10, m.Y(c.mu[1]) - 12, `π=${f2(c.pi)}`, { size: 11.5, bold: true, align: "left" }); });
+    return m;
+  }
+  function llc(g, x, y, w, h, upto) { const v = ST.map((s) => s.ll), lo = Math.min(...v), hi = Math.max(...v), X1 = (t) => x + (t / T) * w, Y1 = (l) => y + h - ((l - lo) / (hi - lo || 1)) * h;
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis", lw: 1 }); g.text(x, y - 12, "log-likelihood per point", { size: 11, bold: true, color: "ink2", align: "left" });
+    const pts = v.slice(0, upto + 1).map((l, t) => [X1(t), Y1(l)]); g.line(pts, { color: "s1", lw: 2.2 }); pts.forEach(([a, c]) => g.dot(a, c, 2.6, { tone: "s1" }));
+    g.text(x - 4, y + 4, f2(hi), { size: 10.5, align: "right", color: "ink2" }); g.text(x - 4, y + h, f2(lo), { size: 10.5, align: "right", color: "ink2" }); g.text(x + w / 2, y + h + 12, "iteration", { size: 10.5, color: "ink2" }); }
+  const steps = [
+    { how: 0, title: "Guess K = 3 Gaussians", dur: 3.5,
+      text: `A fixed sample of the lab's "3 stretched clusters", 30 points each. As in the lab, each Gaussian starts at a random data point with covariance $0.05\\,I$ and weight $\\pi_k=1/3$. Here two of the three starts fall into the same cluster. Log-likelihood per point: ${f3(ST[0].ll)}.`,
+      draw(g, p) { const m = scene(g, ST[0].G, null, { piLab: false }); D.idx.forEach((i, k) => g.ring(m.X(P[i][0]), m.Y(P[i][1]), 8 + 6 * (1 - g.seg(p, 0, 0.5)), { tone: cols[k], lw: 2 }));
+        g.text(m.rx, 14, "start", { size: 12.5, bold: true, align: "left" }); g.text(m.rx, 40, "means: 3 random points", { size: 11.5, align: "left", max: m.rw }); g.text(m.rx, 60, "covariance: 0.05·I", { size: 11.5, align: "left" }); g.text(m.rx, 80, "weights: 1/3 each", { size: 11.5, align: "left" });
+        g.text(m.rx, 110, "solid: 1σ, dashed: 2σ", { size: 11, color: "ink2", align: "left", max: m.rw }); } },
+    { how: 1, title: "E-step: responsibilities", dur: 5,
+      text: `For every point, each Gaussian's weighted density $\\pi_k\\mathcal N(x\\mid\\mu_k,\\Sigma_k)$ is computed, and its share of the total is the responsibility $\\gamma_{ik}$. The ringed point gets (${dens.map((v) => (v < 1e-3 ? "≈0" : f3(v))).join(", ")}), so $\\gamma=(${ST[0].gam[ex].map(f2).join(",\\ ")})$. Point colours mix the component colours by $\\gamma$.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.55, 0.9), m = scene(g, ST[0].G, ST[0].gam, { ga: u, piLab: false }); g.ring(m.X(P[ex][0]), m.Y(P[ex][1]), 9, { tone: "ink", lw: 2.2 });
+        const { rx, rw } = m, bw = Math.min(30, (rw - 30) / 3), v1 = g.seg(p, 0.08, 0.35), v2 = g.seg(p, 0.35, 0.6), md = Math.max(...dens);
+        g.text(rx, 14, "the ringed point", { size: 12, bold: true, align: "left" });
+        g.text(rx, 40, "π·N(x | μ, Σ)", { size: 11, color: "ink2", align: "left" }); g.text(rx + rw / 2 + 6, 40, "share γ", { size: 11, color: "ink2", align: "left" });
+        L.range(K).forEach((k) => { const h1 = (dens[k] / md) * 80 * v1, h2 = ST[0].gam[ex][k] * 80 * v2, x1 = rx + k * (bw + 6), x2 = rx + rw / 2 + 6 + k * (bw + 6), y0 = 140;
+          g.ctx.save(); g.ctx.fillStyle = g.c(cols[k]); g.ctx.fillRect(x1, y0 - h1, bw, h1); g.ctx.fillRect(x2, y0 - h2, bw, h2); g.ctx.restore();
+          if (v1 > 0.9) g.text(x1 + bw / 2, y0 - h1 - 8, f2(dens[k]), { size: 10.5 }); if (v2 > 0.9) g.text(x2 + bw / 2, y0 - h2 - 8, f2(ST[0].gam[ex][k]), { size: 10.5, bold: true }); });
+        g.wrap(rx, 160, "γ = each bar ÷ the sum of the three", rw, { size: 11, color: "ink2", alpha: v2, maxLines: 2 });
+      } },
+    { how: 2, title: "M-step: refit every Gaussian with the responsibilities as weights", dur: 5,
+      text: `Each Gaussian gets $N_k=\\sum_i\\gamma_{ik}$ points' worth of data (${Nk.map((v) => v.toFixed(1)).join(", ")}), so $\\pi_k=N_k/${n}$. Its mean moves to the $\\gamma$-weighted mean of all points and its covariance to their $\\gamma$-weighted spread, so the ellipses stretch and turn.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.25, 0.8), m = scene(g, lerpG(ST[0].G, ST[1].G, u), ST[0].gam);
+        ST[0].G.forEach((c, k) => { const a = c.mu, bb = ST[1].G[k].mu; g.arrow(m.X(a[0]), m.Y(a[1]), m.X(bb[0]), m.Y(bb[1]), { p: g.seg(p, 0.1, 0.5), color: "ink", lw: 1.8 }); });
+        const { rx, rw } = m; g.text(rx, 14, "per Gaussian", { size: 12, bold: true, align: "left" });
+        ["", "N_k", "π_k"].forEach((s, q) => g.text(rx + q * (rw / 3), 40, s, { size: 11, color: "ink2", align: "left" }));
+        L.range(K).forEach((k) => { const yy = 64 + k * 24, a = g.seg(p, 0.05 + 0.1 * k, 0.25 + 0.1 * k); g.dot(rx + 6, yy, 6, { tone: cols[k], alpha: a }); g.text(rx + rw / 3, yy, Nk[k].toFixed(1), { size: 12, mono: true, align: "left", alpha: a }); g.text(rx + (2 * rw) / 3, yy, f2(ST[1].G[k].pi), { size: 12, mono: true, align: "left", alpha: a }); });
+        g.text(rx, 150, `log-likelihood: ${f3(ST[0].ll)} → ${f3(ST[1].ll)}`, { size: 11.5, align: "left", alpha: g.seg(p, 0.8, 0.95), max: rw });
+      } },
+    { how: 3, title: "Repeat E and M: the likelihood never goes down", dur: 6,
+      text: `Alternating the two steps, the two Gaussians that started in the same cluster pull apart, and each ellipse settles on one stretched cluster. Every iteration raises the log-likelihood or leaves it unchanged: ${f3(ST[0].ll)}, ${f3(ST[1].ll)}, ${f3(ST[2].ll)}, …`,
+      draw(g, p) {
+        const ph = Math.min(T - 1e-6, 1 + g.seg(p, 0.02, 0.92) * (T - 1)), t = Math.floor(ph), u = g.seg(ph - t, 0.1, 0.9), Gs = lerpG(ST[t].G, ST[Math.min(T, t + 1)].G, u);
+        const m = scene(g, Gs, ST[Math.min(T, t + (u > 0.5 ? 1 : 0))].gam); g.text(m.rx, 14, `iteration ${t + (u > 0.5 ? 1 : 0)}`, { size: 12.5, bold: true, align: "left" });
+        llc(g, m.rx + 30, 60, m.rw - 34, Math.min(130, g.H - 120), t + (u > 0.5 ? 1 : 0));
+      } },
+    { how: 3, title: "Converged", dur: 3.5,
+      text: `After ${T} iterations the log-likelihood stops changing (${f3(ST[T].ll)} per point). Each Gaussian has turned and stretched to fit one cluster, with weights ${ST[T].G.map((c) => f2(c.pi)).join(", ")}. Read as hard labels, ${Math.round(D.hit * 100)}% of the points are in their true cluster. A different start can end in a worse local optimum.`,
+      draw(g, p) { const m = scene(g, ST[T].G, ST[T].gam); g.text(m.rx, 14, `converged after ${T} iterations`, { size: 12, bold: true, align: "left", max: m.rw }); llc(g, m.rx + 30, 60, m.rw - 34, Math.min(130, g.H - 120), T); } },
+  ];
+  L.flow({ title: "Watch EM fit a Gaussian mixture", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

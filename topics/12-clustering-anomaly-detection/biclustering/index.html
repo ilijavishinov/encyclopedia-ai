@@ -98,5 +98,206 @@ function draw() {
     L.readout("#ro", { "block found": `${res.I.length} rows × ${res.J.length} columns`, "true rows recovered": `${hr} of 18`, "true columns recovered": `${hc} of 14`, "wrong rows + columns": res.I.length - hr + res.J.length - hc, "final misfit H": L.fmt(res.H, 3) }); }
 }
 run(); draw();
+
+// ---- mechanism flow: spectral co-clustering of a small 12 × 9 table, then Cheng–Church deletions on a 12 × 10 table (same recipes as the lab) ----
+(() => {
+  const K = 3, FR = 12, FC = 9, SIG = 3, f2 = (v) => v.toFixed(2); // every number shown here is positive
+  const heat = (u) => L.rgbStr(L.seq(L.clamp(u, 0, 1))), dheat = (u) => L.rgbStr(L.div(L.clamp(u, -1, 1)));
+  const lloyd = (P, C0) => { let C = C0.map((c) => c.slice()), z = null; const hist = [];
+    for (let it = 0; it < 30; it++) {
+      const z2 = P.map((q) => L.argmin(C.map((c) => L.dist2(q, c)))), same = z && z2.every((v, i) => v === z[i]); z = z2; hist.push({ C, z });
+      if (same) break;
+      C = C.map((c, k) => { const m = P.filter((_, i) => z[i] === k); return m.length ? [L.mean(m.map((q) => q[0])), L.mean(m.map((q) => q[1]))] : c; });
+    }
+    return hist; };
+  let B = null; // first seed whose small table is recovered exactly and whose k-means run changes twice before it settles
+  for (let sd = 1; sd < 150 && !B; sd++) {
+    const R = L.Random(sd * 7), sh = (a) => R.shuffle(a.slice());
+    const rt = sh(L.range(FR).map((i) => Math.floor((i * K) / FR))), ct = sh(L.range(FC).map((j) => Math.floor((j * K) / FC)));
+    const pr = rt.map(() => 0.5 + R.u()), pc = ct.map(() => 0.5 + R.u());
+    const M = rt.map((r, i) => ct.map((c, j) => pr[i] * pc[j] * R.exp(1) * (r === c ? 1 + SIG : 1)));
+    const dr = M.map(L.sum), dc = L.T(M).map(L.sum), Mn = M.map((r, i) => r.map((v, j) => v / Math.sqrt(dr[i] * dc[j])));
+    const { U, S, V } = L.svd(Mn), tot = Math.sqrt(L.sum(dr));
+    const P = [...dr.map((d, i) => [1, 2].map((c) => (U[c][i] / Math.sqrt(d)) * tot)), ...dc.map((d, j) => [1, 2].map((c) => (V[c][j] / Math.sqrt(d)) * tot))];
+    const R2 = L.Random(sd), st = []; while (st.length < K) { const q = R2.int(P.length); if (!st.includes(q)) st.push(q); }
+    const hist = lloyd(P, st.map((q) => P[q])), z = hist[hist.length - 1].z;
+    if (hist.length >= 4 && ari(z.slice(0, FR), rt) > 0.999 && ari(z.slice(FR), ct) > 0.999) B = { M, Mn, dr, dc, S, P, hist, z };
+  }
+  const first = []; B.z.forEach((k) => { if (!first.includes(k)) first.push(k); }); const nid = []; first.forEach((k, q) => (nid[k] = q)); // cluster ids in order of first appearance
+  B.hist.forEach((h) => { h.z = h.z.map((k) => nid[k]); h.C = first.map((k) => h.C[k]); }); B.z = B.z.map((k) => nid[k]);
+  const { M, Mn, dr, dc, S, P, hist } = B, zr = B.z.slice(0, FR), zc = B.z.slice(FR), T = hist.length;
+  const ro = L.range(FR).sort((a, b) => zr[a] - zr[b] || a - b), co = L.range(FC).sort((a, b) => zc[a] - zc[b] || a - b), rpos = [], cpos = [];
+  ro.forEach((i, q) => (rpos[i] = q)); co.forEach((j, q) => (cpos[j] = q));
+  const hiA = Math.max(...M.flat()) * 0.8, hiN = Math.max(...Mn.flat()) * 0.85;
+  let hc = [0, 0]; M.forEach((r, i) => r.forEach((v, j) => { if (v > M[hc[0]][hc[1]]) hc = [i, j]; }));
+  const moved = hist.map((h, t) => (t ? h.z.filter((k, i) => k !== hist[t - 1].z[i]).length : P.length));
+  const xs = P.map((q) => Math.abs(q[0])), ys = P.map((q) => Math.abs(q[1])), mx = Math.max(...xs) * 1.2, my = Math.max(...ys) * 1.2;
+  // Cheng–Church: one additive block hidden in noise; deletion phase with δ = 0.1
+  const CR = 12, CC = 10, BR = 6, BC = 5, DEL = 0.1;
+  const resid = (A2, I, J) => { const rm = I.map((i) => L.mean(J.map((j) => A2[i][j]))), cm = J.map((j) => L.mean(I.map((i) => A2[i][j]))), m = L.mean(rm);
+    const r2 = I.map((i, a) => J.map((j, b) => (A2[i][j] - rm[a] - cm[b] + m) ** 2)); return { H: L.mean(r2.map(L.mean)), row: r2.map(L.mean), col: J.map((_, b) => L.mean(r2.map((r) => r[b]))) }; };
+  let Q = null;
+  for (let sd = 1; sd < 80 && !Q; sd++) {
+    const R = L.Random(sd * 7), sh = (a) => R.shuffle(a.slice());
+    const rt = sh(L.range(CR).map((i) => +(i < BR))), ct = sh(L.range(CC).map((j) => +(j < BC))), re = rt.map(() => R.n()), ce = ct.map(() => R.n());
+    const A2 = rt.map((r, i) => ct.map((c, j) => (r && c ? (re[i] + ce[j]) * 0.75 + R.n(0, 0.25) : R.n(0, 1.1))));
+    let I = L.range(CR), J = L.range(CC); const tr = [];
+    for (;;) { const r = resid(A2, I, J), a = L.argmax(r.row), b = L.argmax(r.col), stop = r.H <= DEL || I.length < 3 || J.length < 3;
+      const del = stop ? null : r.row[a] >= r.col[b] ? { row: I[a], v: r.row[a] } : { col: J[b], v: r.col[b] };
+      tr.push({ I, J, H: r.H, row: r.row, col: r.col, del }); if (!del) break;
+      if (del.row != null) I = I.filter((i) => i !== del.row); else J = J.filter((j) => j !== del.col); }
+    const fin = tr[tr.length - 1], hr = fin.I.filter((i) => rt[i]).length, hk = fin.J.filter((j) => ct[j]).length;
+    if (hr === BR && hk === BC && fin.I.length + fin.J.length <= BR + BC + 1) Q = { A2, rt, ct, tr, fin, wrong: fin.I.length + fin.J.length - BR - BC };
+  }
+  const fin = Q.fin, d0 = Q.tr[0].del, rposC = [], cposC = [];
+  [...fin.I, ...L.range(CR).filter((i) => !fin.I.includes(i))].forEach((i, q) => (rposC[i] = q));
+  [...fin.J, ...L.range(CC).filter((j) => !fin.J.includes(j))].forEach((j, q) => (cposC[j] = q));
+  const what = (d) => (d.row != null ? `row ${d.row + 1}` : `column ${d.col + 1}`);
+  // drawing helpers
+  const lay = (g) => ({ cs: Math.floor(Math.min((g.W * 0.45 - 34) / FC, (g.H - 94) / FR)), x0: 30, y0: 26 });
+  const layC = (g) => ({ cs: Math.floor(Math.min((g.W * 0.5 - 34) / CC, (g.H - 94) / CR)), x0: 30, y0: 26 });
+  function cells(g, x0, y0, cs, Mv, col, { rowAt = (i) => i, colAt = (j) => j, a = () => 1 } = {}) {
+    const c = g.ctx; c.save();
+    Mv.forEach((r, i) => r.forEach((v, j) => { const al = a(i, j); if (al <= 0) return; c.globalAlpha = al; c.fillStyle = col(v, i, j); c.fillRect(x0 + colAt(j) * cs, y0 + rowAt(i) * cs, cs - 1, cs - 1); }));
+    c.restore();
+  }
+  function names(g, x0, y0, cs, nr, nc, rn, cn, { rowAt = (i) => i, colAt = (j) => j, ra = () => 1, ca = () => 1 } = {}) {
+    for (let i = 0; i < nr; i++) g.text(x0 - 4, y0 + (rowAt(i) + 0.5) * cs, rn(i), { size: 10.5, align: "right", color: "ink2", alpha: ra(i) });
+    for (let j = 0; j < nc; j++) g.text(x0 + (colAt(j) + 0.5) * cs, y0 - 9, cn(j), { size: 10.5, color: "ink2", alpha: ca(j) });
+  }
+  const outline = (g, x, y, w, h, tone = "ink", lw = 2) => { const c = g.ctx; c.save(); c.strokeStyle = g.c(tone); c.lineWidth = lw; c.strokeRect(x, y, w, h); c.restore(); };
+  const cross = (g, x, y, s, tone, alpha = 1) => { g.line([[x - s, y - s], [x + s, y + s]], { color: tone, lw: 2.2, alpha }); g.line([[x - s, y + s], [x + s, y - s]], { color: tone, lw: 2.2, alpha }); };
+  const mapB = (g) => [g.W * 0.42, 12, g.W * 0.58 - 14, g.H - 30];
+  const mapAt = (b, q) => [b[0] + b[2] / 2 + (q[0] / mx) * (b[2] / 2), b[1] + b[3] / 2 - (q[1] / my) * (b[3] / 2)];
+  function map(g, b, { zs = null, alpha = () => 1, C = null, rings = [] } = {}) {
+    g.box(b[0], b[1], b[2], b[3], { fill: "surface", stroke: "grid", r: 6, lw: 1 });
+    g.line([[b[0], b[1] + b[3] / 2], [b[0] + b[2], b[1] + b[3] / 2]], { color: "grid", lw: 1 }); g.line([[b[0] + b[2] / 2, b[1]], [b[0] + b[2] / 2, b[1] + b[3]]], { color: "grid", lw: 1 });
+    g.text(b[0] + b[2] - 6, b[1] + b[3] / 2 + 10, "2nd vector →", { size: 10.5, align: "right", color: "ink2" }); g.text(b[0] + b[2] / 2 + 6, b[1] + 10, "↑ 3rd vector", { size: 10.5, align: "left", color: "ink2" });
+    P.forEach((q, k) => { const [x, y] = mapAt(b, q), a = alpha(k), tone = zs ? CL[zs[k]] : "ink2"; if (k < FR) g.dot(x, y, 5, { tone, alpha: a }); else cross(g, x, y, 4.5, tone, a); });
+    rings.forEach((k) => { const [x, y] = mapAt(b, P[k]); g.ring(x, y, 9, { tone: "ink", lw: 1.6 }); });
+    if (C) C.forEach((c, k) => { const [x, y] = mapAt(b, c); g.ring(x, y, 11, { tone: CL[k], lw: 2.6 }); g.line([[x - 6, y], [x + 6, y]], { color: CL[k], lw: 2.4 }); g.line([[x, y - 6], [x, y + 6]], { color: CL[k], lw: 2.4 }); });
+  }
+  const un = (i) => "u" + (i + 1), fn = (j) => "f" + (j + 1);
+  const sw = (m) => (m > 1 ? `${m} points switch` : `${m} point switches`), roundsTxt = moved.slice(1).map((m, k) => (m ? `${sw(m)} in round ${k + 2}` : `none in round ${k + 2}`)).join(", ");
+  const steps = [
+    { how: 0, title: "Read the table as a network", dur: 4,
+      text: `A small table built with the lab's recipe: ${FR} users × ${FC} films with ${K} hidden blocks (block strength ${SIG}; a table this small needs a strong signal). Rows and columns are shuffled, so no pattern shows. Spectral co-clustering treats it as a network: each entry is the strength of the link between a user and a film.`,
+      draw(g, p) {
+        const { cs, x0, y0 } = lay(g); names(g, x0, y0, cs, FR, FC, un, fn); cells(g, x0, y0, cs, M, (v) => heat(v / hiA));
+        const gx1 = x0 + FC * cs + 64, gx2 = g.W - 44, ry = (i) => y0 + (i + 0.5) * cs, cy = (j) => y0 + (j + 0.5) * ((FR * cs) / FC), k = g.seg(p, 0.05, 0.85) * FR;
+        for (let i = 0; i < FR; i++) { const u = L.clamp(k - i, 0, 1); if (u <= 0) continue;
+          for (let j = 0; j < FC; j++) { const w = Math.min(1, M[i][j] / hiA); g.line([[gx1, ry(i)], [g.lerp(gx1, gx2, u), g.lerp(ry(i), cy(j), u)]], { color: "s1", lw: 0.5 + 3 * w * w, alpha: 0.1 + 0.75 * w * w }); } }
+        for (let i = 0; i < FR; i++) { g.line([[x0 + FC * cs + 6, ry(i)], [gx1 - 9, ry(i)]], { color: "grid", lw: 1, dash: [2, 3] }); g.dot(gx1, ry(i), 5, { tone: "ink2" }); }
+        for (let j = 0; j < FC; j++) { cross(g, gx2, cy(j), 4.5, "ink2"); g.text(gx2 + 10, cy(j), fn(j), { size: 10.5, align: "left", color: "ink2" }); }
+        g.text(gx1, y0 - 9, "users", { size: 11, bold: true }); g.text(gx2, y0 - 9, "films", { size: 11, bold: true });
+        g.text((gx1 + gx2) / 2, y0 + FR * cs + 16, "thicker line = larger entry", { size: 10.5, color: "ink2", alpha: g.seg(p, 0.6, 0.85) });
+      } },
+    { how: 1, title: "Divide by the row and column totals", dur: 4.5,
+      text: `Every entry is divided by $\\sqrt{\\text{row total}\\cdot\\text{column total}}$. The largest entry, ${f2(M[hc[0]][hc[1]])}, sits in row ${un(hc[0])} (total ${f2(dr[hc[0]])}) and column ${fn(hc[1])} (total ${f2(dc[hc[1]])}): $${f2(M[hc[0]][hc[1]])}/\\sqrt{${f2(dr[hc[0]])}\\cdot${f2(dc[hc[1]])}}=${f2(Mn[hc[0]][hc[1]])}$. Busy users and popular films no longer dominate the colours.`,
+      draw(g, p) {
+        const { cs, x0, y0 } = lay(g), u = g.seg(p, 0.5, 0.85), gb = g.seg(p, 0.05, 0.4), mr = Math.max(...dr), mc = Math.max(...dc), bx = x0 + FC * cs + 6, by = y0 + FR * cs + 5, bw = 52, bh = Math.max(22, g.H - by - 24);
+        names(g, x0, y0, cs, FR, FC, un, fn); cells(g, x0, y0, cs, M, (v, i, j) => heat(g.lerp(v / hiA, Mn[i][j] / hiN, u)));
+        outline(g, x0 + hc[1] * cs - 1, y0 + hc[0] * cs - 1, cs + 1, cs + 1, "ink", 2.2);
+        const c = g.ctx; c.save();
+        dr.forEach((d, i) => { c.fillStyle = g.a(i === hc[0] ? "accent" : "ink2", i === hc[0] ? 0.9 : 0.45); c.fillRect(bx, y0 + i * cs + 3, bw * (d / mr) * gb, cs - 7); });
+        dc.forEach((d, j) => { c.fillStyle = g.a(j === hc[1] ? "accent" : "ink2", j === hc[1] ? 0.9 : 0.45); c.fillRect(x0 + j * cs + 3, by, cs - 7, bh * (d / mc) * gb); });
+        c.restore();
+        g.text(bx, y0 - 9, "row totals", { size: 10.5, align: "left", color: "ink2", alpha: gb }); g.text(x0 + FC * cs + 6, by + 10, "← column totals", { size: 10.5, align: "left", color: "ink2", alpha: gb });
+        const tx = bx + bw + 22, a = M[hc[0]][hc[1]], r1 = g.seg(p, 0.3, 0.5), r2 = g.seg(p, 0.6, 0.8);
+        g.text(tx, y0 + 6, "one entry", { size: 12.5, bold: true, align: "left" });
+        g.text(tx, y0 + 32, `entry  ${f2(a)}`, { size: 12.5, align: "left", mono: true });
+        g.text(tx, y0 + 54, `row total  ${f2(dr[hc[0]])}`, { size: 12.5, align: "left", mono: true, alpha: r1 });
+        g.text(tx, y0 + 76, `column total  ${f2(dc[hc[1]])}`, { size: 12.5, align: "left", mono: true, alpha: r1 });
+        g.text(tx, y0 + 106, `${f2(a)} / √(${f2(dr[hc[0]])} × ${f2(dc[hc[1]])})`, { size: 12.5, align: "left", mono: true, alpha: r2, max: g.W - tx - 8 });
+        g.chip(tx, y0 + 132, `= ${f2(Mn[hc[0]][hc[1]])}`, { tone: "accent", align: "left", alpha: r2, mono: true, size: 12.5 });
+        g.wrap(tx, y0 + 160, "colours switch from raw to normalised values", g.W - tx - 10, { size: 11, color: "ink2", alpha: u, maxLines: 3 });
+      } },
+    { how: 2, title: "Singular vectors give everyone a position", dur: 4.5,
+      text: `The SVD of the normalised table. The first singular value is exactly 1 and only says that everything is connected, so it is skipped. The next two, ${f2(S[1])} and ${f2(S[2])}, stand out from the noise (${f2(S[3])} and below). Their vectors give each user (dot) and each film (cross) a position in one shared map, and a user lands near the films it rates highly.`,
+      draw(g, p) {
+        const sx = 16, sw = g.W * 0.42 - 40, sy = 46, sh = g.H - 130, n = S.length, bw = sw / n;
+        g.text(sx, 18, "singular values", { size: 12.5, bold: true, align: "left" });
+        S.forEach((s, k) => { const u = g.seg(p, 0.03 + 0.03 * k, 0.25 + 0.03 * k), bh = (s / S[0]) * sh * u, tone = k === 0 ? "axis" : k < 3 ? "accent" : "ink2";
+          const c = g.ctx; c.save(); c.fillStyle = g.a(tone, k === 0 ? 0.55 : 0.85); g.rrect(sx + k * bw + 3, sy + sh - bh, bw - 6, bh, 3); c.fill(); c.restore();
+          g.text(sx + (k + 0.5) * bw, sy + sh + 11, "σ" + (k + 1), { size: 10.5, color: "ink2" });
+          if (u > 0.9) g.text(sx + (k + 0.5) * bw, sy + sh - bh - 9, f2(s), { size: 10.5, color: k && k < 3 ? "ink" : "ink2", bold: k > 0 && k < 3, max: bw + 2 }); });
+        g.text(sx + 0.5 * bw, sy + sh + 28, "skip", { size: 11, color: "ink2", alpha: g.seg(p, 0.3, 0.45) });
+        g.text(sx + 2 * bw, sy + sh + 28, "→ map", { size: 11, bold: true, color: "accent-ink", alpha: g.seg(p, 0.3, 0.45) });
+        g.text(sx + 6 * bw, sy + sh + 28, "noise", { size: 11, color: "ink2", alpha: g.seg(p, 0.3, 0.45) });
+        map(g, mapB(g), { alpha: (k) => g.seg(p, 0.4 + 0.022 * k, 0.5 + 0.022 * k) });
+      } },
+    { how: 3, title: "k-means on users and films together", dur: 6,
+      text: `k-means with $K=3$ runs on all ${P.length} points at once (${FR} users + ${FC} films), starting from three random points. Each round gives every point to its nearest centre, then moves each centre to the mean of its points: ${roundsTxt}, so it stops.`,
+      draw(g, p) {
+        const ph = Math.min(T - 0.001, g.seg(p, 0.02, 0.96) * T), t = Math.floor(ph), f = ph - t, mv = g.seg(f, 0.5, 0.95);
+        const z = f < 0.25 ? (t ? hist[t - 1].z : null) : hist[t].z;
+        const C = t < T - 1 ? hist[t].C.map((c, k) => [g.lerp(c[0], hist[t + 1].C[k][0], mv), g.lerp(c[1], hist[t + 1].C[k][1], mv)]) : hist[t].C;
+        const rings = t && f >= 0.25 ? L.range(P.length).filter((i) => hist[t].z[i] !== hist[t - 1].z[i]) : [];
+        map(g, mapB(g), { zs: z, C, rings });
+        g.text(16, 18, "rounds", { size: 12.5, bold: true, align: "left" });
+        hist.forEach((h, r) => { if (r > t || (r === t && f < 0.25)) return; const y = 46 + r * 26;
+          g.chip(16, y, `round ${r + 1}`, { tone: r === t ? "accent" : "ink2", align: "left", size: 11 });
+          g.text(86, y, r === 0 ? "first assignment" : moved[r] ? sw(moved[r]) : "no change: stop", { size: 11.5, align: "left", max: g.W * 0.42 - 96 }); });
+        const ly = g.H - 44; g.dot(22, ly, 5, { tone: "ink2" }); g.text(32, ly, "user", { size: 11, align: "left", color: "ink2" }); cross(g, 82, ly, 4.5, "ink2"); g.text(92, ly, "film", { size: 11, align: "left", color: "ink2" });
+        g.ring(22, ly + 22, 8, { tone: "ink2", lw: 2 }); g.text(36, ly + 22, "centre", { size: 11, align: "left", color: "ink2" });
+      } },
+    { how: 3, title: "Sort by cluster: the blocks appear", dur: 4,
+      text: `Rows and columns are reordered by their cluster. Each cluster is a block: a set of users together with the films they share. In this small table all ${FR} users and all ${FC} films land in their true block (ARI 1.00 for rows and for columns).`,
+      draw(g, p) {
+        const { cs, x0, y0 } = lay(g), e = g.seg(p, 0.1, 0.65), rowAt = (i) => g.lerp(i, rpos[i], e), colAt = (j) => g.lerp(j, cpos[j], e);
+        names(g, x0, y0, cs, FR, FC, un, fn, { rowAt, colAt }); cells(g, x0, y0, cs, M, (v) => heat(v / hiA), { rowAt, colAt });
+        for (let i = 0; i < FR; i++) g.dot(x0 + FC * cs + 9, y0 + (rowAt(i) + 0.5) * cs, 4.5, { tone: CL[zr[i]] });
+        for (let j = 0; j < FC; j++) cross(g, x0 + (colAt(j) + 0.5) * cs, y0 + FR * cs + 10, 4, CL[zc[j]]);
+        const fa = g.seg(p, 0.7, 0.9); let yy = 0, xx = 0;
+        L.range(K).forEach((k) => { const a = zr.filter((z) => z === k).length, b = zc.filter((z) => z === k).length;
+          if (fa > 0) { g.ctx.save(); g.ctx.globalAlpha = fa; outline(g, x0 + xx * cs - 1.5, y0 + yy * cs - 1.5, b * cs + 2, a * cs + 2, CL[k], 3); g.ctx.restore(); }
+          const ty = y0 + 8 + k * 64, tx = x0 + FC * cs + 30;
+          g.chip(tx, ty, `block ${k + 1}: ${a} users × ${b} films`, { tone: CL[k], align: "left", alpha: fa });
+          g.wrap(tx, ty + 14, ro.filter((i) => zr[i] === k).map(un).join(" ") + "  +  " + co.filter((j) => zc[j] === k).map(fn).join(" "), g.W - tx - 10, { size: 11, color: "ink2", alpha: fa, maxLines: 2 });
+          yy += a; xx += b; });
+      } },
+    { how: 4, title: "Cheng–Church: measure the misfit of every row and column", dur: 4.5,
+      text: `A different task: one additive block (${BR} rows × ${BC} columns) is hidden in a ${CR} × ${CC} table of noise. Cheng–Church starts with the whole table: its mean squared residue is $H=${f2(Q.tr[0].H)}$, far above $\\delta=${DEL}$. The average squared residue of every row and every column is computed; the worst fit is ${what(d0)} (${f2(d0.v)}).`,
+      draw(g, p) {
+        const { cs, x0, y0 } = layC(g), s = Q.tr[0], mm = Math.max(...s.row, ...s.col), gb = g.seg(p, 0.1, 0.55), hw = g.seg(p, 0.65, 0.85), bx = x0 + CC * cs + 6, bw = 70, by = y0 + CR * cs + 5, bh = Math.max(22, g.H - by - 24);
+        names(g, x0, y0, cs, CR, CC, (i) => String(i + 1), (j) => String(j + 1)); cells(g, x0, y0, cs, Q.A2, (v) => dheat(v / 2.6));
+        const c = g.ctx; c.save();
+        s.row.forEach((v, i) => { const on = d0.row === i && hw > 0; c.fillStyle = g.a(on ? "bad" : "ink2", on ? 0.9 : 0.45); c.fillRect(bx, y0 + i * cs + 3, bw * (v / mm) * gb, cs - 7); });
+        s.col.forEach((v, j) => { const on = d0.col === j && hw > 0; c.fillStyle = g.a(on ? "bad" : "ink2", on ? 0.9 : 0.45); c.fillRect(x0 + j * cs + 3, by, cs - 7, bh * (v / mm) * gb); });
+        c.restore();
+        g.text(bx, y0 - 9, "row misfit", { size: 10.5, align: "left", color: "ink2", alpha: gb }); g.text(x0 + CC * cs + 6, by + 10, "← column misfit", { size: 10.5, align: "left", color: "ink2", alpha: gb });
+        if (hw > 0) { g.ctx.save(); g.ctx.globalAlpha = hw; if (d0.row != null) outline(g, x0 - 1, y0 + d0.row * cs - 1, CC * cs + 1, cs + 1, "bad", 2.5); else outline(g, x0 + d0.col * cs - 1, y0 - 1, cs + 1, CR * cs + 1, "bad", 2.5); g.ctx.restore(); }
+        const tx = bx + bw + 24;
+        g.text(tx, y0 + 6, "whole table", { size: 12.5, bold: true, align: "left" });
+        g.text(tx, y0 + 32, `H = ${f2(s.H)}`, { size: 13, align: "left", mono: true, bold: true });
+        g.text(tx, y0 + 54, `δ = ${DEL}`, { size: 12.5, align: "left", mono: true, color: "ink2" });
+        g.text(tx, y0 + 86, `worst: ${what(d0)}`, { size: 12.5, align: "left", alpha: hw, max: g.W - tx - 8 });
+        g.text(tx, y0 + 106, `misfit ${f2(d0.v)}`, { size: 12.5, align: "left", mono: true, alpha: hw });
+        g.chip(tx, y0 + 134, "delete it", { tone: "bad", align: "left", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 4, title: "Delete the worst, recompute, repeat until H ≤ δ", dur: 6,
+      text: `After every deletion the residues are recomputed and the next worst row or column goes. ${Q.tr.length - 1} deletions bring $H$ from ${f2(Q.tr[0].H)} down to ${f2(fin.H)}, below $\\delta$. What is left, ${fin.I.length} × ${fin.J.length}, contains all ${BR} hidden rows and all ${BC} hidden columns${Q.wrong ? ` plus ${Q.wrong} wrong pick` : ""}. (The lab also runs a short add-back pass afterwards.)`,
+      draw(g, p) {
+        const { cs, x0, y0 } = layC(g), n = Q.tr.length, u = g.seg(p, 0, 0.72) * (n - 1), k = Math.min(n - 1, Math.floor(u)), s = Q.tr[k], e = g.seg(p, 0.78, 0.95);
+        const inI = new Set(s.I), inJ = new Set(s.J), rowAt = (i) => g.lerp(i, rposC[i], e), colAt = (j) => g.lerp(j, cposC[j], e);
+        names(g, x0, y0, cs, CR, CC, (i) => String(i + 1), (j) => String(j + 1), { rowAt, colAt, ra: (i) => (inI.has(i) ? 1 : 0.3), ca: (j) => (inJ.has(j) ? 1 : 0.3) });
+        cells(g, x0, y0, cs, Q.A2, (v) => dheat(v / 2.6), { rowAt, colAt, a: (i, j) => (inI.has(i) && inJ.has(j) ? 1 : 0.13) });
+        if (s.del && e === 0) { if (s.del.row != null) outline(g, x0 - 1, y0 + rowAt(s.del.row) * cs - 1, CC * cs + 1, cs + 1, "bad", 2.5); else outline(g, x0 + colAt(s.del.col) * cs - 1, y0 - 1, cs + 1, CR * cs + 1, "bad", 2.5); }
+        if (e > 0) { g.ctx.save(); g.ctx.globalAlpha = e; outline(g, x0 - 1.5, y0 - 1.5, fin.J.length * cs + 2, fin.I.length * cs + 2, "s3", 3); g.ctx.restore(); }
+        const px = x0 + CC * cs + 46, pw = g.W - px - 16, py = y0 + 26, ph = Math.min(CR * cs - 60, g.H - py - 70), H0 = Q.tr[0].H * 1.08;
+        const X = (q) => px + (q / (n - 1)) * pw, Y = (h) => py + ph - (h / H0) * ph;
+        g.text(px, y0 + 4, "misfit H of what is left", { size: 12, bold: true, align: "left", max: pw });
+        g.line([[px, py], [px, py + ph], [px + pw, py + ph]], { color: "axis", lw: 1.2 });
+        g.line([[px, Y(DEL)], [px + pw, Y(DEL)]], { color: "s2", lw: 1.6, dash: [5, 4] }); g.text(px + 6, Y(DEL) - 9, `δ = ${DEL}`, { size: 10.5, align: "left", color: "ink2" });
+        const pts = Q.tr.slice(0, k + 1).map((q, i) => [X(i), Y(q.H)]); if (k < n - 1) pts.push([g.lerp(X(k), X(k + 1), u - k), g.lerp(Y(s.H), Y(Q.tr[k + 1].H), u - k)]);
+        g.line(pts, { color: "s1", lw: 2.4 }); g.dot(...pts[pts.length - 1], 4.5, { tone: "s1" });
+        g.text(px - 6, py, f2(Q.tr[0].H * 1.08), { size: 10.5, align: "right", color: "ink2" }); g.text(px - 6, py + ph, "0", { size: 10.5, align: "right", color: "ink2" });
+        g.text(px + pw / 2, py + ph + 14, "rows and columns deleted", { size: 10.5, color: "ink2" });
+        g.text(px, py + ph + 38, s.del ? `${k} deleted; next: ${what(s.del)}` : `stop: H = ${f2(s.H)} ≤ δ`, { size: 12, align: "left", bold: !s.del, max: pw });
+        g.text(px, py + ph + 58, `${s.I.length} × ${s.J.length} left`, { size: 12, align: "left", color: "ink2", max: pw });
+      } },
+  ];
+  L.flow({ title: "Watch biclustering run: spectral co-clustering, then Cheng–Church", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -114,5 +114,107 @@ function draw() {
   const last = hist[hist.length - 1]; L.readout("#ro", { "raw k-means": L.pct(rawAcc, 0), ...(ui.v.how === "dec" ? { "autoencoder + k-means": aeAcc === null ? "…" : L.pct(aeAcc, 0) } : {}), "deep clustering": isFinite(last.acc) ? L.pct(last.acc, 0) : "…", "largest cluster": L.pct(share, 0), loss: L.fmt(last.l, 3), step });
 }
 gen(); init(); finish(); draw();
+
+// ---- mechanism flow: DEC on the lab's 180 signals (codes, soft assignments, sharpened targets, training), then SwAV's balanced codes on a toy batch ----
+(() => {
+  const keep = { enc, dec, C, Cm, Cv, ct, step, hist, R, MAX, aeAcc }; // the lab's trained state: the flow replays the same seeded DEC run to take snapshots, then puts it back
+  const snap = () => ({ Z: X.map((x) => enc.forward(x).slice()), C: C.map((c) => c.slice()), step });
+  init(); train(PRE); const S0 = snap(); train(20); const S1 = snap(); train(MAX - step); const S2 = snap();
+  ({ enc, dec, C, Cm, Cv, ct, step, hist, R, MAX, aeAcc } = keep);
+  const pc = (v) => L.pct(v, 0), f2 = (v) => v.toFixed(2);
+  const qOf = (S) => S.Z.map((z) => { const w = S.C.map((c) => 1 / (1 + (z[0] - c[0]) ** 2 + (z[1] - c[1]) ** 2)), s = L.sum(w); return { w, q: w.map((v) => v / s) }; });
+  const tgt = (Q) => { const f = L.range(K).map((j) => L.sum(Q.map((r) => r.q[j]))); return { f, P: Q.map((r) => { const t = r.q.map((v, j) => (v * v) / f[j]), s = L.sum(t); return t.map((v) => v / s); }) }; };
+  const KLof = (Q, P) => L.mean(Q.map((r, i) => L.sum(P[i].map((p, j) => p * Math.log((p + 1e-12) / (r.q[j] + 1e-12))))));
+  const Qs = [S0, S1, S2].map(qOf), Ts = Qs.map(tgt), KLs = Qs.map((Q, k) => KLof(Q, Ts[k].P)), zs = Qs.map((Q) => Q.map((r) => L.argmax(r.q))), accs = zs.map(acc);
+  const sizes = zs.map((z) => L.range(K).map((j) => z.filter((v) => v === j).length));
+  const mq = Qs[0].map((r) => Math.max(...r.q)), eA = L.argmin(mq.map((v) => Math.abs(v - 0.55))), eB = L.argmax(mq), ex = [0, 1, 2];   // an undecided and a confident code; one example signal per pattern
+  const all = [S0, S1, S2].flatMap((S) => [...S.Z, ...S.C]), bx = [Math.min(...all.map((p) => p[0])), Math.max(...all.map((p) => p[0]))], by = [Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[1]))];
+  const zmap = (x, y, w, h) => { const s = Math.min(w / ((bx[1] - bx[0]) * 1.12), h / ((by[1] - by[0]) * 1.12)), cx = x + w / 2, cy = y + h / 2, mx = (bx[0] + bx[1]) / 2, my = (by[0] + by[1]) / 2; return (p) => [cx + (p[0] - mx) * s, cy - (p[1] - my) * s]; };
+  const lerpS = (A, B, u) => ({ Z: A.Z.map((z, i) => [g0.lerp(z[0], B.Z[i][0], u), g0.lerp(z[1], B.Z[i][1], u)]), C: A.C.map((c, j) => [g0.lerp(c[0], B.C[j][0], u), g0.lerp(c[1], B.C[j][1], u)]) }), g0 = { lerp: (a, b, u) => a + (b - a) * u };
+  function plane(g, x, y, w, h, S, { ring = [], cen = true, alpha = 1 } = {}) {
+    const M = zmap(x, y, w, h); g.box(x, y, w, h, { fill: "surface", stroke: "grid", r: 6, lw: 1 });
+    S.Z.forEach((z, i) => { const [px, py] = M(z); g.dot(px, py, 3.2, { tone: CL[y_[i]], alpha: 0.75 * alpha }); });
+    ring.forEach((i) => { const [px, py] = M(S.Z[i]); g.ring(px, py, 8, { tone: "ink", lw: 2 }); });
+    if (cen) S.C.forEach((c, j) => { const [px, py] = M(c); g.dot(px, py, 9, { tone: "ink" }); g.text(px, py + 0.5, String(j + 1), { size: 11, bold: true, color: "surface" }); });
+    return M;
+  }
+  const y_ = y, sig = (g, x, yy, w, h, v, tone, a = 1) => { const lo = -3, hi = 3; g.line(v.map((s, k) => [x + (k / (D - 1)) * w, yy + h - ((s - lo) / (hi - lo)) * h]), { color: tone, lw: 2, alpha: a }); };
+  const bars3 = (g, x, yy, w, vals, tone, a = 1, lab = true) => vals.forEach((v, j) => { const bw = (w - 8) / 3, bh = 46 * v; g.ctx.save(); g.ctx.globalAlpha = a; g.ctx.fillStyle = g.c(tone); g.ctx.fillRect(x + j * (bw + 4), yy - bh, bw, bh); g.ctx.restore(); if (lab) g.text(x + j * (bw + 4) + bw / 2, yy - bh - 8, f2(v), { size: 10.5, alpha: a }); g.text(x + j * (bw + 4) + bw / 2, yy + 9, String(j + 1), { size: 10.5, color: "ink2", alpha: a }); });
+  // SwAV: toy scores of a batch of 6 signals against 3 prototypes; everyone's favourite is prototype 1
+  const SW = [[0.9, 0.7, 0.1], [0.8, 0.75, 0.2], [0.85, 0.2, 0.7], [0.9, 0.1, 0.8], [0.7, 0.6, 0.5], [0.95, 0.5, 0.4]], soft = SW.map((r) => L.softmax(r, EPS)), rounds = [];
+  { const mx = Math.max(...SW.flat()); let Qm = SW.map((r) => r.map((v) => Math.exp((v - mx) / EPS))); for (let t = 0; t < 3; t++) { const c = L.range(K).map((j) => L.sum(Qm.map((r) => r[j]))); Qm = Qm.map((r) => r.map((v, j) => v / c[j])).map((r) => { const s = L.sum(r); return r.map((v) => v / s); }); rounds.push(Qm); } }
+  const colS = (M) => L.range(K).map((j) => L.sum(M.map((r) => r[j]))); rounds[2] = sinkhorn(SW); // the last round is exactly the lab's sinkhorn()
+  const steps = [
+    { how: 0, title: "Encode every signal into a short code", dur: 4.5,
+      text: `The lab's 180 signals have 16 numbers each and carry one of three patterns at a random position. DEC's network squeezes each into a code of 2 numbers, $z_i=f_\\theta(x_i)$; it was first trained as an autoencoder (${PRE} epochs) to rebuild its input from the code. Colours show the true pattern, which the network never sees.`,
+      draw(g, p) {
+        const lw = g.W * 0.26, hh = (g.H - 40) / 3, ex0 = g.W * 0.32, M = zmap(g.W * 0.5, 8, g.W * 0.5 - 10, g.H - 16);
+        g.text(10, 12, "three of the signals", { size: 11.5, bold: true, align: "left" });
+        ex.forEach((i, k) => { const yy = 26 + k * hh; g.box(10, yy, lw, hh - 8, { fill: "surface", stroke: "grid", r: 5, lw: 1 }); sig(g, 14, yy + 4, lw - 8, hh - 16, X[i], CL[y_[i]]); });
+        g.box(ex0, g.H / 2 - 34, g.W * 0.13, 68, { tone: "s7", text: "encoder", sub: "16 → 24 → 2", size: 12 });
+        ex.forEach((i, k) => { const yy = 26 + k * hh + (hh - 8) / 2, u = g.seg(p, 0.1 + 0.15 * k, 0.35 + 0.15 * k); g.arrow(10 + lw + 4, yy, ex0 - 4, g.H / 2, { p: u, color: CL[y_[i]], lw: 1.6 });
+          const [tx, ty] = M(S0.Z[i]), v = g.seg(p, 0.35 + 0.15 * k, 0.55 + 0.15 * k); if (v > 0) g.arrow(ex0 + g.W * 0.13 + 4, g.H / 2, tx, ty, { p: v, color: CL[y_[i]], lw: 1.6 }); });
+        plane(g, g.W * 0.5, 8, g.W * 0.5 - 10, g.H - 16, S0, { ring: ex, cen: false, alpha: g.seg(p, 0.6, 0.9) });
+        g.text(g.W * 0.75, g.H - 18, "codes of all 180 signals", { size: 11, color: "ink2", alpha: g.seg(p, 0.7, 0.9) });
+      } },
+    { how: 1, title: "Soft assignment to K = 3 centres", dur: 4.5,
+      text: `The centres start where k-means puts them on the codes. Each code gets a soft membership from a heavy-tailed kernel: $q_{ij}\\propto(1+\\|z_i-\\mu_j\\|^2)^{-1}$. The ringed code lies between centres: $q=(${Qs[0][eA].q.map(f2).join(",\\ ")})$.`,
+      draw(g, p) {
+        const M = plane(g, 8, 8, g.W * 0.56, g.H - 16, S0, { ring: [eA] }), z = M(S0.Z[eA]), u = g.seg(p, 0.15, 0.55);
+        S0.C.forEach((c, j) => { const t = M(c); g.line([z, [g.lerp(z[0], t[0], u), g.lerp(z[1], t[1], u)]], { color: "ink", lw: 1.4, dash: [4, 3] }); });
+        const rx = g.W * 0.6 + 8, rw = g.W - rx - 10, w = Qs[0][eA].w;
+        g.text(rx, 14, "the ringed code", { size: 12, bold: true, align: "left" });
+        ["centre", "‖z−μ‖²", "kernel", "q"].forEach((s, k) => g.text(rx + k * (rw / 4), 40, s, { size: 10.5, color: "ink2", align: "left", max: rw / 4 - 2 }));
+        S0.C.forEach((c, j) => { const d2 = (S0.Z[eA][0] - c[0]) ** 2 + (S0.Z[eA][1] - c[1]) ** 2, yy = 64 + j * 24, a = g.seg(p, 0.35 + 0.1 * j, 0.5 + 0.1 * j);
+          g.text(rx, yy, String(j + 1), { size: 12, align: "left", bold: true, alpha: a }); g.text(rx + rw / 4, yy, f2(d2), { size: 12, align: "left", mono: true, alpha: a }); g.text(rx + rw / 2, yy, f2(w[j]), { size: 12, align: "left", mono: true, alpha: a }); g.text(rx + (3 * rw) / 4, yy, f2(Qs[0][eA].q[j]), { size: 12, align: "left", mono: true, bold: true, alpha: a }); });
+        g.wrap(rx, 150, "kernel = 1/(1+‖z−μ‖²); q = kernel divided by the row sum", rw, { size: 11, color: "ink2", alpha: g.seg(p, 0.75, 0.9), maxLines: 3 });
+        bars3(g, rx + 10, g.H - 26, Math.min(150, rw - 20), Qs[0][eA].q, "ink2", g.seg(p, 0.75, 0.95));
+      } },
+    { how: 2, title: "Sharpen the memberships into targets", dur: 5,
+      text: `DEC's target squares each membership and divides by the soft cluster size $f_j=\\sum_i q_{ij}$ (here ${Ts[0].f.map((v) => v.toFixed(0)).join(", ")}): $p_{ij}\\propto q_{ij}^2/f_j$. Confident codes become more confident: (${Qs[0][eB].q.map(f2).join(", ")}) → (${Ts[0].P[eB].map(f2).join(", ")}). The undecided one leans towards its best centre: (${Qs[0][eA].q.map(f2).join(", ")}) → (${Ts[0].P[eA].map(f2).join(", ")}).`,
+      draw(g, p) {
+        plane(g, 8, 8, g.W * 0.44, g.H - 16, S0, { ring: [eA, eB] });
+        const rx = g.W * 0.48 + 8, rw = g.W - rx - 10, cw = Math.min(150, (rw - 30) / 2), u = g.seg(p, 0.3, 0.7);
+        [[eB, "confident code"], [eA, "undecided code"]].forEach(([i, s], r) => { const yy = 20 + r * ((g.H - 20) / 2);
+          g.text(rx, yy, s, { size: 12, bold: true, align: "left" }); g.text(rx, yy + 18, "q (now)", { size: 10.5, color: "ink2", align: "left" }); g.text(rx + cw + 30, yy + 18, "p (target)", { size: 10.5, color: "accent-ink", align: "left", alpha: u, bold: true });
+          bars3(g, rx, yy + 100, cw, Qs[0][i].q, "ink2"); bars3(g, rx + cw + 30, yy + 100, cw, Ts[0].P[i], "accent", u);
+          g.arrow(rx + cw + 4, yy + 70, rx + cw + 26, yy + 70, { p: u, color: "accent" }); });
+      } },
+    { how: 3, title: "Train the network and the centres to match the targets", dur: 4.5,
+      text: `The loss is $\\mathrm{KL}(P\\,\\|\\,Q)$. Gradient steps move the network's weights, so every code moves, and the centres move too. After 20 such steps the codes have pulled together around the centres; KL fell from ${KLs[0].toFixed(3)} to ${KLs[1].toFixed(3)}. The targets are then recomputed from the new memberships.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.85), S = lerpS(S0, S1, u); plane(g, 8, 8, g.W * 0.62, g.H - 16, S);
+        const rx = g.W * 0.66, rw = g.W - rx - 10; g.text(rx, 14, `DEC step ${Math.round(u * 20)} of 20 shown`, { size: 12, bold: true, align: "left", max: rw });
+        g.text(rx, 44, `KL(P‖Q): ${KLs[0].toFixed(3)}`, { size: 12, align: "left", mono: true }); g.text(rx, 66, `→ ${KLs[1].toFixed(3)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.8, 0.95) });
+        g.wrap(rx, 96, "network weights and centres both take Adam/gradient steps", rw, { size: 11, color: "ink2", maxLines: 3 });
+      } },
+    { how: 4, title: "Repeat; dividing by the cluster size prevents collapse", dur: 5,
+      text: `Repeating target and training steps up to step ${MAX} tightens the clusters further. Clustered by its code, ${pc(accs[2])} of the signals get the right pattern, against ${pc(rawAcc)} for k-means on the raw signals and ${pc(keep.aeAcc)} after pre-training alone. No cluster takes over (sizes ${sizes[2].join(" / ")}) because $p$ divides by $f_j$: a big cluster cannot swallow the others.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.05, 0.7), S = lerpS(S1, S2, u); plane(g, 8, 8, g.W * 0.56, g.H - 16, S);
+        const rx = g.W * 0.6 + 6, rw = g.W - rx - 10, k = u < 0.5 ? 1 : 2;
+        g.text(rx, 14, "share of right patterns", { size: 12, bold: true, align: "left", max: rw });
+        [["raw k-means", rawAcc], ["after pre-training", keep.aeAcc], [`DEC, step ${MAX}`, accs[2]]].forEach(([s, v], r) => { const yy = 40 + r * 26, a = r < 2 || u > 0.95 ? 1 : 0.25;
+          g.text(rx, yy, s, { size: 11.5, align: "left", alpha: a, max: rw * 0.55 }); g.ctx.save(); g.ctx.globalAlpha = a; g.ctx.fillStyle = g.c(r === 2 ? "s7" : "ink2"); g.ctx.fillRect(rx + rw * 0.58, yy - 6, rw * 0.3 * v, 12); g.ctx.restore(); g.text(rx + rw * 0.58 + rw * 0.3 * v + 4, yy, pc(v), { size: 11, align: "left", alpha: a }); });
+        g.text(rx, 134, "cluster sizes", { size: 12, bold: true, align: "left" });
+        [[0, `step ${PRE}`], [1, `step ${S1.step}`], [2, `step ${MAX}`]].forEach(([q, s], r) => { if (q > k && u < 0.95) return; const yy = 160 + r * 24; g.text(rx, yy, s, { size: 11, align: "left", color: "ink2" });
+          sizes[q].forEach((v, j) => { const x0 = rx + 74 + L.sum(sizes[q].slice(0, j)) * ((rw - 80) / N); g.ctx.save(); g.ctx.fillStyle = g.a("ink", 0.2 + 0.25 * j); g.ctx.fillRect(x0, yy - 7, (v * (rw - 80)) / N - 1, 14); g.ctx.restore(); g.text(x0 + (v * (rw - 80)) / N / 2, yy, String(v), { size: 10.5, bold: true }); }); });
+      } },
+    { how: 2, title: "SwAV instead: balanced codes from another view", dur: 5,
+      text: `SwAV makes the target from a second, shifted view of the same signal, and forces every prototype to get an equal share of each batch. Toy scores of a batch of 6 signals: with a plain softmax prototype 1 would take ${colS(soft)[0].toFixed(1)} of the 6 signals, the first step towards collapse. Three rounds of Sinkhorn (normalise the columns, then the rows) bring every prototype close to its fair share of 2 (${colS(rounds[2]).map(f2).join(", ")}).`,
+      draw(g, p) {
+        const k = Math.min(2, Math.floor(g.seg(p, 0.3, 0.9) * 3)), Mr = p < 0.3 ? soft : rounds[k], mw = Math.min(150, g.W * 0.24), mh = Math.min(g.H - 110, 6 * 30), y0 = 46;
+        const xa = 40, xb = g.W * 0.56; g.text(xa, 16, "plain softmax", { size: 12, bold: true, align: "left" }); g.text(xb, 16, p < 0.3 ? "balancing…" : `Sinkhorn round ${k + 1} of 3`, { size: 12, bold: true, align: "left", color: "accent-ink" });
+        [[xa, soft, "ink2"], [xb, Mr, "s7"]].forEach(([x, Mx, tone]) => { g.matrix(x, y0, mw, mh, Mx, { lo: 0, hi: 1, tone, labels: true, digits: 2 }); const cs = colS(Mx);
+          cs.forEach((v, j) => g.text(x + (j + 0.5) * (mw / 3), y0 + mh + 14, v.toFixed(2), { size: 11, bold: true, mono: true }));
+          L.range(K).forEach((j) => g.text(x + (j + 0.5) * (mw / 3), y0 - 9, "p" + (j + 1), { size: 10.5, color: "ink2" })); });
+        L.range(6).forEach((i) => { g.text(xa - 6, y0 + (i + 0.5) * (mh / 6), "s" + (i + 1), { size: 10.5, align: "right", color: "ink2" }); g.text(xb - 6, y0 + (i + 0.5) * (mh / 6), "s" + (i + 1), { size: 10.5, align: "right", color: "ink2" }); });
+        g.text(xa + mw + 8, y0 + mh + 14, "← column sums", { size: 10.5, color: "ink2", align: "left" });
+        g.arrow(xa + mw + 14, y0 + mh / 2, xb - 22, y0 + mh / 2, { p: g.seg(p, 0.1, 0.3), color: "accent", lw: 2 });
+        g.wrap(xb + mw + 12, y0 + 4, "fair share: 6 / 3 = 2 signals per prototype", Math.max(80, g.W - xb - mw - 20), { size: 11, color: "ink2", alpha: g.seg(p, 0.85, 1), maxLines: 4 });
+      } },
+  ];
+  L.flow({ title: "Watch deep clustering run: DEC step by step, then SwAV's balanced codes", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -131,5 +131,67 @@ function draw() {
   L.readout("#ro", { "inertia J": L.fmt(hist[hist.length - 1], 3), steps: hist.length - 1, "cluster sizes": mu.map((_, j) => assign.filter((a) => a === j).length).join(" · ") });
 }
 gen(); init(); draw();
+
+// ---- mechanism flow: Lloyd's algorithm on a fixed sample of the lab's "4 blobs" (15 points each), k = 4; one random start that gets stuck, one k-means++ start ----
+(() => {
+  const K = 4, CEN = [[-0.6, 0.5], [0.55, 0.6], [0.1, -0.55], [-0.75, -0.5]], f2 = (v) => v.toFixed(2), tones = ["s1", "s2", "s3", "s7"];
+  const R0 = L.Random(7), Xs = L.range(60).map((i) => [R0.n(CEN[i % 4][0], 0.15), R0.n(CEN[i % 4][1], 0.15)]), n = Xs.length;
+  const Jof = (M, A) => L.sum(Xs.map((x, i) => L.dist2(x, M[A ? A[i] : nearest(x, M)])));
+  const lloyd = (M0) => { let M = M0.map((m) => m.slice()); const st = [{ M, A: null, J: Jof(M) }];
+    for (let it = 0; it < 50; it++) { const A = Xs.map((x) => nearest(x, M)); st.push({ M, A, J: Jof(M, A) }); const M2 = M.map((m, j) => { const p = Xs.filter((_, i) => A[i] === j); return p.length ? [L.mean(p.map((q) => q[0])), L.mean(p.map((q) => q[1]))] : m; });
+      const moved = Math.max(...M2.map((m, j) => Math.hypot(m[0] - M[j][0], m[1] - M[j][1]))); M = M2; st.push({ M, A, J: Jof(M, A) }); if (moved < 1e-9) break; }
+    return st; };
+  const blobOf = (m) => L.argmin(CEN.map((c) => L.dist2(m, c))), Jgood = lloyd(CEN).slice(-1)[0].J;
+  let RS = null, M0 = null; // a random start: two centroids in one blob, converging to a worse local optimum in a few rounds
+  for (let sd = 1; sd < 400 && !RS; sd++) { const R = L.Random(sd), idx = []; while (idx.length < K) { const c = R.int(n); if (!idx.includes(c)) idx.push(c); } const M = idx.map((i) => Xs[i].slice()), st = lloyd(M), fin = st[st.length - 1];
+    if (new Set(M.map(blobOf)).size === 3 && new Set(fin.M.map(blobOf)).size === 3 && fin.J > 1.5 * Jgood && st.length >= 7 && st.length <= 13) { RS = st; M0 = idx; } }
+  let PP = null, PPseq = null; // a k-means++ start that reaches the good solution
+  for (let sd = 1; sd < 200 && !PP; sd++) { const R = L.Random(sd), seq = [R.int(n)], wts = []; while (seq.length < K) { const w = Xs.map((x) => Math.min(...seq.map((i) => L.dist2(x, Xs[i])))); wts.push(w); seq.push(R.categorical(w)); }
+    const st = lloyd(seq.map((i) => Xs[i].slice())); if (Math.abs(st[st.length - 1].J - Jgood) < 1e-6 && new Set(seq.map((i) => blobOf(Xs[i]))).size === K) { PP = st; PPseq = { seq, wts }; } }
+  const T = RS.length - 1, FR = RS[T], FP = PP[PP.length - 1], rounds = T / 2;
+  const bx = [-1.15, 1.0, -1.0, 1.05];
+  const lay = (g) => { const w = g.W * 0.58 - 10, h = g.H - 14, s = Math.min(w / (bx[1] - bx[0]), h / (bx[3] - bx[2])), ox = 6 + (w - s * (bx[1] - bx[0])) / 2, oy = 7 + (h - s * (bx[3] - bx[2])) / 2;
+    return { s, ox, oy, w: s * (bx[1] - bx[0]), h: s * (bx[3] - bx[2]), X: (v) => ox + (v - bx[0]) * s, Y: (v) => oy + (bx[3] - v) * s, rx: g.W * 0.58 + 12, rw: g.W * 0.42 - 22 }; };
+  function scene(g, M, A, { cells = 1, links = 0, pts = 1, cen = 1, sz = null } = {}) { const Q = lay(g), ctx = g.ctx;
+    if (cells > 0 && M) { const st = 7; ctx.save(); for (let x = Math.round(Q.ox); x < Q.ox + Q.w - 1; x += st) for (let y = Math.round(Q.oy); y < Q.oy + Q.h - 1; y += st) { const p = [bx[0] + (x + st / 2 - Q.ox) / Q.s, bx[3] - (y + st / 2 - Q.oy) / Q.s]; ctx.fillStyle = g.a(tones[nearest(p, M)], 0.15 * cells); ctx.fillRect(x, y, st, st); } ctx.restore(); }
+    if (links > 0 && A) Xs.forEach((x, i) => g.line([[Q.X(x[0]), Q.Y(x[1])], [Q.X(M[A[i]][0]), Q.Y(M[A[i]][1])]], { color: tones[A[i]], lw: 0.8, alpha: 0.4 * links }));
+    Xs.forEach((x, i) => g.dot(Q.X(x[0]), Q.Y(x[1]), sz ? sz[i] : 3.6, { tone: A ? tones[A[i]] : "ink2", alpha: pts }));
+    if (M && cen > 0) M.forEach((m, j) => { g.dot(Q.X(m[0]), Q.Y(m[1]), 10 * cen, { tone: tones[j], stroke: "ink", lw: 2.2 }); g.text(Q.X(m[0]), Q.Y(m[1]) + 0.5, j + 1, { size: 11, bold: true, color: "surface", alpha: cen }); });
+    return Q; }
+  const lerpM = (A, B, u) => A.map((m, j) => [m[0] + (B[j][0] - m[0]) * u, m[1] + (B[j][1] - m[1]) * u]);
+  function jChart(g, Q, st, upto) { const x0 = Q.rx + 30, w = Q.rw - 34, y0 = 44, h = 130, top = st[0].J * 1.05, X1 = (t) => x0 + (t / (st.length - 1)) * w, Y1 = (v) => y0 + h - (v / top) * h;
+    g.text(Q.rx, 16, "inertia J after each half-step", { size: 11.5, bold: true, align: "left", max: Q.rw }); g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 });
+    g.text(x0 - 4, Y1(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 4, Y1(st[0].J), f2(st[0].J), { size: 10.5, color: "ink2", align: "right" });
+    const pts = st.slice(0, upto + 1).map((s, t) => [X1(t), Y1(s.J)]); g.line(pts, { color: "s1", lw: 2.2 }); pts.forEach(([a, b], t) => g.dot(a, b, 3, { tone: t % 2 ? "s2" : "s1" }));
+    g.text(x0 + w / 2, y0 + h + 13, "orange: after assign · blue: after update", { size: 10.5, color: "ink2", max: Q.rw }); }
+  const steps = [
+    { how: 0, title: "Place k = 4 centroids at random data points", dur: 3.5,
+      text: `A fixed sample of the lab's "4 blobs" (15 points each). As with the lab's "random points" option, the 4 starting centroids are data points picked at random. Here two of them land in the same blob, and one blob gets none.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.5); scene(g, RS[0].M, null, { cells: 0, cen: u }); } },
+    { how: 1, title: "Assignment step: every point goes to its nearest centroid", dur: 4,
+      text: `The plane splits into Voronoi cells, one per centroid, and each point takes the colour of its cell. $J=\\sum_i\\min_j\\|x_i-\\mu_j\\|^2$ adds up the squared distances to the assigned centroids: ${f2(RS[1].J)}.`,
+      draw(g, p) { const a = g.seg(p, 0.1, 0.5), Q = scene(g, RS[1].M, a > 0.5 ? RS[1].A : null, { cells: a, links: g.seg(p, 0.5, 0.8) }); jChart(g, Q, RS, 1); } },
+    { how: 2, title: "Update step: each centroid moves to the mean of its points", dur: 4.5,
+      text: `Each centroid jumps to the average of the points it owns, which lowers $J$ again: ${f2(RS[1].J)} → ${f2(RS[2].J)}. The assignments are not changed in this step; that is the next assignment step's job.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.75), M = lerpM(RS[1].M, RS[2].M, u), Q = scene(g, M, RS[1].A, { links: 1 - u * 0.6 });
+        RS[1].M.forEach((m, j) => g.arrow(Q.X(m[0]), Q.Y(m[1]), Q.X(RS[2].M[j][0]), Q.Y(RS[2].M[j][1]), { p: g.seg(p, 0.05, 0.4), color: "ink", lw: 1.6, alpha: 1 - g.seg(p, 0.75, 0.95) })); jChart(g, Q, RS, u > 0.5 ? 2 : 1); } },
+    { how: 3, title: "Repeat until nothing changes", dur: 6,
+      text: `Assignment and update alternate, and neither can raise $J$. After ${rounds} rounds nothing changes any more: $J$ = ${f2(FR.J)}. But this is only a local optimum: two centroids still split one blob, while another centroid has to cover two blobs.`,
+      draw(g, p) { const ph = 2 + g.seg(p, 0.03, 0.9) * (T - 2), t = Math.min(T, Math.floor(ph)), u = ph - t, nx = Math.min(T, t + 1), M = t % 2 === 1 && nx !== t ? lerpM(RS[t].M, RS[nx].M, g.seg(u, 0.2, 0.9)) : RS[t].M;
+        const Q = scene(g, M, RS[t].A || RS[1].A); jChart(g, Q, RS, t); g.text(Q.rx, 220, `round ${Math.min(rounds, Math.ceil(t / 2))} of ${rounds}`, { size: 12, bold: true, align: "left" }); } },
+    { how: 0, title: "A smarter start: k-means++", dur: 5,
+      text: `k-means++ picks the first centroid at random and every next one with probability proportional to $D(x)^2$, the squared distance to the nearest centroid chosen so far (dot size). Points in blobs that already have a centroid are unlikely picks, so the 4 starts spread over the 4 blobs.`,
+      draw(g, p) { const k = Math.min(K, 1 + Math.floor(g.seg(p, 0.05, 0.9) * K)), M = PPseq.seq.slice(0, k).map((i) => Xs[i]), w = k < K ? PPseq.wts[k - 1] : null, mw = w ? Math.max(...w) : 1;
+        const Q = scene(g, M, null, { cells: 0, sz: w ? w.map((v) => 1.5 + 6 * Math.sqrt(v / mw)) : null }); g.text(Q.rx, 16, `${k} of ${K} centroids chosen`, { size: 12, bold: true, align: "left" });
+        g.wrap(Q.rx, 40, k < K ? "dot size: chance of being picked next (∝ D²)" : "one start in every blob", Q.rw, { size: 11, color: "ink2" }); } },
+    { how: 3, title: "Rerun and keep the lowest J", dur: 5,
+      text: `From the k-means++ start, the same two steps converge to $J$ = ${f2(FP.J)}, against ${f2(FR.J)} for the unlucky random start. Neither run can see the other's result, so in practice k-means is restarted several times (the lab's elbow plot uses 5) and the run with the lowest $J$ is kept.`,
+      draw(g, p) { const st = PP, t = Math.min(st.length - 1, Math.floor(g.seg(p, 0.05, 0.75) * (st.length - 0.001))), Q = scene(g, st[t].M, st[t].A || null, { cells: t > 0 ? 1 : 0 });
+        const { rx, rw } = Q; g.text(rx, 16, "final J of each start", { size: 12, bold: true, align: "left" });
+        [["random start", FR.J, "bad"], ["k-means++ start", st[t].J, "good"]].forEach(([l, v, c], i) => { const ww = (rw - 50) * (v / FR.J); g.text(rx, 46 + i * 40, l, { size: 11, color: "ink2", align: "left" }); g.ctx.save(); g.ctx.fillStyle = g.c(c); g.ctx.fillRect(rx, 56 + i * 40, ww, 12); g.ctx.restore(); g.text(rx + ww + 5, 62 + i * 40, f2(v), { size: 11.5, mono: true, align: "left" }); });
+        g.text(rx, 150, "keep: k-means++ run", { size: 12, bold: true, align: "left", color: "good", alpha: g.seg(p, 0.8, 0.95) }); } },
+  ];
+  L.flow({ title: "Watch k-means alternate its two steps", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>
