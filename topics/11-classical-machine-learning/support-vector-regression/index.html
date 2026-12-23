@@ -128,5 +128,117 @@ function draw() {
   L.readout("#ro", { "support vectors": `${sv.n} of ${N}`, "at the limit ±C": state.filter((s) => s === 2).length, "RMSE on new data: SVR": L.fmt(sv.rmse, 3), "kernel ridge": L.fmt(kr.rmse, 3), "noise floor": L.fmt(ui.v.sd, 2), "solver sweeps": sv.it });
 }
 init(); draw();
+
+// ---- mechanism flow: ε-tube, loss outside it, dual coordinate ascent on the lab's 50 points (one update in detail, then sweeps), pulls capped at C, prediction as a sum of kernel bumps ----
+(() => {
+  const X0 = X.slice(), Y0 = Y.slice(), n = X0.length, E = ui.v.eps, C = 10 ** ui.v.lc, K = X0.map((a) => X0.map((b) => kf(a, b)));
+  const GX = L.linspace(0, 2, 121), KG = GX.map((t) => X0.map((x) => kf(x, t))), rbf = (a, b) => kf(a, b) - B2;
+  const pred = (b) => KG.map((r) => L.dot(r, b)), fit = (b) => K.map((r) => L.dot(r, b));
+  // plain dual coordinate ascent (the lab's solver adds exact jumps on top; it reaches the same optimum)
+  const b = new Array(n).fill(0), f = new Array(n).fill(0), snaps = [], DI = 20; let det = null, conv = 400;
+  for (let s = 1; s <= 400; s++) { let mx = 0;
+    for (let i = 0; i < n; i++) { const g = Y0[i] - f[i] + K[i][i] * b[i], nb = L.clamp(Math.sign(g) * Math.max(0, Math.abs(g) - E) / K[i][i], -C, C), d = nb - b[i];
+      if (s === 1 && i === DI) det = { g, f: f[i], raw: Math.sign(g) * Math.max(0, Math.abs(g) - E) / K[i][i], nb, d, before: pred(b) };
+      if (d) { b[i] = nb; for (let j = 0; j < n; j++) f[j] += d * K[i][j]; mx = Math.max(mx, Math.abs(d)); }
+      if (s === 1) snaps.push({ s, i, b: b.slice() }); }
+    if ([2, 3, 5, 10, 30, 100].includes(s)) snaps.push({ s, i: n - 1, b: b.slice() });
+    if (mx < 1e-7) { conv = s; break; } }
+  det.after = pred(snaps[DI].b);
+  const B = sv.b.slice(), FG = pred(B), FX = fit(B), st = B.map((v) => (Math.abs(v) < 1e-6 * C ? 0 : Math.abs(v) > C * (1 - 1e-6) ? 2 : 1));
+  const nsv = st.filter((s) => s).length, ncap = st.filter((s) => s === 2).length, CS = ["s1", "s4", "s8"];
+  const XS = 1.0, b0 = B2 * L.sum(B), contrib = B.map((v, i) => v * rbf(X0[i], XS)), FS = b0 + L.sum(contrib);
+  const sweepsTo = conv, f2 = (v) => v.toFixed(2);
+  const lay = (g) => { const px = 34, py = 10, pw = Math.round(g.W * 0.62) - px, ph = g.H - 36, rx = px + pw + 16;
+    return { px, py, pw, ph, rx, rw: g.W - rx - 8, X: (x) => px + (x / 2) * pw, Y: (y) => py + ph - ((L.clamp(y, -2, 4.6) + 2) / 6.6) * ph }; };
+  function plot(g, A, { truth = true } = {}) {
+    g.box(A.px, A.py, A.pw, A.ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    [0, 1, 2].forEach((t) => g.text(A.X(t), A.py + A.ph + 9, String(t), { size: 10.5, color: "ink2" }));
+    [-2, 0, 2, 4].forEach((v) => g.text(A.px - 5, A.Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    if (truth) g.line(GX.map((t) => [A.X(t), A.Y(truth0(t))]), { color: "ink2", lw: 1.4, dash: [2, 4] });
+  }
+  const truth0 = (t) => Math.sin(1.6 * Math.PI * t) + 0.6 * t;
+  function tube(g, A, fg, { alpha = 1, curve = true } = {}) {
+    const up = GX.map((t, k) => [A.X(t), A.Y(fg[k] + E)]), dn = GX.map((t, k) => [A.X(t), A.Y(fg[k] - E)]).reverse();
+    g.line(up.concat(dn), { color: "s2", lw: 0.8, fill: g.a("s2", 0.16 * alpha), close: true, alpha, dash: [4, 3] });
+    if (curve) g.line(GX.map((t, k) => [A.X(t), A.Y(fg[k])]), { color: "s2", lw: 2.6, alpha });
+  }
+  const pts = (g, A, col = () => "ink2", o = () => 1) => X0.forEach((x, i) => g.dot(A.X(x), A.Y(Y0[i]), 3.6, { tone: col(i), alpha: o(i), stroke: "surface", lw: 1 }));
+  const T = (g, A, y, s, o = {}) => g.text(A.rx, y, s, Object.assign({ size: 12, align: "left", max: A.rw }, o));
+  const stOf = (bb, i) => (Math.abs(bb[i]) < 1e-9 ? 0 : Math.abs(bb[i]) > C * (1 - 1e-6) ? 2 : 1);
+  function legend(g, A) { [["inside: no pull", 0], ["on the wall", 1], ["outside: pull ±C", 2]].forEach(([s, k], j) => { const y = g.H - 16 - (2 - j) * 17; g.dot(A.rx + 5, y, 4, { tone: CS[k] }); g.text(A.rx + 14, y, s, { size: 11, color: "ink2", align: "left", max: A.rw - 14 }); }); }
+  const zero = GX.map(() => 0), out0 = Y0.filter((y) => Math.abs(y) > E).length;
+  const steps = [
+    { how: 0, title: "Choose the tube width ε", dur: 3.5,
+      text: `The lab's 50 noisy points and the true curve (dotted). SVR draws a tube of half-width $\\varepsilon=${E}$ around its curve, about the noise level ${ui.v.sd}. The solver starts with every pull $\\beta_i=0$, so the curve is flat at 0 and ${out0} of the ${n} points lie outside its tube.`,
+      draw(g, p) {
+        const A = lay(g); plot(g, A); tube(g, A, zero, { alpha: g.seg(p, 0.2, 0.6) }); pts(g, A);
+        const u = g.seg(p, 0.3, 0.7); g.line([[A.X(0.08), A.Y(0)], [A.X(0.08), A.Y(E)]], { color: "ink", lw: 2, alpha: u }); g.text(A.X(0.08) + 6, A.Y(E / 2), `ε = ${E}`, { size: 12, bold: true, align: "left", alpha: u });
+        T(g, A, A.py + 10, "start of the solver", { bold: true }); T(g, A, A.py + 32, "all pulls β = 0, curve f = 0"); T(g, A, A.py + 54, `points outside the tube: ${out0}`, { alpha: g.seg(p, 0.6, 0.9) });
+      } },
+    { how: 1, title: "Only the part outside the tube costs", dur: 4,
+      text: `The loss of a point is $\\max(0,|y-f(x)|-\\varepsilon)$: the red part of each stick. A point inside the tube costs nothing however its residual changes, and the cost grows only linearly outside, so a far outlier does not dominate. For the flat start the total is ${L.sum(Y0.map((y) => Math.max(0, Math.abs(y) - E))).toFixed(1)}.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.1, 0.6); plot(g, A); tube(g, A, zero);
+        X0.forEach((x, i) => { const y = Y0[i], ex = Math.max(0, Math.abs(y) - E), s = Math.sign(y); g.line([[A.X(x), A.Y(0)], [A.X(x), A.Y(s * Math.min(Math.abs(y), E))]], { color: "ink2", lw: 1, alpha: u * 0.6 }); if (ex > 0) g.line([[A.X(x), A.Y(s * E)], [A.X(x), A.Y(g.lerp(s * E, y, u))]], { color: "s8", lw: 2.2 }); });
+        pts(g, A, (i) => (Math.abs(Y0[i]) > E ? "s8" : "s1"));
+        const lx = A.rx, ly = A.py + 40, lw = A.rw - 10, lh = 70, LX = (r) => lx + ((r + 2) / 4) * lw, LY = (v) => ly + lh - (v / 1.75) * lh;
+        T(g, A, A.py + 10, "loss of one residual", { bold: true });
+        g.line([[lx, LY(0)], [lx + lw, LY(0)]], { color: "axis", lw: 1 });
+        g.line(L.linspace(-2, 2, 41).map((r) => [LX(r), LY(Math.min(1.75, r * r))]), { color: "s7", lw: 1.5, dash: [5, 4] });
+        g.line(L.linspace(-2, 2, 81).map((r) => [LX(r), LY(Math.max(0, Math.abs(r) - E))]), { color: "s2", lw: 2.5 });
+        g.text(LX(0), LY(0) + 10, "0", { size: 10.5, color: "ink2" }); g.text(LX(-E), LY(0) + 10, "−ε", { size: 10.5, color: "ink2" }); g.text(LX(E), LY(0) + 10, "ε", { size: 10.5, color: "ink2" });
+        T(g, A, ly + lh + 30, "orange: ε-insensitive", { size: 11, color: "ink2" }); T(g, A, ly + lh + 46, "purple dashed: squared", { size: 11, color: "ink2" });
+      } },
+    { how: 3, title: "One coordinate step of the dual", dur: 5,
+      text: `The dual is solved one pull at a time. For point ${DI + 1}: its target minus the fit without its own pull is $g=${f2(det.g)}$; shrink by $\\varepsilon$ and divide by $K_{ii}=${K[DI][DI].toFixed(0)}$ to get ${det.raw.toFixed(3)}, then clip to $[-C,C]$ with $C=${f2(C)}$. The curve moves by that change times the kernel column of the point: a bump around $x_i$ plus a constant (the kernel's built-in offset ${B2}).`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.55, 0.95), fg = det.before.map((v, k) => g.lerp(v, det.after[k], u)); plot(g, A); tube(g, A, fg); pts(g, A, () => "ink2", (i) => (i === DI ? 0 : 0.5));
+        g.dot(A.X(X0[DI]), A.Y(Y0[DI]), 6, { tone: "accent", stroke: "surface" }); g.line([[A.X(X0[DI]), A.Y(det.f)], [A.X(X0[DI]), A.Y(Y0[DI])]], { color: "accent", lw: 2, alpha: g.seg(p, 0, 0.2) });
+        const r = [[`point ${DI + 1}: x = ${f2(X0[DI])}, y = ${f2(Y0[DI])}`, 0, true], [`fit without it: ${f2(det.f)}`, 0.1], [`g = ${f2(det.g)}`, 0.2, true], [`shrink by ε: ${f2(Math.sign(det.g) * Math.max(0, Math.abs(det.g) - E))}`, 0.3],
+          [`÷ K_ii = ${K[DI][DI].toFixed(0)} → ${det.raw.toFixed(3)}`, 0.38], [`clip to ±${f2(C)} → β = ${det.nb.toFixed(3)}`, 0.46, true], ["curve += Δβ · k(x_i, ·)", 0.56]];
+        r.forEach(([s, a, bd], k) => T(g, A, A.py + 10 + k * 22, s, { size: 11.5, bold: !!bd, alpha: g.seg(p, a, a + 0.08), mono: k > 0 }));
+        T(g, A, A.py + 10 + r.length * 22 + 6, "sweep 1, point " + (DI + 1) + " of " + n, { size: 11, color: "ink2" });
+      } },
+    { how: 3, title: "Sweep after sweep until no pull changes", dur: 5.5,
+      text: `Sweep 1 visits the points in order, then the sweeps repeat. Points that end inside the tube fall back to a pull of exactly 0 (blue), points on its wall keep a pull between the limits (yellow), points outside are held at $\\pm C$ (red). Here plain sweeps settle after ${sweepsTo < 400 ? "about " + sweepsTo : "more than 400"} rounds; the lab's solver adds exact jumps and needs fewer.`,
+      draw(g, p) {
+        const A = lay(g), k = p < 0.55 ? Math.floor((p / 0.55) * n) : Math.min(snaps.length - 1, n + Math.floor(((p - 0.55) / 0.37) * (snaps.length - n))), S = p > 0.95 ? { s: "end", b: B } : snaps[k], fg = pred(S.b); plot(g, A); tube(g, A, fg);
+        const sw = S.s === 1; pts(g, A, (i) => CS[stOf(S.b, i)], (i) => (sw && i > S.i ? 0.35 : 1));
+        if (sw) g.ring(A.X(X0[S.i]), A.Y(Y0[S.i]), 7, { tone: "ink", lw: 1.6 });
+        T(g, A, A.py + 10, S.s === "end" ? "converged" : sw ? `sweep 1, point ${S.i + 1} of ${n}` : `after sweep ${S.s}`, { bold: true });
+        const c = [0, 1, 2].map((q) => S.b.filter((_, i) => stOf(S.b, i) === q).length);
+        T(g, A, A.py + 34, `inside (β = 0): ${c[0]}`); T(g, A, A.py + 54, `on the wall: ${c[1]}`); T(g, A, A.py + 74, `outside (β = ±C): ${c[2]}`);
+        legend(g, A);
+      } },
+    { how: 2, title: "Every pull is capped at C", dur: 4.5,
+      text: `The solution balances flatness against $C$ times the errors. Each point's pull $\\beta_i$ is drawn as a stem: ${n - nsv} points inside the tube have exactly 0, ${nsv} are support vectors, and ${ncap} of them sit at the limit $\\pm C=\\pm${f2(C)}$. Pulling a point further out cannot raise its influence; a larger $C$ would let them chase the points.`,
+      draw(g, p) {
+        const A = lay(g), ph = A.ph * 0.42, top = A.py, Yb = (v) => top + ph / 2 - (v / C) * (ph / 2 - 6), u = g.seg(p, 0.1, 0.7);
+        g.box(A.px, top, A.pw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); g.line([[A.px, Yb(0)], [A.px + A.pw, Yb(0)]], { color: "axis", lw: 1 });
+        [C, -C].forEach((v) => { g.line([[A.px, Yb(v)], [A.px + A.pw, Yb(v)]], { color: "s8", lw: 1, dash: [4, 3] }); g.text(A.px - 4, Yb(v), v > 0 ? "+C" : "−C", { size: 10.5, color: "s8", align: "right" }); });
+        g.text(A.px - 4, Yb(0), "0", { size: 10.5, color: "ink2", align: "right" }); 
+        B.forEach((v, i) => { const x = A.X(X0[i]); g.line([[x, Yb(0)], [x, Yb(v * u)]], { color: CS[st[i]], lw: 2 }); g.dot(x, Yb(v * u), 3, { tone: CS[st[i]] }); });
+        const B2y = top + ph + 14, sub = { ...A, py: B2y, ph: A.ph - ph - 14, Y: (y) => B2y + (A.ph - ph - 14) - ((L.clamp(y, -2, 4.6) + 2) / 6.6) * (A.ph - ph - 14) };
+        g.box(A.px, B2y, A.pw, sub.ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); tube(g, sub, FG); pts(g, sub, (i) => CS[st[i]]);
+        T(g, A, A.py + 10, `C = ${f2(C)}`, { bold: true }); T(g, A, A.py + 32, `support vectors: ${nsv} of ${n}`); T(g, A, A.py + 52, `at the limit ±C: ${ncap}`); T(g, A, A.py + 72, `β = 0: ${n - nsv}`); T(g, A, A.py + 100, "top: the pull β of each point", { size: 11, color: "ink2" }); T(g, A, A.py + 117, "bottom: the fitted tube", { size: 11, color: "ink2" });
+        legend(g, A);
+      } },
+    { how: 4, title: "Predict with the support vectors only", dur: 4.5,
+      text: `At a new $x=${XS}$ only the ${nsv} support vectors count: $f(x)=\\sum_{i\\in SV}\\beta_i\\,k(x_i,x)$. Each contributes a kernel bump scaled by its pull; the constant part of the kernel adds up to the offset $b=${f2(b0)}$. Neighbouring pulls of opposite sign largely cancel; the sum is ${f2(FS)} (the true value is ${f2(truth0(XS))}).`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0, 0.5), v = g.seg(p, 0.55, 0.9); plot(g, A); tube(g, A, FG, { alpha: 0.5 }); pts(g, A, (i) => CS[st[i]], (i) => (st[i] ? 1 : 0.3));
+        const top = L.range(n).filter((i) => st[i]).sort((a, c) => Math.abs(contrib[c]) - Math.abs(contrib[a])).slice(0, 5);
+        B.forEach((bv, i) => { if (!st[i]) return; const t5 = top.includes(i); g.line(GX.map((t) => [A.X(t), A.Y(b0 + bv * rbf(X0[i], t) * u)]), { color: CS[st[i]], lw: t5 ? 1.6 : 1, alpha: t5 ? 0.8 : 0.15 }); });
+        g.line([[A.X(0), A.Y(b0)], [A.X(2), A.Y(b0)]], { color: "ink", lw: 1, dash: [6, 3], alpha: u });
+        g.line([[A.X(XS), A.py], [A.X(XS), A.py + A.ph]], { color: "ink", lw: 1, dash: [3, 3] });
+        g.dot(A.X(XS), A.Y(FS), 6, { tone: "s2", stroke: "surface", alpha: v });
+        T(g, A, A.py + 10, `f(${XS}) = b + Σ β_i k(x_i, ${XS})`, { bold: true, size: 11.5 }); T(g, A, A.py + 32, `offset b = ${f2(b0)}`, { mono: true, size: 11.5 });
+        top.forEach((i, k) => T(g, A, A.py + 54 + k * 19, `x=${f2(X0[i])}: ${f2(B[i])} × ${f2(rbf(X0[i], XS))} = ${contrib[i] >= 0 ? "+" : "−"}${Math.abs(contrib[i]).toFixed(2)}`, { mono: true, size: 11, alpha: g.seg(p, 0.1 + 0.08 * k, 0.25 + 0.08 * k) }));
+        T(g, A, A.py + 54 + 5 * 19, `… ${nsv - 5} more, mostly far away`, { size: 11, color: "ink2", alpha: v });
+        T(g, A, A.py + 54 + 6 * 19 + 8, `sum = ${f2(FS)}`, { bold: true, color: "s2", alpha: v });
+      } },
+  ];
+  L.flow({ title: "Watch SVR fit: tube, dual coordinate steps, capped pulls", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

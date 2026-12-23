@@ -120,5 +120,171 @@ function draw() {
   L.readout("#ro", { "after 1 pass: averaged SGD": L.pct(curves.avg[i1]), "after 1 pass: batch GD": L.pct(curves.gd[0]), [`after ${PASS} passes: averaged SGD`]: L.pct(last(curves.avg)), [`after ${PASS} passes: batch GD`]: L.pct(last(curves.gd)), "best possible": L.pct(best), "words sharing a slot": L.pct(colRate, 0), "model memory": `${L.fmt(2 ** ui.v.bits * 4 / 1024, 1)} KB`, "speed in your browser": speed ? `${(speed / 1e6).toFixed(1)} M examples/s` : "–" });
 }
 fit(); draw();
+
+// ---- mechanism flow: hashed SGD on a toy stream of 10 e-mails (sparse words -> hash slots -> score, slope, sparse update, running average) ----
+(() => {
+  const MS = [["win money now", 1], ["meeting at noon", -1], ["free money offer", 1], ["lunch at noon", -1], ["win free prize", 1], ["free lunch today", -1], ["money offer now", 1], ["meeting notes today", -1], ["free prize now", 1], ["lunch meeting today", -1]];
+  const VOC = [...new Set(MS.flatMap((m) => m[0].split(" ")))], NS = 16, ETA = 1, LAM = 0.01, NP = 3, SP = "s8", HM = "s3", CUR = "s4", AVG = "s1";
+  const fnv = (s) => { let h = 2166136261; for (let k = 0; k < s.length; k++) { h ^= s.charCodeAt(k); h = Math.imul(h, 16777619); } return h >>> 0; };
+  const mix = (x) => { x ^= x >>> 16; x = Math.imul(x, 0x85ebca6b); x ^= x >>> 13; x = Math.imul(x, 0xc2b2ae35); x ^= x >>> 16; return x >>> 0; };
+  const HS = {}; VOC.forEach((wd) => { const x = mix((fnv(wd) ^ 9) >>> 0); HS[wd] = { k: x & (NS - 1), s: (x >>> 4) & 1 ? 1 : -1 }; });
+  const SL = L.range(NS).map((k) => VOC.filter((wd) => HS[wd].k === k)), CO = SL.findIndex((a) => a.length > 1);
+  let w = new Array(NS).fill(0), av = w.slice(), sc = 1; const TR = [];
+  for (let t = 1; t <= NP * MS.length; t++) {     // the real SGD run: logistic loss, eta = 1, lambda = 0.01, plain running average
+    const i = (t - 1) % MS.length, [txt, y] = MS[i], ws = txt.split(" "), before = w.slice();
+    const f = L.sum(ws.map((wd) => HS[wd].s * w[HS[wd].k])), m = y * f, q = 1 / (1 + Math.exp(m));
+    w = w.map((v) => v * (1 - ETA * LAM)); ws.forEach((wd) => (w[HS[wd].k] += ETA * q * y * HS[wd].s)); sc *= 1 - ETA * LAM;
+    av = av.map((a, k) => a + (w[k] - a) / t);
+    TR.push({ t, i, y, ws, f, m, q, before, after: w.slice(), avg: av.slice(), sc });
+  }
+  const D0 = Array.from(doc.slice(0, LEN));   // the lab's first training document: 25 word ids out of 10,000
+  const sm = (v) => (v < -0.0049 ? "-" : "+") + Math.abs(v).toFixed(2);   // ASCII minus inside $…$
+  const sg = (v, d = 2) => (v < -0.0049 ? "−" : "+") + Math.abs(v).toFixed(d), sgn = (s) => (s > 0 ? "+" : "−");
+  const lab = (y) => (y > 0 ? "spam" : "ham"), FW = "free", fk = HS[FW].k;
+  const lay = (g) => { const lx = 10, lw = Math.round(g.W * 0.38), rx = lx + lw + 18, rw = g.W - rx - 8, top = 30, rh = (g.H - top - 6) / NS;
+    return { lx, lw, rx, rw, top, rh, bx: rx + 118, bw: rw - 118 - 44, ry: (k) => top + k * rh + rh / 2 }; };
+  const VS = 1.6;
+  function slots(g, A, W, { act = [], ghost = null, tone = CUR, show = (k) => true, dv = null } = {}) {
+    const c = g.ctx, z = A.bx + A.bw / 2, sx = (v) => z + (L.clamp(v, -VS, VS) / VS) * (A.bw / 2);
+    g.text(A.rx + 16, A.top - 12, "slot", { size: 10.5, color: "ink2", align: "right" });
+    g.text(A.rx + 24, A.top - 12, "words, sign", { size: 10.5, color: "ink2", align: "left" });
+    g.text(z, A.top - 12, "weight", { size: 10.5, color: "ink2" });
+    for (let k = 0; k < NS; k++) { const y = A.ry(k), on = act.includes(k);
+      if (on) { c.save(); c.fillStyle = g.a("accent", 0.14); c.fillRect(A.rx - 2, y - A.rh / 2 + 1, A.rw + 4, A.rh - 2); c.restore(); }
+      g.text(A.rx + 16, y, String(k), { size: 10.5, color: on ? "ink" : "ink2", align: "right", mono: true, bold: on });
+      if (!show(k)) continue;
+      const ws = SL[k].map((wd) => sgn(HS[wd].s) + wd).join(" ");
+      g.text(A.rx + 24, y, ws || "·", { size: 11, align: "left", color: ws ? (k === CO ? "bad" : "ink") : "axis", bold: on, max: A.bx - A.rx - 30 });
+      if (!SL[k].length) continue;
+      if (ghost) { const x1 = sx(ghost[k]); c.save(); c.fillStyle = g.a(CUR, 0.35); c.fillRect(Math.min(z, x1), y - A.rh * 0.3, Math.abs(x1 - z), A.rh * 0.6); c.restore(); }
+      const x1 = sx(W[k]), hb = ghost ? 0.17 : 0.27; c.save(); c.fillStyle = g.c(tone); c.fillRect(Math.min(z, x1), y - A.rh * hb, Math.abs(x1 - z), A.rh * hb * 2); c.restore();
+      g.text(A.rx + A.rw, y, dv && dv[k] != null ? dv[k] : sg(W[k]), { size: 11, align: "right", mono: true, color: on ? "ink" : "ink2", bold: on });
+    }
+    g.line([[z, A.top - 3], [z, A.top + NS * A.rh]], { color: "axis", lw: 1 });
+  }
+  function mail(g, A, i, y, { alpha = 1, hl = false } = {}) {   // one e-mail as a row: label chip + text
+    const [txt, yy] = MS[i]; g.chip(A.lx, y, lab(yy), { tone: yy > 0 ? SP : HM, align: "left", size: 10.5, alpha });
+    g.text(A.lx + 44, y, txt, { size: 12, align: "left", bold: hl, alpha, max: A.lw - 46 });
+  }
+  function lossPlot(g, x, y, w, h, m, q, { alpha = 1 } = {}) {   // logistic loss of the margin with the tangent at m
+    const X = (u) => x + ((u + 3) / 6) * w, Y = (v) => y + h - (v / 3.2) * h, Lg = (u) => Math.log(1 + Math.exp(-u));
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", lw: 1, alpha }); g.line([[X(0), y], [X(0), y + h]], { color: "axis", lw: 1, alpha });
+    g.line(L.range(61).map((k) => { const u = -3 + k / 10; return [X(u), Y(Lg(u))]; }), { color: "ink", lw: 2, alpha });
+    const tl = (u) => [X(u), Y(Lg(m) - q * (u - m))]; g.line([tl(Math.max(-3, m - 1.3)), tl(Math.min(3, m + 1.3))], { color: "accent", lw: 2, alpha });
+    g.dot(X(m), Y(Lg(m)), 4.5, { tone: "accent", alpha });
+    g.text(x + w, y + h + 10, "margin m", { size: 10.5, color: "ink2", align: "right", alpha }); g.text(X(0) + 4, y + 4, "loss", { size: 10.5, color: "ink2", align: "left", alpha });
+    g.text(x, y + h + 10, "−3", { size: 10.5, color: "ink2", align: "left", alpha }); g.text(X(0), y + h + 10, "0", { size: 10.5, color: "ink2", alpha });
+  }
+  function scorePanel(g, A, r, p, { note = null, na = 0 } = {}) {   // left panel: the e-mail, its slots, f, m and the slope on the loss curve
+    mail(g, A, r.i, 14, { hl: true }); T(g, A.lx, 38, `y = ${r.y > 0 ? "+1" : "−1"}`, { size: 12, color: "ink2" });
+    const u = g.seg(p, 0, 0.3);
+    r.ws.forEach((wd, j) => { const y = 62 + j * 20, k = HS[wd].k, col = r !== t1 && k === CO;
+      T(g, A.lx, y, `${wd} → slot ${k}, sign ${sgn(HS[wd].s)}${col ? `, shared` : ""}`, { size: 12, color: col ? "bad" : "ink", bold: col, max: A.lw });
+      if (u > 0 && u < 1) g.chip(g.lerp(A.lx + 30, A.rx + 40, u), g.lerp(y, A.ry(k), u), wd, { tone: "accent", size: 10.5 }); });
+    const v = g.seg(p, 0.3, 0.55), yf = 132;
+    T(g, A.lx, yf, `f = ${r.ws.map((wd, j) => `${j ? (HS[wd].s > 0 ? " + " : " − ") : HS[wd].s > 0 ? "" : "−"}w${HS[wd].k}`).join("")}`, { size: 12, mono: true, alpha: v, max: A.lw });
+    T(g, A.lx, yf + 20, `  = ${terms(r, r.before)} = ${sg(r.f)}`, { size: 12, mono: true, alpha: v, max: A.lw });
+    T(g, A.lx, yf + 40, `m = y·f = ${sg(r.m)}${r.m < 0 ? "  wrong side" : ""}`, { size: 12, mono: true, bold: true, color: r.m < 0 ? "bad" : "ink", alpha: v, max: A.lw });
+    const z = g.seg(p, 0.5, 0.75), ph = Math.max(50, Math.min(80, g.H - 190 - 64)), pw = Math.min(150, A.lw - 84);
+    lossPlot(g, A.lx + 6, yf + 58, pw, ph, r.m, r.q, { alpha: z });
+    T(g, A.lx + pw + 16, yf + 58 + ph * 0.4, "slope", { size: 11.5, color: "ink2", alpha: z });
+    T(g, A.lx + pw + 16, yf + 58 + ph * 0.4 + 18, `ℓ'(m) = ${sg(-r.q)}`, { size: 12, bold: true, color: "accent-ink", alpha: z, max: A.lw - pw - 18 });
+    if (note) T(g, A.lx, yf + 58 + ph + 34, note, { size: 12, bold: true, color: "bad", alpha: na, max: A.lw });
+  }
+  const T = (g, x, y, s, o = {}) => g.text(x, y, s, Object.assign({ size: 12, align: "left" }, o));
+  const terms = (r, W) => r.ws.map((wd, j) => `${j ? (HS[wd].s > 0 ? " + " : " − ") : HS[wd].s > 0 ? "" : "−"}${Math.abs(W[HS[wd].k]).toFixed(2)}`).join("");
+  const t1 = TR[0], t2 = TR[1], t3 = TR[2], last = TR[TR.length - 1];
+  const steps = [
+    { how: 0, title: "Each e-mail becomes a short list of words", dur: 3.5,
+      text: `In this toy, 10 short e-mails and 16 slots stand in for the lab's 10,000 documents and $2^{14}$ slots. An e-mail is stored as (word, count) pairs: “${MS[0][0]}” is just three pairs. The vector over the whole vocabulary would be almost all zeros, so the zeros are never stored.`,
+      draw(g, p) {
+        const A = lay(g); T(g, A.lx, 14, "the stream (shuffled)", { size: 11.5, bold: true, color: "ink2" });
+        MS.forEach((_, i) => mail(g, A, i, 36 + i * 21, { alpha: i ? 0.55 : 1, hl: !i }));
+        const u = g.seg(p, 0.15, 0.6), x = A.rx, ws = MS[0][0].split(" ");
+        T(g, x, 14, `vocabulary (${VOC.length} words here, 10,000 in the lab)`, { size: 11.5, bold: true, color: "ink2", max: A.rw });
+        const cw = Math.min(88, A.rw / 3);
+        VOC.forEach((wd, k) => { const on = ws.includes(wd), cx = x + (k % 3) * cw, cy = 40 + Math.floor(k / 3) * 24;
+          g.text(cx, cy, `${wd}: ${on ? 1 : 0}`, { size: 12, align: "left", mono: true, bold: on && u > 0.5, color: on ? "ink" : "ink2", alpha: on ? 1 : 0.6 }); });
+        const v = g.seg(p, 0.55, 0.95), y0 = 40 + Math.ceil(VOC.length / 3) * 24 + 24;
+        T(g, x, y0, "what is stored:", { size: 12, bold: true, alpha: v });
+        ws.forEach((wd, j) => g.chip(x + j * Math.min(84, A.rw / 3.2), y0 + 26, `${wd}, 1`, { tone: "s1", align: "left", alpha: v }));
+        T(g, x, y0 + 54, `${ws.length} pairs instead of ${VOC.length} numbers`, { size: 11.5, color: "ink2", alpha: v, max: A.rw });
+        g.arrow(A.lx + A.lw - 6, 36, x - 8, 40, { p: u, color: "accent", bend: -0.15 });
+        const gy = y0 + 84, cs = Math.max(0.9, Math.min(1.8, (g.H - gy - 26) / 100)), z = g.seg(p, 0.7, 1);
+        T(g, x, gy, `the lab's first document: ${LEN} of ${D.toLocaleString("en")} words`, { size: 11.5, bold: true, alpha: z, max: A.rw });
+        g.box(x, gy + 12, 100 * cs, 100 * cs, { fill: "surface", stroke: "grid", r: 2, lw: 1, alpha: z });
+        D0.forEach((id) => g.dot(x + ((id % 100) + 0.5) * cs, gy + 12 + (Math.floor(id / 100) + 0.5) * cs, 2.4, { tone: "s1", alpha: z }));
+        g.wrap(x + 100 * cs + 12, gy + 14, "one dot per word that occurs; the 9,975 blank words are never stored", A.rw - 100 * cs - 14, { size: 11, color: "ink2", alpha: z });
+        T(g, A.lx, 36 + MS.length * 21 + 8, "spam: y = +1,  ham: y = −1", { size: 11.5, color: "ink2" });
+      } },
+    { how: 1, title: "Hash every word to one of 16 slots", dur: 4,
+      text: `A hash function turns the word itself into a slot number from 0 to 15 and a random sign ±1 (shown before the word). No dictionary is kept, and the memory is fixed at 16 weights. With ${VOC.length} words in 16 slots, “${SL[CO][0]}” and “${SL[CO][1]}” collide in slot ${CO} and will share one weight.`,
+      draw(g, p) {
+        const A = lay(g), n = Math.floor(g.seg(p, 0, 0.8) * VOC.length + 0.001);
+        const shown = new Set(VOC.slice(0, n).map((wd) => HS[wd].k));
+        slots(g, A, new Array(NS).fill(0), { show: (k) => shown.has(k) && SL[k].every((wd) => VOC.indexOf(wd) < n), act: n < VOC.length && n > 0 ? [HS[VOC[n - 1]].k] : g.seg(p, 0.85, 1) > 0 ? [CO] : [] });
+        T(g, A.lx, 14, "word → hash → slot, sign", { size: 11.5, bold: true, color: "ink2" });
+        VOC.forEach((wd, k) => { const y = 36 + k * Math.min(21, (g.H - 50) / VOC.length), on = k < n, col = HS[wd].k === CO;
+          T(g, A.lx, y, wd, { size: 12, bold: k === n - 1, alpha: on ? 1 : 0.4, color: col && on ? "bad" : "ink" });
+          if (on) T(g, A.lx + 72, y, `→ ${String(HS[wd].k).padStart(2, " ")}, ${HS[wd].s > 0 ? "+1" : "−1"}`, { size: 12, mono: true, color: col ? "bad" : "ink", max: A.lw - 74 }); });
+        if (n > 0 && n <= VOC.length && p < 0.82) { const wd = VOC[n - 1], y = 36 + (n - 1) * Math.min(21, (g.H - 50) / VOC.length); g.arrow(A.lx + A.lw - 10, y, A.rx + 22, A.ry(HS[wd].k), { color: "accent", alpha: 0.8 }); }
+        const v = g.seg(p, 0.85, 1), yc = 36 + VOC.length * Math.min(21, (g.H - 50) / VOC.length) + 8;
+        T(g, A.lx, yc, `collision: ${SL[CO].join(" and ")} share slot ${CO},`, { size: 12, bold: true, color: "bad", alpha: v, max: A.lw });
+        T(g, A.lx, yc + 19, "so they share one weight", { size: 12, color: "bad", alpha: v, max: A.lw });
+      } },
+    { how: 2, title: "Score: add up the few active slots", dur: 4,
+      text: `E-mail 1 is spam ($y=+1$). Its three words point to slots ${t1.ws.map((wd) => HS[wd].k).join(", ")}, so $f=\\mathbf w^\\top\\mathbf x$ adds three signed weights, all still 0: $f=0$ and the margin $m=yf=0$. On the logistic loss $\\log(1+e^{-m})$ the slope there is $\\ell'(0)=-0.50$: a confident correct answer would have slope near 0.`,
+      draw(g, p) { const A = lay(g); slots(g, A, t1.before, { act: t1.ws.map((wd) => HS[wd].k) }); scorePanel(g, A, t1, p); } },
+    { how: 3, title: "Move only the active weights, shrink by one number", dur: 4.5,
+      text: `Each active weight moves by $-\\eta\\,\\ell'(m)\\,y\\,\\xi_k = 1\\times0.50\\times(+1)\\times\\xi_k$, so by ±0.50 with the word's sign. The 13 other slots are not touched. The L2 penalty multiplies all weights by $1-\\eta\\lambda=0.99$; real solvers store $\\mathbf w=s\\,\\mathbf v$ and change only the one number $s$.`,
+      draw(g, p) {
+        const A = lay(g), act = t1.ws.map((wd) => HS[wd].k), u = g.seg(p, 0.1, 0.6), W = t1.before.map((v, k) => g.lerp(v, t1.after[k], u));
+        const dv = {}; act.forEach((k) => (dv[k] = u < 1 ? sg(W[k]) : sg(t1.after[k])));
+        slots(g, A, W, { act, dv });
+        mail(g, A, 0, 14, { hl: true });
+        T(g, A.lx, 44, "Δw = −η · ℓ'(m) · y · ξ", { size: 12, mono: true, bold: true, max: A.lw });
+        t1.ws.forEach((wd, j) => T(g, A.lx, 68 + j * 20, `${wd}: 1 × ${t1.q.toFixed(2)} × (+1) × (${sgn(HS[wd].s)}1) = ${sg(t1.after[HS[wd].k] - t1.before[HS[wd].k] * 0.99)}`, { size: 11.5, mono: true, alpha: g.seg(p, 0.05 + 0.1 * j, 0.25 + 0.1 * j), max: A.lw }));
+        const v = g.seg(p, 0.62, 0.9), y0 = 68 + 3 * 20 + 16;
+        T(g, A.lx, y0, "L2: all weights × (1 − ηλ) = 0.99", { size: 12, bold: true, alpha: v, max: A.lw });
+        T(g, A.lx, y0 + 20, "stored as w = s · v: only s changes", { size: 11.5, alpha: v, max: A.lw });
+        T(g, A.lx, y0 + 40, `s = ${t1.sc.toFixed(3)}: one multiplication`, { size: 11.5, mono: true, alpha: v, max: A.lw });
+        T(g, A.lx, y0 + 66, `cost: 3 slots, not ${NS} (lab: 25, not 16,384)`, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1), max: A.lw });
+      } },
+    { how: 2, title: "The next e-mail: a collision at work", dur: 4.5,
+      text: `E-mail 2 is ham ($y=-1$), but “${SL[CO][1]}” reads slot ${CO}, which “${SL[CO][0]}” has just raised: $f=${sm(t2.f)}$, so $m=${sm(t2.m)}$, the wrong side. The slope is steeper ($${sm(-t2.q)}$) and the update pulls slot ${CO} down to ${sg(t2.after[CO])}, so e-mail 3, a spam with “${SL[CO][0]}”, scores ${sg(t3.f)}. Other words soon outvote such clashes.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.66, 0.92), W = t2.before.map((v, k) => g.lerp(v, t2.after[k], u)); slots(g, A, W, { act: t2.ws.map((wd) => HS[wd].k) });
+        scorePanel(g, A, t2, p, { note: `update: slot ${CO} goes ${sg(t2.before[CO])} → ${sg(t2.after[CO])}`, na: g.seg(p, 0.75, 0.95) });
+      } },
+    { how: 3, title: "Repeat for every e-mail, pass after pass", dur: 5.5,
+      text: `The same three moves run for all 10 e-mails, ${NP} passes in all (${TR.length} updates). Margins grow, so the slopes and with them the steps shrink: by the last pass every e-mail is on the right side with $m$ between ${Math.min(...TR.slice(-MS.length).map((r) => r.m)).toFixed(1)} and ${Math.max(...TR.slice(-MS.length).map((r) => r.m)).toFixed(1)}, and the updates are tiny.`,
+      draw(g, p) {
+        const A = lay(g), n = Math.min(TR.length, 1 + Math.floor(p * (TR.length - 0.01))), r = TR[n - 1]; slots(g, A, r.after, { act: r.ws.map((wd) => HS[wd].k) });
+        T(g, A.lx, 14, `pass ${Math.ceil(n / MS.length)} of ${NP}, update ${n}`, { size: 11.5, bold: true, color: "ink2" });
+        MS.forEach((_, i) => mail(g, A, i, 34 + i * 17, { alpha: i === r.i ? 1 : 0.4, hl: i === r.i }));
+        const x = A.lx + 4, y = 34 + MS.length * 17 + 14, w = A.lw - 14, h = g.H - y - 22, X = (t) => x + ((t - 0.5) / TR.length) * w, Y = (m) => y + h / 2 - (m / 4.5) * (h / 2);
+        g.line([[x, Y(0)], [x + w, Y(0)]], { color: "axis", lw: 1 }); T(g, x, y - 2, "margin m of each update", { size: 10.5, color: "ink2" });
+        for (let k = 1; k < NP; k++) g.line([[X(k * MS.length + 0.5), y + 6], [X(k * MS.length + 0.5), y + h]], { color: "grid", lw: 1, dash: [2, 3] });
+        TR.slice(0, n).forEach((q) => g.dot(X(q.t), Y(q.m), 3.2, { tone: q.y > 0 ? SP : HM }));
+        T(g, x, y + h + 10, "wrong side below 0", { size: 10.5, color: "ink2" });
+      } },
+    { how: 4, title: "Predict with the running average", dur: 4.5,
+      text: `“${FW}” appears in spam and in one ham e-mail, so its weight zig-zags with every visit. The running average $\\bar w_t=\\bar w_{t-1}+\\frac1t(w_t-\\bar w_{t-1})$ (blue) moves smoothly, and it is used for prediction. In the lab, at η = 100, the current weights give 36% test error and their average 26%.`,
+      draw(g, p) {
+        const A = lay(g), n = Math.max(1, Math.round(g.seg(p, 0, 0.75) * TR.length)), r = TR[n - 1];
+        slots(g, A, r.avg, { ghost: r.after, tone: AVG, act: [fk] });
+        const x = A.lx + 26, y = 40, w = A.lw - 34, h = Math.min(200, g.H - 110), X = (t) => x + ((t - 1) / (TR.length - 1)) * w, Y = (v) => y + h - ((v + 0.1) / 1.0) * h;
+        T(g, A.lx, 14, `weight of “${FW}” (slot ${fk}) over ${TR.length} updates`, { size: 11.5, bold: true, color: "ink2", max: A.lw });
+        g.line([[x, Y(0)], [x + w, Y(0)]], { color: "axis", lw: 1 }); g.text(x - 4, Y(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(x - 4, Y(0.8), "0.8", { size: 10.5, color: "ink2", align: "right" });
+        const cur = TR.slice(0, n).map((q) => [X(q.t), Y(q.after[fk] * HS[FW].s)]), avg = TR.slice(0, n).map((q) => [X(q.t), Y(q.avg[fk] * HS[FW].s)]);
+        g.line(cur, { color: CUR, lw: 1.6 }); g.line(avg, { color: AVG, lw: 3 });
+        TR.slice(0, n).forEach((q) => { if (q.ws.includes(FW)) g.dot(X(q.t), Y(q.after[fk] * HS[FW].s), 3, { tone: q.y > 0 ? SP : HM }); });
+        const ly = y + h + 22; g.line([[A.lx, ly], [A.lx + 18, ly]], { color: CUR, lw: 2 }); T(g, A.lx + 24, ly, "current w", { size: 11 });
+        g.line([[A.lx + 100, ly], [A.lx + 118, ly]], { color: AVG, lw: 3 }); T(g, A.lx + 124, ly, "average w̄", { size: 11 });
+        T(g, A.lx, ly + 22, "dots: an e-mail with “free” (red spam, green ham)", { size: 10.5, color: "ink2", max: A.lw });
+      } },
+  ];
+  L.flow({ title: "Watch hashed SGD run: one e-mail, one cheap update", steps, height: (w) => Math.max(350, Math.min(420, w * 0.62)) });
+})();
 </script>
 </body></html>

@@ -123,5 +123,127 @@ function draw() {
   L.readout("#ro", ro);
 }
 gen(); train(); draw();
+
+// ---- mechanism flow: SMO on 40 points of the lab's "two Gaussians" (fixed seed), the score and street, pairs of α moving, soft margin, a lifted kernel on circles, prediction from support vectors ----
+(() => {
+  const S0 = L.data.gauss2(40, L.Random(3), 0.38, 0.22), XD = S0.X, YD = S0.y.map((v) => (v ? 1 : -1)), lin = (a, b) => a[0] * b[0] + a[1] * b[1];
+  function smo(X, y, k, C) {   // the lab's SMO, with every step recorded
+    const n = X.length, K = X.map((a) => X.map((b) => k(a, b))), a = new Array(n).fill(0), need = y.slice(), rec = []; let i = 0, j = 0;
+    for (let it = 0; it < 20000; it++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let q = 0; q < n; q++) { if ((y[q] > 0 ? a[q] < C : a[q] > 0) && need[q] > hi) { hi = need[q]; i = q; } if ((y[q] > 0 ? a[q] > 0 : a[q] < C) && need[q] < lo) { lo = need[q]; j = q; } }
+      if (hi - lo < 1e-3) break;
+      const room = Math.min(y[i] > 0 ? C - a[i] : a[i], y[j] > 0 ? a[j] : C - a[j]), step = Math.min(room, (hi - lo) / Math.max(1e-12, K[i][i] + K[j][j] - 2 * K[i][j]));
+      a[i] += y[i] * step; a[j] -= y[j] * step; for (const q of [i, j]) if (C - a[q] < 1e-12 * C) a[q] = C;
+      for (let q = 0; q < n; q++) need[q] -= step * (K[i][q] - K[j][q]);
+      rec.push({ i, j, hi, lo, step, a: a.slice(), b: (need[i] + need[j]) / 2 });
+    }
+    const b = (need[i] + need[j]) / 2, sv = L.range(n).filter((q) => a[q] > 1e-6);
+    return { a, b, sv, rec, dec: (x) => sv.reduce((s, q) => s + a[q] * y[q] * k(X[q], x), b) };
+  }
+  const wOf = (a) => { const w = [0, 0]; a.forEach((v, q) => { w[0] += v * YD[q] * XD[q][0]; w[1] += v * YD[q] * XD[q][1]; }); return w; };
+  const CB = 10 ** ui.v.logC, M1 = smo(XD, YD, lin, CB), W1 = wOf(M1.a), B1 = M1.b, MS = smo(XD, YD, lin, 0.1), WS = wOf(MS.a);
+  const Wd = (w) => 2 / Math.hypot(...w), f1 = (x) => lin(W1, x) + B1;
+  const SNI = [0, 1, 2, 4, 7, 12, 20, 35, 60, M1.rec.length - 1].filter((v, q, A) => v < M1.rec.length && A.indexOf(v) === q);
+  const R1 = M1.rec[0], P3 = [L.argmax(XD.map((x, q) => (YD[q] > 0 ? f1(x) : -1e9))), M1.sv.find((q) => Math.abs(Math.abs(f1(XD[q])) - 1) < 0.05) ?? M1.sv[0], L.argmin(XD.map((x, q) => (YD[q] > 0 ? 1e9 : f1(x))))];
+  const slack = XD.map((x, q) => Math.max(0, 1 - YD[q] * f1(x))), nviol = slack.filter((s) => s > 1e-3).length;
+  // kernel step: circles, lifted by phi = (x1, x2, x1² + x2²), i.e. k(a,b) = a·b + |a|²|b|²
+  const SC = L.data.circles(60, L.Random(7), 0.07), XC = SC.X, YC = SC.y.map((v) => (v ? 1 : -1)), r2 = (a) => a[0] * a[0] + a[1] * a[1];
+  const MK = smo(XC, YC, (a, b) => lin(a, b) + r2(a) * r2(b), 10), ML = smo(XC, YC, lin, 10), NG = 44;
+  const gridK = L.range(NG).map((r) => L.range(NG).map((c) => MK.dec([-1.3 + 2.6 * (c + 0.5) / NG, 1.3 - 2.6 * (r + 0.5) / NG])));
+  const accL = L.mean(XC.map((x, q) => (Math.sign(ML.dec(x)) === YC[q] ? 1 : 0))), accK = L.mean(XC.map((x, q) => (Math.sign(MK.dec(x)) === YC[q] ? 1 : 0)));
+  const XN = [0.25, -0.05], fN = f1(XN), cN = M1.sv.map((q) => M1.a[q] * YD[q] * lin(XD[q], XN));
+  const lay = (g) => { const s = g.H - 22, px = 10, py = 10; return { s, px, py, X: (x) => px + ((x + 1.3) / 2.6) * s, Y: (y) => py + ((1.3 - y) / 2.6) * s, rx: px + s + 18, rw: g.W - px - s - 26 }; };
+  function clip(poly, A, B, Cc) { const out = []; for (let q = 0; q < poly.length; q++) { const P = poly[q], Q = poly[(q + 1) % poly.length], u = A * P[0] + B * P[1] + Cc, v = A * Q[0] + B * Q[1] + Cc;
+    if (u >= 0) out.push(P); if ((u >= 0) !== (v >= 0)) { const t = u / (u - v); out.push([P[0] + t * (Q[0] - P[0]), P[1] + t * (Q[1] - P[1])]); } } return out; }
+  const SQ = [[-1.3, -1.3], [1.3, -1.3], [1.3, 1.3], [-1.3, 1.3]];
+  function street(g, A, w, b, { alpha = 1, shade = true } = {}) {   // half-planes, the street between f = -1 and f = +1, and the boundary
+    const pp = (poly, o) => { if (poly.length > 2) g.line(poly.map(([x, y]) => [A.X(x), A.Y(y)]), Object.assign({ close: true, lw: 0 }, o)); };
+    if (shade) { pp(clip(SQ, w[0], w[1], b), { fill: g.a("s2", 0.12 * alpha), color: "rgba(0,0,0,0)" }); pp(clip(SQ, -w[0], -w[1], -b), { fill: g.a("s1", 0.12 * alpha), color: "rgba(0,0,0,0)" }); }
+    pp(clip(clip(SQ, w[0], w[1], b + 1), -w[0], -w[1], 1 - b), { fill: g.a("ink2", 0.1 * alpha), color: "rgba(0,0,0,0)" });
+    [-1, 0, 1].forEach((c) => { const L2 = lineIn(w, b - c); if (L2) g.line(L2.map(([x, y]) => [A.X(x), A.Y(y)]), { color: "ink", lw: c ? 1.3 : 2.4, dash: c ? [5, 4] : null, alpha }); });
+  }
+  function lineIn(w, c) { const P = []; const add = (x, y) => { if (x >= -1.3001 && x <= 1.3001 && y >= -1.3001 && y <= 1.3001) P.push([x, y]); };
+    if (Math.abs(w[1]) > 1e-9) { add(-1.3, (-c + 1.3 * w[0]) / w[1]); add(1.3, (-c - 1.3 * w[0]) / w[1]); } if (Math.abs(w[0]) > 1e-9) { add((-c + 1.3 * w[1]) / w[0], -1.3); add((-c - 1.3 * w[1]) / w[0], 1.3); }
+    return P.length >= 2 ? [P[0], P.reduce((m, p) => (Math.hypot(p[0] - P[0][0], p[1] - P[0][1]) > Math.hypot(m[0] - P[0][0], m[1] - P[0][1]) ? p : m), P[0])] : null; }
+  function frame(g, A) { g.box(A.px, A.py, A.s, A.s, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); }
+  const pts = (g, A, X, y, { sv = [], hl = [], o = () => 1 } = {}) => { X.forEach((x, q) => g.dot(A.X(x[0]), A.Y(x[1]), 4, { tone: y[q] > 0 ? "s2" : "s1", alpha: o(q), stroke: "surface", lw: 1 })); sv.forEach((q) => g.ring(A.X(X[q][0]), A.Y(X[q][1]), 8, { tone: "ink", lw: 1.5 })); hl.forEach((q) => g.ring(A.X(X[q][0]), A.Y(X[q][1]), 11, { tone: "accent", lw: 2.5 })); };
+  const T = (g, A, y, s, o = {}) => g.text(A.rx, y, s, Object.assign({ size: 12, align: "left", max: A.rw }, o));
+  const sgf = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2);
+  const steps = [
+    { how: 0, title: "A score for every point, and a street around the boundary", dur: 4.5,
+      text: `40 points of the lab's two Gaussians (fixed draw). A linear SVM scores each point with $f(\\mathbf x)=\\mathbf w\\cdot\\mathbf x+b$; the boundary is $f=0$, the street edges are $f=\\pm1$. For the solution found below, $\\mathbf w=(${W1[0].toFixed(2)}, ${W1[1].toFixed(2)})$, so the street is $2/\\|\\mathbf w\\|=${Wd(W1).toFixed(2)}$ wide. Three points and their scores are ringed.`,
+      draw(g, p) {
+        const A = lay(g); frame(g, A); street(g, A, W1, B1, { alpha: g.seg(p, 0, 0.4) }); pts(g, A, XD, YD, { hl: P3 });
+        T(g, A, A.py + 10, "score f(x) = w·x + b", { bold: true }); T(g, A, A.py + 32, `w = (${W1[0].toFixed(2)}, ${W1[1].toFixed(2)}),  b = ${B1.toFixed(2)}`, { mono: true, size: 11.5 });
+        P3.forEach((q, k) => { const a = g.seg(p, 0.35 + 0.15 * k, 0.5 + 0.15 * k); g.dot(A.rx + 5, A.py + 64 + k * 22, 4, { tone: YD[q] > 0 ? "s2" : "s1", alpha: a }); T(g, A, A.py + 64 + k * 22, `   class ${YD[q] > 0 ? "+1" : "−1"}: f = ${sgf(f1(XD[q]))}`, { alpha: a, mono: true, size: 11.5 }); });
+        const v = g.seg(p, 0.8, 1); T(g, A, A.py + 140, "edges at f = ±1", { alpha: v }); T(g, A, A.py + 162, `width 2/‖w‖ = ${Wd(W1).toFixed(2)}`, { bold: true, alpha: v });
+      } },
+    { how: 1, title: "SMO: move two α's at a time", dur: 5,
+      text: `The SVM is solved in its dual: one weight $\\alpha_i\\ge0$ per point, all 0 at first. Each point asks for the offset $b$ that would put it exactly on its edge; SMO takes the two points that disagree most (here ${R1.hi.toFixed(2)} against ${R1.lo.toFixed(2)} in round 1) and shifts weight between their two α's to close the gap. It stops when every point's wish agrees within 0.001: ${M1.rec.length} rounds here.`,
+      draw(g, p) {
+        const A = lay(g), k = SNI[Math.min(SNI.length - 1, Math.floor(p * SNI.length * 0.999))], r = M1.rec[k], w = wOf(r.a); frame(g, A);
+        if (Math.hypot(...w) > 1e-9) street(g, A, w, r.b, { shade: false });
+        pts(g, A, XD, YD, { sv: L.range(40).filter((q) => r.a[q] > 1e-6), hl: [r.i, r.j] });
+        T(g, A, A.py + 10, `round ${k + 1} of ${M1.rec.length}`, { bold: true });
+        T(g, A, A.py + 32, `pair: points ${r.i + 1} and ${r.j + 1}`); T(g, A, A.py + 52, `their b wishes: ${r.hi.toFixed(2)} vs ${r.lo.toFixed(2)}`, { size: 11.5 });
+        T(g, A, A.py + 72, `moved α by ${r.step.toFixed(3)}`, { size: 11.5 });
+        T(g, A, A.py + 100, `‖w‖ = ${Math.hypot(...w).toFixed(2)}, street ${Math.hypot(...w) > 1e-9 ? Wd(w).toFixed(2) : "∞"}`, { bold: true, size: 11.5 });
+        T(g, A, A.py + 122, `points with α > 0: ${r.a.filter((v) => v > 1e-6).length}`, { size: 11.5 });
+        T(g, A, A.py + 150, "accent rings: the pair moved now", { size: 11, color: "ink2" }); T(g, A, A.py + 166, "black rings: α > 0 so far", { size: 11, color: "ink2" });
+      } },
+    { how: 1, title: "The result: the widest street, held by a few points", dur: 4,
+      text: `At the end only ${M1.sv.length} points have $\\alpha_i>0$: the support vectors on or inside the edges. Together they fix $\\mathbf w=\\sum_i\\alpha_iy_i\\mathbf x_i$; moving any other point, as long as it stays outside the street, changes nothing. This is the smallest $\\|\\mathbf w\\|$, so the widest street, that the cost $C=${CB.toFixed(2)}$ allows.`,
+      draw(g, p) {
+        const A = lay(g); frame(g, A); street(g, A, W1, B1); pts(g, A, XD, YD, { sv: M1.sv, o: (q) => (M1.a[q] > 1e-6 ? 1 : 0.35 + 0.65 * (1 - g.seg(p, 0.2, 0.6))) });
+        T(g, A, A.py + 10, "α of the support vectors", { bold: true });
+        const mx = Math.max(...M1.sv.map((q) => M1.a[q])), bw = A.rw - 70;
+        M1.sv.slice(0, 9).forEach((q, k) => { const y = A.py + 34 + k * 19, v = M1.a[q]; g.dot(A.rx + 5, y, 4, { tone: YD[q] > 0 ? "s2" : "s1" });
+          g.box(A.rx + 14, y - 5, Math.max(2, bw * (v / mx) * g.seg(p, 0.1, 0.6)), 10, { fill: v >= CB * (1 - 1e-6) ? "s8" : "ink2", stroke: "rgba(0,0,0,0)", r: 2 }); g.text(A.rx + A.rw, y, v.toFixed(2), { size: 11, align: "right", mono: true }); });
+        T(g, A, A.py + 34 + Math.min(9, M1.sv.length) * 19 + 8, `red: at the limit C = ${CB.toFixed(2)}`, { size: 11, color: "ink2" });
+      } },
+    { how: 2, title: "Soft margin: violations pay C each", dur: 4.5,
+      text: `The classes overlap, so ${nviol} points sit inside the street or on the wrong side. Each pays its slack $\\xi_i=\\max(0,1-y_if(\\mathbf x_i))$ (red sticks) times $C$, and its α is stuck at $C$. With a cheap violation, $C=0.1$, the street widens from ${Wd(W1).toFixed(2)} to ${Wd(WS).toFixed(2)} and ${MS.sv.length} points become support vectors instead of ${M1.sv.length}.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.55, 0.9), w = [g.lerp(W1[0], WS[0], u), g.lerp(W1[1], WS[1], u)], b = g.lerp(B1, MS.b, u); frame(g, A); street(g, A, w, b);
+        const fn = (x) => lin(w, x) + b, nw = Math.hypot(...w);
+        XD.forEach((x, q) => { const s = Math.max(0, 1 - YD[q] * fn(x)); if (s > 1e-3 && u < 0.05) { const d = (s / nw) * YD[q], ux = w[0] / nw, uy = w[1] / nw; g.line([[A.X(x[0]), A.Y(x[1])], [A.X(x[0] + d * ux), A.Y(x[1] + d * uy)]], { color: "s8", lw: 2.2, alpha: g.seg(p, 0.05, 0.3) }); } });
+        pts(g, A, XD, YD, { sv: u < 0.5 ? M1.sv : MS.sv });
+        T(g, A, A.py + 10, `C = ${u < 0.5 ? CB.toFixed(2) : "0.10"}`, { bold: true });
+        T(g, A, A.py + 32, `violators: ${XD.filter((x, q) => 1 - YD[q] * fn(x) > 1e-3).length}`); T(g, A, A.py + 52, `Σ slack ξ = ${L.sum(XD.map((x, q) => Math.max(0, 1 - YD[q] * fn(x)))).toFixed(2)}`);
+        T(g, A, A.py + 72, `street width ${Wd(w).toFixed(2)}`, { bold: true }); T(g, A, A.py + 92, `support vectors: ${u < 0.5 ? M1.sv.length : MS.sv.length}`);
+        T(g, A, A.py + 124, "red stick: how far the point must move", { size: 11, color: "ink2", alpha: 1 - u }); T(g, A, A.py + 140, "to reach its own edge", { size: 11, color: "ink2", alpha: 1 - u });
+      } },
+    { how: 3, title: "A kernel: a straight street in a lifted space", dur: 5,
+      text: `Two rings cannot be split by a line: the linear SVM gets ${Math.round(accL * 100)}% right. Lift each point to $(x_1,x_2,x_1^2+x_2^2)$: the inner ring sits low and the outer ring high, so a flat plane separates them. The SVM never builds the lift; it only uses $k(\\mathbf a,\\mathbf b)=\\mathbf a\\cdot\\mathbf b+\\|\\mathbf a\\|^2\\|\\mathbf b\\|^2$, the dot product of lifted points. Back in the plane the street is a closed curve: ${Math.round(accK * 100)}% right.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.45, 0.8); frame(g, A);
+        if (u > 0) { const c = g.ctx, cs = A.s / NG; c.save(); for (let r = 0; r < NG; r++) for (let q = 0; q < NG; q++) { const v = gridK[r][q]; c.fillStyle = g.a(v > 0 ? "s2" : "s1", (0.08 + 0.3 * Math.min(1, Math.abs(v) / 2)) * u); c.fillRect(A.px + q * cs, A.py + r * cs, cs + 0.5, cs + 0.5); } c.restore(); }
+        pts(g, A, XC, YC, { sv: u > 0.9 ? MK.sv : [] });
+        const x0 = A.rx, w = A.rw - 6, h = Math.min(150, A.s * 0.45), y0 = A.py + 26, LX = (x) => x0 + ((x + 1.3) / 2.6) * w, LZ = (z) => y0 + h - (z / 1.6) * h, v = g.seg(p, 0, 0.4);
+        T(g, A, A.py + 10, "side view of the lift", { bold: true, alpha: v });
+        g.box(x0, y0, w, h, { fill: "surface", stroke: "axis", r: 2, lw: 1, alpha: v });
+        XC.forEach((x, q) => g.dot(LX(x[0]), LZ(g.lerp(0.8, r2(x), v)), 3, { tone: YC[q] > 0 ? "s2" : "s1", alpha: v }));
+        const zc = (() => { const a = XC.map((x, q) => [r2(x), YC[q]]).sort((m, n2) => m[0] - n2[0]); let best = 0.5; for (let q = 1; q < a.length; q++) if (a[q][1] !== a[q - 1][1]) { best = (a[q][0] + a[q - 1][0]) / 2; break; } return best; })();
+        g.line([[x0, LZ(zc)], [x0 + w, LZ(zc)]], { color: "ink", lw: 2, dash: [5, 3], alpha: g.seg(p, 0.3, 0.45) });
+        g.text(x0 + 4, y0 + h + 10, "x₁ →", { size: 10.5, color: "ink2", align: "left", alpha: v }); g.text(x0 + w, y0 + 8, "↑ x₁² + x₂²", { size: 10.5, color: "ink2", align: "right", alpha: v });
+        T(g, A, y0 + h + 32, `linear kernel: ${Math.round(accL * 100)}% right`, { size: 11.5 }); T(g, A, y0 + h + 52, `lifted kernel: ${Math.round(accK * 100)}% right`, { size: 11.5, bold: true, alpha: u });
+        T(g, A, y0 + h + 72, `support vectors: ${MK.sv.length} of ${XC.length}`, { size: 11.5, alpha: u });
+      } },
+    { how: 3, title: "Predict from the support vectors alone", dur: 4.5,
+      text: `Back to the Gaussians. A new point is scored as $f(\\mathbf x)=\\sum_{i\\in SV}\\alpha_iy_i\\,k(\\mathbf x_i,\\mathbf x)+b$: only the ${M1.sv.length} support vectors take part. Here the sum is ${sgf(fN)}, so the point is put in class ${fN > 0 ? "+1 (orange)" : "−1 (blue)"}. Swapping $k$ for a kernel changes nothing else in this recipe.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0, 0.6); frame(g, A); street(g, A, W1, B1, { alpha: 0.6 }); pts(g, A, XD, YD, { sv: M1.sv, o: (q) => (M1.a[q] > 1e-6 ? 1 : 0.25) });
+        M1.sv.forEach((q, k) => g.line([[A.X(XD[q][0]), A.Y(XD[q][1])], [A.X(XN[0]), A.Y(XN[1])]], { color: YD[q] > 0 ? "s2" : "s1", lw: 1.2, alpha: 0.6 * g.seg(p, k / M1.sv.length * 0.5, k / M1.sv.length * 0.5 + 0.15) }));
+        g.dot(A.X(XN[0]), A.Y(XN[1]), 6.5, { tone: p > 0.75 ? (fN > 0 ? "s2" : "s1") : "ink", stroke: "surface", lw: 2 });
+        T(g, A, A.py + 10, `new point (${XN[0]}, ${XN[1]})`, { bold: true });
+        M1.sv.slice(0, 8).forEach((q, k) => T(g, A, A.py + 32 + k * 18, `${M1.a[q].toFixed(2)} × ${YD[q] > 0 ? "+1" : "−1"} × ${lin(XD[q], XN).toFixed(3)} = ${sgf(cN[k])}`, { mono: true, size: 11, alpha: g.seg(p, 0.05 + k * 0.06, 0.15 + k * 0.06) }));
+        const y = A.py + 32 + Math.min(8, M1.sv.length) * 18 + 6;
+        if (M1.sv.length > 8) T(g, A, y, `… ${M1.sv.length - 8} more`, { size: 11, color: "ink2" });
+        T(g, A, y + 20, `+ b = ${sgf(B1)}`, { mono: true, size: 11.5, alpha: u }); T(g, A, y + 42, `f = ${sgf(fN)} → class ${fN > 0 ? "+1" : "−1"}`, { bold: true, alpha: g.seg(p, 0.7, 0.9), color: fN > 0 ? "s2" : "s1" });
+      } },
+  ];
+  L.flow({ title: "Watch an SVM find the widest street: scores, SMO pairs, slack, kernel", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

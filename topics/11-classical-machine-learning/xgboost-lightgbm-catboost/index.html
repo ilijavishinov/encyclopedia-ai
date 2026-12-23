@@ -176,5 +176,140 @@ const Pa = new L.Plot("#a", { height: 250, xlim: [0, 1], ylim: [-1, 1], pad: { l
 Pa.ondraw = Pb.ondraw = draw;
 function draw() { ({ split: drawSplit, grow: drawGrow, cat: drawCat })[ui.v.view](); }
 show(); gen(); draw();
+
+// ---- mechanism flow: the lab's split node (g, h, sums, gain, histogram + GOSS), its growth data (leaf-wise vs depth-wise), a toy ordered target statistic, and a small boosting run with early stopping ----
+(() => {
+  const ND = node(1), n = ND.length, LAM = 1, GAM = 2, f2 = (v) => v.toFixed(2), f1 = (v) => v.toFixed(1), sg = (v) => (v < 0 ? "-" : "+") + f2(Math.abs(v));
+  const EX = gainCurve(ND, () => 1, LAM).slice(0, n - 1), E = arg(EX), GO = gainCurve(ND, (r) => (r.top ? 1 : r.low ? 0.8 / 0.1 : 0), LAM).slice(0, n - 1);
+  const EDG = [...new Set(L.range(15).map((i) => Math.round(((i + 1) * n) / 16) - 1))], CAND = EDG.map((i) => ({ ...GO[i], i })), HB = CAND[arg(CAND)];
+  const cum = [[0, 0]]; ND.forEach((r) => cum.push([cum.at(-1)[0] + r.g, cum.at(-1)[1] + r.h])); const [G, H] = cum[n];
+  const USED = ND.filter((r) => r.top || r.low).length, TOP = ND.filter((r) => r.top).length;
+  const R1 = ND.reduce((b, r) => (r.x > 0.7 && r.y === 0 && r.g > b.g ? r : b), { g: -9 }), R2 = ND.reduce((b, r) => (r.x > 0.62 && r.x < 0.72 && r.y === 1 && r.g < b.g ? r : b), { g: 9 });
+  const TR = W.tr, TE = W.te, GA = growTree(TR, true, 16, 5), GB = growTree(TR, false, 16, 5);
+  // toy ordered target statistic (10 rows, 4 cities, prior weight a = 1)
+  const TC = ["A", "B", "A", "C", "A", "B", "C", "A", "B", "D"], TY = [1, 0, 0, 1, 1, 0, 1, 1, 1, 0], PR = L.mean(TY);
+  const PLAIN = TC.map((c) => { const id = L.range(10).filter((j) => TC[j] === c); return (L.sum(id.map((j) => TY[j])) + PR) / (id.length + 1); });
+  const ORD = TC.map((c, i) => { const id = L.range(i).filter((j) => TC[j] === c); return (L.sum(id.map((j) => TY[j])) + PR) / (id.length + 1); });
+  const CAT = encode(4, 1, 0, 4000).A;
+  // a small boosting run on the growth data: 8-leaf leaf-wise trees on the residuals, learning rate 0.1
+  const RND = 300, ETA = 0.1, GX = L.linspace(0, 1, 160), BO = (() => {
+    const pr = (T, x) => { for (const l of T) if (x <= l.x1) return l.v; return T.at(-1).v; };
+    let Ft = TR.map(() => 0), Fe = TE.map(() => 0), Fg = GX.map(() => 0); const tr = [], te = [], fg = [GX.map(() => 0)];
+    for (let m = 0; m < RND; m++) { const s = growTree(TR.map((d, i) => [d[0], d[1] - Ft[i]]), true, 8, 5), T = s[s.length - 1];
+      Ft = Ft.map((f, i) => f + ETA * pr(T, TR[i][0])); Fe = Fe.map((f, i) => f + ETA * pr(T, TE[i][0])); Fg = Fg.map((f, i) => f + ETA * pr(T, GX[i]));
+      tr.push(L.mean(TR.map((d, i) => (d[1] - Ft[i]) ** 2))); te.push(L.mean(TE.map((d, i) => (d[1] - Fe[i]) ** 2))); fg.push(Fg); }
+    const best = te.indexOf(Math.min(...te)); return { tr, te, fg, best };
+  })();
+  // scatter of the node's rows: x against gradient g
+  const lay = (g, split = true) => { const px = 40, py = 16, pw = Math.round(g.W * 0.62) - px, ph = split ? Math.round((g.H - 50) * 0.55) : g.H - 50, qy = py + ph + 26, qh = g.H - qy - 26, tx = px + pw + 20;
+    return { px, py, pw, ph, qy, qh, tx, tw: g.W - tx - 8, X: (x) => px + x * pw, Y: (v) => py + ph / 2 - (v / 1.05) * (ph / 2) }; };
+  function frame(g, A) {
+    g.box(A.px, A.py, A.pw, A.ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    g.line([[A.px, A.Y(0)], [A.px + A.pw, A.Y(0)]], { color: "ink2", lw: 1, alpha: 0.6 });
+    [-1, 0, 1].forEach((v) => g.text(A.px - 5, A.Y(v * 0.95), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    g.text(A.px + 4, A.py + 9, "gradient g of each row", { size: 10.5, color: "ink2", align: "left" });
+  }
+  function gainPanel(g, A, upto, { goss = 0 } = {}) {
+    const hi = 1.12 * Math.max(EX[E].v, goss ? Math.max(...GO.map((q) => q.v)) : 0), Y = (v) => A.qy + A.qh - (Math.max(0, v) / hi) * A.qh;
+    g.box(A.px, A.qy, A.pw, A.qh, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    [0, 0.5, 1].forEach((t) => g.text(A.X(t), A.qy + A.qh + 9, String(t), { size: 10.5, color: "ink2" }));
+    g.text(A.px - 5, Y(0), "0", { size: 10.5, color: "ink2", align: "right" }); g.text(A.px - 5, Y(20), "20", { size: 10.5, color: "ink2", align: "right" });
+    g.text(A.px + 4, A.qy + 9, "gain of each cut (before the fee)", { size: 10.5, color: "ink2", align: "left" });
+    g.line(EX.slice(0, upto).map((q) => [A.X(q.x), Y(q.v)]), { color: "s1", lw: 1.8, alpha: goss ? 0.5 : 1 });
+    if (goss) g.line(GO.map((q) => [A.X(q.x), Y(q.v)]), { color: "s3", lw: 1.2, alpha: 0.75 * goss });
+    return Y;
+  }
+  const kv = (g, x, y, k, v, o = {}) => { g.text(x, y, k, { size: 10.5, color: "ink2", align: "left", ...o }); g.text(x, y + 14, v, { size: 11.5, bold: true, align: "left", mono: true, ...o }); };
+  const steps = [
+    { how: 0, title: "Every row: which way to move, and how curved", dur: 5,
+      text: `The lab's simulated node: ${n} rows, a log-loss model whose earlier trees already give each row a probability $p_i$. For log-loss $g_i=p_i-y_i$ and $h_i=p_i(1-p_i)$. A row at $x=${f2(R1.x)}$ with $y=0$ but $p=${f2(R1.g)}$ gets $g=${sg(R1.g)}$ (push down hard); one at $x=${f2(R2.x)}$ with $y=1$ and $p=${f2(R2.g + 1)}$ gets $g=${sg(R2.g)}$. The curvature $h$ is largest where the model is least sure ($p$ near 0.5).`,
+      draw(g, p) {
+        const A = lay(g, false), u = g.seg(p, 0.45, 0.85); frame(g, A);
+        g.text(A.px + A.pw / 2, A.py + A.ph + 22, "feature x (not used by earlier trees)", { size: 10.5, color: "ink2" });
+        [0, 0.5, 1].forEach((t) => g.text(A.X(t), A.py + A.ph + 9, String(t), { size: 10.5, color: "ink2" }));
+        ND.forEach((r) => g.dot(A.X(r.x), A.Y(r.g), 2.3, { tone: u > 0 ? (r.g < 0 ? "s1" : "s2") : "ink2", alpha: 0.25 + 0.4 * u }));
+        [[R1, 0.05], [R2, 0.25]].forEach(([r, t], k) => { const a = g.seg(p, t, t + 0.15), y0 = A.py + 14 + k * 96; if (a <= 0) return;
+          g.ring(A.X(r.x), A.Y(r.g), 7, { tone: "accent", alpha: a });
+          g.text(A.tx, y0, `row at x = ${f2(r.x)}`, { size: 11, bold: true, align: "left", alpha: a });
+          kv(g, A.tx, y0 + 16, `label y = ${r.y}, p = ${f2(r.g + r.y)}`, `g = ${sg(r.g)}`, { alpha: a });
+          g.text(A.tx, y0 + 60, `h = ${f2(r.h)}`, { size: 11.5, bold: true, align: "left", mono: true, alpha: a }); });
+        if (u > 0) g.text(A.tx, A.py + A.ph - 8, `blue: wants to move up (g < 0)`, { size: 10.5, color: "s1", align: "left", alpha: u, max: A.tw });
+      } },
+    { how: 1, title: "Score a cut from four sums", dur: 5,
+      text: `A cut sweeps across $x$. Left of it, $G_L$ and $H_L$ are just running sums of $g$ and $h$; the right side is the total minus that. At the best cut $x=${(EX[E].x).toFixed(3)}$: $G_L=${f2(cum[E + 1][0])}$, $H_L=${f2(cum[E + 1][1])}$, $G_R=${f2(G - cum[E + 1][0])}$, $H_R=${f2(H - cum[E + 1][1])}$. With $\\lambda=1$ the leaf values $w=-G/(H+\\lambda)$ are ${f2(EX[E].wl)} and ${f2(EX[E].wr)}, and the gain is ${f1(EX[E].v)}.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.02, 0.6), s = g.seg(p, 0.62, 0.8), i = p < 0.62 ? Math.min(n - 2, Math.floor(u * (n - 2))) : Math.round(g.lerp(n - 2, E, s)), q = EX[i], t = q.x; frame(g, A);
+        g.box(A.px, A.py, A.X(t) - A.px, A.ph, { fill: g.a("grid", 0.55), stroke: "rgba(0,0,0,0)", r: 2, lw: 0 });
+        ND.forEach((r) => g.dot(A.X(r.x), A.Y(r.g), 2.1, { tone: r.g < 0 ? "s1" : "s2", alpha: 0.45 }));
+        g.line([[A.X(t), A.py], [A.X(t), A.qy + A.qh]], { color: "ink", lw: 1.3, dash: [5, 4] });
+        const cw = (w) => A.Y(L.clamp(w, -1, 1)); g.line([[A.px, cw(q.wl)], [A.X(t), cw(q.wl)]], { color: "s7", lw: 3 }); g.line([[A.X(t), cw(q.wr)], [A.px + A.pw, cw(q.wr)]], { color: "s7", lw: 3 });
+        const Y = gainPanel(g, A, i + 1); g.dot(A.X(t), Y(q.v), 4.5, { tone: "s1" });
+        const [gl, hl] = cum[i + 1]; let y = A.py + 4;
+        [["cut at x", t.toFixed(3)], ["G_L, H_L", `${f2(gl)}, ${f2(hl)}`], ["G_R, H_R", `${f2(G - gl)}, ${f2(H - hl)}`], ["leaf values w", `${f2(q.wl)} / ${f2(q.wr)}`], ["gain", f1(q.v)]].forEach(([k, v], j) => { kv(g, A.tx, y + 6, k, v, { max: A.tw, color: j === 3 ? "s7" : j === 4 ? "s1" : "ink" }); y += 38; });
+        if (s >= 1) g.chip(A.tx, y + 12, "best of 399 cuts", { tone: "s1", align: "left" });
+      } },
+    { how: 2, title: "Fewer cuts, fewer rows: histogram and GOSS", dur: 5,
+      text: `LightGBM's shortcuts. GOSS keeps the ${TOP} rows with the largest $|g|$ and a random ${USED - TOP} of the rest, which count ×8 so they stand for all the others: ${USED} of ${n} rows. A 16-bin histogram leaves only ${EDG.length} cuts to score instead of 399. The chosen cut $x=${HB.x.toFixed(3)}$ has a true gain of ${f1(EX[HB.i].v)}, ${Math.round((100 * EX[HB.i].v) / EX[E].v)}% of the best ${f1(EX[E].v)}.`,
+      draw(g, p) {
+        const A = lay(g), a = g.seg(p, 0.05, 0.3), b = g.seg(p, 0.3, 0.5), c = g.seg(p, 0.5, 0.75), d = g.seg(p, 0.78, 0.92); frame(g, A);
+        ND.forEach((r) => { const on = r.top || r.low; g.dot(A.X(r.x), A.Y(r.g), r.low ? 2 + 1.2 * a : 2.1, { tone: !on ? (a > 0.5 ? "axis" : r.g < 0 ? "s1" : "s2") : r.top ? "s2" : "s3", alpha: on ? 0.75 : 0.45 - 0.25 * a }); });
+        EDG.forEach((i) => g.line([[A.X(EX[i].x), A.py], [A.X(EX[i].x), A.qy + A.qh]], { color: "s4", lw: 1, alpha: 0.6 * b, dash: [3, 3] }));
+        const Y = gainPanel(g, A, n - 1, { goss: c }); CAND.forEach((q) => g.dot(A.X(q.x), Y(q.v), 4, { tone: "s4", alpha: c }));
+        if (d > 0) { g.ring(A.X(HB.x), Y(HB.v), 8, { tone: "ink", alpha: d }); g.dot(A.X(HB.x), Y(EX[HB.i].v), 4, { tone: "s1", alpha: d }); }
+        let y = A.py + 4; kv(g, A.tx, y + 6, "large |g|, always kept", `${TOP} rows`, { color: "s2", alpha: Math.max(0.3, a) }); y += 38;
+        kv(g, A.tx, y + 6, "sampled, weight ×8", `${USED - TOP} rows`, { color: "s3", alpha: Math.max(0.3, a) }); y += 38;
+        kv(g, A.tx, y + 6, "cuts scored", `${EDG.length} (not 399)`, { alpha: Math.max(0.3, b) }); y += 38;
+        kv(g, A.tx, y + 6, "chosen cut", `x = ${HB.x.toFixed(3)}`, { alpha: Math.max(0.3, d) }); y += 38;
+        kv(g, A.tx, y + 6, "its exact gain", `${f1(EX[HB.i].v)} of ${f1(EX[E].v)}`, { alpha: Math.max(0.3, d) });
+      } },
+    { how: 3, title: "Grow leaf-wise or level by level", dur: 5,
+      text: `On the lab's growth data (quiet left, busy right) a split is kept only if its gain beats the fee $\\gamma$. Leaf-wise growth always splits the leaf with the largest gain; depth-wise growth finishes a whole level first. At 16 leaves leaf-wise has spent ${GA[15].filter((l) => l.x1 < 0.62).length} leaves left of $x=0.6$ and depth-wise ${GB[15].filter((l) => l.x1 < 0.62).length}; test errors ${mse(GA[15], TE).toFixed(3)} against ${mse(GB[15], TE).toFixed(3)}, at depth ${Math.max(...GA[15].map((l) => l.d))} against ${Math.max(...GB[15].map((l) => l.d))}.`,
+      draw(g, p) {
+        const k = Math.min(16, 1 + Math.floor(g.seg(p, 0.02, 0.8) * 15.999)), px = 34, pw = g.W - px - 10, ph = (g.H - 46) / 2;
+        [[GA, "leaf-wise", "s1"], [GB, "depth-wise", "s2"]].forEach(([S, nm, tn], j) => { const py = 8 + j * (ph + 14), X = (x) => px + x * pw, Y = (v) => py + ph / 2 - (v / 1.9) * (ph / 2), T = S[Math.min(k, S.length) - 1];
+          g.box(px, py, pw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+          g.box(px, py, X(0.6) - px, ph, { fill: g.a("grid", 0.5), stroke: "rgba(0,0,0,0)", r: 2, lw: 0 });
+          TR.forEach((d) => g.dot(X(d[0]), Y(d[1]), 1.6, { tone: "ink2", alpha: 0.3 }));
+          T.forEach((l) => { g.line([[X(l.x0), Y(l.v)], [X(l.x1), Y(l.v)]], { color: tn, lw: 2.4 }); if (l.x0 > 0) g.line([[X(l.x0), py + ph - 6], [X(l.x0), py + ph]], { color: tn, lw: 1.5 }); });
+          g.text(px + 6, py + 10, `${nm}: ${T.length} leaves, ${T.filter((l) => l.x1 < 0.62).length} left of x = 0.6, depth ${Math.max(...T.map((l) => l.d))}, test MSE ${mse(T, TE).toFixed(3)}`, { size: 10.5, bold: true, color: tn, align: "left", max: pw - 12 }); });
+        g.text(px + pw / 2, g.H - 8, "x  (shaded: the quiet part, x < 0.6)", { size: 10.5, color: "ink2" });
+      } },
+    { how: 4, title: "Encode a category from earlier rows only", dur: 5,
+      text: `A toy table (10 rows in a random order, prior $p=${PR.toFixed(1)}$, $a=1$). The plain encoding averages <i>all</i> rows of the city, including the row itself: city D appears once, so its value ${f2(PLAIN[9])} simply restates its own label. The ordered encoding uses earlier rows only: row 8 (city A) sees rows 1, 3, 5, giving $(2+0.6)/(3+1)=${f2(ORD[7])}$. In the lab, pure-noise categories reach a training AUC of ${f2(CAT[0])} the plain way and ${f2(CAT[1])} the ordered way; on new rows both are worth ${f2(CAT[2])}.`,
+      draw(g, p) {
+        const cols = ["row", "city", "y", "plain", "ordered"], cx = [0.1, 0.27, 0.42, 0.62, 0.84].map((f) => 10 + f * (Math.min(g.W, 520) - 20)), top = 30, rh = (g.H - top - 14) / 10;
+        const a = g.seg(p, 0.05, 0.22), u = g.seg(p, 0.28, 0.95), cur = Math.min(9, Math.floor(u * 10)), ex = cx[4] + 50, ew = g.W - ex - 8;
+        cols.forEach((c, k) => g.text(cx[k], top - 14, c, { size: 11, bold: true, color: k === 3 ? "s2" : k === 4 ? "s1" : "ink" }));
+        TC.forEach((c, i) => { const y = top + (i + 0.5) * rh, same = u > 0 && p < 0.97 && i < cur && TC[i] === TC[cur];
+          if (u > 0 && i === cur && p < 0.97) g.box(cx[0] - 24, y - rh / 2 + 1, cx[4] - cx[0] + 52, rh - 2, { fill: g.a("accent", 0.12), stroke: "accent", r: 4, lw: 1.2 });
+          if (same) g.box(cx[0] - 24, y - rh / 2 + 1, cx[2] - cx[0] + 40, rh - 2, { fill: g.a("s1", 0.12), stroke: "s1", r: 4, lw: 1 });
+          g.text(cx[0], y, String(i + 1), { size: 11, color: "ink2" }); g.text(cx[1], y, c, { size: 11.5, bold: true }); g.text(cx[2], y, String(TY[i]), { size: 11.5 });
+          g.text(cx[3], y, f2(PLAIN[i]), { size: 11.5, bold: true, color: "s2", alpha: a });
+          if (u > 0 && i <= cur) g.text(cx[4], y, f2(ORD[i]), { size: 11.5, bold: true, color: "s1" }); });
+        if (ew > 170 && u > 0) { const c = TC[cur], id = L.range(cur).filter((j) => TC[j] === c), s = L.sum(id.map((j) => TY[j]));
+          g.text(ex, top + 6, `row ${cur + 1}, city ${c}`, { size: 11, bold: true, align: "left" });
+          g.text(ex, top + 26, id.length ? `earlier ${c} rows: ${id.map((j) => j + 1).join(", ")}` : `no earlier ${c} rows`, { size: 10.5, color: "ink2", align: "left", max: ew });
+          g.text(ex, top + 46, `(${s} + 0.6) / (${id.length} + 1) = ${f2(ORD[cur])}`, { size: 11, bold: true, mono: true, color: "s1", align: "left", max: ew }); }
+      } },
+    { how: 5, title: "Add the tree, shrink it, repeat, stop in time", dur: 5,
+      text: `A small boosting run on the growth data (not part of the lab): each round fits an 8-leaf tree to the current residuals and adds it times $\\eta=${ETA}$. Training error keeps falling (${BO.tr[RND - 1].toFixed(3)} after ${RND} rounds), but the error on ${TE.length} held-out rows bottoms out at ${BO.te[BO.best].toFixed(4)} after ${BO.best + 1} rounds and then creeps up (${BO.te[RND - 1].toFixed(4)}). Early stopping keeps ${BO.best + 1} trees.`,
+      draw(g, p) {
+        const m = Math.max(1, Math.round(RND * g.seg(p, 0.02, 0.8) ** 1.6)), lw = Math.round(g.W * 0.5), px = 30, pw = lw - px, ph = g.H - 46, py = 10;
+        const X = (x) => px + x * pw, Y = (v) => py + ph / 2 - (v / 1.9) * (ph / 2);
+        g.box(px, py, pw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); TR.forEach((d) => g.dot(X(d[0]), Y(d[1]), 1.6, { tone: "ink2", alpha: 0.3 }));
+        g.line(GX.map((x, i) => [X(x), Y(BO.fg[m][i])]), { color: "s1", lw: 2.2 });
+        g.text(px + 6, py + 10, `after ${m} round${m > 1 ? "s" : ""}`, { size: 11, bold: true, align: "left" }); g.text(px + pw / 2, g.H - 22, "x", { size: 10.5, color: "ink2" });
+        const qx = lw + 46, qw = g.W - qx - 10, Q = (r) => qx + (r / RND) * qw, hi = 0.6, V = (v) => py + ph - (Math.sqrt(v) / Math.sqrt(hi)) * ph;
+        g.box(qx, py, qw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+        [0.01, 0.05, 0.2, 0.5].forEach((v) => g.text(qx - 4, V(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        [0, 100, 200, 300].forEach((r) => g.text(Q(r), py + ph + 9, String(r), { size: 10.5, color: "ink2" })); g.text(qx + qw / 2, g.H - 10, "round (error axis: square-root scale)", { size: 10.5, color: "ink2", max: qw });
+        g.line(BO.tr.slice(0, m).map((v, r) => [Q(r + 1), V(v)]), { color: "s2", lw: 2 }); g.line(BO.te.slice(0, m).map((v, r) => [Q(r + 1), V(v)]), { color: "s1", lw: 2 });
+        g.text(qx + qw - 4, py + 10, "held-out", { size: 10.5, bold: true, color: "s1", align: "right" }); g.text(qx + qw - 4, py + 24, "training", { size: 10.5, bold: true, color: "s2", align: "right" });
+        const e = g.seg(p, 0.82, 0.95); if (e > 0) { g.line([[Q(BO.best + 1), py], [Q(BO.best + 1), py + ph]], { color: "ink", lw: 1.3, dash: [4, 3], alpha: e });
+          g.chip(Q(BO.best + 1), py + ph * 0.35, `stop at ${BO.best + 1}`, { tone: "accent", alpha: e }); }
+      } },
+  ];
+  L.flow({ title: "Watch a boosted tree get built", steps, height: 340 });
+})();
 </script>
 </body></html>

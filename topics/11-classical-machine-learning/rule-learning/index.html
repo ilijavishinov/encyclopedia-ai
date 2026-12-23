@@ -117,5 +117,201 @@ function draw() {
   L.readout("#ro", { "rules": F.done.length, "conditions in total": L.sum(F.done.map((q) => q.r.length)), "training accuracy": L.pct(acc(F.done, X, Y)), "accuracy on new machines": L.pct(acc(F.done, TX, TY)), "failures not covered": F.left.filter((i) => Y[i]).length, "step": `${fi + 1} / ${frames.length}` });
 }
 init(); draw();
+
+// ---- mechanism flow: separate and conquer on the lab's 240 machines (replays the lab's own search with the same random split and shows every count) ----
+(() => {
+  const X0 = X, Y0 = Y, TX0 = TX, TY0 = TY, RT = ["s3", "s7"], TWO = ui.v.shape === "two";
+  const scan = (r, I) => { // every cut inside the rule, scored like bestCondition; keeps the curve and the best cut of each kind
+    const In = I.filter((i) => covers(r, X0[i])), p0 = In.filter((i) => Y0[i]).length, n0 = In.length - p0, h0 = Math.log2(p0 / (p0 + n0)), best = {}, curve = [[], []];
+    for (const f of [0, 1]) { const o = In.slice().sort((a, b) => X0[a][f] - X0[b][f]); let p = 0, n = 0;
+      for (let k = 0; k < o.length - 1; k++) { Y0[o[k]] ? p++ : n++; const t = between(X0[o[k]][f], X0[o[k + 1]][f]), row = { t };
+        for (const [op, a, b] of [["<=", p, n], [">", p0 - p, n0 - n]]) { const gg = a ? a * (Math.log2(a / (a + b)) - h0) : null; row[op] = gg == null ? null : { g: gg, p1: a, n1: b };
+          if (gg != null && (!best[f + op] || gg > best[f + op].g + 1e-9)) best[f + op] = { f, op, t, g: gg, p1: a, n1: b }; }
+        curve[f].push(row); } }
+    return { p0, n0, best: Object.values(best).sort((a, b) => b.g - a.g), curve };
+  };
+  const Rn = L.Random(40 + seed), T = []; let left = L.range(N);           // the same random stream as learn()
+  while (T.length < ui.v.max && left.some((i) => Y0[i])) {
+    const sh = Rn.shuffle(left.slice()), cut = Math.round(sh.length * 2 / 3), G = sh.slice(0, cut), V = sh.slice(cut);
+    if (!G.some((i) => Y0[i])) break;
+    let r = []; const grow = [];
+    while (count(r, G)[1] > 0) { const s = scan(r, G), c = bestCondition(r, G); if (!c) break; r = r.concat(c); grow.push({ c, s, pn: count(r, G) }); }
+    const pr = []; let bk = r.length, bv = -2;
+    for (let k = 1; k <= r.length; k++) { const [p, n] = count(r.slice(0, k), V), v = p + n ? (p - n) / (p + n) : -1; pr.push({ p, n, v }); if (v > bv + 1e-9) { bv = v; bk = k; } }
+    const full = r; r = r.slice(0, bk); const [pv, nv] = count(r, V), rej = !r.length || nv >= pv, [p, n] = count(r, left);
+    T.push({ left, G: new Set(G), V, grow, pr, bk, full, r, pv, nv, rej, p, n, fail: left.filter((i) => Y0[i]).length });
+    if (rej) break;
+    left = left.filter((i) => !covers(r, X0[i]));
+  }
+  const R1 = T[0], R2 = T[1], R3 = T[T.length - 1], kept = T.filter((t) => !t.rej);
+  const accTr = acc(kept, X0, Y0), accTe = acc(kept, TX0, TY0), F0 = Y0.filter((y) => y).length;
+  const s1 = R1.grow[0].s, w1 = R1.grow[0].c, b1 = s1.best.find((b) => b.f === w1.f && b.op === w1.op);
+  const cnd = (c) => `${FN[c.f]} ${c.op === ">" ? ">" : "≤"} ${c.t}`;
+  const btxt = (r) => { const b = box(r), s = []; for (const f of [0, 1]) { const lo = b[0][f] > LO[f], hi = b[1][f] < HI[f];
+    if (lo && hi) s.push(`${b[0][f]} < ${FN[f]} ≤ ${b[1][f]}`); else if (lo) s.push(`${FN[f]} > ${b[0][f]}`); else if (hi) s.push(`${FN[f]} ≤ ${b[1][f]}`); } return s.join(" AND ") || "true"; };
+  const pc = (v) => Math.round(100 * v) + "%";
+  const rl = (r, head) => btxt(r).split(" AND ").map((q, k) => (k ? "AND " : head + " ") + q);   // a rule as lines of a card
+  const card = (g, x, y, w, lines, { tone, alpha = 1 } = {}) => { if (alpha <= 0) return; const h = 8 + lines.length * 15;
+    g.box(x, y, w, h, tone ? { tone, alpha, r: 6 } : { fill: "surface", stroke: "axis", alpha, r: 6 });
+    lines.forEach((q, k) => g.text(x + 8, y + 11.5 + k * 15, q, { size: 11.5, align: "left", alpha, max: w - 14, color: k && k === lines.length - 1 ? "ink2" : "ink", bold: !(k && k === lines.length - 1) })); return h; };
+  const lay = (g) => { const sy = 10, sh = g.H - 42, sw = Math.min(g.W * 0.47, sh * 1.2), sx = 38;
+    return { sx, sy, sw, sh, px: (t) => sx + ((t - LO[0]) / (HI[0] - LO[0])) * sw, py: (v) => sy + sh - ((v - LO[1]) / (HI[1] - LO[1])) * sh, rx: sx + sw + 18, rw: g.W - sx - sw - 24 }; };
+  function frame(g, A) {
+    g.box(A.sx, A.sy, A.sw, A.sh, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+    [20, 60, 100].forEach((t) => g.text(A.px(t), A.sy + A.sh + 9, String(t), { size: 10.5, color: "ink2" }));
+    [0, 5, 10].forEach((v) => g.text(A.sx - 5, A.py(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    g.text(A.sx + A.sw / 2, A.sy + A.sh + 23, "temperature (°C)", { size: 10.5, color: "ink2" });
+    const c = g.ctx; c.save(); c.translate(11, A.sy + A.sh / 2); c.rotate(-Math.PI / 2); g.text(0, 0, "vibration (mm/s)", { size: 10.5, color: "ink2" }); c.restore();
+  }
+  function pts(g, A, { on = () => 1, ring = () => false, mix = 1 } = {}) {   // filled dot = grow set, ring = held back
+    for (let i = 0; i < N; i++) { const a = on(i); if (a <= 0) continue; const x = A.px(X0[i][0]), y = A.py(X0[i][1]), tone = Y0[i] ? "s2" : "s1";
+      if (ring(i)) { g.dot(x, y, 2.9, { tone, alpha: a * (1 - mix) }); g.ring(x, y, 2.8, { tone, alpha: a * mix, lw: 1.3 }); } else g.dot(x, y, 2.9, { tone, alpha: a }); }
+  }
+  function rect(g, A, b, { tone = "ink", fa = 0.1, lw = 2, dash = null, alpha = 1 } = {}) {
+    if (alpha <= 0) return; const x1 = A.px(b[0][0]), x2 = A.px(b[1][0]), y1 = A.py(b[1][1]), y2 = A.py(b[0][1]), c = g.ctx;
+    c.save(); c.globalAlpha = alpha; c.fillStyle = g.a(tone, fa); c.fillRect(x1, y1, x2 - x1, y2 - y1); c.lineWidth = lw; c.strokeStyle = g.c(tone); if (dash) c.setLineDash(dash); c.strokeRect(x1, y1, x2 - x1, y2 - y1); c.restore();
+  }
+  const mixBox = (a, b, u) => [[g0(a[0][0], b[0][0], u), g0(a[0][1], b[0][1], u)], [g0(a[1][0], b[1][0], u), g0(a[1][1], b[1][1], u)]], g0 = (a, b, u) => a + (b - a) * u;
+  function growBox(r, u) { const k = Math.min(r.length - 1, Math.floor(u * r.length)), f = u * r.length - k; return mixBox(box(r.slice(0, k)), box(r.slice(0, k + 1)), Math.min(1, f * 1.6)); }
+  function legend(g, A, held = true) {
+    let x = A.rx; const y = g.H - 12;
+    g.dot(x + 4, y, 3.5, { tone: "s2" }); g.text(x + 11, y, "failed", { size: 10.5, align: "left", color: "ink2" }); x += 50;
+    g.dot(x + 4, y, 3.5, { tone: "s1" }); g.text(x + 11, y, "OK", { size: 10.5, align: "left", color: "ink2" }); x += 34;
+    if (held) { g.ring(x + 4, y, 3.3, { tone: "ink2", lw: 1.3 }); g.text(x + 11, y, "held back for pruning", { size: 10.5, align: "left", color: "ink2", max: A.rw - 96 }); }
+  }
+  const T1 = (g, A, y, s, o = {}) => g.text(A.rx, y, s, Object.assign({ size: 12, align: "left", max: A.rw }, o));
+  const steps = [
+    { how: 0, title: "Start with a rule that covers everything", dur: 4,
+      text: `The empty rule “IF true THEN failure” covers all ${N} machines of the lab, ${F0} of which failed. RIPPER first puts a random third aside for pruning (rings, ${R1.V.length} machines). The rule grows on the other ${R1.G.size}: ${s1.p0} failed and ${s1.n0} OK, so it is right only ${pc(s1.p0 / (s1.p0 + s1.n0))} of the time.`,
+      draw(g, p) {
+        const A = lay(g), u = g.seg(p, 0.25, 0.65); frame(g, A);
+        rect(g, A, box([]), { tone: "ink2", fa: 0.05, lw: 2.5 });
+        pts(g, A, { ring: (i) => !R1.G.has(i), mix: u });
+        g.box(A.rx, A.sy, A.rw, 44, { fill: "surface", stroke: "ink", text: "IF true THEN failure", sub: "the empty rule: no condition yet", size: 13 });
+        T1(g, A, A.sy + 66, `all ${N} machines: ${F0} failed, ${N - F0} OK`, { bold: true });
+        const gf = s1.p0, gn = s1.n0, vf = R1.V.filter((i) => Y0[i]).length;
+        g.dot(A.rx + 5, A.sy + 94, 3.5, { tone: "ink2", alpha: u });
+        g.text(A.rx + 14, A.sy + 94, `grow set ${R1.G.size}: ${gf} failed, ${gn} OK`, { size: 12, align: "left", alpha: u, max: A.rw - 14 });
+        g.ring(A.rx + 5, A.sy + 116, 3.3, { tone: "ink2", alpha: u, lw: 1.3 });
+        g.text(A.rx + 14, A.sy + 116, `prune set ${R1.V.length}: ${vf} failed, ${R1.V.length - vf} OK`, { size: 12, align: "left", alpha: u, max: A.rw - 14 });
+        const v = g.seg(p, 0.7, 0.95);
+        T1(g, A, A.sy + 152, "the rule is right for", { color: "ink2", alpha: v });
+        T1(g, A, A.sy + 174, `p₀ / (p₀ + n₀) = ${gf} / ${gf + gn} = ${pc(gf / (gf + gn))}`, { size: 13, bold: true, mono: true, alpha: v });
+        T1(g, A, A.sy + 196, "of the grow set: far too broad", { color: "ink2", alpha: v });
+        legend(g, A);
+      } },
+    { how: 1, title: "Grow: try every cut, keep the best FOIL gain", dur: 5,
+      text: `Every threshold on both features is tried, in both directions, and scored by the FOIL gain $p_1\\big(\\log_2\\frac{p_1}{p_1+n_1}-\\log_2\\frac{p_0}{p_0+n_0}\\big)$. “${cnd(w1)}” wins: it keeps ${b1.p1} of the ${s1.p0} failures and ${b1.n1} of the ${s1.n0} OK machines, a gain of ${b1.g.toFixed(1)} bits.`,
+      draw(g, p) {
+        const A = lay(g); frame(g, A);
+        const uv = g.seg(p, 0.02, 0.3), ut = g.seg(p, 0.33, 0.6), done = p >= 0.62, w = g.seg(p, 0.62, 0.75);
+        pts(g, A, { on: (i) => (R1.G.has(i) ? 1 : 0.12), ring: (i) => !R1.G.has(i) });
+        let live = null;
+        if (!done) { const f = p < 0.31 ? 1 : 0, u = f ? uv : ut, c = s1.curve[f], k = Math.min(c.length - 1, Math.floor(u * c.length)), t = c[k].t;
+          if (f) g.line([[A.sx, A.py(t)], [A.sx + A.sw, A.py(t)]], { color: "ink", lw: 1.8 }); else g.line([[A.px(t), A.sy], [A.px(t), A.sy + A.sh]], { color: "ink", lw: 1.8 });
+          live = { f, t, row: c[k] }; }
+        if (w > 0) rect(g, A, box([w1]), { tone: "ink", fa: 0.1 * w, lw: 2.5, alpha: w });
+        let y = A.sy + 8;
+        if (live) { T1(g, A, y, `now trying ${FN[live.f]} at ${live.t}`, { size: 12, bold: true });
+          ["<=", ">"].forEach((op, j) => { const q = live.row[op];
+            T1(g, A, y + 20 + j * 18, `${op === ">" ? ">" : "≤"} ${live.t}:  ${q ? `${q.p1} / ${q.n1},  gain ${q.g.toFixed(1)}` : "no failure kept"}`, { size: 11.5 }); }); }
+        else { T1(g, A, y, "winner, the best of all cuts:", { size: 12, color: "ink2" }); T1(g, A, y + 20, cnd(w1), { size: 12.5, bold: true, color: "accent-ink" }); }
+        y = A.sy + 76; T1(g, A, y, "best cut of each kind (gain in bits)", { size: 11.5, bold: true });
+        const mx = s1.best[0].g, bw = A.rw - 46;
+        s1.best.forEach((b, j) => { const yy = y + 20 + j * 31, a = b.f === 1 ? (uv >= 1 ? 1 : 0) : (ut >= 1 ? 1 : 0), win = b === b1;
+          if (!a) { T1(g, A, yy, `${FN[b.f]} ${b.op === ">" ? ">" : "≤"} …`, { size: 11.5, color: "ink2", alpha: 0.5 }); return; }
+          T1(g, A, yy, `${cnd(b)}   (${b.p1} / ${b.n1})`, { size: 11.5, bold: win && done, color: win && done ? "accent-ink" : "ink" });
+          g.box(A.rx, yy + 8, Math.max(2, bw * Math.max(0, b.g) / mx), 9, { fill: win && done ? "accent" : "ink2", stroke: win && done ? "accent" : "ink2", r: 3, lw: 1, alpha: win || !done ? 1 : 0.55 });
+          g.text(A.rx + Math.max(2, bw * Math.max(0, b.g) / mx) + 5, yy + 12.5, b.g.toFixed(1), { size: 11, align: "left", bold: true }); });
+        const v = g.seg(p, 0.76, 0.97); y = A.sy + 226;
+        T1(g, A, y, `gain = ${b1.p1} × (log₂ ${b1.p1}/${b1.p1 + b1.n1} − log₂ ${s1.p0}/${s1.p0 + s1.n0})`, { size: 11.5, alpha: v });
+        T1(g, A, y + 19, `= ${b1.p1} × (${Math.log2(b1.p1 / (b1.p1 + b1.n1)).toFixed(2)} + ${(-Math.log2(s1.p0 / (s1.p0 + s1.n0))).toFixed(2)}) = ${b1.g.toFixed(1)} bits`, { size: 11.5, bold: true, alpha: v });
+        T1(g, A, y + 40, "(numbers in brackets: failed / OK kept)", { size: 10.5, color: "ink2", alpha: v });
+        legend(g, A);
+      } },
+    { how: 1, title: "Grow on until no OK machine is covered", dur: 4.5,
+      text: `The same search runs again inside the box, so each new condition is chosen on the machines the rule still covers. Failed / OK inside: ${R1.grow.map((q) => q.pn.join(" / ")).join(" → ")}. The last cut throws away ${R1.grow[R1.grow.length - 2].pn[0] - R1.grow[R1.grow.length - 1].pn[0]} failures to lose ${R1.grow[R1.grow.length - 2].pn[1]} OK machines: growing alone overfits.`,
+      draw(g, p) {
+        const A = lay(g), r = R1.full, m = r.length, u = g.seg(p, 0, 0.9), k = Math.min(m - 1, 1 + Math.floor(u * (m - 1))), f = Math.min(1, (u * (m - 1) - (k - 1)) * 1.6);
+        const bx = p >= 0.9 ? box(r) : mixBox(box(r.slice(0, k)), box(r.slice(0, k + 1)), f); frame(g, A);
+        const inB = (i) => X0[i][0] > bx[0][0] && X0[i][0] <= bx[1][0] && X0[i][1] > bx[0][1] && X0[i][1] <= bx[1][1];
+        pts(g, A, { on: (i) => (!R1.G.has(i) ? 0.08 : inB(i) ? 1 : 0.22), ring: (i) => !R1.G.has(i) });
+        rect(g, A, bx, { tone: "ink", fa: 0.08, lw: 2.5 });
+        T1(g, A, A.sy + 8, "rule 1, condition by condition", { size: 12, bold: true });
+        g.text(A.rx + A.rw, A.sy + 30, "failed / OK", { size: 10.5, color: "ink2", align: "right" });
+        const shown = p >= 0.9 ? m : k + (f > 0.5 ? 1 : 0);
+        R1.grow.forEach((q, j) => { if (j >= shown) return; const yy = A.sy + 52 + j * 40, cur = j === shown - 1;
+          g.text(A.rx, yy, (j ? "AND " : "IF ") + cnd(q.c), { size: 12, align: "left", bold: cur, color: cur ? "accent-ink" : "ink", max: A.rw - 70 });
+          g.text(A.rx + A.rw, yy, q.pn.join(" / "), { size: 12.5, align: "right", bold: true, mono: true, color: q.pn[1] ? "ink" : "good" });
+          g.text(A.rx + 12, yy + 16, `gain ${q.c.g.toFixed(1)} bits`, { size: 10.5, align: "left", color: "ink2" }); });
+        const v = g.seg(p, 0.9, 1);
+        T1(g, A, A.sy + 52 + m * 40 + 6, "0 OK machines inside: stop growing", { size: 12, bold: true, color: "good", alpha: v });
+        legend(g, A);
+      } },
+    { how: 2, title: "Prune on the held-back machines", dur: 4.5,
+      text: `The ${R1.V.length} machines set aside now judge every shortened version of the rule by $v=\\frac{p-n}{p+n}$ (failed minus OK among those it covers). The first ${R1.bk} conditions score best (${R1.pr[R1.bk - 1].p} / ${R1.pr[R1.bk - 1].n}, $v=${R1.pr[R1.bk - 1].v.toFixed(2)}$). The full rule only loses failures (${R1.pr[R1.full.length - 1].p} / ${R1.pr[R1.full.length - 1].n}, $v=${R1.pr[R1.full.length - 1].v.toFixed(2)}$), so “${cnd(R1.full[R1.full.length - 1])}” is cut off.`,
+      draw(g, p) {
+        const A = lay(g), m = R1.full.length, u = g.seg(p, 0, 0.72), k = Math.min(m - 1, Math.floor(u * m)), fin = p >= 0.74; frame(g, A);
+        pts(g, A, { on: (i) => (R1.G.has(i) ? 0.1 : 1), ring: (i) => !R1.G.has(i) });
+        for (let j = 0; j < m; j++) if (!fin && j !== k) rect(g, A, box(R1.full.slice(0, j + 1)), { tone: "ink2", fa: 0, lw: 1, alpha: 0.4 });
+        if (!fin) rect(g, A, box(R1.full.slice(0, k + 1)), { tone: "ink", fa: 0.07, lw: 2.5 });
+        else { rect(g, A, box(R1.full), { tone: "ink2", fa: 0, lw: 1.5, dash: [4, 4] }); rect(g, A, box(R1.r), { tone: RT[0], fa: 0.16, lw: 2.8 }); }
+        T1(g, A, A.sy + 8, "score on the held-back machines", { size: 12, bold: true });
+        g.text(A.rx + A.rw, A.sy + 28, "failed / OK    v", { size: 10.5, color: "ink2", align: "right" });
+        const bw = A.rw - 8;
+        R1.pr.forEach((q, j) => { if (!fin && j > k) return; const yy = A.sy + 50 + j * 40, best = fin && j === R1.bk - 1, cur = !fin && j === k;
+          g.text(A.rx, yy, j === m - 1 ? `all ${m} conditions` : `first ${j + 1} condition${j ? "s" : ""}`, { size: 12, align: "left", bold: best || cur, color: best ? "accent-ink" : "ink" });
+          g.text(A.rx + A.rw, yy, `${q.p} / ${q.n}    ${q.v.toFixed(2)}`, { size: 12, align: "right", mono: true, bold: best });
+          g.box(A.rx, yy + 10, Math.max(2, bw * Math.max(0, q.v)), 8, { fill: best ? "accent" : "ink2", stroke: best ? "accent" : "ink2", r: 3, lw: 1, alpha: best || !fin ? 1 : 0.45 }); });
+        const v = g.seg(p, 0.78, 1);
+        T1(g, A, A.sy + 50 + m * 40 + 2, `keep ${R1.bk}, cut “${cnd(R1.full[m - 1])}”`, { size: 12, bold: true, alpha: v });
+        card(g, A.rx, A.sy + 50 + m * 40 + 16, A.rw, [...rl(R1.r, "IF"), "THEN failure"], { tone: RT[0], alpha: v });
+        legend(g, A);
+      } },
+    { how: 3, title: "Remove what the rule covers, learn the next rule", dur: 5.5,
+      text: `Rule 1 is accepted: it covers ${R1.p + R1.n} machines, ${R1.p} of them failed. They are removed, leaving ${R2.fail} failures among ${R2.left.length} machines. A fresh split and the same grow-and-prune loop give rule 2 (${R2.full.length} conditions grown, ${R2.bk} kept); it covers ${R2.p + R2.n} machines, ${R2.p} failed.`,
+      draw(g, p) {
+        const A = lay(g), fade = g.seg(p, 0, 0.2), sp = g.seg(p, 0.2, 0.32), gr = g.seg(p, 0.34, 0.8), fin = g.seg(p, 0.84, 0.96), left2 = new Set(R2.left); frame(g, A);
+        rect(g, A, box(R1.r), { tone: RT[0], fa: 0.16, lw: 2.8 });
+        const bx = fin > 0 ? box(R2.r) : gr > 0 ? growBox(R2.full, gr) : null;
+        const inB = (i) => !bx || (X0[i][0] > bx[0][0] && X0[i][0] <= bx[1][0] && X0[i][1] > bx[0][1] && X0[i][1] <= bx[1][1]);
+        pts(g, A, { on: (i) => (left2.has(i) ? (bx && !inB(i) ? 0.3 : 1) : 1 - 0.85 * fade), ring: (i) => left2.has(i) && !R2.G.has(i), mix: sp });
+        if (bx) rect(g, A, bx, fin > 0 ? { tone: RT[1], fa: 0.16, lw: 2.8 } : { tone: "ink", fa: 0.08, lw: 2.5 });
+        card(g, A.rx, A.sy, A.rw, [...rl(R1.r, "IF"), `covers ${R1.p + R1.n}: ${R1.p} failed, ${R1.n} OK`], { tone: RT[0] });
+        T1(g, A, A.sy + 70, `removed → ${R2.fail} failures left in ${R2.left.length}`, { size: 12, bold: true, alpha: fade });
+        T1(g, A, A.sy + 88, `new split: grow ${R2.G.size}, prune ${R2.V.length}`, { size: 11.5, color: "ink2", alpha: sp });
+        const sh = gr >= 1 ? R2.full.length : Math.min(R2.full.length, Math.floor(gr * R2.full.length) + 1);
+        R2.grow.forEach((q, j) => { if (gr <= 0 || j >= sh) return; const yy = A.sy + 110 + j * 20, cut = j >= R2.bk && fin > 0;
+          g.text(A.rx, yy, (j ? "AND " : "IF ") + cnd(q.c), { size: 11.5, align: "left", color: cut ? "ink2" : "ink", alpha: cut ? 0.6 : 1, max: A.rw - 60 });
+          g.text(A.rx + A.rw, yy, cut ? "pruned" : q.pn.join(" / "), { size: 11.5, align: "right", mono: !cut, color: cut ? "bad" : "ink" });
+          if (cut) g.line([[A.rx, yy], [A.rx + Math.min(A.rw - 60, 150), yy]], { color: "bad", lw: 1.3 }); });
+        card(g, A.rx, A.sy + 104 + R2.full.length * 20, A.rw, [...rl(R2.r, "ELSE IF"), `covers ${R2.p + R2.n}: ${R2.p} failed, ${R2.n} OK`], { tone: RT[1], alpha: fin });
+        legend(g, A);
+      } },
+    { how: 4, title: "Stop when a rule fails on held-back data", dur: 5,
+      text: `Only ${R3.fail} failures are left. Rule 3 grows to “${R3.full.map(cnd).join(" AND ")}”, pruning keeps “${btxt(R3.r)}”, and on the held-back machines it covers ${R3.pv} failed and ${R3.nv} OK: wrong more than half of the time, so it is rejected and learning stops. Two rules plus “ELSE OK” are right for ${pc(accTr)} of the training machines and ${pc(accTe)} of 4,000 new ones (dashed: the hidden truth).`,
+      draw(g, p) {
+        const A = lay(g), left3 = new Set(R3.left), gr = g.seg(p, 0, 0.3), rj = g.seg(p, 0.36, 0.5), tr = g.seg(p, 0.62, 0.8); frame(g, A);
+        kept.forEach((t, j) => rect(g, A, box(t.r), { tone: RT[j % 2], fa: 0.16, lw: 2.8 }));
+        if (tr > 0 && TWO) [[[68, 5], [100, 10]], [[20, 3], [45, 6.5]]].forEach((b) => rect(g, A, b, { tone: "ink", fa: 0, lw: 1.8, dash: [5, 4], alpha: tr }));
+        pts(g, A, { on: (i) => (left3.has(i) ? 1 : 0.15), ring: (i) => left3.has(i) && !R3.G.has(i) });
+        const bx = gr < 1 ? growBox(R3.full, gr) : box(R3.r);
+        rect(g, A, bx, { tone: "s8", fa: 0.14, lw: 2.8, alpha: 1 - 0.6 * rj, dash: rj > 0 ? [5, 3] : null });
+        if (rj > 0) { const cx = A.px((bx[0][0] + bx[1][0]) / 2), cy = A.py(bx[1][1]) + 13; g.chip(cx, cy, "rejected", { tone: "bad", alpha: rj }); }
+        T1(g, A, A.sy + 8, `rule 3 (${R3.fail} failures left)`, { size: 12, bold: true });
+        T1(g, A, A.sy + 30, `IF ${btxt(R3.r)}`, { size: 12, mono: false });
+        T1(g, A, A.sy + 50, `held back: ${R3.pv} failed, ${R3.nv} OK`, { size: 12, alpha: rj });
+        T1(g, A, A.sy + 70, "wrong more than half → reject, stop", { size: 12, bold: true, color: "bad", alpha: rj });
+        const y0 = A.sy + 100, v = g.seg(p, 0.5, 0.66);
+        T1(g, A, y0, "the learned decision list", { size: 12, bold: true, alpha: v });
+        let ye = y0 + 12; kept.forEach((t, j) => { ye += 6 + card(g, A.rx, ye, A.rw, [...rl(t.r, j ? "ELSE IF" : "IF"), "THEN failure"], { tone: RT[j % 2], alpha: v }); });
+        ye += 6 + card(g, A.rx, ye, A.rw, ["ELSE OK"], { alpha: v });
+        T1(g, A, ye + 14, `right: ${pc(accTr)} of training, ${pc(accTe)} of new`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1) });
+        legend(g, A, false);
+        if (tr > 0) { g.line([[A.rx + 96, g.H - 12], [A.rx + 118, g.H - 12]], { color: "ink", lw: 1.8, dash: [5, 4], alpha: tr }); g.text(A.rx + 123, g.H - 12, "hidden truth", { size: 10.5, align: "left", color: "ink2", alpha: tr }); }
+      } },
+  ];
+  L.flow({ title: "Watch separate-and-conquer run: grow, prune, remove, repeat", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

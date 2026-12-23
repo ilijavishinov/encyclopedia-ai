@@ -140,5 +140,128 @@ function drawBars() {
   const g = (i) => `${e[i] < e[0] ? "−" : "+"}${L.pct(Math.abs(1 - e[i] / e[0]), 0)}`; L.readout("#ro", { "standard decay": L.fmt(e[0], 3), "SWA": `${L.fmt(e[2], 3)} (${g(2)})`, "snapshot ensemble": `${L.fmt(e[4], 3)} (${g(4)})`, "snapshots, weights averaged": `${L.fmt(e[5], 3)} (${g(5)})`, "networks to serve": `SWA 1, snapshots ${ui.v.C}` });
 }
 init(); draw();
+
+// ---- mechanism flow: the lab's default run, first as a snapshot ensemble (5 cosine cycles), then as SWA (constant-rate tail, weights averaged) ----
+(() => {
+  const R0 = run, D0 = D, C0 = ui.v.C, E0 = ui.v.lr, SS = snapSteps().map((i) => i * KEEP), CY = T / C0, GN = 26, XA = -1.55, XB = 1.55;
+  const LRc = L.range(301).map((i) => E0 * RATE.cyc(Math.min(T - 1, i * 10))), LRs = L.range(301).map((i) => E0 * RATE.swa(Math.min(T - 1, i * 10)));
+  const grid = (w) => L.range(GN).map((r) => L.range(GN).map((c) => 0.5 - sg(out(w, XA + (XB - XA) * (c + 0.5) / GN, XB - (XB - XA) * (r + 0.5) / GN))));
+  const sn = R0.sn, snL = sn.map((w) => nll(prob(w))), snM = sn.map(grid), ensL = R0.L[4], wavL = R0.L[5], meanSn = L.mean(snL);
+  const ensM = snM[0].map((row, r) => row.map((_, c) => L.mean(snM.map((M) => M[r][c])))), wavM = grid(meanW(sn));
+  const P = R0.p.swa, A0 = avgFrom + 1, swa = meanW(P.slice(A0)), swaM = grid(swa), lastM = grid(P.at(-1)), A0s = A0 * KEEP;
+  let land2 = null, api = null;
+  function makeLand() {   // slice through weight space: the SWA average and two of the averaged weight vectors (as in the lab), coarser grid
+    const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => { let s = 0; for (let i = 0; i < NW; i++) s += a[i] * b[i]; return s; };
+    const u = sub(P[A0 + 24], swa), nu = Math.sqrt(dot(u, u)), U = u.map((v) => v / nu), v0 = sub(P.at(-1), swa), k = dot(v0, U), v = v0.map((z, i) => z - k * U[i]), nv = Math.sqrt(dot(v, v)), V = v.map((z) => z / nv);
+    const tr = P.slice(A0).map((w) => { const d = sub(w, swa); return [dot(d, U), dot(d, V)]; }), ra = []; let sx = 0, sy = 0;
+    tr.forEach(([a, b], i) => { sx += a; sy += b; ra.push([sx / (i + 1), sy / (i + 1)]); });
+    const rx = 1.5 * Math.max(...tr.map((q) => Math.abs(q[0]))), ry = 1.5 * Math.max(...tr.map((q) => Math.abs(q[1]))), nx = 33, ny = 21, set = te.slice(0, 100), w = new Float64Array(NW);
+    const G = L.range(ny).map((j) => L.range(nx).map((i) => { const a = -rx + 2 * rx * i / (nx - 1), b = ry - 2 * ry * j / (ny - 1); for (let q = 0; q < NW; q++) w[q] = swa[q] + a * U[q] + b * V[q];
+      let s = 0; for (const [x, y, t] of set) { const z = out(w, x, y); s += Math.log(1 + Math.exp(t ? -z : z)); } return Math.log(Math.min(1e4, s / set.length)); }));
+    return { G, tr, ra, rx, ry, lo: Math.min(...G.flat()), hi: Math.max(...G.flat()) };
+  }
+  const f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3), CC = {};
+  const ca = (g, tone, a) => { const h = g.c(tone), sf = g.c("surface"), q = Math.round(L.clamp(a, 0, 1) * 40), k = h + sf + q;   // opaque mix with the surface: no seams between cells
+    return CC[k] || (CC[k] = L.rgbStr(L.mix(L.hex2rgb(sf), L.hex2rgb(h), q / 40), 1)); };
+  function cells(g, x, y, w, h, M, col, alpha = 1) {   // gapless heat map; col(v) gives the css colour of a cell
+    const R = M.length, N = M[0].length, cw = w / N, chh = h / R, c = g.ctx;
+    c.save(); c.globalAlpha = alpha; c.beginPath(); c.rect(x, y, w, h); c.clip(); c.fillStyle = g.c("surface"); c.fillRect(x, y, w, h);
+    for (let r = 0; r < R; r++) for (let k = 0; k < N; k++) { c.fillStyle = col(M[r][k]); c.fillRect(x + k * cw, y + r * chh, cw + 0.7, chh + 0.7); }
+    c.restore();
+  }
+  function pmap(g, x, y, s, M, { alpha = 1, frame = "axis", lw = 1 } = {}) {   // probability map: blue = class 0, orange = class 1, with the training points
+    if (alpha <= 0) return; cells(g, x, y, s, s, M, (v) => (v >= 0 ? ca(g, "s1", 1.7 * v) : ca(g, "s2", -1.7 * v)), alpha);
+    D0.forEach(([a, b, t]) => g.dot(x + ((a - XA) / (XB - XA)) * s, y + ((XB - b) / (XB - XA)) * s, Math.max(1.2, s / 70), { tone: t ? "s2" : "s1", alpha: alpha * 0.9, stroke: "surface", lw: 0.6 }));
+    g.box(x, y, s, s, { fill: "rgba(0,0,0,0)", stroke: frame, r: 2, lw, alpha });
+  }
+  function chart(g, b, kind, upto, { snaps = false, avg = false, cycles = false } = {}) {   // learning-rate band on top, test loss of the current weights below
+    const [x, y0, w, h] = b, y = y0 + 12, bh = Math.round(h * 0.27), ly = y + bh + 18, lh = h - bh - 30, X = (s) => x + (s / T) * w, Yl = (v) => ly + lh - (L.clamp(v, 0.2, 1.1) - 0.2) / 0.9 * lh;
+    const lr = kind === "cyc" ? LRc : LRs, n = Math.max(1, Math.round(upto / 10)), Yr = (v) => y + bh - (v / E0) * (bh - 4);
+    g.line([[x, y + bh], [x + w, y + bh]], { color: "axis", lw: 1 }); g.line([[x, ly + lh], [x + w, ly + lh]], { color: "axis", lw: 1 });
+    g.line([[x, y + bh], ...lr.slice(0, n + 1).map((v, i) => [X(i * 10), Yr(v)]), [X(n * 10), y + bh]], { color: "s4", lw: 1.6, fill: g.a("s4", 0.3), close: true });
+    g.text(x, y0 + 4, `learning rate (peak η₀ = ${E0})`, { size: 10.5, color: "ink2", align: "left" });
+    g.text(x, ly - 9, "test loss of the current weights", { size: 10.5, color: "ink2", align: "left" });
+    if (cycles) for (let c = 0; c < C0; c++) { g.text(X((c + 0.5) * CY), ly + lh + 9, `cycle ${c + 1}`, { size: 10.5, color: "ink2", alpha: upto >= c * CY ? 1 : 0.35 }); if (c) g.line([[X(c * CY), y], [X(c * CY), ly + lh]], { color: "grid", lw: 1, dash: [2, 4] }); }
+    else [0, 1000, 2000, 3000].forEach((s) => g.text(X(s), ly + lh + 9, s.toLocaleString("en"), { size: 10.5, color: "ink2", align: s ? (s === T ? "right" : "center") : "left" }));
+    const pts = R0.I.map((s, i) => [s, R0.curve[kind][i]]).filter((q) => q[0] <= upto).map(([s, v]) => [X(s), Yl(v)]);
+    g.line(pts, { color: "s2", lw: 1.8 });
+    if (snaps) SS.forEach((s, c) => { if (s <= upto + 1) { const v = snL[c]; g.dot(X(s), Yl(v), 5, { tone: "s7", stroke: "surface" }); g.text(X(s) - 4, Yl(v) + 13, f2(v), { size: 10.5, bold: true, align: "right" }); } });
+    if (avg) { g.line([[X(A0s), y], [X(A0s), ly + lh]], { color: "s1", lw: 1.2, dash: [4, 3] }); g.text(X(A0s) + 5, y0 + 4, "averaging starts", { size: 10.5, color: "s1", align: "left", bold: true });
+      const q = R0.swaAvg.filter((z) => z[0] <= upto).map(([s, v]) => [X(s), Yl(v)]); g.line(q, { color: "s1", lw: 3 }); }
+    return { X, Yl, ly, lh };
+  }
+  const T1 = (g, x, y, s, o = {}) => g.text(x, y, s, Object.assign({ size: 12, align: "left" }, o));
+  const steps = [
+    { how: 0, title: "Cut the budget into C cosine cycles", dur: 4.5,
+      text: `The lab's 3,000 SGD steps are cut into $C=${C0}$ cycles of ${CY} steps. Inside each cycle the learning rate glides from $\\eta_0=${E0}$ to almost 0 along a cosine, then snaps back. The test loss of the current weights (orange) falls while the rate falls and jumps at every restart.`,
+      draw(g, p) {
+        const b = [12, 10, g.W - 24, g.H - 92], s = Math.round(p * T), ch = chart(g, b, "cyc", s, { cycles: true });
+        g.line([[ch.X(s), b[1]], [ch.X(s), ch.ly + ch.lh]], { color: "ink", lw: 1.2, dash: [3, 3] });
+        const t = Math.min(T - 1, s), c = Math.floor(t / CY), k = t - c * CY, eta = E0 * RATE.cyc(t), y0 = g.H - 52;
+        T1(g, 12, y0, `step t = ${t.toLocaleString("en")}: cycle ${c + 1}, ${k} of ${CY} steps in`, { size: 12, bold: true });
+        T1(g, 12, y0 + 22, `η = ${E0 / 2} · (cos(π · ${k} / ${CY}) + 1) = ${eta.toFixed(3)}`, { size: 12.5, mono: true, color: "accent-ink" });
+      } },
+    { how: 1, title: "Save a snapshot at the end of every cycle", dur: 4,
+      text: `Just before each restart the rate is almost 0 and the network has settled, so it is saved. The five snapshots have test losses ${snL.map(f2).join(", ")}, and they draw different boundaries: each restart threw the network into another valley.`,
+      draw(g, p) {
+        const ts = Math.min((g.W - 24 - 4 * 12) / 5, g.H * 0.4), b = [12, 10, g.W - 24, g.H - ts - 52]; chart(g, b, "cyc", T, { snaps: true, cycles: true });
+        const yt = b[1] + b[3] + 22;
+        sn.forEach((_, c) => { const u = g.seg(p, c * 0.16, c * 0.16 + 0.25), x = 12 + c * (ts + 12);
+          pmap(g, x, yt, ts, snM[c], { alpha: u, frame: "s7", lw: 2 });
+          g.text(x + ts / 2, yt + ts + 11, `snapshot ${c + 1}: ${f2(snL[c])}`, { size: 11, bold: true, alpha: u, max: ts + 10 }); });
+      } },
+    { how: 2, title: "Average the snapshots' predictions", dur: 4.5,
+      text: `At test time all ${C0} networks run and their probabilities are averaged. The ensemble's test loss is ${f3(ensL)}, below the snapshots' own average of ${f3(meanSn)}. Averaging their weights instead gives one network that sits on a ridge between the valleys: ${f3(wavL)}.`,
+      draw(g, p) {
+        const ts = Math.min(60, (g.W - 24 - 4 * 10) / 5), x0 = (g.W - (5 * ts + 4 * 10)) / 2, y1 = ts + 62, big = Math.min(g.H - y1 - 30, g.W * 0.3);
+        sn.forEach((_, c) => { const x = x0 + c * (ts + 10); pmap(g, x, 8, ts, snM[c], { frame: "s7", lw: 1.5 }); g.text(x + ts / 2, ts + 18, f2(snL[c]), { size: 10.5, color: "ink2" }); });
+        const bl = g.W * 0.27 - big / 2, br = g.W * 0.73 - big / 2, u = g.seg(p, 0.05, 0.45), v = g.seg(p, 0.5, 0.85);
+        sn.forEach((_, c) => { const x = x0 + c * (ts + 10) + ts / 2; g.arrow(x, ts + 27, bl + big / 2, y1 - 5, { p: u, color: "s7", alpha: 0.6 }); g.arrow(x, ts + 27, br + big / 2, y1 - 5, { p: v, color: "s8", alpha: 0.5, dash: [3, 3] }); });
+        pmap(g, bl, y1, big, ensM, { alpha: g.seg(p, 0.35, 0.55), frame: "s7", lw: 2.5 });
+        g.text(bl + big / 2, y1 + big + 12, `average of predictions: ${f3(ensL)}`, { size: 12, bold: true, color: "s7", alpha: g.seg(p, 0.35, 0.55) });
+        pmap(g, br, y1, big, wavM, { alpha: g.seg(p, 0.75, 0.95), frame: "s8", lw: 2.5 });
+        g.text(br + big / 2, y1 + big + 12, `average of weights: ${f3(wavL)}`, { size: 12, bold: true, color: "s8", alpha: g.seg(p, 0.75, 0.95) });
+      } },
+    { how: 3, title: "SWA: train normally, then hold the rate up", dur: 4.5,
+      text: `SWA spends the same 3,000 steps differently: the rate stays at ${E0} for half the run, falls to ${E0 / 2} by 75%, and is then held there. With a constant, fairly high rate SGD never settles: the loss of the current weights keeps bouncing. From step ${A0s.toLocaleString("en")} on, the weights are averaged (blue: loss of the average so far).`,
+      draw(g, p) {
+        const b = [12, 10, g.W - 24, g.H - 40]; chart(g, b, "swa", Math.round(p * T), { avg: p * T >= A0s });
+      } },
+    { how: 4, title: "Keep a running average of the weights", dur: 5,
+      text: `Every 10 steps the current weights enter the mean, $w_{\\text{SWA}}\\leftarrow\\frac{n\\,w_{\\text{SWA}}+w}{n+1}$. In this slice through the 501-dimensional weight space, SGD (orange) bounces around the walls of one basin, while the average (blue cross) settles near its floor, a point SGD never visited. This network has no batch norm, so there are no statistics to recompute.`,
+      draw(g, p) {
+        const pw = Math.min(g.W * 0.62, (g.H - 20) * 1.6), ph = g.H - 30, x0 = 10, y0 = 10;
+        if (!land2) { g.box(x0, y0, pw, ph, { fill: "surface", stroke: "axis" }); g.text(x0 + pw / 2, y0 + ph / 2, "computing the slice…", { size: 12, color: "ink2" }); return; }
+        const M = land2, X = (a) => x0 + ((a + M.rx) / (2 * M.rx)) * pw, Y = (b) => y0 + ((M.ry - b) / (2 * M.ry)) * ph;
+        cells(g, x0, y0, pw, ph, M.G, (v) => ca(g, "s1", 0.04 + 0.8 * (v - M.lo) / (M.hi - M.lo))); g.box(x0, y0, pw, ph, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 2, lw: 1 });
+        const n = Math.max(1, Math.round(g.seg(p, 0, 0.85) * M.tr.length)), tr = M.tr.slice(0, n).map(([a, b]) => [X(a), Y(b)]);
+        g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(x0, y0, pw, ph); g.ctx.clip();
+        g.line(tr, { color: "s2", lw: 1.3, alpha: 0.85 }); g.dot(...tr[n - 1], 4.5, { tone: "s2", stroke: "surface" });
+        const [ax, ay] = M.ra[n - 1].map((v, i) => (i ? Y(v) : X(v))), cs = 7; g.line([[ax - cs, ay - cs], [ax + cs, ay + cs]], { color: "s1", lw: 3.5 }); g.line([[ax - cs, ay + cs], [ax + cs, ay - cs]], { color: "s1", lw: 3.5 });
+        g.ctx.restore();
+        const rx = x0 + pw + 16, rw = g.W - rx - 8, st = A0s + (n - 1) * KEEP, cur = R0.curve.swa[R0.I.findIndex((s) => s >= st)] ?? R0.curve.swa.at(-1), av = (R0.swaAvg.filter((z) => z[0] <= st).at(-1) || R0.swaAvg[0])[1];
+        T1(g, rx, y0 + 8, `step ${st.toLocaleString("en")}`, { size: 12, bold: true, max: rw });
+        T1(g, rx, y0 + 30, `weights averaged: n = ${n}`, { size: 12, max: rw });
+        g.dot(rx + 5, y0 + 60, 4.5, { tone: "s2" }); T1(g, rx + 14, y0 + 60, "current weights", { size: 11.5, max: rw - 14 });
+        T1(g, rx + 14, y0 + 78, `test loss ≈ ${f3(cur)}`, { size: 12, mono: true, max: rw - 14 });
+        g.line([[rx, y0 + 104], [rx + 10, y0 + 114]], { color: "s1", lw: 3 }); g.line([[rx, y0 + 114], [rx + 10, y0 + 104]], { color: "s1", lw: 3 }); T1(g, rx + 14, y0 + 109, "running average", { size: 11.5, max: rw - 14 });
+        T1(g, rx + 14, y0 + 127, `test loss ≈ ${f3(av)}`, { size: 12, mono: true, bold: true, color: "s1", max: rw - 14 });
+        g.wrap(rx, y0 + 156, "more blue = higher loss (test data); path projected onto the slice", rw, { size: 10.5, color: "ink2" });
+      } },
+    { how: 5, title: "Serve the one averaged network", dur: 4,
+      text: `At test time only the average is used: one network, no extra cost. Its test loss is ${f3(R0.L[2])}, against ${f3(R0.L[1])} for the last weights of the same run and ${f3(R0.L[0])} for the standard schedule. The snapshot ensemble did better (${f3(ensL)}) but has to run ${C0} networks.`,
+      draw(g, p) {
+        const s = Math.min(g.H - 70, g.W * 0.34), xa = g.W * 0.27 - s / 2, xb = g.W * 0.73 - s / 2, y = 26, u = g.seg(p, 0.3, 0.7);
+        pmap(g, xa, y, s, lastM, { frame: "s2", lw: 2 }); g.text(xa + s / 2, 12, "last weights of the run", { size: 12, bold: true });
+        g.text(xa + s / 2, y + s + 14, `test loss ${f3(R0.L[1])}`, { size: 12, color: "ink2" });
+        g.arrow(xa + s + 8, y + s / 2, xb - 8, y + s / 2, { p: g.seg(p, 0, 0.3), color: "s1" });
+        pmap(g, xb, y, s, swaM, { frame: "s1", lw: 2.5, alpha: u }); g.text(xb + s / 2, 12, "SWA: averaged weights", { size: 12, bold: true, color: "s1", alpha: u });
+        g.text(xb + s / 2, y + s + 14, `test loss ${f3(R0.L[2])}`, { size: 12, bold: true, alpha: u });
+        g.chip(g.W / 2, g.H - 16, `1 network to serve (snapshot ensemble: ${C0})`, { tone: "s1", alpha: g.seg(p, 0.7, 0.95) });
+      } },
+  ];
+  api = L.flow({ title: "Watch one training run become an ensemble: snapshots, then SWA", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+  setTimeout(() => { land2 = makeLand(); api.redraw(); }, 60);   // the slice costs ~50k forward passes: done after the page has drawn
+})();
 </script>
 </body></html>

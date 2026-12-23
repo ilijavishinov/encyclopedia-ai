@@ -111,5 +111,95 @@ function draw() {
   L.readout("#ro", { "flagged points": flagged.filter(Boolean).length, "planted outliers caught": `${tp} / ${nOut}`, "precision": L.pct(tp / Math.max(1, flagged.filter(Boolean).length), 0), "threshold score": L.fmt(thr, 3) });
 }
 gen(); fit(); draw();
+
+// ---- mechanism flow: Isolation Forest on a fixed copy of the "two clusters" data: subsample, one tree's random cuts, path lengths over 100 trees, score and threshold ----
+(() => {
+  const SEED = 7, RG = L.Random(SEED), PSI = 128, MAXD = Math.ceil(Math.log2(PSI)), NT = 100, CONT = 0.06;
+  const D = L.range(140).map(() => [RG.n(-0.6, 0.15), RG.n(0.3, 0.15)]).concat(L.range(140).map(() => [RG.n(0.6, 0.15), RG.n(-0.3, 0.15)]))
+    .concat([[0, 0], [0.1, 0.12], [-0.1, -0.1], [1.1, 0.9], [-1.1, -0.8], [0.05, -0.05]]), N = D.length, OUT = L.range(N).filter((i) => i >= 280);
+  const FAR = 283, MID = 280, CORE = L.range(140).reduce((b, i) => (Math.hypot(D[i][0] + 0.6, D[i][1] - 0.3) < Math.hypot(D[b][0] + 0.6, D[b][1] - 0.3) ? i : b), 0), TRK = [FAR, MID, CORE];
+  const TN = { [FAR]: "s2", [MID]: "s7", [CORE]: "s1" }, NM = { [FAR]: "far outlier", [MID]: "outlier between clusters", [CORE]: "point in a cluster" };
+  const cnf = (m) => (m > 2 ? 2 * (Math.log(m - 1) + 0.5772) - (2 * (m - 1)) / m : m === 2 ? 1 : 0), C = cnf(PSI);
+  const sample = (force) => { const id = RG.shuffle(L.range(N)).slice(0, PSI); force.forEach((f, j) => { if (!id.includes(f)) id[j] = f; }); return id; };
+  function bt(id, depth, box) {   // box = [x0, x1, y0, y1]
+    if (depth >= MAXD || id.length <= 1) return { leaf: true, n: id.length, id, depth, box };
+    const f = RG.int(2), vs = id.map((i) => D[i][f]), lo = Math.min(...vs), hi = Math.max(...vs);
+    if (hi - lo < 1e-12) return { leaf: true, n: id.length, id, depth, box };
+    const t = lo + RG.u() * (hi - lo), lb = box.slice(), rb = box.slice(); if (f === 0) { lb[1] = t; rb[0] = t; } else { lb[3] = t; rb[2] = t; }
+    return { f, t, depth, box, n: id.length, l: bt(id.filter((i) => D[i][f] < t), depth + 1, lb), r: bt(id.filter((i) => D[i][f] >= t), depth + 1, rb) };
+  }
+  const path = (nd, x) => { const out = [nd]; while (!nd.leaf) { nd = x[nd.f] < nd.t ? nd.l : nd.r; out.push(nd); } return out; };
+  const hOf = (nd, x) => { const pa = path(nd, x), lf = pa.at(-1); return lf.depth + cnf(lf.n); };
+  const S0 = sample(TRK), T0 = bt(S0, 0, [-1.4, 1.4, -1.2, 1.2]), FOR = [T0].concat(L.range(NT - 1).map(() => bt(sample([]), 0, [-1.4, 1.4, -1.2, 1.2])));
+  const H = TRK.map((i) => FOR.map((t) => hOf(t, D[i]))), EH = L.range(N).map((i) => L.mean(FOR.map((t) => hOf(t, D[i])))), SC = EH.map((e) => 2 ** (-e / C));
+  const NF = Math.round(CONT * N), THR = SC.slice().sort((a, b) => b - a)[NF - 1], FLAG = SC.map((s) => s >= THR), CAUGHT = OUT.filter((i) => FLAG[i]).length;
+  const P0 = TRK.map((i) => path(T0, D[i])), SPL = []; (function walk(nd) { if (nd.leaf) return; SPL.push(nd); walk(nd.l); walk(nd.r); })(T0);
+  let FIELD = null; const field = () => FIELD || (FIELD = (() => { const nx = 56, ny = 48, v = []; for (let r = 0; r < ny; r++) for (let c = 0; c < nx; c++) { const x = [-1.4 + (c + 0.5) * 2.8 / nx, 1.2 - (r + 0.5) * 2.4 / ny]; v.push(2 ** (-L.mean(FOR.map((t) => hOf(t, x))) / C)); } return { nx, ny, v }; })());
+  const f2 = (v) => v.toFixed(2), f1 = (v) => v.toFixed(1);
+  const pl = (g) => { const size = Math.min(g.H - 16, g.W * 0.52), s = size / 2.8, ox = 8, oy = 8; return { s, ox, oy, w: 2.8 * s, h: 2.4 * s, X: (x) => ox + (x + 1.4) * s, Y: (y) => oy + (1.2 - y) * s, tx: ox + 2.8 * s + 22 }; };
+  const frame = (g, Q) => g.box(Q.ox, Q.oy, Q.w, Q.h, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+  const rings = (g, Q, al = 1) => OUT.forEach((i) => g.ring(Q.X(D[i][0]), Q.Y(D[i][1]), 6.5, { tone: "ink", lw: 1.5, alpha: al }));
+  const rect = (g, Q, b, o) => g.box(Q.X(b[0]), Q.Y(b[3]), (b[1] - b[0]) * Q.s, (b[3] - b[2]) * Q.s, Object.assign({ r: 0, lw: 2 }, o));
+  const steps = [
+    { how: 0, title: `Each tree gets ${PSI} random points`, dur: 4,
+      text: `A fixed copy of the lab's "two clusters" data: ${N - OUT.length} ordinary points and ${OUT.length} planted outliers (rings). A tree never sees all ${N}: it gets a random subsample of ${PSI}. Small samples are enough, because anomalies are few and different, and they keep the crowd from hiding them. Three points are followed from here on: a far outlier, an outlier between the clusters, and a point in the middle of a cluster.`,
+      draw(g, p) {
+        const Q = pl(g), u = g.seg(p, 0.15, 0.6), inS = new Set(S0); frame(g, Q);
+        D.forEach((q, i) => g.dot(Q.X(q[0]), Q.Y(q[1]), 2.6, { tone: inS.has(i) && u > 0 ? "s4" : "ink2", alpha: inS.has(i) ? 0.5 + 0.4 * u : 0.55 - 0.35 * u })); rings(g, Q);
+        const e = g.seg(p, 0.6, 0.85); TRK.forEach((i) => { g.dot(Q.X(D[i][0]), Q.Y(D[i][1]), 4.5, { tone: TN[i], alpha: e }); });
+        let y = 26; g.text(Q.tx, y, `points: ${N}`, { size: 11.5, align: "left" }); y += 22;
+        g.text(Q.tx, y, `sample for one tree: ${PSI}`, { size: 11.5, bold: true, color: "s4", align: "left", alpha: Math.max(0.3, u) }); y += 22;
+        g.text(Q.tx, y, `depth limit: log2 ${PSI} = ${MAXD}`, { size: 11.5, align: "left", alpha: Math.max(0.3, u) }); y += 34;
+        TRK.forEach((i) => { g.dot(Q.tx + 5, y, 4.5, { tone: TN[i], alpha: e }); g.text(Q.tx + 16, y, NM[i], { size: 11, align: "left", alpha: e, max: g.W - Q.tx - 24 }); y += 20; });
+      } },
+    { how: 1, title: "Cut at random until each point is alone", dur: 5.5,
+      text: `One tree: pick $x$ or $y$ at random, cut at a random value between the smallest and largest coordinate of the points in the cell, and repeat in each half. In this tree the far outlier is alone after ${P0[0].length - 1} cuts. The other two reach the depth limit ${MAXD} still sharing a cell, with ${P0[1].at(-1).n} and ${P0[2].at(-1).n} points. A shared cell is credited the average extra depth a cell of that size would still need: $h=${MAXD}+c(${P0[2].at(-1).n})=${f1(MAXD + cnf(P0[2].at(-1).n))}$ for the cluster point, ${f1(MAXD + cnf(P0[1].at(-1).n))} for the outlier between the clusters.`,
+      draw(g, p) {
+        const Q = pl(g), d = Math.min(MAXD, Math.floor(g.seg(p, 0.03, 0.85) * (MAXD + 0.999))), inS = new Set(S0); frame(g, Q);
+        SPL.filter((nd) => nd.depth < d).forEach((nd) => { const b = nd.box, a = 0.35 + 0.5 * (1 - nd.depth / MAXD);
+          if (nd.f === 0) g.line([[Q.X(nd.t), Q.Y(b[2])], [Q.X(nd.t), Q.Y(b[3])]], { color: "ink2", lw: 1.1, alpha: a }); else g.line([[Q.X(b[0]), Q.Y(nd.t)], [Q.X(b[1]), Q.Y(nd.t)]], { color: "ink2", lw: 1.1, alpha: a }); });
+        S0.forEach((i) => g.dot(Q.X(D[i][0]), Q.Y(D[i][1]), 2.4, { tone: "s4", alpha: 0.7 }));
+        TRK.forEach((i, j) => { const pa = P0[j], nd = pa[Math.min(d, pa.length - 1)]; rect(g, Q, nd.box, { fill: g.a(TN[i], 0.1), stroke: TN[i] }); g.dot(Q.X(D[i][0]), Q.Y(D[i][1]), 4.5, { tone: TN[i] }); });
+        let y = 24; g.text(Q.tx, y, `cuts so far: depth ${d}`, { size: 12, bold: true, align: "left" }); y += 28;
+        TRK.forEach((i, j) => { const pa = P0[j], nd = pa[Math.min(d, pa.length - 1)], done = nd.leaf;
+          g.text(Q.tx, y, NM[i], { size: 10.5, bold: true, color: TN[i], align: "left", max: g.W - Q.tx - 8 }); y += 16;
+          g.text(Q.tx, y, done ? (nd.n <= 1 ? `alone after ${nd.depth} cuts` : `limit: ${nd.n} in cell, h = ${f1(nd.depth + cnf(nd.n))}`) : `${nd.n} points in its cell`, { size: 11, align: "left", mono: true, max: g.W - Q.tx - 8 }); y += 28; });
+      } },
+    { how: 2, title: `Repeat for ${NT} trees and average`, dur: 5,
+      text: `Every tree has its own sample and its own cuts, so a path length is noisy. Averaged over ${NT} trees: far outlier $E[h]=${f1(EH[FAR])}$, outlier between the clusters ${f1(EH[MID])}, cluster point ${f1(EH[CORE])}. The outlier between the clusters is isolated more slowly than the far one, because random cuts often slice through it together with a cluster edge.`,
+      draw(g, p) {
+        const px = 40, py = 14, pw = g.W - px - 130, ph = g.H - 50, k = Math.max(1, Math.round(NT * g.seg(p, 0.03, 0.85))), X = (t) => px + ((t - 0.5) / NT) * pw, Y = (h) => py + ph - (h / 16) * ph;
+        g.box(px, py, pw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 });
+        [0, 4, 8, 12, 16].forEach((h) => g.text(px - 5, Y(h), String(h), { size: 10.5, color: "ink2", align: "right" }));
+        [1, 25, 50, 75, 100].forEach((t) => g.text(X(t), py + ph + 10, String(t), { size: 10.5, color: "ink2" }));
+        g.text(px + pw / 2, py + ph + 24, "tree", { size: 10.5, color: "ink2" }); g.text(px + 6, py + ph - 10, "path length h(x) in each tree, and the running average", { size: 10.5, color: "ink2", align: "left", max: pw - 12 });
+        TRK.forEach((i, j) => { const hs = H[j].slice(0, k); hs.forEach((h, t) => g.dot(X(t + 1), Y(h), 2.2, { tone: TN[i], alpha: 0.45 }));
+          let s = 0; const run = hs.map((h, t) => { s += h; return [X(t + 1), Y(s / (t + 1))]; }); g.line(run, { color: TN[i], lw: 2.4 });
+          const m = s / k; g.text(px + pw + 8, Y(m), `${f1(m)}`, { size: 11, bold: true, color: TN[i], align: "left" });
+          g.text(px + pw + 40, Y(m), j === 0 ? "far" : j === 1 ? "between" : "cluster", { size: 10.5, color: TN[i], align: "left" }); });
+      } },
+    { how: 3, title: "Short paths mean high scores", dur: 5.5,
+      text: `The score $s=2^{-E[h]/c(n)}$ divides by $c(${PSI})=${f2(C)}$, the average path length of an ordinary point in a random tree of ${PSI} points, so $s$ is near 0.5 for typical points and near 1 for points isolated at once. Here: ${f2(SC[FAR])}, ${f2(SC[MID])} and ${f2(SC[CORE])}. Flagging the top ${Math.round(CONT * 100)}% (${NF} points, score above ${f2(THR)}, solid boundary; empty space scores high too) catches ${CAUGHT} of the ${OUT.length} planted outliers in this copy; on other draws of the data Isolation Forest can miss some of them (see Try this).`,
+      draw(g, p) {
+        const Q = pl(g), u = g.seg(p, 0.05, 0.45), v = g.seg(p, 0.5, 0.8), F = field(), lo = Math.min(...F.v), hi = Math.max(...F.v), cw = Q.w / F.nx, ch = Q.h / F.ny; frame(g, Q);
+        if (u > 0) F.v.forEach((s, j) => { const r = Math.floor(j / F.nx), c = j % F.nx, a = (s >= THR && v > 0 ? 0.1 * v : 0) + 0.4 * ((s - lo) / (hi - lo)) * u;
+          g.ctx.fillStyle = L.rgbStr(L.mix(L.hex2rgb(g.c("surface")), L.hex2rgb(g.c("s2")), Math.min(0.85, a)), 1); g.ctx.fillRect(Q.ox + c * cw, Q.oy + r * ch, cw + 0.6, ch + 0.6); });
+        if (v > 0) { const ab = (j) => F.v[j] >= THR, seg = []; for (let r = 0; r < F.ny; r++) for (let c = 0; c < F.nx; c++) { const j = r * F.nx + c, x0 = Q.ox + c * cw, y0 = Q.oy + r * ch;
+          if (c + 1 < F.nx && ab(j) !== ab(j + 1)) seg.push([[x0 + cw, y0], [x0 + cw, y0 + ch]]); if (r + 1 < F.ny && ab(j) !== ab(j + F.nx)) seg.push([[x0, y0 + ch], [x0 + cw, y0 + ch]]); }
+          seg.forEach((l) => g.line(l, { color: "ink", lw: 1.4, alpha: v })); }
+        D.forEach((q, i) => (v > 0 && FLAG[i] ? g.dot(Q.X(q[0]), Q.Y(q[1]), 3.6, { tone: "bad", stroke: "ink", lw: 1 }) : g.dot(Q.X(q[0]), Q.Y(q[1]), 2.4, { tone: "s1", alpha: 0.8 }))); rings(g, Q);
+        TRK.forEach((i) => g.dot(Q.X(D[i][0]), Q.Y(D[i][1]), 4.5, { tone: TN[i] }));
+        const px = Q.tx + 26, pw = g.W - px - 10, py = 16, ph = Math.min(150, g.H * 0.45), X = (e) => px + (e / 14) * pw, Y = (s) => py + ph - s * ph;
+        g.box(px, py, pw, ph, { fill: "surface", stroke: "axis", r: 2, lw: 1 }); [0, 0.5, 1].forEach((s) => g.text(px - 4, Y(s), String(s), { size: 10.5, color: "ink2", align: "right" }));
+        [0, 7, 14].forEach((e) => g.text(X(e), py + ph + 9, String(e), { size: 10.5, color: "ink2" })); g.text(px + pw / 2, py + ph + 22, "average path E[h]", { size: 10.5, color: "ink2" });
+        g.line(L.linspace(0, 14, 60).map((e) => [X(e), Y(2 ** (-e / C))]), { color: "ink2", lw: 1.8 });
+        TRK.forEach((i) => { g.dot(X(EH[i]), Y(SC[i]), 4.5, { tone: TN[i] }); g.text(X(EH[i]) + 6, Y(SC[i]) - 10, f2(SC[i]), { size: 10.5, bold: true, color: TN[i], align: "left" }); });
+        g.line([[px, Y(THR)], [px + pw, Y(THR)]], { color: "ink", lw: 1.2, dash: [4, 3], alpha: v });
+        let y = py + ph + 46; g.text(px - 26, y, `threshold ${f2(THR)} (top ${NF})`, { size: 11, bold: true, align: "left", alpha: v, max: g.W - px + 18 }); y += 20;
+        g.text(px - 26, y, `planted outliers caught: ${CAUGHT} / ${OUT.length}`, { size: 11, bold: true, color: "s2", align: "left", alpha: v, max: g.W - px + 18 });
+      } },
+  ];
+  L.flow({ title: "Watch an isolation forest score the points", steps, height: 330 });
+})();
 </script>
 </body></html>
