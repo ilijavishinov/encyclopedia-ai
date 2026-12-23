@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera geometry &amp; structure from motion</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="structure-from-motion">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Walk around a statue taking photos. Each photo flattens the world: a pixel tells you the direction to a point, not its distance. But the same corner of the statue shows up in several photos, taken from different places. Two directions to the same corner, seen from two known places, cross at one spot, and that spot is the corner's position in 3-D. The catch is that you do not know where you stood either. <b>Structure from motion</b> (SfM) solves for both at once: the camera positions (the motion) and the 3-D points (the structure), so that every point lands on the pixel where it was actually seen.</p>
+    <p>It works like a group of surveyors who each measured a few angles: no single measurement fixes anything, but together they are only consistent with one map. The final polish, <b>bundle adjustment</b>, nudges every camera and every point at once until the bundles of rays meet as well as the pixel noise allows.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Project:</b> a calibrated pinhole camera maps a 3-D point to a pixel by dividing by its depth: $u=f\,X/Z$. Calibration gives the focal length $f$ and lens distortion.</li>
+      <li><b>Match:</b> detect distinctive corners in every photo and pair them up by their descriptors. A chain of matched pixels of one 3-D point is a track.</li>
+      <li><b>Two-view geometry:</b> a correct match must lie on the epipolar line of its partner. From many matches, RANSAC estimates the relative pose of a first image pair and throws out wrong matches.</li>
+      <li><b>Triangulate:</b> intersect the rays of each track (least squares) to get its 3-D point. Nearly parallel rays (short baseline, far point) give a poor depth.</li>
+      <li><b>Register the next image:</b> solve its pose from 3-D points it already sees (perspective-n-point), then triangulate the new points it adds.</li>
+      <li><b>Bundle adjustment:</b> refine all cameras and points together to minimise the reprojection error, with a robust loss against bad matches. Repeat steps 5–6 until every image is in.</li>
+    </ol>
+  </div>
+  <h2>Photogrammetry (1950s) → eight-point algorithm (1981) → bundle adjustment synthesis (2000) → COLMAP (2016) → feed-forward reconstruction (2024–25)</h2>
+  <p>Surveyors mapped land from overlapping aerial photographs long before computers, and photogrammetrists developed bundle adjustment in the 1950s to fit whole blocks of photos at once. Computer vision rediscovered the geometry: <r-n n="H. C. Longuet-Higgins">a researcher</r-n> (1981) showed that eight matched points between two calibrated views determine their relative pose through the essential matrix. In the same year, <r-n n="M. Fischler and R. Bolles">researchers</r-n> introduced RANSAC to survive wrong matches. <r-n n="B. Triggs, P. McLauchlan, R. Hartley and A. Fitzgibbon">Researchers</r-n> (2000) brought the photogrammetry knowledge of bundle adjustment to the vision community, and SIFT features (2004) made matching across very different photos reliable. Photo Tourism (2006) reconstructed landmarks from tourist photos, "Building Rome in a Day" (2009) scaled that to 150,000 images, and COLMAP (2016) became the standard open-source pipeline. It still produces the camera poses that <a href="../../20-computer-vision/nerf/index.html">NeRF</a> and <a href="../../30-generative-models/gaussian-splatting/index.html">Gaussian splatting</a> are trained on.</p>
+  <p>Since 2024, networks predict the geometry directly. DUSt3R regresses a 3-D point for every pixel of an image pair. VGGT (best paper at CVPR 2025) maps one to hundreds of images to cameras, depth maps and point tracks in one forward pass of a large transformer, in about a second, and reports results that match or beat optimisation pipelines on several benchmarks; running bundle adjustment on its output improves it further. Classical SfM remains the reference when accuracy and guarantees matter (surveying, film, mapping).</p>
+  <h3>The pinhole camera</h3>
+  $$\lambda\begin{pmatrix}u\\ v\\ 1\end{pmatrix}=K\,\big[\,R\mid t\,\big]\begin{pmatrix}X\\ 1\end{pmatrix},\qquad K=\begin{pmatrix}f&amp;0&amp;c_x\\ 0&amp;f&amp;c_y\\ 0&amp;0&amp;1\end{pmatrix}$$
+  <span class="fx"><b>In words:</b> First move the world point into the camera's own frame (rotate by $R$, shift by $t$). Then divide by its depth and scale by the focal length: $u=f\,X_c/Z_c+c_x$. The division by depth is why one photo cannot tell a small near object from a big far one. $K$ holds the intrinsics found by calibration (for example by photographing a checkerboard); $R, t$ are the extrinsics, the pose that SfM has to find. Real lenses add radial distortion, which calibration also models.<span class="sym">$X$ — 3-D point in world coordinates; $(u, v)$ — pixel; $\lambda$ — the point's depth $Z_c$ in the camera; $f$ — focal length in pixels; $(c_x, c_y)$ — image centre; $R, t$ — camera rotation and translation</span></span>
+  <h3>Two views: the epipolar constraint</h3>
+  $$\tilde x_2^{\top}\,E\,\tilde x_1=0,\qquad E=[t]_\times R,\qquad F=K_2^{-\top}E\,K_1^{-1}$$
+  <span class="fx"><b>In words:</b> The ray behind pixel $x_1$, the ray behind its match $x_2$ and the line between the two camera centres must lie in one plane. That single equation per match says "the match lies on the epipolar line". It is linear in the 9 entries of $E$ (or of $F$ for uncalibrated pixels), so 8 matches give it by least squares (5 with a smarter solver), and the pose $R, t$ is read off by a matrix factorisation. The baseline length cannot be recovered: two views fix the scene only up to scale.<span class="sym">$\tilde x$ — pixel in normalised homogeneous coordinates $K^{-1}(u, v, 1)^\top$; $E$ — essential matrix; $F$ — fundamental matrix; $[t]_\times$ — the matrix that computes the cross product with $t$</span></span>
+  <h3>Bundle adjustment</h3>
+  $$\min_{\{R_i,\,t_i\},\ \{X_j\}}\ \sum_{(i,j)\,\text{observed}}\rho\Big(\big\|\,x_{ij}-\pi(K_i,R_i,t_i,X_j)\,\big\|\Big)$$
+  <span class="fx"><b>In words:</b> Choose all camera poses and all points together so that each point, projected into each image that saw it, lands on the pixel that was measured there. With $\rho(e)=e^2/2$ it is a nonlinear least-squares problem, solved by <a href="../../05-statistical-models/nonlinear-least-squares/index.html">Levenberg–Marquardt</a>. A Huber $\rho$ grows only linearly for large errors, so a wrong match pulls with a constant force instead of an ever larger one. Real problems have millions of points, but each observation touches only one camera and one point; that sparsity (exploited by the Schur complement) is what makes them solvable.<span class="sym">$x_{ij}$ — measured pixel of point $j$ in image $i$; $\pi$ — the pinhole projection above; $\rho$ — loss on the error length (squared, or robust)</span></span>
+  <h3>How sure are we? Gauge and covariance</h3>
+  $$\operatorname{Cov}(\hat\theta)\approx\sigma^2\big(J^{\top}J\big)^{-1}$$
+  <span class="fx"><b>In words:</b> Near the solution, how much the estimate wobbles depends on how strongly the pixels react to each unknown ($J$). Directions in which the pixels hardly change are poorly determined. For a point seen by cameras with known poses, depth is the weak direction: it gets worse with the square of the distance and better with the baseline, the same $Z^2/(fB)$ law as in <a href="../../20-computer-vision/stereo-depth/index.html">stereo depth</a>. Some directions do not change the pixels at all: moving, turning or scaling the whole scene. This gauge freedom must be fixed (in the lab: camera 1 and the sideways position of camera 2), otherwise $J^\top J$ cannot be inverted.<span class="sym">$\hat\theta$ — all estimated poses and points; $J$ — derivatives of all predicted pixels with respect to $\hat\theta$; $\sigma$ — pixel noise</span></span>
+  <h2>Where it fails</h2>
+  <p><b>Pitfalls.</b> Pure rotation (a camera turning on the spot) gives no baseline and no depth. Textureless or repetitive surfaces (white walls, the windows of a skyscraper) give few or wrong matches. Scale is unknown from images alone: a reconstruction from one moving camera needs one known distance, GPS or an IMU. Moving objects violate the assumption of a rigid scene. Small errors accumulate along long sequences (drift) until a loop closure, a match back to an earlier image, ties the ends together. Real-time variants for robots are called visual SLAM. Finding the matches is the topic of <a href="../../20-computer-vision/image-features/index.html">image features</a>.</p>
+  <p><b>About the data.</b> The lab simulates 14 points within a box 5 m wide, 3 m tall and 4.5 to 8 m away, seen by 4 cameras on a rig that rolls over flat ground (each camera has a position on the floor and a left–right turn; 640 × 480 px images). Every pixel gets Gaussian noise; a chosen share of matches is replaced by a random pixel (a wrong match). Bundle adjustment starts from rough poses (cameras 2–4 off by up to ±0.4 m and ±5°, as if from wheel odometry) and points triangulated from them, and runs Levenberg–Marquardt with numerical derivatives. Camera 1 and the sideways position of camera 2 are held fixed, which removes the gauge freedom. The ellipses are the theoretical 2σ uncertainty when the cameras are known exactly, drawn 5 times larger. The depth readout gives that uncertainty and, next to it, the uncertainty when the cameras are estimated too (the diagonal of the formula above).</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>Press ▶ Run bundle adjustment. The reprojection RMSE falls from 15.3 px to 0.78 px in 9 iterations, a little below the 1 px noise, because the 50 unknowns absorb part of it. The median point error drops from 1.12 m to 0.33 m and the worst camera error from 0.42 m to 0.13 m.</li>
+      <li>Compare the two depth readouts: 0.030 m if the cameras were known, 0.233 m when they are estimated too. Not knowing where you stood costs most of the accuracy. Halve the baseline to 0.5 m: both get worse (0.058 and 0.50 m). At 1.8 m spacing they improve to 0.018 and 0.12 m.</li>
+      <li>Raise the focal length to 1200 px: each pixel covers a smaller angle, so the known-camera depth SD falls to 0.019 m, but the field of view shrinks from 56° to 30° and only 9 of the 14 points are seen by two cameras. At 1600 px only 5 remain, and the uncertainty with estimated cameras rises to 0.57 m: fewer points tie the cameras together.</li>
+      <li>Set wrong matches to 10%. Plain least squares lets the wrong pixels drag the solution away: the worst camera ends 1.46 m off and the median point 5.6 m. Tick the robust (Huber) loss: the cameras come back to within 0.10 m. Press New noise a few times: Huber rescues 4 of the first 5 noise draws, not all. Real pipelines also drop matches with large errors after each round and rerun.</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="H. C. Longuet-Higgins">A researcher</r-n>, "<a class="paper" href="https://doi.org/10.1038/293133a0" target="_blank" rel="noopener">A computer algorithm for reconstructing a scene from two projections</a>", <i>Nature</i> 293 (1981); <r-n n="M. A. Fischler & R. C. Bolles">researchers</r-n>, "Random sample consensus", <i>Communications of the ACM</i> 24 (1981); <r-n n="B. Triggs, P. McLauchlan, R. Hartley & A. Fitzgibbon">researchers</r-n>, "Bundle adjustment — a modern synthesis", Vision Algorithms workshop (2000); <r-n n="R. Hartley & A. Zisserman">researchers</r-n>, <i>Multiple View Geometry in Computer Vision</i>, 2nd ed. (Cambridge, 2004); <r-n n="N. Snavely, S. M. Seitz & R. Szeliski">researchers</r-n>, "Photo tourism: exploring photo collections in 3D", SIGGRAPH (2006); <r-n n="J. L. Schönberger & J.-M. Frahm">researchers</r-n>, "Structure-from-motion revisited", CVPR (2016); <r-n n="S. Wang, V. Leroy, Y. Cabon, B. Chidlovskii & J. Revaud">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2312.14132" target="_blank" rel="noopener">DUSt3R: geometric 3D vision made easy</a>", CVPR (2024); <r-n n="J. Wang, M. Chen, N. Karaev, A. Vedaldi, C. Rupprecht & D. Novotny">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2503.11651" target="_blank" rel="noopener">VGGT: visual geometry grounded transformer</a>", CVPR (2025).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><canvas id="c3"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NP = 14, NC = 4, HALF = 320, VH = 240, AIM = [0, 6], MAG = 5;
+let seed = 1, S = null, shown = 0, sel = 0;
+const ui = L.controls("#ctl", {
+  b: { label: "baseline (camera spacing)", min: 0.1, max: 1.8, step: 0.1, value: 1, fmt: (v) => (+v).toFixed(1) + " m" },
+  sig: { label: "pixel noise σ", min: 0, max: 5, step: 0.25, value: 1, fmt: (v) => (+v).toFixed(2) + " px" },
+  f: { label: "focal length f", min: 200, max: 1600, step: 50, value: 600, fmt: (v) => `${v} px (field of view ${Math.round((2 * Math.atan(HALF / v) * 180) / Math.PI)}°)` },
+  out: { label: "wrong matches (outliers)", min: 0, max: 0.3, step: 0.05, value: 0, fmt: (v) => Math.round(v * 100) + "%" },
+  rob: { type: "check", label: "robust (Huber) loss", value: false },
+  btns: { type: "buttons", items: [{ label: "▶ Run bundle adjustment", primary: true, id: "play", onClick: () => {} }, { label: "New noise", onClick: () => { seed++; loop.stop(); init(); shown = S.hist.length - 1; draw(); } }] },
+}, () => { loop.stop(); init(); shown = S.hist.length - 1; draw(); });
+
+// ---- pinhole camera on a rig that rolls over flat ground: centre (x, 0, z), turned by th about the vertical axis ----
+function proj(c, X, f) {
+  const dx = X[0] - c.x, dz = X[2] - c.z, s = Math.sin(c.th), co = Math.cos(c.th);
+  const d = dx * s + dz * co, l = dx * co - dz * s;   // depth along the optical axis, offset to the right
+  return { u: (f * l) / d, v: (f * X[1]) / d, d, l };
+}
+const inView = (q) => q.d > 0.05 && Math.abs(q.u) <= HALF && Math.abs(q.v) <= VH;
+function trueCams(b) {
+  return L.range(NC).map((i) => { const x = (i - (NC - 1) / 2) * b; return { x, z: 0, th: Math.atan2(AIM[0] - x, AIM[1]) }; });
+}
+// linear triangulation: each pixel gives two planes through the camera centre, f·right·(X−C) = u·depth and f·Y = v·depth
+function triangulate(cams, obs, f) {
+  const A = L.zeros(3, 3), r = [0, 0, 0];
+  obs.forEach((o) => { const k = cams[o.i], s = Math.sin(k.th), co = Math.cos(k.th);
+    [[f * co - o.u * s, 0, -f * s - o.u * co], [-o.v * s, f, -o.v * co]].forEach((n) => {
+      const h = Math.hypot(...n), m = n.map((v) => v / h), rhs = m[0] * k.x + m[2] * k.z;
+      for (let a = 0; a < 3; a++) { r[a] += m[a] * rhs; for (let b = 0; b < 3; b++) A[a][b] += m[a] * m[b]; } }); });
+  return L.solve(A, r);
+}
+// theoretical covariance of a point from its pixels, cameras known: σ² (JᵀJ)⁻¹ with J = ∂(u, v)/∂X; returns the (x, z) block
+function pointCov(cams, idx, X, f, sig) {
+  const A = L.zeros(3, 3);
+  idx.forEach((i) => { const k = cams[i], p = proj(k, X, f), s = Math.sin(k.th), co = Math.cos(k.th), d2 = p.d * p.d;
+    const ju = [(f * (co * p.d - p.l * s)) / d2, 0, (f * (-s * p.d - p.l * co)) / d2], jv = [(-f * X[1] * s) / d2, f / p.d, (-f * X[1] * co) / d2];
+    for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) A[a][b] += ju[a] * ju[b] + jv[a] * jv[b]; });
+  const C = [0, 2].map((a) => L.solve(A, [0, 1, 2].map((t) => (t === a ? 1 : 0))));
+  return [[sig * sig * C[0][0], sig * sig * C[0][2]], [sig * sig * C[1][0], sig * sig * C[1][2]]];
+}
+// parameters: cam2 (z, th), cam3 and cam4 (x, z, th), then the tracked points. Cam1 and cam2's x fix position, turn and scale.
+function unpack(p, nT, c1 = S.cams) {
+  const cams = [{ ...c1[0] }, { x: c1[1].x, z: p[0], th: p[1] }, { x: p[2], z: p[3], th: p[4] }, { x: p[5], z: p[6], th: p[7] }];
+  return { cams, X: L.range(nT).map((t) => [p[8 + 3 * t], p[9 + 3 * t], p[10 + 3 * t]]) };
+}
+function residuals(p, f) {   // two numbers per observation: observed minus predicted pixel
+  const { cams, X } = unpack(p, S.tracks.length), out = [];
+  S.obsList.forEach((o) => { const q = proj(cams[o.i], X[o.t], f); if (q.d > 0.05) out.push(o.u - q.u, o.v - q.v); else out.push(1e3, 1e3); });
+  return out;
+}
+const huberW = (e, k) => (e <= k ? 1 : k / e);
+function cost(r, rob, k) {
+  let J = 0; for (let m = 0; m < r.length; m += 2) { const e = Math.hypot(r[m], r[m + 1]); J += rob && e > k ? k * e - 0.5 * k * k : 0.5 * e * e; } return J;
+}
+function jac(p, f, r) {   // finite differences: column j = how every predicted pixel moves when parameter j moves
+  return p.map((v, j) => { const q = p.slice(), h = 1e-6 * Math.max(1, Math.abs(v)); q[j] += h; const rq = residuals(q, f); return rq.map((x, m) => -(x - r[m]) / h); });
+}
+function normal(Jm, w, r) {
+  const n = Jm.length, A = L.zeros(n, n), g = new Array(n).fill(0);
+  for (let a = 0; a < n; a++) { const Ja = Jm[a]; for (let m = 0; m < r.length; m++) g[a] += Ja[m] * w[m >> 1] * r[m];
+    for (let b = a; b < n; b++) { const Jb = Jm[b]; let s = 0; for (let m = 0; m < r.length; m++) s += Ja[m] * w[m >> 1] * Jb[m]; A[a][b] = A[b][a] = s; } }
+  return { A, g };
+}
+// Levenberg–Marquardt: Gauss–Newton steps, damped more whenever a step fails to lower the cost
+function bundleAdjust(p0, f, rob, k) {
+  let p = p0.slice(), r = residuals(p, f), J0 = cost(r, rob, k), mu = 1e-3; const hist = [{ p: p.slice(), r }];
+  for (let it = 0; it < 30; it++) {
+    const w = L.range(r.length / 2).map((m) => (rob ? huberW(Math.hypot(r[2 * m], r[2 * m + 1]), k) : 1)), { A, g } = normal(jac(p, f, r), w, r);
+    let ok = false;
+    for (let tries = 0; tries < 12 && !ok; tries++) {
+      const Ad = A.map((row, i) => row.map((v, j) => (i === j ? v * (1 + mu) + 1e-9 : v))), d = L.solve(Ad, g), q = p.map((v, i) => v + d[i]), rq = residuals(q, f), Jq = cost(rq, rob, k);
+      if (Jq < J0) { ok = true; const rel = (J0 - Jq) / J0; p = q; r = rq; J0 = Jq; mu = Math.max(1e-7, mu / 3); hist.push({ p: p.slice(), r }); if (rel < 1e-9) return hist; }
+      else mu *= 4;
+    }
+    if (!ok) break;
+  }
+  return hist;
+}
+function init() {
+  const b = ui.v.b, f = ui.v.f, sig = ui.v.sig, RP = L.Random(7), RN = L.Random(1000 + seed);
+  const pts = L.range(NP).map(() => [-2.5 + 5 * RP.u(), -1.5 + 3 * RP.u(), 4.5 + 3.5 * RP.u()]), cams = trueCams(b);
+  const obs = pts.map((X) => cams.map((c, i) => { const q = proj(c, X, f), n1 = RN.n(0, 1), n2 = RN.n(0, 1), wrong = RN.u() < ui.v.out, ru = -HALF + 2 * HALF * RN.u(), rv = -VH + 2 * VH * RN.u();
+    return inView(q) ? { i, u: wrong ? ru : q.u + sig * n1, v: wrong ? rv : q.v + sig * n2, wrong } : null; }).filter(Boolean));
+  const tracks = L.range(NP).filter((j) => obs[j].length >= 2);
+  // rough start (as if from wheel odometry): cameras 2–4 off by up to ±0.4 m and ±5°
+  const RI = L.Random(500 + seed), jit = (a) => a * (2 * RI.u() - 1);
+  const c0 = cams.map((c, i) => (i === 0 ? { ...c } : { x: i === 1 ? c.x : c.x + jit(0.4), z: c.z + jit(0.4), th: c.th + jit((5 * Math.PI) / 180) }));
+  S = { pts, cams, obs, tracks, c0 };
+  S.obsList = tracks.flatMap((j, t) => obs[j].map((o) => ({ ...o, t, j })));
+  const X0 = tracks.map((j) => triangulate(c0, obs[j], f));
+  const p0 = [c0[1].z, c0[1].th, c0[2].x, c0[2].z, c0[2].th, c0[3].x, c0[3].z, c0[3].th, ...X0.flat()];
+  S.k = Math.max(1, 3 * sig);
+  S.hist = bundleAdjust(p0, f, ui.v.rob, S.k);
+  S.cov = tracks.map((j) => pointCov(cams, obs[j].map((o) => o.i), pts[j], f, sig));
+  // the same uncertainty when the cameras are estimated too: diagonal of σ² (JᵀJ)⁻¹ of the whole problem at the truth
+  const pt = [cams[1].z, cams[1].th, cams[2].x, cams[2].z, cams[2].th, cams[3].x, cams[3].z, cams[3].th, ...tracks.flatMap((j) => pts[j])];
+  const rt = residuals(pt, f).map(() => 0), { A } = normal(jac(pt, f, residuals(pt, f)), new Array(rt.length).fill(1), rt), Lc = L.cholesky(A, 1e-12);
+  S.baSD = tracks.map((j, t) => { const e = pt.map((_, i) => (i === 10 + 3 * t ? 1 : 0)); return sig * Math.sqrt(L.cholSolve(Lc, e)[10 + 3 * t]); });
+  if (!S.tracks.includes(sel)) sel = S.tracks[0] ?? 0;
+}
+function stats(h) {
+  const { cams, X } = unpack(h.p, S.tracks.length), inl = h.r;
+  const err = S.tracks.map((j, t) => Math.hypot(X[t][0] - S.pts[j][0], X[t][1] - S.pts[j][1], X[t][2] - S.pts[j][2]));
+  const camErr = cams.slice(1).map((c, i) => Math.hypot(c.x - S.cams[i + 1].x, c.z - S.cams[i + 1].z));
+  return { cams, X, rmse: Math.sqrt(L.mean(inl.map((v) => v * v))), ptErr: L.quantile(err.slice().sort((a, b) => a - b), 0.5), camErr: Math.max(...camErr) };
+}
+
+const GAP = 70, PW2 = 2 * HALF + GAP;   // the four images side by side in one canvas
+const P1 = new L.Plot("#c", { height: 360, xlim: [-0.9, 9.3], ylim: [-3.1, 3.1], equal: true, pad: { l: 40, b: 30, t: 8 } });
+const W = (x, z) => [z, -x];   // top view drawn with depth to the right
+const P2 = new L.Plot("#c2", { height: 120, xlim: [-HALF, NC * PW2 - GAP - HALF], ylim: [-VH, VH + 70], equal: true, pad: { l: 8, r: 8, b: 8, t: 8 } });
+const P3 = new L.Plot("#c3", { height: 130, xlim: [0, 10], ylim: [-1, 2], pad: { l: 58, b: 30, t: 8 } });
+P1.ondraw = P2.ondraw = P3.ondraw = draw;
+function camGlyph(P, c, color, fill) {
+  const s = 0.28, fw = [Math.sin(c.th), Math.cos(c.th)], rt = [Math.cos(c.th), -Math.sin(c.th)];
+  const pts = [[c.x, c.z], [c.x + s * (fw[0] + 0.7 * rt[0]), c.z + s * (fw[1] + 0.7 * rt[1])], [c.x + s * (fw[0] - 0.7 * rt[0]), c.z + s * (fw[1] - 0.7 * rt[1])], [c.x, c.z]].map((q) => W(q[0], q[1]));
+  P.polyline(pts, { color, width: 2 }); if (fill) P.points([W(c.x, c.z)], { r: 3, color });
+}
+function draw() {
+  if (!S) return;
+  const f = ui.v.f, h = S.hist[Math.min(shown, S.hist.length - 1)], st = stats(h), half = Math.atan(HALF / f);
+  P1.clear().axes({ xlabel: "depth z (m), seen from above", ylabel: "sideways x (m)", yfmt: (v) => L.fmt(-v + 0, 0), grid: true });
+  S.cams.forEach((c) => [-half, half].forEach((a) => { const t = c.th + a; P1.line([c.z, c.z + 12 * Math.cos(t)], [-c.x, -c.x - 12 * Math.sin(t)], { color: L.col("ink2"), width: 1, alpha: 0.35, dash: [3, 4] }); }));
+  if (ui.v.sig > 0) S.tracks.forEach((j, t) => P1.ellipse(W(S.pts[j][0], S.pts[j][2]), [[S.cov[t][1][1], -S.cov[t][1][0]], [-S.cov[t][0][1], S.cov[t][0][0]]].map((r) => r.map((v) => v * MAG * MAG)), 2, { color: L.col("s1"), width: 1.6 }));
+  if (S.tracks.includes(sel)) S.obs[sel].forEach((o) => { const c = st.cams[o.i], a = c.th + Math.atan(o.u / f);   // the back-projected ray of this pixel
+    P1.line([c.z, c.z + 11 * Math.cos(a)], [-c.x, -c.x - 11 * Math.sin(a)], { color: L.col(o.wrong ? "s8" : "s4"), width: 1.3, alpha: 0.85 }); });
+  S.pts.forEach((X, j) => P1.marker(X[2], -X[0], { r: j === sel ? 7 : 5, color: L.col(S.tracks.includes(j) ? "ink" : "ink2") }));
+  S.tracks.forEach((j, t) => P1.line([S.pts[j][2], st.X[t][2]], [-S.pts[j][0], -st.X[t][0]], { color: L.col("s2"), width: 1 }));
+  P1.points(st.X.map((x) => [L.clamp(x[2], -0.9, 9.3), L.clamp(-x[0], -3.1, 3.1)]), { r: 3.2, color: L.col("s2"), ring: false });
+  S.cams.forEach((c) => camGlyph(P1, c, L.col("ink"), true)); st.cams.forEach((c, i) => i > 0 && camGlyph(P1, c, L.col("s2"), false));
+  S.cams.forEach((c, i) => P1.text("cam " + (i + 1), c.z - 0.3, -c.x, { size: 10.5, color: L.col("ink2"), align: "right" }));
+  L.legend("#leg", [{ label: "true points & cameras", color: L.col("ink"), kind: "dot" }, { label: "estimate (current BA step)", color: L.col("s2"), kind: "dot" },
+    { label: `uncertainty with known cameras, 2σ, drawn ${MAG}× larger`, color: L.col("s1"), kind: "line" }, { label: "rays of the clicked point", color: L.col("s4"), kind: "line" }, { label: "ray of a wrong match", color: L.col("s8"), kind: "line" }]);
+  // the four images: observed pixel (dot) and where the current estimate projects the point (line to it)
+  P2.clear();
+  L.range(NC).forEach((i) => { const ox = i * PW2; P2.rect(ox - HALF, -VH, ox + HALF, VH, { color: L.col("neutral"), alpha: 0.5, stroke: L.col("ink2"), width: 1 });
+    P2.text(`image of cam ${i + 1}`, ox, VH + 36, { size: 11, color: L.col("ink2") }); });
+  S.obsList.forEach((o, m) => { const ox = o.i * PW2, pu = o.u - h.r[2 * m], pv = o.v - h.r[2 * m + 1], cl = (x, a) => L.clamp(x, -a, a);
+    P2.line([ox + o.u, ox + cl(pu, HALF)], [-o.v, -cl(pv, VH)], { color: L.col("s2"), width: 2 });
+    if (o.wrong) P2.cross(ox + o.u, -o.v, { size: 5, color: L.col("s8") }); else P2.dot(ox + o.u, -o.v, { r: o.j === sel ? 4 : 2.6, color: L.col("s1") }); });
+  const rm = S.hist.map((q) => Math.log10(Math.max(1e-3, stats(q).rmse)));
+  P3.setLimits([0, Math.max(5, S.hist.length - 1)], [Math.min(-1, Math.floor(Math.min(...rm))), Math.max(1, Math.ceil(Math.max(...rm)))]);
+  P3.clear().axes({ xlabel: "bundle-adjustment iteration", ylabel: "RMSE (px)", yfmt: (v) => L.fmt(10 ** v, v < 0 ? 2 : 0), grid: true });
+  if (ui.v.sig > 0) P3.hline(Math.log10(ui.v.sig), { color: L.col("ink2"), dash: [4, 4], width: 1 });
+  P3.line(L.range(rm.length), rm, { color: L.col("s2"), width: 2 }); P3.dot(shown, rm[Math.min(shown, rm.length - 1)], { r: 4, color: L.col("s2") });
+  const s0 = stats(S.hist[0]), dz = S.cov.map((C) => Math.sqrt(C[1][1]));
+  L.readout("#ro", {
+    "points seen by ≥ 2 cameras": `${S.tracks.length} of ${NP}`,
+    "depth SD (theory): cameras known · estimated too": ui.v.sig > 0 ? `${L.fmt(L.mean(dz), 3)} · ${L.fmt(L.mean(S.baSD), 3)} m` : "0",
+    "reprojection RMSE (all matches)": `${L.fmt(s0.rmse, 1)} → ${L.fmt(st.rmse, 2)} px`,
+    "point error (median)": `${L.fmt(s0.ptErr, 3)} → ${L.fmt(st.ptErr, 3)} m`,
+    "camera error (worst)": `${L.fmt(s0.camErr, 3)} → ${L.fmt(st.camErr, 3)} m`,
+    "BA iteration": `${Math.min(shown, S.hist.length - 1)} of ${S.hist.length - 1}`,
+  });
+}
+P1.interact({ click: (x, y) => { const k = P1.nearest(S.pts.map((X) => W(X[0], X[2])), x, y, 25); if (k >= 0 && S.tracks.includes(k)) { sel = k; draw(); } } });
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc > 0.4) { acc = 0; shown++; } draw(); if (shown >= S.hist.length - 1) return false; });
+L.playButton(ui.els.play, loop, ["▶ Run bundle adjustment", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (!loop.running && shown >= S.hist.length - 1) { shown = 0; acc = 0; } }, true);
+init(); shown = S.hist.length - 1; draw();
+L.preview(ui.els.play, () => { shown = S.hist.length - 1; }, () => { shown = 0; acc = 0; });
+// ---- mechanism flow: projection, matching, epipolar check, triangulation, registering a camera, bundle adjustment (the lab's run at load) ----
+(() => {
+  const f = ui.v.f, full = S.tracks.filter((j) => S.obs[j].length === NC && !S.obs[j].some((o) => o.wrong)), j0 = full.sort((a, b) => Math.abs(proj(S.cams[0], S.pts[a], ui.v.f).u - 120) - Math.abs(proj(S.cams[0], S.pts[b], ui.v.f).u - 120))[0], P0 = S.pts[j0], c1 = S.cams[0], q1 = proj(c1, P0, f), ob = S.obs[j0];
+  const f1 = (v, d = 1) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(d);
+  // epipolar line in image 2 of the ray of the point's pixel in image 1 (true relative pose)
+  const o1 = ob.find((o) => o.i === 0), o2 = ob.find((o) => o.i === 1), rayPt = (dep) => {
+    const s = Math.sin(c1.th), co = Math.cos(c1.th), a = o1.u / f, b = o1.v / f;   // camera frame: right·a·dep + forward·dep, height b·dep
+    return [c1.x + dep * (a * co + s), b * dep, c1.z + dep * (co - a * s)]; };
+  const e1 = proj(S.cams[1], rayPt(1.5), f), e2 = proj(S.cams[1], rayPt(40), f);
+  const lineDist = (u, v) => Math.abs((e2.u - e1.u) * (e1.v - v) - (e1.u - u) * (e2.v - e1.v)) / Math.hypot(e2.u - e1.u, e2.v - e1.v);
+  const others = S.obs.map((ob2, j) => ({ j, o: ob2.find((o) => o.i === 1) })).filter((q) => q.j !== j0 && q.o);
+  const look = others.map((q) => ({ ...q, img: Math.hypot(q.o.u - o2.u, q.o.v - o2.v), line: lineDist(q.o.u, q.o.v) })).sort((a, b) => a.img - b.img)[0];
+  const dTrue = lineDist(o2.u, o2.v);
+  // triangulation of the shown point and its uncertainty with 2 and with 4 cameras (true cameras)
+  const Xt = triangulate(S.cams, ob, f), sd2 = Math.sqrt(pointCov(S.cams, [0, 1], P0, f, ui.v.sig)[1][1]), sd4 = Math.sqrt(pointCov(S.cams, ob.map((o) => o.i), P0, f, ui.v.sig)[1][1]);
+  // registering camera 4 (resection): Gauss–Newton on its (x, z, turn) against points triangulated from cameras 1–3
+  const c3 = S.c0.slice(0, 3), seen = S.tracks.filter((j) => S.obs[j].filter((o) => o.i < 3).length >= 2 && S.obs[j].some((o) => o.i === 3));
+  const Xr = seen.map((j) => triangulate(c3, S.obs[j].filter((o) => o.i < 3), f)), m4 = seen.map((j) => S.obs[j].find((o) => o.i === 3));
+  const res4 = (c) => m4.flatMap((o, k) => { const q = proj(c, Xr[k], f); return [o.u - q.u, o.v - q.v]; });
+  let c4 = { x: S.cams[3].x - 0.9, z: S.cams[3].z + 0.8, th: S.cams[3].th + 0.12 }; const reg = [{ ...c4, rmse: Math.sqrt(L.mean(res4(c4).map((v) => v * v))) }];
+  for (let it = 0; it < 6; it++) {
+    const r = res4(c4), keys = ["x", "z", "th"], Jc = keys.map((k) => { const c = { ...c4 }; c[k] += 1e-6; return res4(c).map((v, m) => -(v - r[m]) / 1e-6); });
+    const A = keys.map((_, a) => keys.map((_, b) => L.sum(Jc[a].map((v, m) => v * Jc[b][m])))), g = keys.map((_, a) => L.sum(Jc[a].map((v, m) => v * r[m]))), d = L.solve(A, g);
+    c4 = { x: c4.x + d[0], z: c4.z + d[1], th: c4.th + d[2] }; reg.push({ ...c4, rmse: Math.sqrt(L.mean(res4(c4).map((v) => v * v))) });
+  }
+  const H = S.hist, sts = H.map(stats), last = H.length - 1;
+  // drawing helpers: top view with depth to the right, and small images
+  function top(g, x0, y0, w, h) {
+    const sc = Math.min(w / 10, h / 6.4), ox = x0 + 0.8 * sc, oy = y0 + h / 2;
+    return { P: (x, z) => [ox + z * sc, oy + x * sc], sc };
+  }
+  function cam(g, T, c, tone, alpha = 1) {
+    const [x, y] = T.P(c.x, c.z), fw = [Math.cos(c.th), Math.sin(c.th)], rt = [-Math.sin(c.th), Math.cos(c.th)], s = 13;
+    g.line([[x, y], [x + s * (fw[0] + 0.7 * rt[0]), y + s * (fw[1] + 0.7 * rt[1])], [x + s * (fw[0] - 0.7 * rt[0]), y + s * (fw[1] - 0.7 * rt[1])]], { color: tone, lw: 2, close: true, alpha });
+  }
+  function image(g, x, y, w, i, { hl = null, alpha = 1, res = null, all = true } = {}) {
+    const h = (w * VH) / HALF, U = (u) => x + ((u + HALF) / (2 * HALF)) * w, V = (v) => y + ((v + VH) / (2 * VH)) * h;
+    g.box(x, y, w, h, { fill: "surface", stroke: "axis", r: 3, lw: 1 }); g.text(x + w / 2, y - 9, `image of cam ${i + 1}`, { size: 10.5, color: "ink2" });
+    if (all) S.obsList.forEach((o, m) => { if (o.i !== i) return; const on = hl === null || o.j === hl;
+      if (res) { const pu = o.u - res[2 * m], pv = o.v - res[2 * m + 1]; g.line([[U(o.u), V(o.v)], [U(L.clamp(pu, -HALF, HALF)), V(L.clamp(pv, -VH, VH))]], { color: "s2", lw: 2 }); }
+      g.dot(U(o.u), V(o.v), on && hl !== null ? 4.5 : 2.6, { tone: "s1", alpha: on ? alpha : 0.25 }); });
+    return { U, V, h };
+  }
+  const steps = [
+    { how: 0, title: "Pinhole: a point becomes a pixel", dur: 4,
+      text: `Camera 1 sees the marked point ${Math.abs(q1.l).toFixed(2)} m ${q1.l > 0 ? "right" : "left"} of its axis and ${q1.d.toFixed(2)} m deep. Dividing by depth gives the pixel: $u=f\\,l/d=${f}\\cdot(${f1(q1.l, 2)})/${q1.d.toFixed(2)}=${f1(q1.u, 0)}$ px; its height offset of ${f1(P0[1], 2)} m gives $v=${f1(q1.v, 0)}$ px. Twice as far away means half as many pixels off-centre: that division is what loses depth.`,
+      draw(g, p) {
+        const T = top(g, 10, 20, g.W * 0.58, g.H - 40), [cx, cy] = T.P(c1.x, c1.z), [px, py] = T.P(P0[0], P0[2]);
+        cam(g, T, c1, "ink"); g.dot(px, py, 6, { tone: "ink" }); g.text(px + 10, py - 10, "point", { size: 11, align: "left" });
+        const u = g.seg(p, 0, 0.6), q = [g.lerp(px, cx, u), g.lerp(py, cy, u)]; g.line([[px, py], q], { color: "s4", lw: 2 });
+        const fd = 0.9 * T.sc, ax = [Math.cos(c1.th), Math.sin(c1.th)], rt = [-Math.sin(c1.th), Math.cos(c1.th)], ic = [cx + fd * ax[0], cy + fd * ax[1]];
+        g.line([[ic[0] - 40 * rt[0], ic[1] - 40 * rt[1]], [ic[0] + 40 * rt[0], ic[1] + 40 * rt[1]]], { color: "s1", lw: 3, alpha: g.seg(p, 0.4, 0.7) });
+        g.text(ic[0] + 10, ic[1] - 48, "image plane (not to scale)", { size: 10.5, color: "s1", align: "left", alpha: g.seg(p, 0.4, 0.7) });
+        g.line([[cx, cy], [cx + 9 * T.sc * ax[0], cy + 9 * T.sc * ax[1]]], { color: "ink2", lw: 1, dash: [4, 4] });
+        const I = image(g, g.W * 0.64, 60, g.W * 0.32, 0, { all: false }), a = g.seg(p, 0.6, 1);
+        g.dot(I.U(q1.u), I.V(q1.v), 5, { tone: "s1", alpha: a }); g.text(g.W * 0.8, 60 + I.h + 22, `(u, v) = (${f1(q1.u, 0)}, ${f1(q1.v, 0)}) px`, { size: 12, mono: true, alpha: a });
+        g.text(g.W * 0.8, 60 + I.h + 42, `f = ${f} px`, { size: 11, color: "ink2", alpha: a });
+      } },
+    { how: 1, title: "Match: the same corner in every photo", dur: 4,
+      text: `A feature detector finds distinctive corners in each image and a descriptor comparison pairs them up. The marked point was found in all ${ob.length} images: ${ob.map((o) => `(${f1(o.u, 0)}, ${f1(o.v, 0)})`).join(", ")}. Such a chain of matched pixels is a track. The lab gets its tracks for free (with optional wrong ones); real pipelines get them from SIFT-like features.`,
+      draw(g, p) {
+        const w = (g.W - 50) / 4, y = 60, pts = [];
+        L.range(NC).forEach((i) => { const I = image(g, 10 + i * (w + 10), y, w, i, { hl: j0, alpha: 1 }), o = ob.find((q) => q.i === i); if (o) pts.push([I.U(o.u), I.V(o.v)]); });
+        const u = g.seg(p, 0.2, 0.9); for (let k = 1; k < pts.length; k++) if (u * (pts.length - 1) >= k - 1) g.arrow(pts[k - 1][0], pts[k - 1][1], pts[k][0], pts[k][1], { p: L.clamp(u * (pts.length - 1) - (k - 1), 0, 1), color: "s4", bend: -0.25, lw: 2 });
+        g.chip(g.W / 2, y + (w * VH) / HALF + 40, `one track: ${ob.length} pixels of one 3-D point`, { tone: "s4" });
+      } },
+    { how: 2, title: "Two-view check: the match must lie on the epipolar line", dur: 4.5,
+      text: `The pixel in image 1 only says "somewhere along this ray". Seen from camera 2, that ray is a line in image 2, the epipolar line. The true match lies ${f1(dTrue, 1)} px from it (pixel noise). A look-alike corner nearby in image 2 lies ${f1(look.line, 0)} px from the line, so it is ${look.line > 8 ? "rejected" : "not rejected by this check alone; a third view catches it"}. With eight or more matches, the same constraint $x_2^\\top F x_1=0$ estimates the relative pose itself, inside RANSAC.`,
+      draw(g, p) {
+        const w = Math.min(g.W * 0.42, 300), h = (w * VH) / HALF, y = 50;
+        const I1 = image(g, 20, y, w, 0, { all: false }), I2 = image(g, g.W - w - 20, y, w, 1, { all: false });
+        g.dot(I1.U(o1.u), I1.V(o1.v), 5, { tone: "s1" });
+        const u = g.seg(p, 0.1, 0.6), A = [I2.U(e1.u), I2.V(e1.v)], B = [I2.U(e2.u), I2.V(e2.v)], cl = (P) => [L.clamp(P[0], g.W - w - 20, g.W - 20), L.clamp(P[1], y, y + h)];
+        const dx = B[0] - A[0], dy = B[1] - A[1], t0 = -5, t1 = 5, Pa = cl([A[0] + t0 * dx, A[1] + t0 * dy]), Pb = cl([A[0] + t1 * dx, A[1] + t1 * dy]);
+        g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(g.W - w - 20, y, w, h); g.ctx.clip();
+        g.line([[A[0] - 5 * dx, A[1] - 5 * dy], [A[0] + g.lerp(-5, 5, u) * dx, A[1] + g.lerp(-5, 5, u) * dy]], { color: "s4", lw: 2 }); g.ctx.restore();
+        g.arrow(I1.U(o1.u), I1.V(o1.v), (Pa[0] + Pb[0]) / 2, (Pa[1] + Pb[1]) / 2, { p: u, bend: -0.2, color: "s4", dash: [5, 4] });
+        const v = g.seg(p, 0.6, 1);
+        g.dot(I2.U(o2.u), I2.V(o2.v), 5, { tone: "good", alpha: v }); g.text(I2.U(o2.u) - 8, I2.V(o2.v) + 16, `true match: ${f1(dTrue, 1)} px off`, { size: 11, align: "right", alpha: v, color: "good" });
+        g.dot(I2.U(look.o.u), I2.V(look.o.v), 5, { tone: "bad", alpha: v }); g.text(I2.U(look.o.u) - 8, I2.V(look.o.v) - 14, `look-alike: ${f1(look.line, 0)} px off`, { size: 11, align: "right", alpha: v, color: "bad" });
+        g.text(g.W / 2, y + h + 40, "epipolar line = the ray from camera 1, as camera 2 sees it", { size: 11.5, color: "s4", alpha: u });
+      } },
+    { how: 3, title: "Triangulate: intersect the rays", dur: 4,
+      text: `Each pixel defines a ray from its camera centre. With the cameras known, the point is where the ${ob.length} rays come closest (a small least-squares problem): it lands ${(100 * Math.hypot(Xt[0] - P0[0], Xt[1] - P0[1], Xt[2] - P0[2])).toFixed(1)} cm from the truth. Its depth is the weak direction: with 1 px noise the depth SD is ${(100 * sd2).toFixed(1)} cm from cameras 1 and 2 alone (rays almost parallel), and ${(100 * sd4).toFixed(1)} cm from all four.`,
+      draw(g, p) {
+        const T = top(g, 10, 14, g.W - 20, g.H - 28), [px, py] = T.P(P0[0], P0[2]);
+        ob.forEach((o, k) => { const c = S.cams[o.i], a = c.th + Math.atan(o.u / f), [x, y] = T.P(c.x, c.z), [x2, y2] = T.P(c.x + 9.5 * Math.sin(a), c.z + 9.5 * Math.cos(a));
+          cam(g, T, c, "ink"); g.line([[x, y], [g.lerp(x, x2, g.seg(p, 0.1 * k, 0.4 + 0.1 * k)), g.lerp(y, y2, g.seg(p, 0.1 * k, 0.4 + 0.1 * k))]], { color: "s4", lw: 1.6 }); });
+        const C = pointCov(S.cams, ob.map((o) => o.i), P0, f, ui.v.sig), v = g.seg(p, 0.7, 1);
+        const ev = L.eigSym([[C[1][1], C[1][0]], [C[0][1], C[0][0]]]);   // ellipse in screen axes (depth → right, sideways → down)
+        g.ctx.save(); g.ctx.globalAlpha = v; g.ctx.strokeStyle = g.c("s1"); g.ctx.lineWidth = 2; g.ctx.beginPath();
+        g.ctx.ellipse(px, py, 2 * MAG * T.sc * Math.sqrt(ev.values[0]), 2 * MAG * T.sc * Math.sqrt(ev.values[1]), Math.atan2(ev.vectors[1][0], ev.vectors[0][0]), 0, 2 * Math.PI); g.ctx.stroke(); g.ctx.restore();
+        g.dot(px, py, 4.5, { tone: "s2", alpha: v }); g.text(px + 18, py - 26, `2σ ellipse, ${MAG}× larger`, { size: 11, color: "s1", align: "left", alpha: v });
+      } },
+    { how: 4, title: "Register the next camera (resection)", dur: 4.5,
+      text: `An incremental pipeline adds one photo at a time. Here ${seen.length} points already triangulated from cameras 1–3 are also seen by camera 4, so its position and turn can be solved from them (the perspective-n-point problem). Starting from a guess 1.2 m off, Gauss–Newton brings its reprojection RMSE from ${f1(reg[0].rmse, 0)} px to ${f1(reg[reg.length - 1].rmse, 1)} px. Then it can triangulate new points of its own. (The lab starts all cameras from rough odometry instead.)`,
+      draw(g, p) {
+        const T = top(g, 10, 14, g.W - 20, g.H - 28), k = Math.min(reg.length - 1, Math.floor(g.seg(p, 0.05, 0.85) * reg.length));
+        S.cams.slice(0, 3).forEach((c) => cam(g, T, c, "ink"));
+        Xr.forEach((X) => { const [x, y] = T.P(X[0], X[2]); g.dot(x, y, 3.5, { tone: "s2" }); });
+        reg.slice(0, k + 1).forEach((c, i) => cam(g, T, c, "s7", i === k ? 1 : 0.25));
+        const c = reg[k], [cx, cy] = T.P(c.x, c.z);
+        if (k === reg.length - 1) Xr.forEach((X) => { const [x, y] = T.P(X[0], X[2]); g.line([[cx, cy], [x, y]], { color: "s7", lw: 1, alpha: 0.4 }); });
+        g.chip(g.W - 20, 24, `Gauss–Newton step ${k}: RMSE ${f1(reg[k].rmse, 1)} px`, { tone: "s7", align: "right" });
+        const [tx, ty] = T.P(S.cams[3].x, S.cams[3].z); g.ring(tx, ty, 9, { tone: "ink2", dash: [3, 3] }); g.text(tx, ty + 20, "true cam 4", { size: 10.5, color: "ink2", align: "left" });
+      } },
+    { how: 5, title: "Bundle adjustment: move everything at once", dur: 5,
+      text: `Now all cameras and points are refined together to shrink every reprojection error (orange sticks: observed pixel to predicted pixel). One Levenberg–Marquardt step solves the linearised problem for all ${H[0].p.length} unknowns: the RMSE falls from ${f1(sts[0].rmse, 1)} px to ${f1(sts[1].rmse, 2)} px. Camera 1 and the sideways position of camera 2 stay fixed: without that, the whole scene could slide, turn or grow and fit just as well.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.15, 0.75), a = sts[0], b = sts[1], T = top(g, 10, 10, g.W * 0.55, g.H - 20);
+        S.pts.forEach((X) => { const [x, y] = T.P(X[0], X[2]); g.ring(x, y, 4.5, { tone: "ink", lw: 1.5 }); });
+        a.X.forEach((X, t) => { const Y = b.X[t], [x, y] = T.P(g.lerp(X[0], Y[0], u), g.lerp(X[2], Y[2], u)); g.dot(x, y, 3.5, { tone: "s2" }); });
+        a.cams.forEach((c, i) => { const d = b.cams[i]; cam(g, T, { x: g.lerp(c.x, d.x, u), z: g.lerp(c.z, d.z, u), th: g.lerp(c.th, d.th, u) }, i ? "s2" : "ink"); });
+        const w = Math.min(150, g.W * 0.19), r = u < 0.5 ? H[0].r : H[1].r;
+        [0, 1, 2, 3].forEach((i) => image(g, g.W * 0.6 + (i % 2) * (w + 12), 30 + Math.floor(i / 2) * ((w * VH) / HALF + 36), w, i, { res: r }));
+        g.chip(g.W * 0.6 + w + 6, g.H - 22, `RMSE ${f1(u < 0.5 ? a.rmse : b.rmse, 2)} px`, { tone: "s2" });
+      } },
+    { how: 5, title: "Repeat until nothing improves", dur: 4,
+      text: `After ${last} iterations the steps stop helping. The RMSE is ${f1(sts[last].rmse, 2)} px, a little below the 1 px noise, because ${H[0].p.length} fitted numbers absorb part of it: about $\\sqrt{1-${H[0].p.length}/${H[0].r.length}}\\approx${Math.sqrt(1 - H[0].p.length / H[0].r.length).toFixed(2)}$ of the noise stays visible. The points sit a median ${(100 * sts[last].ptErr).toFixed(0)} cm from the truth (from ${(100 * sts[0].ptErr).toFixed(0)} cm), the cameras at most ${(100 * sts[last].camErr).toFixed(0)} cm.`,
+      draw(g, p) {
+        const x0 = 64, w = g.W - 110, h = g.H - 90, y0 = 30, lo = -0.5, hi = Math.ceil(Math.log10(sts[0].rmse) + 0.2), n = Math.max(1, last);
+        const X = (i) => x0 + (i / n) * w, Y = (v) => y0 + h - ((Math.log10(v) - lo) / (hi - lo)) * h;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+        [1, 10, 100].filter((v) => Math.log10(v) <= hi).forEach((v) => g.text(x0 - 8, Y(v), v + " px", { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w, y0 + h + 18, "iteration", { size: 10.5, color: "ink2", align: "right" }); g.text(x0, y0 - 14, "reprojection RMSE (log scale)", { size: 11, color: "ink2", align: "left" });
+        g.line([[x0, Y(1)], [x0 + w, Y(1)]], { color: "ink2", dash: [4, 4] }); g.text(x0 + w * 0.45, Y(1) - 12, "noise σ = 1 px", { size: 10.5, color: "ink2" });
+        const k = Math.max(1, Math.round(g.seg(p, 0, 0.85) * last)); g.line(sts.slice(0, k + 1).map((s, i) => [X(i), Y(s.rmse)]), { color: "s2", lw: 2.5 });
+        sts.slice(0, k + 1).forEach((s, i) => g.dot(X(i), Y(s.rmse), 3.5, { tone: "s2" }));
+        g.chip(X(k), Y(sts[k].rmse) - 20, `${f1(sts[k].rmse, 2)} px`, { tone: "s2", align: k > n / 2 ? "right" : "left" });
+      } },
+  ];
+  L.flow({ title: "Watch structure from motion run: project, match, check, triangulate, register, adjust", steps, height: (w) => Math.max(300, Math.min(380, w * 0.56)) });
+})();
+</script>
+</body></html>

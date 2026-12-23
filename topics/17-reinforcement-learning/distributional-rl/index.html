@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distributional RL</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="distributional-rl">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>Two routes to work. One takes 30 minutes every day. The other usually takes 20, but once a month a closed bridge makes it 2 hours. On average the second route is faster, yet many people take the first, because they care about the bad days too. An ordinary reinforcement-learning agent cannot even see this choice: its value function stores one number per action, the <b>average</b> return, and two actions with the same average look identical however different their risks.</p>
+    <p><b>Distributional RL</b> learns the whole distribution of the return, $Z(s,a)$, instead of its mean. The same Bellman idea still works: the return from here is one reward plus the return from the next state, but now as a statement about distributions. With the distribution in hand the agent can act on the mean, or on a risk measure such as the average of the worst 20% of outcomes (CVaR). Even agents that only care about the mean learn better this way in practice.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Treat the return as random:</b> for each state and action, keep a distribution over the total future reward, not one expected value.</li>
+      <li><b>Distributional Bellman update:</b> the target is the next state's distribution shifted by the reward (and shrunk by the discount), mixed over everything that can happen next.</li>
+      <li><b>Categorical (C51):</b> fix a grid of possible returns (atoms) and learn their probabilities; project each shifted target back onto the grid.</li>
+      <li><b>Quantiles (QR):</b> or fix equal probabilities and learn where the points go; each one is nudged by a quantile-regression step until it sits at its quantile.</li>
+      <li><b>Act:</b> pick the action with the best summary of its distribution: the mean for ordinary control, a lower-tail measure such as CVaR for risk-averse control.</li>
+      <li><b>Scale up:</b> in deep RL one network outputs the whole distribution for every action (C51, QR-DQN, IQN), trained on replayed transitions as in <a href="../../17-reinforcement-learning/dqn/index.html">DQN</a>.</li>
+    </ol>
+  </div>
+  <h2>Return distributions (1970s) → C51 (2017) → quantile networks (2018) → dopamine, balloons and racing cars (2020–22)</h2>
+  <p>The return of a Markov decision process was known to be a random variable from the start, and operations research studied its variance and other risk criteria in the 1970s and 1980s. Mainstream RL kept only the expectation, which is all that the <a href="../../17-reinforcement-learning/mdp-rl/index.html">Bellman equation</a> needs. <r-n n="M. G. Bellemare, W. Dabney and R. Munos">Three researchers at DeepMind</r-n> (2017) made the distribution the object of learning: they proved that the distributional Bellman operator is a contraction for evaluating a fixed policy, in the Wasserstein distance, and built C51, a DQN whose head outputs probabilities on 51 fixed atoms. It beat DQN clearly on the Atari benchmark. The same group then replaced the fixed atoms by learned quantiles (QR-DQN, 2018), which fits the Wasserstein geometry of the theory better, and by a network that takes the quantile level as an input (IQN, 2018), which allows any risk measure at decision time. Rainbow (2018) combined distributional learning with five other DQN improvements, and its ablations ranked distributional learning among the components whose removal hurt most.</p>
+  <p>The idea travelled. <r-n n="W. Dabney, Z. Kurth-Nelson, N. Uchida and colleagues">Neuroscientists and RL researchers</r-n> (2020) found that dopamine neurons in mice differ in how optimistic they are, as if the brain stored a distribution of future reward in the spread of its cells. A distributional agent steered Loon's stratospheric balloons (2020), and Sony's Gran Turismo agent GT Sophy, which beat champion human drivers (2022), was trained with a quantile-regression version of soft actor-critic. In 2023 <r-n n="M. G. Bellemare, W. Dabney and M. Rowland">three of the founders</r-n> published the textbook of the field.</p>
+  <h3>The distributional Bellman equation</h3>
+  $$Z(s,a)\overset{D}{=}R(s,a)+\gamma\,Z(S',A'),\qquad S'\sim P(\cdot\mid s,a),\quad A'\sim\pi(\cdot\mid S')$$
+  <span class="fx"><b>In words:</b> The return from here has the same distribution as one random reward plus the discounted return from wherever you land next. "$\overset{D}{=}$" means equal in distribution: as random numbers, not as averages. Taking the expectation of both sides gives back the ordinary Bellman equation for $Q=\mathbb{E}Z$. For a fixed policy, applying the right-hand side repeatedly converges to the true return distribution; for control, with a max over actions, convergence of the whole distribution is not guaranteed, although the means still converge.<span class="sym">$Z(s,a)$ — random return after taking action $a$ in state $s$; $R$ — random reward; $\gamma$ — <a href="../../17-reinforcement-learning/mdp-rl/index.html">discount factor</a>; $S', A'$ — next state and action; $\pi$ — policy</span></span>
+  <h3>Categorical representation and projection (C51)</h3>
+  $$Z\approx\sum_{i=1}^{N}p_i\,\delta_{z_i},\qquad (\Phi\,\hat T Z)_i=\sum_{j}\Big[1-\frac{\big|\,[\,r+\gamma z_j\,]_{V_{\min}}^{V_{\max}}-z_i\big|}{\Delta z}\Big]_0^1\,p_j(s')$$
+  <span class="fx"><b>In words:</b> Approximate the distribution by probabilities on $N$ fixed, evenly spaced returns. Shift and shrink each atom of the next state's distribution, $r+\gamma z_j$; it usually lands between two grid points, so split its probability between them in proportion to closeness (the bracket is the triangle-shaped weight, clipped to $[0,1]$). This projection keeps the mean exactly but smears sharp values, the more so the coarser the grid. The network is trained to match the projected target by cross-entropy; in the tabular lab the stored probabilities are simply moved a step towards it.<span class="sym">$z_i$ — atoms, $\Delta z$ apart between $V_{\min}$ and $V_{\max}$; $p_i$ — their probabilities; $\delta_z$ — all probability at $z$; $\Phi$ — projection onto the atoms; $[x]_a^b$ — $x$ clipped to $[a,b]$</span></span>
+  <h3>Quantile representation and update (QR)</h3>
+  $$Z\approx\frac1N\sum_{i=1}^{N}\delta_{\theta_i},\qquad \theta_i\leftarrow\theta_i+\eta\,\big(\hat\tau_i-\mathbb 1\{y<\theta_i\}\big),\qquad y=r+\gamma\,\theta_j(s'),\quad \hat\tau_i=\tfrac{2i-1}{2N}$$
+  <span class="fx"><b>In words:</b> Now each of $N$ points carries probability $1/N$, and their positions are learned. For a target sample $y$, point $i$ moves up a little if $y$ is above it and down if below, with unequal step sizes $\hat\tau_i$ and $1-\hat\tau_i$. It stops moving on average exactly where a share $\hat\tau_i$ of targets lies below: its quantile. This is stochastic gradient descent on the <a href="../../18-neural-networks/loss-functions/index.html">pinball loss</a> of <a href="../../05-statistical-models/quantile-regression/index.html">quantile regression</a>; QR-DQN uses a Huber-smoothed version. No grid and no projection are needed, and the result minimises the <a href="../../10-information-learning-theory/optimal-transport/index.html">Wasserstein distance</a> to the target, the metric in which the theory contracts. A tail event rarer than $1/(2N)$, though, can fall between the quantile levels and disappear.<span class="sym">$\theta_i$ — learned location of the $i$-th quantile; $\hat\tau_i$ — its probability level (midpoints); $\eta$ — step size; $\mathbb 1\{\cdot\}$ — 1 if true, else 0; $y$ — a target sample built from the next state's points</span></span>
+  <h3>Acting on risk: CVaR</h3>
+  $$\operatorname{CVaR}_\alpha(Z)=\frac1\alpha\int_0^\alpha F_Z^{-1}(u)\,du,\qquad a^*=\arg\max_a\ \operatorname{CVaR}_\alpha\big(Z(s,a)\big)$$
+  <span class="fx"><b>In words:</b> Conditional value at risk is the average of the worst $\alpha$ share of outcomes. At $\alpha=1$ it is the ordinary mean; as $\alpha$ shrinks, only the bad tail counts, so the agent becomes more cautious. Because the full distribution is learned, $\alpha$ can be changed at decision time without retraining. In problems with many decisions in a row, choosing greedily by CVaR at every step is not the same as optimising the CVaR of the total return (the risk preference is not time-consistent); in the lab there is only one choice, at the start, so the two agree.<span class="sym">$F_Z^{-1}(u)$ — the $u$-quantile of the return; $\alpha$ — risk level in $(0,1]$; $a^*$ — chosen action</span></span>
+  <h2>Where it fails</h2>
+  <p><b>Pitfalls.</b> C51 needs the range $[V_{\min},V_{\max}]$ fixed in advance: returns outside it are clipped onto the end atoms, and too wide a range wastes resolution. Its projection smears values, and its cross-entropy loss does not match the Wasserstein theory. Quantile methods avoid both but can miss rare events below the lowest quantile level and may produce crossing quantiles in a network (fixed by sorting or by monotone parameterisations). With function approximation and the max over actions, the learned distribution of the greedy policy can oscillate even when the means converge. The learned distribution describes randomness in the environment (aleatoric uncertainty), not the agent's ignorance about it, so it is not by itself a tool for exploration. Finally, why distributional agents beat expected-value agents on Atari, even when acting on the mean, is not fully settled: richer training signals that shape the representation are the leading explanation.</p>
+  <p><b>About the data.</b> The lab is a small episodic world without discounting ($\gamma=1$). From the start, the risky path takes 3 steps and the safe path 6; every step gives a reward of −1 plus Gaussian noise of size σ. On each risky step the walker slips with probability $q$: the reward is then exactly −10 and the episode ends. The learner is tabular: one distribution per state of each path, updated after every step from the next state's distribution (temporal-difference learning, step size $n^{-0.85}$ for C51 and $\max(0.03, 5/\sqrt n)$ for QR after $n$ visits). It tries the two paths in turn for 10,000 episodes, and the choice shown is made only at the start, by the mean or by CVaR at the chosen α. C51 uses atoms from −18 to 2 (with 21 atoms they are 1 apart). The true distributions come from 100,000 simulated episodes per path. Histograms group returns into bins of width 1 and use a square-root height scale so that the rare slips stay visible. "New run" draws new random episodes.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>At the start the learned means are −4.16 for the risky path (true −4.15) and −6.00 for the safe one, so a mean-based agent takes the risky path. At α = 0.20 the CVaR is −8.81 for the risky path (true −8.74) against −6.00, so a risk-averse agent goes the safe way. Slide α: the risky path is chosen from α = 0.39 upwards, as in the true distributions. Nothing is retrained; one learned distribution answers every risk level.</li>
+      <li>Set N to 11: the atoms are now 2 apart, so each step of −1 lands between two atoms and the projection splits it. The safe path, which always returns exactly −6, now looks spread out with a CVaR of −9.25, and the switch point drops to 0.24. With N = 5 its CVaR is −13.46 and the risky path wins at almost every α, although its mean is still right (−5.98). The projection keeps the mean, not the tails.</li>
+      <li>Switch to quantiles (QR) and set N to 5: the risky path's mean becomes −3.08 and its CVaR −3.42; the cliff has vanished. The slip chance of 5% per step is below the lowest quantile level, 1/10, so the last state's quantiles all sit at −1 and the risk never reaches the start. With 21 quantiles QR gets −4.18 and −8.86, and the switch at 0.40.</li>
+      <li>Back to C51 with 21 atoms, raise the reward noise σ to 1. Now the long safe path has a spread too (true CVaR −9.40 at α = 0.20, against −9.68 for the risky path), so the risky path is the better choice from α = 0.23 (learned: 0.21).</li>
+      <li>Raise the slip probability to 0.15. The risky path's mean falls to −6.09 (true −6.05), worse than the safe −6.00, and the risky path is never chosen, not even by the mean.</li>
+      <li>Press ▶ Watch it learn. The safe path's CVaR creeps steadily towards −6 (−6.81 after 1,000 episodes, −6.05 after 4,000) as the early guesses, built on untrained next states, are averaged away. The risky path's curve wobbles up and down instead (−8.98, −9.12, −9.07 after 1,000, 2,000 and 4,000 episodes), because the slips that shape its tail are rare.</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="M. G. Bellemare, W. Dabney & R. Munos">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1707.06887" target="_blank" rel="noopener">A distributional perspective on reinforcement learning</a>", ICML (2017); <r-n n="W. Dabney, M. Rowland, M. G. Bellemare & R. Munos">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1710.10044" target="_blank" rel="noopener">Distributional reinforcement learning with quantile regression</a>", AAAI (2018); <r-n n="W. Dabney, G. Ostrovski, D. Silver & R. Munos">researchers</r-n>, "Implicit quantile networks for distributional reinforcement learning", ICML (2018); <r-n n="M. Hessel and colleagues">researchers</r-n>, "Rainbow: combining improvements in deep reinforcement learning", AAAI (2018); <r-n n="W. Dabney, Z. Kurth-Nelson, N. Uchida and colleagues">researchers</r-n>, "A distributional code for value in dopamine-based reinforcement learning", <i>Nature</i> 577 (2020); <r-n n="R. T. Rockafellar & S. Uryasev">researchers</r-n>, "Optimization of conditional value-at-risk", <i>Journal of Risk</i> 2 (2000); <r-n n="M. G. Bellemare, W. Dabney & M. Rowland">researchers</r-n>, <a class="paper" href="https://www.distributional-rl.org/" target="_blank" rel="noopener"><i>Distributional Reinforcement Learning</i></a> (MIT Press, 2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas></div>
+  <div class="viz"><canvas id="c2"></canvas><canvas id="c3"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c4"></canvas><div id="leg4"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const NS = [5, 11, 21, 41, 81], VMIN = -18, VMAX = 2, PATH = [3, 6], EPS = 10000, NAMES = ["risky", "safe"];
+let seed = 1, A = null, T = null;
+const ui = L.controls("#ctl", {
+  rep: { type: "select", label: "representation", options: { c51: "categorical (C51)", qr: "quantiles (QR)" }, value: "c51" },
+  ni: { label: "atoms / quantiles N", min: 0, max: NS.length - 1, step: 1, value: 2, fmt: (v) => NS[v] },
+  sig: { label: "reward noise σ", min: 0, max: 1.5, step: 0.1, value: 0 },
+  q: { label: "slip probability per cliff step", min: 0, max: 0.2, step: 0.01, value: 0.05 },
+  al: { label: "risk level α (1 = mean)", min: 0.05, max: 1, step: 0.01, value: 0.2 },
+  btns: { type: "buttons", items: [{ label: "▶ Watch it learn", primary: true, id: "play", onClick: () => {} }, { label: "New run", onClick: () => { seed++; init(); trainAll(); draw(); } }] },
+}, (k) => { if (k !== "al") { init(); if (!loop.running) trainAll(); } draw(); });
+
+// ---- the true return distributions (Monte Carlo, 100 000 episodes per path, sorted) ----
+function truth(sig, q) {
+  const R = L.Random(5), n = 100000, ret = [new Float64Array(n), new Float64Array(n)];
+  for (let i = 0; i < n; i++) {
+    let g = 0; for (let k = 0; k < PATH[0]; k++) { if (R.u() < q) { g += -10; break; } g += -1 + sig * R.n(); } ret[0][i] = g;
+    g = 0; for (let k = 0; k < PATH[1]; k++) g += -1 + sig * R.n(); ret[1][i] = g;
+  }
+  return ret.map((r) => r.sort());
+}
+const cvarSorted = (s, al) => { const m = Math.max(1, Math.round(al * s.length)); let t = 0; for (let i = 0; i < m; i++) t += s[i]; return t / m; };
+// CVaR of a discrete distribution (values v, probabilities p): the mean of its worst α share
+function cvar(v, p, al) { const o = L.range(v.length).sort((a, b) => v[a] - v[b]); let c = 0, t = 0;
+  for (const i of o) { const take = Math.min(p[i], al - c); if (take <= 0) break; t += take * v[i]; c += take; } return t / al; }
+const meanOf = (v, p) => L.sum(v.map((x, i) => x * p[i]));
+
+// ---- the learner: one return distribution per state of each path; state 0 of a path = "at the start, take this path" ----
+function init() {
+  const N = NS[ui.v.ni], rep = ui.v.rep, z = L.range(N).map((i) => VMIN + ((VMAX - VMIN) * i) / (N - 1));
+  A = { N, rep, z, dz: z[1] - z[0], tau: L.range(N).map((i) => (2 * i + 1) / (2 * N)), ep: 0, R: L.Random(seed), snaps: [],
+    D: PATH.map((k) => L.range(k).map(() => (rep === "c51" ? new Array(N).fill(1 / N) : new Array(N).fill(0)))), cnt: PATH.map((k) => new Array(k).fill(0)) };
+  T = truth(ui.v.sig, ui.v.q); snap();
+}
+function project(atoms, probs) {   // C51: share each shifted atom's mass between the two nearest fixed atoms
+  const out = new Array(A.N).fill(0);
+  atoms.forEach((x, i) => { const b = (L.clamp(x, VMIN, VMAX) - VMIN) / A.dz, l = Math.min(A.N - 1, Math.floor(b + 1e-9)), u = Math.min(A.N - 1, l + 1), w = b - l;
+    out[l] += probs[i] * (1 - w); out[u] += probs[i] * w; });
+  return out;
+}
+function update(a, k, r, term) {
+  const n = ++A.cnt[a][k], N = A.N;
+  if (A.rep === "c51") {   // target: next distribution shifted by r (γ = 1), projected; step 1/n^0.85
+    const tgt = term ? project([r], [1]) : project(A.z.map((x) => r + x), A.D[a][k + 1]), eta = Math.pow(n, -0.85);
+    A.D[a][k] = A.D[a][k].map((p, i) => (1 - eta) * p + eta * tgt[i]);
+  } else {                 // QR: move quantile i up by τᵢ, down by 1 − τᵢ, averaged over the target samples r + θⱼ(next); step max(0.03, 5/√n)
+    const eta = Math.max(0.03, 5 / Math.sqrt(n)), y = term ? [r] : A.D[a][k + 1].map((x) => r + x).sort((u, v) => u - v), th = A.D[a][k];
+    for (let i = 0; i < N; i++) { let lo = 0, hi = y.length; while (lo < hi) { const m = (lo + hi) >> 1; if (y[m] < th[i]) lo = m + 1; else hi = m; }
+      th[i] += eta * (A.tau[i] - lo / y.length); }
+  }
+}
+function episode() {
+  const a = A.ep % 2, q = ui.v.q, sig = ui.v.sig;   // explore: alternate the two paths
+  for (let k = 0; k < PATH[a]; k++) {
+    const slip = a === 0 && A.R.u() < q, r = slip ? -10 : -1 + sig * A.R.n(), term = slip || k === PATH[a] - 1;
+    update(a, k, r, term); if (term) break;
+  }
+  if (++A.ep % 100 === 0) snap();
+}
+function trainAll() { while (A.ep < EPS) episode(); }
+const dist = (a, D = A.D[a][0]) => (A.rep === "c51" ? { v: A.z, p: D } : { v: D, p: new Array(A.N).fill(1 / A.N) });
+function snap() { A.snaps.push({ ep: A.ep, d: [0, 1].map((a) => A.D[a][0].slice()) }); }
+function stats(al) {
+  const L2 = [0, 1].map((a) => { const d = dist(a); return { mean: meanOf(d.v, d.p), cv: cvar(d.v, d.p, al) }; });
+  const Tr = [0, 1].map((a) => ({ mean: L.mean(Array.from(T[a])), cv: cvarSorted(T[a], al) }));
+  const sw = (f) => { for (let k = 1; k <= 100; k++) if (f(0, k / 100) > f(1, k / 100)) return k / 100; return null; };   // smallest α at which the risky path wins
+  return { L: L2, T: Tr, swL: sw((a, x) => { const d = dist(a); return cvar(d.v, d.p, x); }), swT: sw((a, x) => cvarSorted(T[a], x)) };
+}
+
+// ---- drawing ----
+const P1 = new L.Plot("#c", { height: 170, xlim: [-0.6, 8.6], ylim: [-0.45, 3.35], pad: { l: 8, r: 8, t: 8, b: 8 } });
+const P2 = [new L.Plot("#c2", { height: 160, xlim: [VMIN - 0.6, VMAX + 0.6], ylim: [0, 1.08], pad: { l: 46, b: 30, t: 22 } }),
+  new L.Plot("#c3", { height: 160, xlim: [VMIN - 0.6, VMAX + 0.6], ylim: [0, 1.08], pad: { l: 46, b: 30, t: 22 } })];
+const P4 = new L.Plot("#c4", { height: 170, xlim: [0, EPS], ylim: [-14, -2], pad: { l: 46, b: 32, t: 8 } });
+P1.ondraw = P2[0].ondraw = P2[1].ondraw = P4.ondraw = draw;
+function draw() {
+  if (!A) return;
+  const al = ui.v.al, S = stats(al), pick = (f) => (f[0] > f[1] ? 0 : 1), pMean = pick(S.L.map((s) => s.mean)), pCv = pick(S.L.map((s) => s.cv));
+  // the little world: two paths from start to goal; the short one runs along a cliff
+  P1.clear(); const st = [0, 1.5], gl = [8, 1.5], rk = [st, [8 / 3, 2.45], [16 / 3, 2.45], gl], sf = [st, ...L.range(5).map((k) => [(8 * (k + 1)) / 6, 0.3]), gl];
+  P1.rect(-0.4, 2.85, 8.4, 3.3, { fill: L.col("s8"), alpha: 0.18 }); P1.text(`cliff: on each risky step, a slip (chance ${ui.v.q.toFixed(2)}) costs −10 and ends the episode`, 4, 3.08, { size: 11, color: L.col("s8"), align: "center" });
+  [[rk, 0], [sf, 1]].forEach(([pts, a]) => { const on = a === pCv;
+    P1.line(pts.map((p) => p[0]), pts.map((p) => p[1]), { color: L.col(on ? "s1" : "ink2"), width: on ? 3.5 : 1.3, dash: on ? null : [5, 4] });
+    pts.slice(1, -1).forEach((p) => P1.dot(p[0], p[1], { r: 6, color: L.col(on ? "s1" : "ink2") })); });
+  P1.text("risky: 3 steps of −1", 4, 2.2, { size: 11, color: L.col("ink2"), align: "center" });
+  P1.text("safe: 6 steps of −1", 4, -0.2, { size: 11, color: L.col("ink2"), align: "center" });
+  [[st, "start"], [gl, "goal"]].forEach(([p, s]) => { P1.dot(p[0], p[1], { r: 15, color: L.col("surface") }); P1.marker(p[0], p[1], { r: 15, color: L.col("ink") }); P1.text(s, p[0], p[1], { size: 10.5, weight: 650, align: "center" }); });
+  P1.text(`→ ${NAMES[pCv]} path chosen (${al >= 1 ? "by the mean" : `CVaR, α = ${al.toFixed(2)}`})`, 0.6, 1.5, { size: 11, color: L.col("s1"), align: "left", weight: 650 });
+  // learned vs true return distributions, in bins of width 1 (heights on a square-root scale so that rare outcomes stay visible)
+  const nb = VMAX - VMIN + 1, bin = (x) => L.clamp(Math.round(x - VMIN), 0, nb - 1), sq = (m) => Math.sqrt(m);
+  [0, 1].forEach((a) => {
+    const P = P2[a], d = dist(a), lb = new Array(nb).fill(0), tb = new Array(nb).fill(0);
+    d.v.forEach((x, i) => (lb[bin(x)] += d.p[i])); for (let i = 0; i < T[a].length; i += 5) tb[bin(T[a][i])] += 5 / T[a].length;
+    P.clear().axes({ xlabel: a === 1 ? "return (sum of rewards)" : "", xticks: [-18, -15, -12, -9, -6, -3, 0], yticks: [0.1, Math.sqrt(0.1), Math.sqrt(0.5), 1], yfmt: (v) => L.fmt(v * v, 2) });
+    for (let b = 0; b < nb; b++) { const x = VMIN + b;
+      if (tb[b] > 0) P.rect(x - 0.42, 0, x + 0.42, sq(tb[b]), { fill: L.col("ink2"), alpha: 0.22 });
+      if (lb[b] > 1e-4) P.rect(x - 0.24, 0, x + 0.24, sq(lb[b]), { fill: L.col(a === 0 ? "s2" : "s3"), alpha: 0.9 }); }
+    P.vline(S.L[a].mean, { color: L.col("ink"), width: 1.3 }); P.vline(S.L[a].cv, { color: L.col("s8"), width: 1.6, dash: [5, 4] });
+    P.marker(S.T[a].mean, 1.04, { r: 4, color: L.col("ink") }); P.marker(S.T[a].cv, 1.04, { r: 4, color: L.col("s8") });
+    P.text(`${NAMES[a]} path, after ${A.ep} episodes`, VMIN - 0.4, 1.0, { size: 11, align: "left", weight: 650, color: L.col("ink2") });
+  });
+  L.legend("#leg2", [{ label: "learned (risky path)", color: L.col("s2"), kind: "box" }, { label: "learned (safe path)", color: L.col("s3"), kind: "box" }, { label: "true", color: L.col("ink2"), kind: "box" },
+    { label: "mean", color: L.col("ink"), kind: "line" }, { label: `CVaR α = ${al.toFixed(2)}`, color: L.col("s8"), kind: "dash" }, { label: "true mean · CVaR", color: L.col("ink2"), kind: "dot" }]);
+  // the risk measure of each path during training
+  P4.clear().axes({ xlabel: "episodes (both paths tried in turn)", ylabel: al >= 1 ? "mean return" : `CVaR at α = ${al.toFixed(2)}`, xticks: [0, 2000, 4000, 6000, 8000, 10000], yticks: [-14, -10, -6, -2] });
+  [0, 1].forEach((a) => { const tone = L.col(a === 0 ? "s2" : "s3");
+    P4.hline(S.T[a].cv, { color: tone, width: 1, dash: [4, 4] });
+    P4.line(A.snaps.map((s) => s.ep), A.snaps.map((s) => { const d = dist(a, s.d[a]); return L.clamp(cvar(d.v, d.p, al), -14, -2); }), { color: tone, width: 2 }); });
+  L.legend("#leg4", [{ label: "risky path, learned", color: L.col("s2"), kind: "line" }, { label: "safe path, learned", color: L.col("s3"), kind: "line" }, { label: "true values", color: L.col("ink2"), kind: "dash" }]);
+  const f = (v) => v.toFixed(2), sw = (x) => (x === null ? "never" : x <= 0.01 ? "always" : `α ≥ ${x.toFixed(2)}`);
+  L.readout("#ro", { episodes: A.ep,
+    "risky: mean · CVaR (true)": `${f(S.L[0].mean)} · ${f(S.L[0].cv)} (${f(S.T[0].mean)} · ${f(S.T[0].cv)})`,
+    "safe: mean · CVaR (true)": `${f(S.L[1].mean)} · ${f(S.L[1].cv)} (${f(S.T[1].mean)} · ${f(S.T[1].cv)})`,
+    "choice by mean · by CVaR": `${NAMES[pMean]} · ${NAMES[pCv]}`,
+    "risky path chosen when (learned · true)": `${sw(S.swL)} · ${sw(S.swT)}` });
+}
+const loop = L.loop(() => { for (let i = 0; i < 80 && A.ep < EPS; i++) episode(); draw(); if (A.ep >= EPS) return false; });
+ui.els.play.addEventListener("click", () => { if (!loop.running && A.ep >= EPS) { init(); draw(); } }, true);
+L.playButton(ui.els.play, loop, ["▶ Watch it learn", "⏸ Pause"]);
+init(); trainAll(); draw();
+// ---- mechanism flow: one distributional Bellman update, C51 projection, a quantile update, and acting on CVaR ----
+(() => {
+  const q0 = 0.05, Rs = L.Random(3), eps = L.range(40).map(() => { let g = 0; for (let k = 0; k < 3; k++) { if (Rs.u() < q0) return g - 10; g -= 1; } return g; });
+  const sMean = L.mean(eps), nSlip = eps.filter((x) => x < -3).length;
+  // the lab's own run (C51, 21 atoms, default settings) and a QR run with the same settings
+  const keep = { rep: ui.v.rep, ni: ui.v.ni, sig: ui.v.sig, q: ui.v.q, s: seed }, Akeep = A, Tkeep = T;
+  Object.assign(ui.v, { rep: "c51", ni: 2, sig: 0, q: q0 }); seed = 1; init(); trainAll(); const Ac = A;
+  ui.v.rep = "qr"; init(); trainAll(); const Aq = A, Tq = T;
+  Object.assign(ui.v, { rep: keep.rep, ni: keep.ni, sig: keep.sig, q: keep.q }); seed = keep.s; A = Akeep; T = Tkeep;
+  const zc = Ac.z, pR2 = Ac.D[0][1], pR1 = Ac.D[0][0], shifted = zc.map((x) => x - 1);
+  const tgt = zc.map((x, i) => (1 - q0) * (pR2[zc.indexOf(x + 1)] || 0) + (x === -10 ? q0 : 0));   // expected target for state 1 of the risky path
+  const thR = Aq.D[0][0], thS = Aq.D[1][0], N = thR.length, tauQ = L.range(N).map((i) => (2 * i + 1) / (2 * N));
+  const cvD = (v, p, a) => cvar(v, p, a), uni = new Array(N).fill(1 / N), al = L.range(96).map((k) => 1 - k / 100);
+  const curR = al.map((a) => cvD(zc, Ac.D[0][0], a)), curS = al.map((a) => cvD(zc, Ac.D[1][0], a));
+  const sw = Math.min(...al.filter((a, k) => curR[k] > curS[k]));   // smallest α at which the risky path still wins
+  const f2 = (v) => v.toFixed(2), pc = (v) => (100 * v).toFixed(1) + "%";
+  // a number line from −14 to 0 drawn across the canvas
+  const axis = (g, y, { lo = -14, hi = 0, x0 = 50, x1 = g.W - 30, alpha = 1 } = {}) => { const X = (v) => x0 + ((v - lo) / (hi - lo)) * (x1 - x0);
+    g.line([[x0, y], [x1, y]], { color: "axis", lw: 1, alpha }); for (let v = lo; v <= hi; v += 2) g.text(X(v), y + 12, String(v), { size: 10, color: "ink2", alpha });
+    return X; };
+  const hist = (g, X, y, h, vals, probs, { tone = "s1", alpha = 1, w = 0.6 } = {}) => { const bw = Math.abs(X(1) - X(0)) * w;
+    vals.forEach((v, i) => { const m = probs[i]; if (m < 1e-4) return; const bh = Math.sqrt(m) * h; g.box(X(v) - bw / 2, y - bh, bw, bh, { fill: tone, stroke: tone, lw: 0, r: 2, alpha }); }); };
+  const steps = [
+    { how: 0, title: "The return is a random number", dur: 4.5,
+      text: `Forty episodes on the risky path. Most end with return −3 (three steps of −1); ${nSlip} slip and end at −10, −11 or −12. A Q-value keeps only the average, here ${f2(sMean)}. Distributional RL keeps the whole spread: the return distribution $Z(s,a)$.`,
+      draw(g, p) {
+        const X = axis(g, g.H - 50), k = Math.ceil(g.seg(p, 0, 0.8) * eps.length), cnt = {};
+        eps.slice(0, k).forEach((v, i) => { cnt[v] = (cnt[v] || 0) + 1; const yy = g.H - 58 - (cnt[v] - 1) * 7.5; g.dot(X(v), yy, 3.5, { tone: v < -3 ? "s8" : "s2", alpha: i === k - 1 ? 1 : 0.8 }); });
+        const u = g.seg(p, 0.8, 1); g.line([[X(sMean), 30], [X(sMean), g.H - 50]], { color: "ink", lw: 1.5, alpha: u, dash: [4, 3] });
+        g.chip(X(sMean), 26, `average ${f2(sMean)}`, { tone: "accent", alpha: u });
+      } },
+    { how: 1, title: "Bellman, for distributions: shift by the reward", dur: 4.5,
+      text: `Take the learned distribution of the next state on the risky path, $Z(s')$ (top). Taking one more step that costs $-1$ moves every outcome one unit to the left: $r+\\gamma Z(s')$ with $\\gamma=1$. With discounting it would also shrink towards zero by the factor $\\gamma$.`,
+      draw(g, p) {
+        const X = axis(g, g.H - 40), u = g.ease(g.seg(p, 0.25, 0.8)), y1 = g.H / 2 - 20, h = g.H / 2 - 50;
+        hist(g, X, y1, h, zc, pR2, { tone: "s2", alpha: 0.35 }); g.text(X(-13.5), y1 - h + 6, "Z(s′)", { size: 11.5, bold: true, align: "left" });
+        hist(g, X, g.H - 52, h, zc.map((x) => x - u), pR2, { tone: "s2" }); g.text(X(-13.5), g.H - 52 - h + 6, u > 0.95 ? "−1 + Z(s′)" : "shifting …", { size: 11.5, bold: true, align: "left" });
+        g.arrow(X(-2), y1 + 8, X(-3), g.H - 52 - Math.sqrt(pR2[zc.indexOf(-2)]) * h - 6, { p: u, color: "ink2" });
+      } },
+    { how: 1, title: "… and mix the possible outcomes", dur: 5,
+      text: `From state 1 two things can happen: with chance ${1 - q0} the step succeeds (the shifted distribution), with chance ${q0} the walker slips and the return is exactly −10. The target is the mixture, here with ${pc(tgt[zc.indexOf(-10)])} at −10, ${pc(tgt[zc.indexOf(-11)] + tgt[zc.indexOf(-12)] + tgt[zc.indexOf(-13)])} at −11 to −13 and ${pc(tgt[zc.indexOf(-3)])} at −3. In the lab each update uses one sampled outcome, and averaging many updates does the mixing.`,
+      draw(g, p) {
+        const X = axis(g, g.H - 40), h = g.H - 110, u = g.seg(p, 0.2, 0.7), y0 = g.H - 52;
+        hist(g, X, y0, h, zc, zc.map((x, i) => (1 - q0) * (pR2[zc.indexOf(x + 1)] || 0)), { tone: "s2", alpha: 1 - 0.5 * u });
+        hist(g, X, y0, h, [-10], [q0 * u + 1e-9], { tone: "s8" });
+        const v = g.seg(p, 0.6, 1); hist(g, X, y0, h, zc, tgt, { tone: "s1", alpha: v, w: 0.3 });
+        g.chip(X(-10), 30, `slip: ${q0} × δ(−10)`, { tone: "s8", alpha: u }); g.chip(X(-3), 30, `step: ${1 - q0} × (−1 + Z(s′))`, { tone: "s2" });
+        g.text(X(-7), 56, "target (blue, thin bars)", { size: 11, color: "s1", alpha: v });
+      } },
+    { how: 2, title: "C51: project back onto fixed atoms", dur: 5,
+      text: `C51 stores probabilities on fixed atoms. With 21 atoms one unit apart, the shifted atoms land exactly on atoms. With 11 atoms two units apart (shown), every atom moved by −1 falls half-way between two others, and its mass is split between them in proportion to closeness. The mean survives, but sharp values get smeared: in the lab the safe path's sure −6 looks like a spread with CVaR −9.25.`,
+      draw(g, p) {
+        const X = axis(g, g.H - 40, { lo: -18, hi: 2 }), y0 = g.H - 52, h = g.H - 120, zs = L.range(11).map((i) => -18 + 2 * i), u = g.seg(p, 0.15, 0.55), v = g.seg(p, 0.55, 1);
+        zs.forEach((z) => g.line([[X(z), y0], [X(z), y0 + 5]], { color: "ink", lw: 1.5 }));
+        const src = -6 + 0, dst = src - 1, m = 0.8; g.dot(X(src), y0 - h * m - 4, 5, { tone: "s2", alpha: 1 - u });
+        g.arrow(X(src), y0 - h * m - 4, X(dst), y0 - h * m - 4, { p: u, color: "s2" }); g.dot(X(dst), y0 - h * m - 4, 5, { tone: "s2", alpha: u });
+        g.text(X(dst), y0 - h * m - 20, "atom −6 shifted to −7", { size: 11, alpha: u });
+        [[-8, 0.5], [-6, 0.5]].forEach(([z, w]) => { g.arrow(X(dst), y0 - h * m + 4, X(z), y0 - h * w * m, { p: v, color: "s1", bend: 0 }); g.box(X(z) - 10, y0 - h * w * m * v, 20, h * w * m * v, { fill: "s1", stroke: "s1", lw: 0, r: 2 }); g.text(X(z), y0 - h * w * m * v - 10, "½", { size: 12, alpha: v, bold: true }); });
+        g.chip(g.W / 2, 22, "11 atoms, spacing 2: −7 is split between −8 and −6", { tone: "s1", alpha: v });
+      } },
+    { how: 3, title: "QR: learn where the quantiles are", dur: 5,
+      text: `The quantile version turns the representation around: ${N} equally likely points $\\theta_i$ whose positions are learned. For each target sample $y$, point $i$ moves up by $\\eta\\,\\tau_i$ if $y$ lies above it and down by $\\eta(1-\\tau_i)$ if below, so it settles where a share $\\tau_i$ of targets lies below: the $\\tau_i$-quantile. For the risky start the lowest ${thR.filter((x) => x < -6).length} of ${N} points learned the slips (from ${f2(Math.min(...thR))} to ${f2(Math.max(...thR.filter((x) => x < -6)))}), the rest sit near −3.`,
+      draw(g, p) {
+        const X = axis(g, g.H - 40), y0 = g.H - 52, h = g.H - 110, u = g.seg(p, 0, 0.8), k = Math.ceil(u * N);
+        // true CDF of the risky return and the learned quantile staircase
+        const Tr = Tq[0], cdf = (v) => { let lo = 0, hi = Tr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (Tr[m] <= v) lo = m + 1; else hi = m; } return lo / Tr.length; };
+        const pts = L.range(141).map((i) => { const v = -14 + i / 10; return [X(v), y0 - cdf(v) * h]; }); g.line(pts, { color: "ink2", lw: 1.5, dash: [4, 3] });
+        thR.slice(0, k).forEach((t, i) => { g.dot(X(L.clamp(t, -14, 0)), y0 - tauQ[i] * h, 4, { tone: "s2" }); });
+        g.text(X(-13.5), y0 - h - 4, "share of returns below (dashed: true; dots: learned quantiles)", { size: 11, align: "left", color: "ink2" });
+        g.chip(X(-7), y0 - h * 0.55, "θᵢ ← θᵢ + η (τᵢ − 1{y < θᵢ})", { tone: "s1", alpha: g.seg(p, 0.5, 1), mono: true });
+      } },
+    { how: 4, title: "Act on the whole distribution", dur: 5.5,
+      text: `With the distributions in hand, the agent can choose by any summary. The mean picks the risky path (${f2(meanOf(zc, Ac.D[0][0]))} against ${f2(meanOf(zc, Ac.D[1][0]))}). CVaR at level α averages only the worst share α of outcomes. Sweeping α from 1 down: the risky path wins down to α = ${sw.toFixed(2)}, and below that the safe path wins. No retraining is needed; one learned distribution serves every risk level.`,
+      draw(g, p) {
+        const x0 = 60, x1 = g.W - 30, y0 = g.H - 46, y1 = 24, A2 = (a) => x1 - ((1 - a) / 0.95) * (x1 - x0), V = (v) => y0 - ((v + 12) / 9) * (y0 - y1);
+        g.line([[x0, y0], [x1, y0]], { color: "axis", lw: 1 }); g.line([[x0, y0], [x0, y1]], { color: "axis", lw: 1 });
+        [1, 0.75, 0.5, 0.25, 0.05].forEach((a) => g.text(A2(a), y0 + 12, a.toFixed(2), { size: 10, color: "ink2" })); g.text((x0 + x1) / 2, y0 + 28, "risk level α (left: only the worst outcomes count)", { size: 10.5, color: "ink2" });
+        [-12, -9, -6, -3].forEach((v) => g.text(x0 - 8, V(v), String(v), { size: 10, color: "ink2", align: "right" }));
+        const k = Math.max(2, Math.ceil(g.seg(p, 0, 0.85) * al.length));
+        g.line(al.slice(0, k).map((a, i) => [A2(a), V(curR[i])]), { color: "s2", lw: 2.5 }); g.line(al.slice(0, k).map((a, i) => [A2(a), V(curS[i])]), { color: "s3", lw: 2.5 });
+        const a = al[k - 1], ch = curR[k - 1] > curS[k - 1] ? "risky" : "safe"; g.line([[A2(a), y0], [A2(a), y1]], { color: "ink", lw: 1, dash: [3, 3] });
+        g.chip(A2(a), y1 + 4, `α = ${a.toFixed(2)}: choose ${ch}`, { tone: ch === "risky" ? "s2" : "s3", align: a > 0.6 ? "right" : "left" });
+        g.text(A2(0.98), V(curR[1]) - 12, "risky path", { size: 11, color: "s2", align: "right", bold: true }); g.text(A2(0.98), V(curS[1]) + 14, "safe path", { size: 11, color: "s3", align: "right", bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch a return distribution being learned and used, step by step", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
+</script>
+</body></html>
