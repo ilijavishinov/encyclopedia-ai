@@ -141,5 +141,69 @@ function draw() {
   L.readout("#ro", { "best possible": L.fmt(opt, 2), "average trip in this log": L.fmt(B.avg, 2), "belief / reality (this log)": `${L.fmt(o.belief, 2)} / ${L.fmt(o.real, 2)}`, "belief / reality (12 logs)": `${L.fmt(belief(m), 2)} / ${L.fmt(real(m), 2)}`, "moves seen in the log": L.pct(pairs.filter((q) => B.cnt[q]).length / pairs.length, 0), "cells with a blind move": blind });
 }
 world(); run(); draw();
+// ---- mechanism flow: the log, Bellman updates on it, the rumour, CQL's push-down, the supported policy, stitching (the lab's first log, same code) ----
+(() => {
+  const B = one.B, AL = ui.v.al, WD = ["up", "right", "down", "left"];
+  const tgOf = (V) => { const tg = new Float64Array(NS * 4); for (let q = 0; q < NS * 4; q++) if (B.cnt[q]) { let t = B.rh[q]; for (const [p, j] of B.nx[q]) t += p * V[j]; tg[q] = t; } return tg; };
+  function sweepAll(cql, keep) { const Q = B.Q0.slice(), V = new Float64Array(NS), snaps = []; for (let s = 0; s < NS; s++) V[s] = maxQ(Q, s);
+    for (let k = 0; k <= K; k++) { if (keep.includes(k)) snaps.push({ k, Q: Q.slice(), V: V.slice() }); const tg = tgOf(V);
+      for (let s = 0; s < NS; s++) { if (!B.vis[s]) continue;
+        if (cql) { const mx = V[s]; let z = 0; const e = AR.map((a) => { const x = Math.exp((Q[s * 4 + a] - mx) / 0.05); z += x; return x; }); for (const a of AR) { const q = s * 4 + a; Q[q] -= 0.7 * (AL * (e[a] / z - B.beta[q]) + B.beta[q] * (Q[q] - tg[q])); } }
+        else for (const a of AR) if (B.cnt[s * 4 + a]) Q[s * 4 + a] = tg[s * 4 + a]; V[s] = maxQ(Q, s); } }
+    return { Q, V, snaps }; }
+  const NV = sweepAll(false, [0, 1]), CQ = sweepAll(true, []);
+  if (Math.abs(NV.V[START] - one.naive.belief) > 1e-6 || Math.abs(CQ.V[START] - one.cql.belief) > 1e-6) console.error("offline-rl flow: replica differs from the lab");
+  const qa = (Q, s) => AR.map((a) => Q[s * 4 + a]);
+  const cand = L.range(NS).filter((s) => B.vis[s] && !term[s] && !B.cnt[s * 4 + L.argmax(qa(NV.Q, s))]).sort((a, b) => B.vis[b] - B.vis[a]), FOC = cand[0] ?? START;
+  const bestA = L.argmax(qa(NV.Q, FOC)), nLog = AR.filter((a) => B.cnt[FOC * 4 + a]).length, seen = L.range(NS * 4).filter((q) => !term[q >> 2] && map[Math.floor((q >> 2) / C)][(q >> 2) % C] !== "#"), pctSeen = seen.filter((q) => B.cnt[q]).length / seen.length;
+  const f2 = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2), rc = (s) => `(${Math.floor(s / C) + 1},${(s % C) + 1})`;
+  function mapDraw(g, x0, y0, cs, { V = null, pi = null, dots = true, hl = null } = {}) {
+    for (let s = 0; s < NS; s++) { const r = Math.floor(s / C), c = s % C, x = x0 + c * cs, y = y0 + r * cs, k = map[r][c], v = V ? L.clamp(V[s], -1, 1) : 0;
+      g.ctx.fillStyle = g.c("surface"); g.ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+      g.ctx.fillStyle = k === "#" ? g.c("ink2") : k === "P" ? g.a("s8", 0.75) : k === "G" ? g.c("s3") : g.a(v > 0 ? "s1" : "s8", Math.min(0.75, Math.abs(v) * 0.8)); g.ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+      if (k === "P" || k === "G") { g.text(x + cs / 2, y + cs / 2, k === "P" ? "−1" : "+1", { size: 11, bold: true, color: "#ffffff" }); continue; } if (k === "#") continue;
+      const cx = x + cs / 2, cy = y + cs / 2;
+      for (const a of AR) { const n = B.cnt[s * 4 + a], dx = A[a][1], dy = A[a][0]; if (dots && n) g.dot(cx + 0.42 * cs * dx, cy + 0.42 * cs * dy, Math.min(5, 1.2 + 0.45 * Math.sqrt(n)), { tone: "s2" });
+        if (pi && B.vis[s] && pi[s * 4 + a] > 0.05) { const p = pi[s * 4 + a], l = (0.12 + 0.2 * p) * cs, bad = !n; g.arrow(cx - l * dx * 0.35, cy - l * dy * 0.35, cx + l * dx, cy + l * dy, { color: bad ? "s8" : "ink", lw: 1 + 1.4 * p, head: 4 + 4 * p }); } }
+      if (s === START) g.text(x + 8, y + 9, "S", { size: 12, bold: true }); }
+    if (hl != null) { g.ctx.save(); g.ctx.strokeStyle = g.c("accent"); g.ctx.lineWidth = 3; g.ctx.strokeRect(x0 + (hl % C) * cs + 2, y0 + Math.floor(hl / C) * cs + 2, cs - 4, cs - 4); g.ctx.restore(); }
+  }
+  const CS = (g) => Math.min((g.W * 0.55) / C, (g.H - 24) / R), RX = (g) => 12 + C * CS(g) + 22;
+  const qtable = (g, x, y, w, rows, title, u = 1) => { g.text(x, y, title, { size: 12.5, bold: true, align: "left", max: w });
+    rows.forEach(([a, v, logged, best], k) => { const yy = y + 24 + k * 24; g.text(x, yy, WD[a], { size: 12, align: "left", bold: best });
+      g.text(x + 52, yy, logged ? "in the log" : "never tried", { size: 11, align: "left", color: logged ? "s2" : "s8" });
+      g.text(x + w, yy, f2(v), { size: 12.5, align: "right", mono: true, bold: best, color: best ? "accent-ink" : "ink", alpha: u }); }); };
+  const H1 = one.naive.hist, HC = one.cql.hist;
+  const steps = [
+    { how: 0, title: "A fixed log of somebody else's trips", dur: 3.5,
+      text: `${ui.v.n} trips by a walker who heads for the goal or a random detour, with ${L.pct(ui.v.rnd, 0)} random steps. Orange dots: moves in the log (bigger = more often). Only ${L.pct(pctSeen, 0)} of all moves appear; the average trip earns ${B.avg.toFixed(2)}.`,
+      draw(g, p) { const cs = CS(g); mapDraw(g, 12, 12, cs, { dots: g.seg(p, 0.1, 0.5) > 0 }); const x = RX(g), w = g.W - x - 12;
+        [["trips", String(ui.v.n)], ["moves seen", L.pct(pctSeen, 0)], ["average trip", B.avg.toFixed(2)], ["best possible", opt.toFixed(2)]].forEach(([a, b], k) => { g.text(x, 26 + k * 26, a, { size: 12.5, align: "left", color: "ink2" }); g.text(g.W - 14, 26 + k * 26, b, { size: 13, bold: true, align: "right", alpha: g.seg(p, 0.3 + 0.12 * k, 0.45 + 0.12 * k) }); }); } },
+    { how: 1, title: "Bellman update, using logged moves only", dur: 4.5,
+      text: `In cell ${rc(FOC)} the log has ${nLog} of the 4 moves. Each logged move gets reward plus $\\gamma\\times$ value of where the log says it led. The ${4 - nLog} unseen ${4 - nLog === 1 ? "move keeps" : "moves keep"} the network's starting guess, a random number: nothing in the log can correct it.`,
+      draw(g, p) { const cs = CS(g), u = g.seg(p, 0.3, 0.8); mapDraw(g, 12, 12, cs, { V: NV.snaps[u >= 1 ? 1 : 0].V, hl: FOC }); const x = RX(g), w = g.W - x - 12, Q0 = qa(NV.snaps[0].Q, FOC), Q1 = qa(NV.snaps[1].Q, FOC);
+        qtable(g, x, 24, w, AR.map((a) => [a, u >= 1 ? Q1[a] : Q0[a], B.cnt[FOC * 4 + a] > 0, false]), `Q in ${rc(FOC)}, ${u >= 1 ? "after sweep 1" : "starting guess"}`); } },
+    { how: 1, title: "Repeat the sweeps: the rumour wins", dur: 5,
+      text: `Plain Q-learning takes the maximum, so in ${rc(FOC)} it picks "${WD[bestA]}", a move nobody tried (red arrows). After ${K} sweeps on this one log it believes the start is worth ${one.naive.belief.toFixed(2)}; following its own arrows really earns ${one.naive.real.toFixed(2)}.`,
+      draw(g, p) { const cs = CS(g); mapDraw(g, 12, 12, cs, { V: NV.V, pi: g.seg(p, 0.2, 0.5) > 0 ? one.naive.pi : null, hl: FOC }); const x = RX(g), w = g.W - x - 12;
+        qtable(g, x, 24, w, AR.map((a) => [a, NV.Q[FOC * 4 + a], B.cnt[FOC * 4 + a] > 0, a === bestA]), `Q in ${rc(FOC)} after ${K} sweeps`, g.seg(p, 0, 0.3));
+        g.text(x, 156, `belief ${one.naive.belief.toFixed(2)}`, { size: 13, bold: true, align: "left", color: "s4", alpha: g.seg(p, 0.6, 0.8) }); g.text(x, 178, `reality ${one.naive.real.toFixed(2)}`, { size: 13, bold: true, align: "left", color: "s1", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 2, title: "CQL: push unseen moves down", dur: 4.5,
+      text: `CQL adds a penalty that lowers every move in proportion to how much the current Q favours it, and raises the logged ones ($\\alpha = ${AL}$). Unseen moves sink below the logged ones, so the maximum is a move the log supports.`,
+      draw(g, p) { const cs = CS(g), u = g.seg(p, 0.1, 0.7); mapDraw(g, 12, 12, cs, { V: CQ.V, hl: FOC }); const x = RX(g), w = g.W - x - 12, Qc = qa(CQ.Q, FOC), Qn = qa(NV.Q, FOC), b = L.argmax(Qc);
+        qtable(g, x, 24, w, AR.map((a) => [a, g.lerp(Qn[a], Qc[a], u), B.cnt[FOC * 4 + a] > 0, u >= 1 && a === b]), `Q in ${rc(FOC)}: plain → CQL`); } },
+    { how: 3, title: "Read off the policy among supported moves", dur: 3.5,
+      text: `In each cell take the best move by the cautious values. CQL's arrows (black) follow moves that are in the log; on this log it believes ${one.cql.belief.toFixed(2)} and really earns ${one.cql.real.toFixed(2)}, close to the best possible ${opt.toFixed(2)}.`,
+      draw(g, p) { const cs = CS(g); mapDraw(g, 12, 12, cs, { V: CQ.V, pi: one.cql.pi, dots: false }); const x = RX(g);
+        g.text(x, 26, `belief ${one.cql.belief.toFixed(2)}`, { size: 13, bold: true, align: "left", color: "s4" }); g.text(x, 50, `reality ${one.cql.real.toFixed(2)}`, { size: 13, bold: true, align: "left", color: "s1" }); } },
+    { how: 4, title: "Stitching: better than any average trip", dur: 4,
+      text: `The cautious policy joins good pieces of different trips: the average logged trip earns ${B.avg.toFixed(2)}, copying the log (behaviour cloning) ${one.bc.real.toFixed(2)}, but CQL ${one.cql.real.toFixed(2)} and IQL ${one.iql.real.toFixed(2)} on this log.`,
+      draw(g, p) { const items = [["average trip", B.avg, "ink2"], ["behaviour cloning", one.bc.real, "s2"], ["Q-learning", one.naive.real, "s8"], ["CQL", one.cql.real, "s1"], ["IQL", one.iql.real, "s1"]], x0 = 150, w = g.W - x0 - 70, zero = x0 + w * 0.6, sc = (w * 0.4) / Math.max(0.4, opt);
+        g.line([[zero, 14], [zero, 30 + items.length * 40]], { color: "axis", lw: 1 }); g.line([[zero + opt * sc, 14], [zero + opt * sc, 30 + items.length * 40]], { color: "ink", dash: [5, 4], lw: 1.2 }); g.text(zero + opt * sc, g.H - 20, `best possible ${opt.toFixed(2)}`, { size: 11, color: "ink2" });
+        items.forEach(([a, v, tone], k) => { const y = 24 + k * 40, u = g.seg(p, 0.1 + 0.12 * k, 0.35 + 0.12 * k), len = L.clamp(v, -0.6 / sc * sc, 1) * sc * u; g.text(x0 - 10, y + 11, a, { size: 12.5, align: "right", bold: true });
+          g.box(Math.min(zero, zero + len), y, Math.max(2, Math.abs(len)), 22, { tone, r: 3 }); g.text(Math.max(zero, zero + len) + 6, y + 11, v.toFixed(2), { size: 12, align: "left", mono: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch offline RL run: values from a fixed log, and why caution is needed", steps, height: (w) => Math.max(290, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

@@ -94,5 +94,55 @@ function draw() {
 }
 reset(); draw();
 L.preview(ui.els.play, () => { stepAll(); return t < 1500; }, reset, { draw });
+// ---- mechanism flow: one REINFORCE update on the bandit in detail, the same pull without a baseline, then many pulls (own seeded runs, the lab's default settings) ----
+(() => {
+  const AL = 0.1, SIG = 1, OFF = 5, MUs = [0.2, 1.0, 0.5, -0.3, 0.7].map((m) => m + OFF), BEST = L.argmax(MUs), MARKS = [0, 10, 100, 500, 1500];
+  function runPG(useB, seed) { const R = L.Random(seed), th = new Array(K).fill(0); let base = OFF; const first = {}, snaps = {}; snaps[0] = soft(th);
+    for (let t = 1; t <= 1500; t++) { const P = soft(th), act = R.categorical(P), r = R.n(MUs[act], SIG), adv = useB ? r - base : r, g = P.map((p, j) => adv * ((j === act ? 1 : 0) - p));
+      if (t === 1) Object.assign(first, { P, act, r, base, adv, g, th0: th.slice() }); for (let j = 0; j < K; j++) th[j] += AL * g[j]; if (t === 1) { first.th1 = th.slice(); first.P1 = soft(th); }
+      if (useB) base += 0.05 * (r - base); if (MARKS.includes(t)) snaps[t] = soft(th); }
+    return { first, snaps }; }
+  let SEED = 1; while (SEED < 60 && Math.abs(runPG(true, SEED).first.adv) < 0.8) SEED++;
+  const avgP = (useB) => { const acc = new Array(K).fill(0).map(() => ({})); const out = {}; MARKS.forEach((m) => (out[m] = new Array(K).fill(0))); for (let r = 0; r < 30; r++) { const z = runPG(useB, 1000 + r); MARKS.forEach((m) => z.snaps[m].forEach((v, j) => (out[m][j] += v / 30))); } return out; };
+  const WB = runPG(true, SEED), NB = runPG(false, SEED), AWB = avgP(true), ANB = avgP(false), F = WB.first, FN = NB.first, f2 = (v) => v.toFixed(2), f3 = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(4);
+  function bars(g, x0, y0, w, h, P, { tone = "s1", hl = -1, P2 = null, tone2 = "s2", u = 1, labels = true, top = 0.4 } = {}) {
+    const H0 = h, Y0 = y0; h = h / top;
+    const bw = w / K; g.line([[x0, Y0 + H0], [x0 + w, Y0 + H0]], { color: "axis", lw: 1 });
+    P.forEach((p, j) => { const x = x0 + j * bw, two = !!P2, ww = two ? bw * 0.36 : bw * 0.6, xx = two ? x + bw * 0.12 : x + bw * 0.2, bh = h * p;
+      g.box(xx, Y0 + H0 - bh, ww, Math.max(1, bh), { tone, r: 3, glow: j === hl ? 1 : 0, lw: j === hl ? 2.5 : 1.5 }); if (labels) g.text(xx + ww / 2, Y0 + H0 - bh - 9, f2(p), { size: 11, mono: true });
+      if (two) { const b2 = h * P2[j] * u; g.box(x + bw * 0.52, Y0 + H0 - b2, ww, Math.max(1, b2), { tone: tone2, r: 3 }); if (labels) g.text(x + bw * 0.52 + ww / 2, Y0 + H0 - b2 - 9, f2(P2[j]), { size: 11, mono: true, alpha: u }); }
+      g.text(x + bw / 2, Y0 + H0 + 14, `arm ${j + 1}${j === BEST ? " ★" : ""}`, { size: 11.5, bold: j === hl }); g.text(x + bw / 2, Y0 + H0 + 29, `μ = ${MUs[j].toFixed(1)}`, { size: 10.5, color: "ink2" }); });
+  }
+  const BW = (g) => g.W * 0.58, BH = (g) => g.H - 100, RX = (g) => BW(g) + 34;
+  const steps = [
+    { how: 0, title: "The policy: a softmax over arm preferences", dur: 3,
+      text: "Each arm has a preference $\\theta_a$; the policy is $\\pi(a)=e^{\\theta_a}/\\sum_b e^{\\theta_b}$. At the start all $\\theta_a = 0$, so every arm is pulled with probability 0.2. Own seeded run with the lab's settings: $\\alpha = 0.1$, rewards around +5.",
+      draw(g, p) { bars(g, 12, 30, BW(g), BH(g), F.P, { u: g.seg(p, 0.1, 0.6) }); const x = RX(g); g.text(x, 30, "θ = (0, 0, 0, 0, 0)", { size: 13, bold: true, align: "left" }); g.text(x, 54, "π = softmax(θ)", { size: 12.5, align: "left", color: "ink2" }); } },
+    { how: 1, title: "Sample an arm and observe the reward", dur: 3.5,
+      text: `The first pull draws arm ${F.act + 1} (true mean ${MUs[F.act].toFixed(1)}, unknown to the learner). It pays $R = ${F.r.toFixed(2)}$, a noisy sample with $\\sigma = 1$.`,
+      draw(g, p) { bars(g, 12, 30, BW(g), BH(g), F.P, { hl: F.act }); const x = RX(g), u = g.seg(p, 0.2, 0.6); g.text(x, 30, `pulled: arm ${F.act + 1}`, { size: 13, bold: true, align: "left", alpha: u }); g.chip(x, 62, `R = ${F.r.toFixed(2)}`, { tone: "s1", align: "left", size: 13, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 2, title: "Surprise: reward minus baseline", dur: 3.5,
+      text: `The baseline $b$ is a running average of rewards, starting at 5. Surprise $R - b = ${F.r.toFixed(2)} - ${F.base.toFixed(2)} = ${F.adv.toFixed(2)}$: ${F.adv >= 0 ? "better" : "worse"} than normal, so arm ${F.act + 1} should become ${F.adv >= 0 ? "more" : "less"} likely.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, y = g.H / 2 - 10, lo = 3, hi = 8, X = (v) => x0 + ((v - lo) / (hi - lo)) * w;
+        g.line([[x0, y], [x0 + w, y]], { color: "axis", lw: 1.5 }); for (let v = lo; v <= hi; v++) g.text(X(v), y + 16, String(v), { size: 11, color: "ink2" });
+        g.dot(X(F.base), y, 7, { tone: "ink2" }); g.text(X(F.base), y - 18, `baseline b = ${F.base.toFixed(2)}`, { size: 12, bold: true });
+        const u = g.seg(p, 0.2, 0.6); g.dot(X(F.r), y, 7, { tone: "s1", alpha: u }); g.text(X(F.r), y + 36, `R = ${F.r.toFixed(2)}`, { size: 12, bold: true, color: "s1", alpha: u });
+        g.arrow(X(F.base), y - 34, X(F.r), y - 34, { p: g.seg(p, 0.5, 0.9), color: F.adv >= 0 ? "good" : "bad", lw: 2.5 }); g.text((X(F.base) + X(F.r)) / 2, y - 48, `R − b = ${F.adv.toFixed(2)}`, { size: 13, bold: true, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 3, title: "Step up the log-probability gradient", dur: 4.5,
+      text: `$\\nabla_\\theta\\log\\pi(a)$ is 1 − 0.2 = 0.8 for the pulled arm and −0.2 for the others. Each $\\theta$ moves by $\\alpha (R-b)$ times that: arm ${F.act + 1} by ${f3(F.th1[F.act])}, every other arm by ${f3(F.th1[(F.act + 1) % K])}. Its probability becomes ${f2(F.P1[F.act])}.`,
+      draw(g, p) { const u = g.seg(p, 0.3, 0.8); bars(g, 12, 30, BW(g), BH(g), F.P.map((v, j) => g.lerp(v, F.P1[j], u)), { hl: F.act }); const x = RX(g), w = g.W - x - 12;
+        g.text(x, 24, `Δθ = 0.1 · (${F.adv.toFixed(2)}) · ∇log π`, { size: 12.5, bold: true, align: "left", max: w });
+        F.g.forEach((v, j) => g.text(x, 48 + j * 22, `arm ${j + 1}: ∇ ${j === F.act ? "+0.8" : "−0.2"}, Δθ ${f3(AL * v)}`, { size: 11.5, align: "left", mono: true, max: w, alpha: g.seg(p, 0.05 + 0.08 * j, 0.2 + 0.08 * j), bold: j === F.act })); } },
+    { how: 2, title: "The same pull without a baseline", dur: 4,
+      text: `Without $b$ the surprise is the raw reward, ${FN.adv.toFixed(2)}: every reward is positive, so the pulled arm always gains, good or bad. Arm ${FN.act + 1}'s probability jumps to ${f2(FN.P1[FN.act])} instead of ${f2(F.P1[F.act])}: a large, noisy step.`,
+      draw(g, p) { bars(g, 12, 30, BW(g), BH(g), F.P1, { P2: FN.P1, u: g.seg(p, 0.2, 0.7), hl: F.act }); const x = RX(g);
+        g.chip(x, 30, "with baseline", { tone: "s1", align: "left" }); g.chip(x, 58, "without baseline", { tone: "s2", align: "left", alpha: g.seg(p, 0.2, 0.5) }); } },
+    { title: "Repeat for many pulls", dur: 5,
+      text: `The loop repeats. Averaged over 30 seeded runs (bars: mean probability), the best arm (★) holds ${L.pct(AWB[1500][BEST], 0)} after 1,500 pulls with the baseline but only ${L.pct(ANB[1500][BEST], 0)} without: many runs lock onto a wrong arm.`,
+      draw(g, p) { const k = MARKS[Math.min(MARKS.length - 1, Math.floor(p * MARKS.length))]; bars(g, 12, 30, BW(g), BH(g), AWB[k], { P2: ANB[k], top: 1 }); const x = RX(g);
+        g.text(x, 26, `after ${k.toLocaleString("en")} pulls`, { size: 14, bold: true, align: "left" }); g.chip(x, 58, "with baseline", { tone: "s1", align: "left" }); g.chip(x, 86, "without baseline", { tone: "s2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch REINFORCE run: sample, compare with the baseline, nudge the preferences", steps, height: (w) => Math.max(290, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

@@ -116,5 +116,122 @@ function draw() {
 }
 reset(); draw();
 L.preview(ui.els.play, () => { runSteps(50); return steps < 22000; }, reset, { draw, text: "The charts show an example run of 22,000 environment steps. ▶ starts from the beginning and goes on to 120,000." });
+// ---- mechanism flow: act, store, sample, regress toward frozen targets, sync (own seeded run of the lab's network, then the lab state is restored) ----
+(() => {
+  const ARW = ["↑", "→", "↓", "←"], WD = ["up", "right", "down", "left"], N0 = 15000, MARK = [0, 3000, N0], G = 12;
+  const vmap = () => L.range(G).map((r) => L.range(G).map((c) => { const p = [(c + 0.5) / G, (G - r - 0.5) / G]; return inWall(p) ? NaN : Math.max(...fwd(net, p).q); }));
+  const grab = () => ({ R: L.R, net, tgt, adam, buf, s, epSteps, steps, updates, episodes, succ, tdHist, lastTraj, curTraj });
+  const put = (o) => { L.R = o.R; ({ net, tgt, adam, buf, s, epSteps, steps, updates, episodes, succ, tdHist, lastTraj, curTraj } = o); };
+  let F = null, lo = 0, hi = 1, mine = null; const maps = [];
+  const within = (fn) => { const keep = grab(); try { put(mine); fn(); mine = grab(); } finally { put(keep); } };
+  function finish() {
+    const S0 = [0.3, 0.3], Q0 = fwd(net, S0).q, A0 = L.argmax(Q0), E0 = eps(), U0 = 0.81, S1 = [S0[0] + STEP * MOVES[A0][0], S0[1] + STEP * MOVES[A0][1]];
+    const rr = L.Random(5), B = L.range(32).map(() => buf[rr.int(buf.length)]), B4 = B.slice(0, 4);
+    const yOf = ([st, a, r, ns, done]) => r + (done ? 0 : GAMMA * Math.max(...fwd(tgt, ns).q)), loss = () => L.mean(B.map((t) => (fwd(net, t[0]).q[t[1]] - yOf(t)) ** 2));
+    const rows = B4.map((t) => ({ st: t[0], a: t[1], r: t[2], mx: Math.max(...fwd(tgt, t[3]).q), y: yOf(t), q: fwd(net, t[0]).q[t[1]] }));
+    const tBefore = Math.max(...fwd(tgt, S0).q), l0 = loss();
+    for (let k = 0; k < 5; k++) update(B); rows.forEach((o) => (o.q2 = fwd(net, o.st).q[o.a]));
+    F = { maps, S0, Q0, A0, E0, U0, S1, rows, tBefore, tAfter: Math.max(...fwd(net, S0).q), l0, l1: loss(), nbuf: buf.length, idx: B4.map((t) => buf.indexOf(t)) };
+    const all = maps.flat(2).filter((v) => v === v); lo = Math.min(...all); hi = Math.max(...all);
+    LIT = F.idx.map((i) => Math.floor((i / F.nbuf) * 59));
+  }
+  let LIT = [];
+  { const keep = grab(); try { L.R = L.Random(11); reset(); maps.push(vmap()); mine = grab(); } finally { put(keep); } }
+  const slice = () => { within(() => { runSteps(250); if (MARK.includes(steps) && steps > 0) maps.push(vmap()); if (steps >= N0) finish(); });
+    if (F) { FS.forEach((st, k) => (st.text = TX[k]())); const tx = api.section.querySelector(".flow-text"); tx.innerHTML = FS[api.step].text; L.renderMath(tx); api.redraw(); } else setTimeout(slice, 0); };
+  setTimeout(slice, 30);
+  const wait = (g) => g.text(g.W / 2, g.H / 2, "computing a seeded example run (15,000 steps) …", { size: 13, color: "ink2" });
+  const f3 = (v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(3);
+  function world(g, x0, y0, ms, { map = null, mlo = lo, mhi = hi, pts = [], agent = null, alpha = 1 } = {}) {
+    const X = (x) => x0 + x * ms, Y = (y) => y0 + (1 - y) * ms, cx = g.ctx;
+    if (map) g.matrix(x0, y0, ms, ms, map.map((r) => r.map((v) => (v === v ? v : mlo))), { lo: mlo, hi: mhi, tone: "s1", alpha });
+    else { cx.fillStyle = g.a("ink2", 0.08); cx.fillRect(x0, y0, ms, ms); }
+    cx.strokeStyle = g.c("axis"); cx.lineWidth = 1; cx.strokeRect(x0, y0, ms, ms);
+    cx.fillStyle = g.c("ink2"); cx.fillRect(X(WALL[0]), Y(WALL[3]), X(WALL[2]) - X(WALL[0]), Y(WALL[1]) - Y(WALL[3]));
+    g.ring(X(GOAL[0]), Y(GOAL[1]), GR * ms, { tone: "good", lw: 3 }); g.text(X(GOAL[0]), Y(GOAL[1]), "goal", { size: 10.5, bold: true });
+    pts.forEach(([p, tone, lab]) => g.dot(X(p[0]), Y(p[1]), 4.5, { tone, label: lab, lsize: 10.5 }));
+    if (agent) g.dot(X(agent[0]), Y(agent[1]), 7, { tone: "s2", stroke: "surface" });
+    return { X, Y };
+  }
+  const qbars = (g, x, y, w, Q, hl, { u = 1, title = "" } = {}) => {
+    const top = Math.max(...Q), bot = Math.min(...Q) - 0.5 * (top - Math.min(...Q) + 1e-6); if (title) g.text(x, y - 12, title, { size: 12, align: "left", bold: true });
+    Q.forEach((v, k) => { const yy = y + k * 28, len = (w - 100) * ((v - bot) / (top - bot)) * u;
+      g.text(x + 8, yy + 10, ARW[k], { size: 17, bold: true });
+      g.box(x + 26, yy, Math.max(2, len), 20, { tone: k === hl ? "s2" : "ink2", r: 3 });
+      g.text(x + w - 4, yy + 10, f3(v), { size: 11.5, align: "right", mono: true, alpha: u }); });
+  };
+  const L2 = (g) => Math.min(g.H - 24, g.W * 0.4);
+  const slots = (g, x, y, w, h, lit = [], newOne = 0) => { const nc = 12, nr = 5, cw = w / nc, ch = h / nr;
+    for (let k = 0; k < nc * nr; k++) { const on = lit.includes(k), last = k === nc * nr - 1;
+      g.box(x + (k % nc) * cw + 1, y + Math.floor(k / nc) * ch + 1, cw - 2, ch - 2, { tone: on ? "accent" : last && newOne ? "s2" : null, fill: on || (last && newOne) ? undefined : "surface", r: 2, lw: on ? 2 : 1, alpha: last && newOne ? newOne : 1 }); }
+    return { at: (k) => [x + ((k % nc) + 0.5) * cw, y + (Math.floor(k / nc) + 0.5) * ch] }; };
+  const n = (v, f = (x) => x) => (typeof v === "number" ? f(v) : "…"), D = () => F || {};
+  const TX = [
+    () => `Seeded run of the lab's network after ${N0.toLocaleString("en")} steps, so ε = ${n(D().E0, (v) => v.toFixed(2))}. The network maps the position to 4 Q-values. A random draw of 0.81 exceeds ε, so the agent is greedy: it takes "${WD[D().A0] || "…"}", the largest Q.`,
+    () => `The step lands at $s'$ with reward $r=-0.01$ (not the goal, so done = false). The tuple $(s,a,r,s',\\text{done})$ goes into the buffer, which already holds ${n(D().nbuf, (v) => v.toLocaleString("en"))} transitions (60 slots shown).`,
+    () => "Training does not use the step just taken. It draws 32 transitions at random from the whole buffer (4 are followed here). They come from different episodes and corners, so the batch is not one correlated stretch of path.",
+    () => "For each sampled transition the target network $Q_{\\theta^-}$ looks at the next state: $y = r + 0.97\\cdot\\max_{a'} Q_{\\theta^-}(s',a')$. The frozen copy keeps $y$ from moving while $\\theta$ changes.",
+    () => `The loss $(Q_\\theta(s,a)-y)^2$, averaged over all 32, falls from ${n(D().l0, (v) => v.toFixed(5))} to ${n(D().l1, (v) => v.toFixed(5))} after 5 Adam steps on this batch. Single rows can move either way: they share the same weights.`,
+    () => `At the next multiple of 300 updates the online weights are copied into the target network. From then on targets use the new values: $\\max_a Q_{\\theta^-}(s,a)$ at the start point jumps from ${n(D().tBefore, f3)} to ${n(D().tAfter, f3)}.`,
+    () => `The four steps repeat at every environment step. Max Q over the map after ${MARK.map((v) => v.toLocaleString("en")).join(", ")} steps of this seeded run (darker = higher): the goal's reward is passed backwards one bootstrap at a time. The lab's own run goes on to 120,000.`,
+  ];
+  const FS = [
+    { how: 0, title: "Act ε-greedily", dur: 4,
+      draw(g, p) { if (!F) return wait(g);
+        const ms = L2(g); world(g, 12, 12, ms, { agent: F.S0 }); const x = ms + 40, w = g.W - x - 12;
+        g.box(x, 14, w, 34, { tone: "accent", text: `network Q_θ(s, ·) at s = (${F.S0.join(", ")})`, size: 12 });
+        qbars(g, x, 74, w, F.Q0, g.seg(p, 0.5, 0.7) > 0 ? F.A0 : -1, { u: g.seg(p, 0.1, 0.5) });
+        g.chip(x, 74 + 4 * 28 + 18, `u = ${F.U0} > ε = ${F.E0.toFixed(2)} → greedy: ${WD[F.A0]}`, { tone: "s2", align: "left", alpha: g.seg(p, 0.6, 0.85) });
+        g.wrap(x, 74 + 4 * 28 + 38, `(bars zoomed in to show the differences; with probability ε a random action would be taken instead)`, w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 1, title: "Store the transition in the replay buffer", dur: 3.5,
+      draw(g, p) { if (!F) return wait(g);
+        const ms = L2(g), u = g.seg(p, 0, 0.35), ag = [g.lerp(F.S0[0], F.S1[0], u), g.lerp(F.S0[1], F.S1[1], u)];
+        const W0 = world(g, 12, 12, ms, { agent: ag, pts: [[F.S0, "ink2", "s"]] }); const x = ms + 40, w = g.W - x - 12;
+        const tup = `(s=(${F.S0.join(",")}), a=${ARW[F.A0]}, r=−0.01, s'=(${F.S1.map((v) => v.toFixed(2)).join(",")}), done=no)`;
+        g.wrap(x, 16, tup, w, { size: 12, alpha: g.seg(p, 0.3, 0.5) });
+        const sl = slots(g, x, 80, w, Math.min(130, g.H - 110), [], g.seg(p, 0.75, 0.9)), e = sl.at(59);
+        const v = g.seg(p, 0.45, 0.8); if (v > 0 && v < 1) { const q = g.along([[W0.X(F.S1[0]), W0.Y(F.S1[1])], [x + w / 2, 60], e], v); g.box(q[0] - 10, q[1] - 7, 20, 14, { tone: "s2", r: 3 }); }
+        g.text(x, 80 + Math.min(130, g.H - 110) + 16, "replay buffer (oldest first, newest last)", { size: 11.5, align: "left", color: "ink2" });
+      } },
+    { how: 2, title: "Sample a random mini-batch", dur: 3.5,
+      draw(g, p) { if (!F) return wait(g);
+        const ms = L2(g), u = g.seg(p, 0.2, 0.7); world(g, 12, 12, ms, { pts: F.rows.map((o, k) => [o.st, "accent", String(k + 1)]).filter((_, k) => u > k / 4) });
+        const x = ms + 40, w = g.W - x - 12, h = Math.min(130, g.H - 110), sl = slots(g, x, 80, w, h, LIT.filter((_, k) => u > k / 4));
+        LIT.forEach((k, j) => { if (u > j / 4) { const [a, b] = sl.at(k); g.text(a, b, String(j + 1), { size: 10.5, bold: true }); } });
+        g.text(x, 40, "4 of the 32 drawn at random", { size: 12.5, align: "left", bold: true });
+      } },
+    { how: 2, title: "Compute targets with the frozen network", dur: 4.5, draw(g, p) { if (!F) return wait(g); table(g, p, 0); } },
+    { how: 2, title: "Regress Q(s, a) toward y", dur: 4.5, draw(g, p) { if (!F) return wait(g); table(g, p, 1); } },
+    { how: 3, title: "Every 300 updates: copy θ into the target network", dur: 3.5,
+      draw(g, p) { if (!F) return wait(g);
+        const w = (g.W - 60) / 2, y = 40, h = 70, u = g.seg(p, 0.3, 0.7);
+        g.box(12, y, w, h, { tone: "accent", text: "online network θ", sub: "trained every step", size: 13 });
+        g.box(g.W - 12 - w, y, w, h, { tone: "s3", text: "target network θ⁻", sub: u < 1 ? "frozen" : "= θ (just copied)", size: 13, glow: u > 0 && u < 1 ? 1 : 0 });
+        g.arrow(12 + w + 4, y + h / 2, g.W - 16 - w, y + h / 2, { p: u, color: "s3", lw: 2.4 });
+        const c = Math.min(300, Math.round(g.lerp(296, 300, g.seg(p, 0, 0.3))));
+        g.text(g.W / 2, y + h + 34, `updates since last copy: ${c} / 300`, { size: 13, bold: true });
+        g.text(g.W / 2, y + h + 64, `max Q⁻ at s = (${F.S0.join(", ")}):  ${f3(F.tBefore)}  →  ${u >= 1 ? f3(F.tAfter) : "…"}`, { size: 12.5, alpha: g.seg(p, 0.4, 1) });
+      } },
+    { title: "Repeat: values spread out from the goal", dur: 4.5,
+      draw(g, p) { if (!F) return wait(g);
+        const ms = Math.min(g.H - 50, (g.W - 48) / 3);
+        F.maps.forEach((M, k) => { const x = 12 + k * (ms + 12), u = g.seg(p, k * 0.3, k * 0.3 + 0.25);
+          world(g, x, 12, ms, { map: M, alpha: u, mlo: lo, mhi: hi }); g.text(x + ms / 2, ms + 28, `after ${MARK[k].toLocaleString("en")} steps`, { size: 12, bold: true, alpha: Math.max(0.3, u) }); });
+      } },
+  ];
+  FS.forEach((st, k) => (st.text = TX[k]()));
+  function table(g, p, phase) {
+    const cols = ["#", "s", "a", "r", "max Q⁻(s′)", "y", "Q(s,a)", phase ? "after" : ""], cw = [0.05, 0.19, 0.07, 0.11, 0.17, 0.13, 0.14, 0.14], W = g.W - 24, y0 = 36, rh = Math.min(44, (g.H - 90) / 4);
+    let x = 12; const xs = cw.map((c) => { const v = x; x += c * W; return v; });
+    cols.forEach((c, j) => g.text(xs[j] + (cw[j] * W) / 2, y0, c, { size: 12, bold: true, color: j === 5 ? "s3" : "ink2" }));
+    F.rows.forEach((o, k) => { const y = y0 + 22 + k * rh, u = phase ? 1 : g.seg(p, 0.1 + k * 0.18, 0.3 + k * 0.18), v = phase ? g.seg(p, 0.1 + k * 0.15, 0.4 + k * 0.15) : 0;
+      const cells = [String(k + 1), `(${o.st[0].toFixed(2)}, ${o.st[1].toFixed(2)})`, ARW[o.a], o.r.toFixed(2), f3(o.mx), f3(o.y), f3(o.q), phase ? f3(g.lerp(o.q, o.q2, v)) : ""];
+      g.box(12, y, W, rh - 6, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+      cells.forEach((c, j) => g.text(xs[j] + (cw[j] * W) / 2, y + (rh - 6) / 2, c, { size: j === 2 ? 15 : 12, mono: j > 0 && j !== 2, bold: j === 5 || j === 7, color: j === 5 ? "s3" : j === 7 ? "s2" : "ink", alpha: j >= 4 && j <= 5 ? u : j === 7 ? v : 1, max: cw[j] * W - 4 })); });
+    g.text(12, g.H - 16, phase ? `batch loss over all 32: ${F.l0.toFixed(5)} → ${F.l1.toFixed(5)}` : "y = r + 0.97 · max Q⁻(s′)  (r = +1 and no bootstrap at the goal)", { size: 11.5, align: "left", color: "ink2" });
+  }
+  const api = L.flow({ title: "Watch DQN run: act, store, sample, regress toward a frozen target", steps: FS, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

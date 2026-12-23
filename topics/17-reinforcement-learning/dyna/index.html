@@ -136,5 +136,90 @@ function draw(onlyMaze) {
   L.legend("#leg3", [{ label: "Q-learning", color: L.col("s4"), kind: "line" }, { label: `Dyna-Q, n = ${ui.v.n}`, color: L.col("s1"), kind: "line" }, { label: `Dyna-Q+, κ = ${ui.v.kappa.toFixed(4)}`, color: L.col("s7"), kind: "line" }]);
 }
 init(); curves(); draw();
+// ---- mechanism flow: one real step, its direct update, the model entry and n imagined updates (own run of the lab's Dyna class, seed 4) ----
+(() => {
+  const WD = ["up", "right", "down", "left"], N = 10, o = { eps: 0.1, alpha: 0.5, order: "rand", n: N, kappa: 0 };
+  const rc = (s) => `(${Math.floor(s / W) + 1},${(s % W) + 1})`;
+  function stepLog(d) { // the same as Dyna.step for random planning without curiosity, but it writes down every update
+    const { R, Q } = d, s = d.s, a = R.u() < o.eps ? R.int(4) : d.best(s), i = 4 * s + a, s2 = d.move(s, a), r = s2 === d.w.goal ? 1 : 0; d.t++; d.len++; d.total += r;
+    const newPair = d.ms[i] < 0; if (!d.seen[s]) { d.seen[s] = 1; if (d.ms[i] < 0) { d.ms[i] = s; d.known.push(i); } }
+    if (d.ms[i] < 0) d.known.push(i); if (d.ms[i] >= 0) d.pre[d.ms[i]].delete(i);
+    d.mr[i] = r; d.ms[i] = s2; d.pre[s2].add(i); d.last[i] = d.t;
+    const old = Q[i], mx = r ? 0 : d.max(s2); Q[i] += o.alpha * (r + GAMMA * mx - Q[i]); const direct = { s, a, r, s2, old, mx, nw: Q[i], newPair, known: d.known.length };
+    const plans = []; for (let k = 0; k < o.n; k++) { const j = d.known[R.int(d.known.length)], q0 = Q[j]; Q[j] += o.alpha * d.err(j); plans.push({ s: j >> 2, a: j & 3, s2: d.ms[j], r: d.mr[j], old: q0, nw: Q[j] }); }
+    if (r || d.len >= 3000) { d.lens.push(d.len); d.len = 0; d.ep++; d.s = d.w.start; } else d.s = s2;
+    return { direct, plans };
+  }
+  const d = new Dyna(MAZE, o, 4); while (d.ep < 1) d.step();
+  let shot = null, Qpre = null;
+  for (let k = 0; k < 3000 && !shot; k++) { const q = Float64Array.from(d.Q), lg = stepLog(d), z = lg.direct; if (lg.plans.filter((y) => Math.abs(y.nw - y.old) > 1e-4).length >= 3 && Math.abs(z.nw - z.old) > 1e-4 && z.s2 !== z.s && z.a === L.argmax([0, 1, 2, 3].map((b) => q[4 * z.s + b]))) { shot = lg; Qpre = q; } }
+  const Qmid = Float64Array.from(Qpre); { const z = shot.direct; Qmid[4 * z.s + z.a] = z.nw; }
+  const KN = shot.direct.known, ep = d.ep + (d.s === MAZE.start ? 0 : 1);
+  const after2 = (n) => { const e = new Dyna(MAZE, { ...o, n, trace: true }, 4); while (e.ep < 2) e.step(); return e; };
+  const D0 = after2(0), D50 = after2(50), arrows = (e) => L.range(NS).filter((s) => !e.wall[s] && s !== MAZE.goal && e.max(s) > 1e-6).length;
+  const DX = [0, 1, 0, -1], DY = [-1, 0, 1, 0];
+  function maze(g, x0, y0, cs, Q, { agent = null, hl = [], wall = d.wall } = {}) {
+    const mx = (s) => Math.max(Q[4 * s], Q[4 * s + 1], Q[4 * s + 2], Q[4 * s + 3]);
+    for (let s = 0; s < NS; s++) { const x = x0 + (s % W) * cs, y = y0 + Math.floor(s / W) * cs, v = mx(s);
+      g.ctx.fillStyle = wall[s] ? g.c("ink2") : s === MAZE.goal ? g.c("s3") : L.rgbStr(L.seq(0.02 + 0.5 * Math.min(1, v))); g.ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+      if (!wall[s] && s !== MAZE.goal && v > 1e-6) { const a = L.argmax([0, 1, 2, 3].map((b) => Q[4 * s + b])), cx = x + cs / 2, cy = y + cs / 2; g.arrow(cx - 0.26 * cs * DX[a], cy - 0.26 * cs * DY[a], cx + 0.3 * cs * DX[a], cy + 0.3 * cs * DY[a], { color: "ink", lw: 1.6, head: 6 }); } }
+    hl.forEach(([s, tone, lw]) => { g.ctx.save(); g.ctx.strokeStyle = g.c(tone); g.ctx.lineWidth = lw || 3; g.ctx.strokeRect(x0 + (s % W) * cs + 3, y0 + Math.floor(s / W) * cs + 3, cs - 6, cs - 6); g.ctx.restore(); });
+    g.text(x0 + (MAZE.goal % W + 0.5) * cs, y0 + 0.5 * cs, "goal", { size: 10.5, bold: true, color: "#ffffff" });
+    if (agent) g.dot(agent[0], agent[1], cs * 0.22, { tone: "s2", stroke: "surface" });
+    return (s) => [x0 + (s % W + 0.5) * cs, y0 + (Math.floor(s / W) + 0.5) * cs];
+  }
+  const CS = (g, f = 0.55) => Math.min((g.W * f) / W, (g.H - 24) / H), Z = shot.direct, fx = (v) => v.toFixed(3);
+  const panel = (g) => { const cs = CS(g); return [12 + W * cs + 22, g.W - (12 + W * cs + 22) - 12]; };
+  const steps = [
+    { how: 0, title: "Act in the real maze", dur: 3.5,
+      text: `Seeded run of the lab's maze (seed 4, $n=${N}$), in episode ${ep}. The agent stands at ${rc(Z.s)}, picks "${WD[Z.a]}" (ε-greedy) and the real world answers: reward ${Z.r}, next cell ${rc(Z.s2)}.`,
+      draw(g, p) {
+        const cs = CS(g), u = g.seg(p, 0.2, 0.6), pt = maze(g, 12, 12, cs, Qpre), a = pt(Z.s), b = pt(Z.s2), [x, w] = panel(g);
+        maze(g, 12, 12, cs, Qpre, { agent: [g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u)] });
+        g.text(x, 30, "real step", { size: 13, align: "left", bold: true });
+        [["s", rc(Z.s)], ["a", WD[Z.a]], ["r", String(Z.r)], ["s′", rc(Z.s2)]].forEach(([k, v], j) => g.text(x, 60 + j * 24, `${k} = ${v}`, { size: 13, align: "left", alpha: j < 2 ? 1 : g.seg(p, 0.6, 0.8) }));
+        g.wrap(x, 170, "colour: best value known in the cell; arrow: best known action", w, { size: 11.5, color: "ink2" });
+      } },
+    { how: 1, title: "Learn directly: one Q-learning update", dur: 4,
+      text: `The real step is used once, as in plain Q-learning: $Q(s,a) \\leftarrow Q + \\alpha\\,(r + \\gamma \\max_{a'} Q(s',a') - Q)$ with $\\alpha = 0.5$, $\\gamma = 0.95$.`,
+      draw(g, p) {
+        const cs = CS(g), u = g.seg(p, 0.5, 0.8), pt = maze(g, 12, 12, cs, u >= 1 ? Qmid : Qpre, { hl: [[Z.s, "s2"]], agent: null }), [x, w] = panel(g);
+        g.text(x, 30, `Q(s, a) for ${rc(Z.s)}, ${WD[Z.a]}`, { size: 13, align: "left", bold: true });
+        g.text(x, 60, `= ${fx(Z.old)} + 0.5 · (${Z.r} + 0.95 · ${fx(Z.mx)} − ${fx(Z.old)})`, { size: 12, align: "left", max: w, alpha: g.seg(p, 0.1, 0.4) });
+        g.text(x, 88, `= ${fx(Z.nw)}`, { size: 14, align: "left", bold: true, color: "s2", alpha: u });
+        g.wrap(x, 118, Math.abs(Z.nw - Z.old) < 1e-4 ? "Nothing known about the next cell yet, so the value stays 0: a single real step rarely carries news." : "The value of the next cell is passed back one step.", w, { size: 11.5, color: "ink2", alpha: u });
+      } },
+    { how: 2, title: "Learn the model: remember what happened", dur: 3.5,
+      text: `The model is just a table: $(s,a)\\rightarrow(r,s')$. ${Z.newPair ? "This pair was new, so the" : "The entry is overwritten; the"} table holds ${KN} remembered pairs (dots: cells with at least one remembered action).`,
+      draw(g, p) {
+        const cs = CS(g), pt = maze(g, 12, 12, cs, Qmid), [x, w] = panel(g), cells = new Set(L.range(NS * 4).filter((i) => d.ms[i] >= 0 && i !== 4 * Z.s + Z.a).map((i) => i >> 2));
+        cells.forEach((s) => { const [a, b] = pt(s); g.dot(a + cs * 0.3, b - cs * 0.3, 3, { tone: "s4" }); });
+        const [a, b] = pt(Z.s), u = g.seg(p, 0.2, 0.6); g.dot(a + cs * 0.3, b - cs * 0.3, 3 + 3 * (1 - u), { tone: "s2", alpha: u });
+        g.text(x, 30, "model table", { size: 13, align: "left", bold: true });
+        g.box(x, 46, w, 32, { tone: "s2", text: `${rc(Z.s)}, ${WD[Z.a]} → r = ${Z.r}, ${rc(Z.s2)}`, size: 12, alpha: u });
+        g.text(x, 100, `${KN} pairs remembered`, { size: 12.5, align: "left", alpha: g.seg(p, 0.6, 0.9) });
+      } },
+    { how: 3, title: `Plan: ${N} imagined steps from memory`, dur: 5,
+      text: `${N} times a remembered pair is drawn at random, the model says what would happen, and the same update runs on that imagined step. ${shot.plans.filter((z) => Math.abs(z.nw - z.old) > 1e-4).length} of the ${N} change a value: good news near the goal spreads without walking there.`,
+      draw(g, p) {
+        const cs = CS(g, 0.5), k = Math.min(N, Math.floor(p * N * 1.05)), [x0] = [12 + W * cs + 22], w = g.W - x0 - 12;
+        const Q = Float64Array.from(Qmid); shot.plans.slice(0, k).forEach((z) => { Q[4 * z.s + z.a] = z.nw; });
+        maze(g, 12, 12, cs, Q, { hl: shot.plans.slice(0, k).map((z, j) => [z.s, j === k - 1 ? "s2" : "s4", j === k - 1 ? 3.5 : 2]) });
+        const lh = Math.min(22, (g.H - 40) / N);
+        shot.plans.forEach((z, j) => { const on = j < k, ch = Math.abs(z.nw - z.old) > 1e-4;
+          g.text(x0, 24 + j * lh, `${j + 1}. ${rc(z.s)} ${WD[z.a]} → ${rc(z.s2)}`, { size: 11.5, align: "left", alpha: on ? 1 : 0.2, max: w * 0.58 });
+          g.text(g.W - 12, 24 + j * lh, ch ? `${fx(z.old)} → ${fx(z.nw)}` : "no change", { size: 11.5, align: "right", mono: ch, color: ch ? "s2" : "ink2", bold: ch, alpha: on ? 1 : 0.2 }); });
+      } },
+    { how: 4, title: "Repeat: n = 0 versus n = 50 after two episodes", dur: 4,
+      text: `The loop repeats for every real step. From the same start (seed 4) after two successful episodes, plain Q-learning knows ${arrows(D0)} arrows, both next to the goal; with 50 imagined steps per real one it has ${arrows(D50)}, a map of most of the maze.`,
+      draw(g, p) {
+        const cs = Math.min((g.W - 48) / 2 / W, (g.H - 44) / H), x2 = 12 + W * cs + 24;
+        maze(g, 12, 12, cs, D0.Q); g.text(12 + (W * cs) / 2, 12 + H * cs + 16, `n = 0: ${arrows(D0)} arrows`, { size: 12.5, bold: true });
+        const u = g.seg(p, 0.3, 0.7); g.ctx.save(); g.ctx.globalAlpha = Math.max(0.15, u); maze(g, x2, 12, cs, D50.Q); g.ctx.restore();
+        g.text(x2 + (W * cs) / 2, 12 + H * cs + 16, `n = 50: ${arrows(D50)} arrows`, { size: 12.5, bold: true, alpha: u });
+      } },
+  ];
+  L.flow({ title: "Watch Dyna-Q run: one real step, then practice in imagination", steps, height: (w) => Math.max(280, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

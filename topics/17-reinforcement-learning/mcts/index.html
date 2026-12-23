@@ -91,5 +91,75 @@ function draw() {
   L.readout("#ro", { "simulations": last ? last.total : "—", "tree nodes": last ? last.nodes : "—", "max depth": last ? last.maxDepth : "—", "score you / MCTS / draw": `${score.you} / ${score.mcts} / ${score.D}` });
 }
 newGame(false);
+// ---- mechanism flow: one MCTS iteration in detail on a fixed position, then the root counts growing (own seeded search, same rules as the lab) ----
+(() => {
+  const RNG = L.Random(3), C = 1.41, B0 = [1, 1, 0, 0, 2, 0, 0, 0, 0], PL = toMove(B0); // X on 1 and 2, O in the centre: O must block square 3
+  const mk = (b, mv, parent, p) => ({ b, mv, parent, p, kids: [], untried: winner(b) ? [] : RNG.shuffle(moves(b)), N: 0, W: 0 });
+  const root = mk(B0.slice(), null, null, 3 - PL);
+  const ucb = (k, n) => k.W / k.N + C * Math.sqrt(Math.log(n.N) / k.N);
+  function iterate() {
+    let n = root; const path = [root], levels = [];
+    while (!n.untried.length && n.kids.length) { const us = n.kids.map((k) => ucb(k, n)), j = L.argmax(us); levels.push({ node: n, us, pick: j }); n = n.kids[j]; path.push(n); }
+    let exp = null; if (n.untried.length) { const m = n.untried.pop(), b = n.b.slice(), pl = 3 - n.p; b[m] = pl; const k = mk(b, m, n, pl); n.kids.push(k); n = k; exp = k; path.push(k); }
+    const b = n.b.slice(), roll = []; let w = winner(b), pl = 3 - n.p; while (!w) { const ms = moves(b), m = ms[RNG.int(ms.length)]; b[m] = pl; roll.push([m, pl]); pl = 3 - pl; w = winner(b); }
+    const before = path.map((q) => [q.N, q.W]); let q = n; while (q) { q.N++; q.W += w === 3 ? 0.5 : w === q.p ? 1 : 0; q = q.parent; }
+    return { path, levels, exp, roll, w, end: b, before, after: path.map((z) => [z.N, z.W]) };
+  }
+  let it = 0, shot = null; const counts = {}, MARKS = [30, 200, 800];
+  const snap = () => root.kids.map((k) => ({ mv: k.mv, N: k.N, q: k.W / k.N }));
+  while (it < 800) { const lg = iterate(); it++; if (!shot && it > 30 && lg.levels.length === 1 && lg.exp && lg.roll.length >= 2) { shot = lg; shot.it = it; shot.kids = root.kids.map((k) => ({ ...k })); const kd = lg.path[1]; shot.kk = kd.kids.map((z) => ({ b: z.b, mv: z.mv, N: z.N, W: z.W, isNew: z === lg.exp })); } if (MARKS.includes(it)) counts[it] = snap(); }
+  const S = shot, top = S.levels[0], kid = S.path[1], NEW = S.exp, sq = (m) => m + 1;
+  const XO = (v) => (v === 1 ? "X" : "O");
+  function mb(g, x, y, s, b, { hl = -1, alpha = 1, glow = false, tone = null } = {}) {
+    g.box(x - s / 2, y - s / 2, s, s, { fill: "surface", stroke: tone || "axis", lw: glow ? 2.5 : 1, r: 3, alpha, glow: glow ? 1 : 0, tone: tone || undefined });
+    for (let i = 1; i < 3; i++) { g.line([[x - s / 2 + (i * s) / 3, y - s / 2 + 2], [x - s / 2 + (i * s) / 3, y + s / 2 - 2]], { color: "grid", lw: 1, alpha }); g.line([[x - s / 2 + 2, y - s / 2 + (i * s) / 3], [x + s / 2 - 2, y - s / 2 + (i * s) / 3]], { color: "grid", lw: 1, alpha }); }
+    b.forEach((v, i) => { if (!v) return; const cx = x - s / 2 + ((i % 3) + 0.5) * (s / 3), cy = y - s / 2 + (Math.floor(i / 3) + 0.5) * (s / 3); if (i === hl) { g.ctx.save(); g.ctx.globalAlpha = alpha * 0.35; g.ctx.fillStyle = g.c("s4"); g.ctx.fillRect(cx - s / 6, cy - s / 6, s / 3, s / 3); g.ctx.restore(); } g.text(cx, cy + 0.5, XO(v), { size: Math.max(8, s / 3.4), bold: true, color: v === 1 ? "s1" : "s2", alpha }); });
+  }
+  const TW = (g) => g.W * 0.62, s1 = 42;
+  const pos = (g) => { const tw = TW(g), ks = S.kids, n = ks.length, y0 = 32, y1 = 124, y2 = 232; const kx = (j) => 12 + (tw - 24) * ((j + 0.5) / n);
+    const j0 = S.kids.findIndex((k) => k.mv === kid.mv), kk = S.kk, m = kk.length, gx = (j) => 12 + (tw - 24) * ((j + 0.5) / Math.max(m, 4)); return { tw, y0, y1, y2, kx, j0, kk, gx, rx: tw / 2 }; };
+  function tree(g, p, { phase }) {
+    const P = pos(g), N = S.kids.length;
+    S.kids.forEach((k, j) => { const on = j === P.j0; g.line([[P.rx, P.y0 + s1 / 2], [P.kx(j), P.y1 - s1 / 2]], { color: on && phase >= 0 ? "s4" : "axis", lw: on && phase >= 0 ? 2.5 : 1 });
+      mb(g, P.kx(j), P.y1, s1, k.b, { hl: k.mv, alpha: on || phase < 0 ? 1 : 0.55, glow: on && phase >= 0, tone: on && phase >= 0 ? "s4" : null });
+      const bi = phase >= 3 && on ? S.after[1] : on ? S.before[1] : [k.N, k.W];
+      g.text(P.kx(j), P.y1 + s1 / 2 + 10, `${bi[0]} · ${(bi[1] / Math.max(1, bi[0])).toFixed(2)}`, { size: 10.5, color: on && phase >= 3 ? "s4" : "ink2", bold: on && phase >= 3 });
+      if (phase === 0) g.text(P.kx(j), P.y1 + s1 / 2 + 24, `UCB ${top.us[j].toFixed(2)}`, { size: 10.5, bold: j === top.pick, color: j === top.pick ? "s4" : "ink", alpha: g.seg(p, 0.1 + 0.06 * j, 0.3 + 0.06 * j) }); });
+    const rb = phase >= 3 ? S.after[0] : S.before[0]; mb(g, P.rx, P.y0, s1, root.b, { tone: phase >= 3 ? "s4" : null });
+    g.text(P.rx + s1 / 2 + 8, P.y0, `root: ${rb[0]} visits`, { size: 11, align: "left", color: phase >= 3 ? "s4" : "ink2", bold: phase >= 3 });
+    if (phase >= 1) { const sib = P.kk.filter((z) => !z.isNew), all = [...sib, P.kk.find((z) => z.isNew)], u = phase === 1 ? g.seg(p, 0.2, 0.6) : 1; all.forEach((z, j) => { const x = P.gx(j), isNew = z.isNew;
+      g.line([[P.kx(P.j0), P.y1 + s1 / 2 + 16], [x, P.y2 - s1 / 2]], { color: isNew ? "s4" : "axis", lw: isNew ? 2.5 : 1, alpha: isNew ? u : 0.7 });
+      mb(g, x, P.y2, s1, z.b, { hl: z.mv, alpha: isNew ? u : 0.55, glow: isNew, tone: isNew ? "s4" : null });
+      const bi = isNew ? (phase >= 3 ? S.after[2] : [0, 0]) : [z.N, z.W]; g.text(x, P.y2 + s1 / 2 + 10, isNew ? (phase >= 3 ? `${bi[0]} · ${bi[1].toFixed(2)}` : "new") : `${z.N} · ${(z.W / Math.max(1, z.N)).toFixed(2)}`, { size: 10.5, color: isNew ? "s4" : "ink2", bold: isNew, alpha: isNew ? u : 0.8 }); }); }
+    g.text(12, g.H - 12, "under each node: visits · average result for the player who moved there", { size: 10.5, align: "left", color: "ink2" });
+    return P;
+  }
+  const res = S.w === 3 ? "a draw" : `${XO(S.w)} wins`, sc = (q) => (S.w === 3 ? 0.5 : S.w === q.p ? 1 : 0);
+  const steps = [
+    { how: 0, title: "Select: follow the best UCB score", dur: 4,
+      text: `Iteration ${S.it} of a seeded search on this position (X threatens squares 1-2-3, O to move). Each child gets average result + $c\\sqrt{\\ln N_{\\text{parent}}/N_{\\text{child}}}$; the best, square ${sq(kid.mv)} with ${top.us[top.pick].toFixed(2)}, still has untried replies, so selection stops there.`,
+      draw(g, p) { tree(g, p, { phase: 0 }); const x = TW(g) + 16, w = g.W - x - 12; g.wrap(x, 20, `c = ${C}: average result plus a bonus that is large for rarely visited children`, w, { size: 12, color: "ink2" }); } },
+    { how: 1, title: "Expand: add one untried move", dur: 3,
+      text: `One untried reply, X on square ${sq(NEW.mv)}, becomes a new node below square ${sq(kid.mv)}. The tree grows by exactly one node per iteration.`,
+      draw(g, p) { tree(g, p, { phase: 1 }); } },
+    { how: 2, title: "Simulate: random moves to the end", dur: 4,
+      text: `From the new node the game is finished with random moves (${S.roll.map(([m, q]) => `${XO(q)} ${sq(m)}`).join(", ")}): ${res}. No evaluation function is needed, only the rules.`,
+      draw(g, p) { const P = tree(g, 1, { phase: 2 }), x = TW(g) + 16, w = g.W - x - 12, s = Math.min(w, 130), k = Math.floor(g.seg(p, 0, 0.8) * S.roll.length);
+        const b = NEW.b.slice(); S.roll.slice(0, k).forEach(([m, q]) => (b[m] = q)); mb(g, x + s / 2, 30 + s / 2, s, b, { hl: k ? S.roll[k - 1][0] : NEW.mv });
+        g.text(x, 30 + s + 20, k >= S.roll.length ? `result: ${res}` : `rollout move ${k} of ${S.roll.length}`, { size: 12.5, bold: true, align: "left", color: k >= S.roll.length ? "s4" : "ink" }); } },
+    { how: 3, title: "Backpropagate: update every node on the path", dur: 4,
+      text: `Each node on the path gets one more visit and the result seen by the player who moved into it: ${S.path.map((q, i) => (i ? `${XO(q.p)} at square ${sq(q.mv)} +${sc(q)}` : "")).filter(Boolean).join(", ")}. Square ${sq(kid.mv)} now: ${S.after[1][0]} visits, average ${(S.after[1][1] / S.after[1][0]).toFixed(2)}.`,
+      draw(g, p) { tree(g, p, { phase: 3 }); const x = TW(g) + 16, w = g.W - x - 12;
+        S.path.forEach((q, i) => { const [n0, w0] = S.before[i], [n1, w1] = S.after[i]; g.text(x, 26 + i * 22, `${i ? `${XO(q.p)} ${sq(q.mv)}` : "root"}: N ${n0}→${n1}, W ${w0}→${w1}`, { size: 11.5, align: "left", alpha: g.seg(p, 0.2 + 0.2 * i, 0.4 + 0.2 * i), max: w }); }); } },
+    { title: "Repeat: the counts pile up on the block", dur: 4.5,
+      text: `The four steps repeat. Root visit counts after ${MARKS.join(", ")} iterations: the search concentrates on square ${sq(counts[800].reduce((a, k) => (k.N > a.N ? k : a)).mv)}, the forced block, and that move with the most visits is played.`,
+      draw(g, p) { const k = Math.min(2, Math.floor(p * 3)), cs = counts[MARKS[k]], x0 = 12, w = g.W - 24, mx = Math.max(...cs.map((z) => z.N)), bw = w / 9, h = g.H - 90;
+        g.text(12, 18, `after ${MARKS[k]} iterations`, { size: 13, bold: true, align: "left" });
+        L.range(9).forEach((i) => { const z = cs.find((q) => q.mv === i), x = x0 + i * bw; g.text(x + bw / 2, 40 + h + 14, `sq ${i + 1}`, { size: 11, color: "ink2" });
+          if (!z) { g.text(x + bw / 2, 40 + h - 8, B0[i] ? XO(B0[i]) : "", { size: 14, bold: true, color: B0[i] === 1 ? "s1" : "s2" }); return; }
+          const bh = (z.N / mx) * h; g.box(x + bw * 0.15, 40 + h - bh, bw * 0.7, bh, { tone: "s4", r: 3 }); g.text(x + bw / 2, 40 + h - bh - 9, `${z.N}`, { size: 11.5, bold: true }); }); } },
+  ];
+  L.flow({ title: "Watch MCTS run: select, expand, simulate, backpropagate", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

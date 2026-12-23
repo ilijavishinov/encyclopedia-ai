@@ -110,5 +110,90 @@ function draw() {
   const top = L.argmax(curve); L.readout("#ro", { "asked → got": `${ui.v.want} → ${L.fmt(curve[ui.v.want], 1)}`, "average trip in the log": L.fmt(L.mean(full.map((t) => t.ret)), 1), "best trip in the log": Math.max(...full.map((t) => t.ret)), "best request": `${top} → ${L.fmt(curve[top], 1)}`, "asking for the most (27)": L.fmt(curve[27], 1), "value learning": L.fmt(td, 1) });
 }
 run(); draw();
+// ---- mechanism flow: return-to-go, tokens, training, acting with a countdown (reuses the lab's lake, log and lookup policy) ----
+(() => {
+  const T0 = trips, full = T0.filter((t) => t.ok && !t.late).sort((a, b) => a.st.length - b.st.length);
+  const LOGT = full.find((t) => t.st.length >= 11) || full[0], ST = LOGT.st, NT = ST.length;
+  const RW = ST.map((_, t) => (t === NT - 1 ? PRIZE - 1 : -1)), RTG = ST.map((_, t) => L.sum(RW.slice(t)));
+  const lbl = (s) => `${Math.floor(s / C) + 1},${(s % C) + 1}`, WANT = 21;
+  const roll = []; { let s = S0; for (let t = 0; t < TM && s !== GO; t++) { const p = policy(s, WANT + t), a = L.argmax(p); roll.push({ s, want: WANT + t, p, a }); s = NX[s][a]; } roll.push({ s, want: null }); }
+  const NR = roll.length - 1;
+  const grid = (g, x0, y0, cs, { path = null, u = 1, tone = "ink2", head = false } = {}) => {
+    const cx = g.ctx;
+    for (let s = 0; s < NS; s++) { const r = Math.floor(s / C), c = s % C; cx.fillStyle = lake(s) ? g.a("s1", 0.4) : s === GO ? g.a("s3", 0.85) : g.a("ink2", 0.12); cx.fillRect(x0 + c * cs + 1, y0 + r * cs + 1, cs - 2, cs - 2); }
+    g.text(x0 + 0.5 * cs, y0 + 3.5 * cs, "start", { size: 10.5, bold: true }); g.text(x0 + 7.5 * cs, y0 + 3.5 * cs, "goal", { size: 10.5, bold: true, color: "#ffffff" });
+    if (!path) return; const pts = path.map((s) => [x0 + ((s % C) + 0.5) * cs, y0 + (Math.floor(s / C) + 0.5) * cs]);
+    const k = Math.max(1, Math.floor(u * (pts.length - 1) + 1e-9)), part = pts.slice(0, k + 1);
+    g.line(part, { color: tone, lw: 3, alpha: 0.85 }); const e = part[part.length - 1]; if (head) g.dot(e[0], e[1], 6, { tone });
+  };
+  const cell = (g, x, y, w, h, s, tone, alpha = 1, size = 11.5) => g.box(x, y, w, h, { tone, text: s, size, alpha, r: 4, bold: true });
+  const tokens = (t) => [[String(RTG[t]), "s3"], [lbl(ST[t][0]), "s1"], [ARW[ST[t][1]], "s2"]];
+  const steps = [
+    { how: 0, title: "Write the return-to-go under every step of a logged trip", dur: 4.5,
+      text: `One complete trip from the log: ${NT} steps, each costs 1, the goal pays 30. Counting from the end backwards, $\\hat R_t$ is the reward still collected from step $t$ on; at the start it is the trip's return, ${RTG[0]}.`,
+      draw(g, p) {
+        const cs = Math.min((g.W * 0.5) / C, (g.H * 0.55) / R); grid(g, 12, 10, cs, { path: [...ST.map((q) => q[0]), GO], u: g.seg(p, 0, 0.35) });
+        g.wrap(g.W * 0.5 + 28, 22, "grey: the logged walker's path", g.W * 0.5 - 40, { size: 12, color: "ink2" });
+        const y = 10 + R * cs + 18, cw = Math.min(54, (g.W - 90) / NT), x0 = 80;
+        g.text(12, y + 12, "reward", { size: 11.5, align: "left", color: "ink2" }); g.text(12, y + 48, "return-to-go", { size: 11.5, align: "left", color: "ink2" });
+        RW.forEach((r, t) => { cell(g, x0 + t * cw, y, cw - 3, 24, (r > 0 ? "+" : "") + r, "ink2", g.seg(p, 0.3, 0.45));
+          const u = g.seg(p, 0.45 + (0.45 * (NT - 1 - t)) / NT, 0.5 + (0.45 * (NT - t)) / NT); cell(g, x0 + t * cw, y + 36, cw - 3, 24, String(RTG[t]), "s3", u);
+          if (u > 0 && u < 1 && t < NT - 1) g.arrow(x0 + (t + 1) * cw + cw / 2 - 4, y + 48, x0 + t * cw + cw - 4, y + 48, { color: "s3", alpha: u }); });
+        g.text(x0, y + 80, "R̂ₜ = rₜ + R̂ₜ₊₁ (filled from the right)", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "Turn the trip into a token sequence", dur: 3.5,
+      text: "Every step becomes three tokens in a row: return still to come, state (row, column), action. A trip is now a sentence the model can read, like text.",
+      draw(g, p) {
+        const per = 3, show = Math.min(NT, Math.floor((g.W - 24) / (per * 34))), tw = Math.min(46, (g.W - 24) / (show * per) - 3);
+        g.text(12, 24, `the first ${show} steps of the trip, 3 tokens each`, { size: 12.5, align: "left", bold: true });
+        for (let t = 0; t < show; t++) tokens(t).forEach(([s, tone], j) => { const k = t * per + j, u = g.seg(p, (k / (show * per)) * 0.8, (k / (show * per)) * 0.8 + 0.12);
+          cell(g, 12 + k * (tw + 3), g.H * 0.28 - 10 * (1 - u), tw, 34, s, tone, u); });
+        [["return-to-go R̂", "s3"], ["state (row, col)", "s1"], ["action", "s2"]].forEach(([s, tone], j) => g.chip(12 + j * 150, g.H * 0.28 + 70, s, { tone, align: "left", alpha: g.seg(p, 0.85, 1) }));
+        g.wrap(12, g.H * 0.28 + 100, "R̂₁, s₁, a₁, R̂₂, s₂, a₂, … — the reward enters only as a description of the trip, never as something to maximise.", g.W - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "Train: predict each action from the tokens before it", dur: 5,
+      text: "A causal transformer sees only earlier tokens. At every action token it guesses the action and is corrected towards the logged one; only action tokens count in the loss. (The lab replaces the network by a lookup table of logged steps with the closest return-to-go.)",
+      draw(g, p) {
+        const show = 3, tw = Math.min(52, (g.W - 24) / (show * 3) - 4), y = 200, t = Math.min(show - 1, Math.floor(p * show)), u = L.clamp(p * show - t, 0, 1);
+        g.box(12, 30, g.W - 24, 54, { tone: "accent", text: "causal transformer", sub: "each position may look left only", size: 13 });
+        for (let q = 0; q < show; q++) tokens(q).forEach(([s, tone], j) => { const k = q * 3 + j, x = 12 + k * (tw + 4), on = k <= 3 * t + 1;
+          cell(g, x, y, tw, 30, j === 2 && q >= t ? (q === t && u > 0.6 ? s : "?") : s, tone, on || (k === 3 * t + 2 && u > 0.6) ? 1 : 0.25);
+          if (on && k <= 3 * t + 1) g.arrow(x + tw / 2, y - 2, x + tw / 2, 88, { p: g.seg(u, 0, 0.35), color: "ink2", alpha: 0.6 }); });
+        const xa = 12 + (3 * t + 2) * (tw + 4) + tw / 2; g.arrow(xa + 10, 88, xa, y - 2, { p: g.seg(u, 0.35, 0.6), color: "s2", lw: 2.4 });
+        g.text(g.W - 14, y + 50, `predicting action ${t + 1}: logged ${ARW[ST[t][1]]}`, { size: 12, align: "right", bold: true, color: "s2", alpha: g.seg(u, 0.6, 0.8) });
+      } },
+    { how: 3, title: "Act: ask for a return and read the predicted action", dur: 4,
+      text: `To drive, start the sequence with the return we want, ${WANT}, and the start state. The lookup policy gives each action's probability; the walker takes the likeliest one.`,
+      draw(g, p) { stepAct(g, p, 0); } },
+    { how: 4, title: "Count down: subtract the reward, append the new state", dur: 4,
+      text: `The step cost 1, so $\\hat R$ becomes ${WANT} − (−1) = ${WANT + 1}: one more is now wanted from the rest of the trip. The new state is appended and the model predicts again.`,
+      draw(g, p) { stepAct(g, p, 1); } },
+    { how: 4, title: "Repeat until the goal", dur: 4.5,
+      text: `The same loop runs ${NR} times; the wanted return rises by 1 per step to ${roll[NR - 1].want} before the last step, which pays 30 − 1. Asked for ${WANT}, got ${PRIZE - NR}: the walker found the south bank, as the best logged trips did.`,
+      draw(g, p) {
+        const cs = Math.min((g.W * 0.5) / C, (g.H * 0.62) / R), u = g.seg(p, 0, 0.85), k = Math.floor(u * NR);
+        grid(g, 12, 10, cs, { path: roll.map((z) => z.s), u, tone: "s2", head: true });
+        const x = g.W * 0.5 + 30, z = roll[Math.min(k, NR - 1)];
+        g.text(x, 26, "wanted return R̂", { size: 12, align: "left", color: "ink2" }); g.chip(x, 54, String(z.want), { tone: "s3", align: "left", size: 14 });
+        g.text(x, 92, `step ${Math.min(k + 1, NR)} of ${NR}`, { size: 12, align: "left" });
+        g.wrap(x, 118, `return received: ${PRIZE - NR}`, g.W - x - 12, { size: 13, bold: true, alpha: g.seg(p, 0.85, 1) });
+        const tw = Math.min(30, (g.W - 24) / Math.min(NR, 12) / 1 - 4); roll.slice(0, Math.min(k + 1, NR, 12)).forEach((q, i) => cell(g, 12 + i * (tw + 4), 10 + R * cs + 14, tw, 24, ARW[q.a], "s2", 1, 12));
+      } },
+  ];
+  function stepAct(g, p, i) {
+    const cs = Math.min((g.W * 0.42) / C, (g.H * 0.5) / R); grid(g, 12, 10, cs, { path: roll.slice(0, i + 1).map((z) => z.s).concat(i ? [] : [S0]), u: 1, tone: "s2", head: true });
+    const seq = []; for (let q = 0; q <= i; q++) { seq.push([String(roll[q].want), "s3"], [lbl(roll[q].s), "s1"]); if (q < i) seq.push([ARW[roll[q].a], "s2"]); }
+    const tw = 44, y = 10 + R * cs + 16; seq.forEach(([s, tone], k) => cell(g, 12 + k * (tw + 4), y, tw, 28, s, tone, k >= seq.length - 2 ? g.seg(p, 0, 0.25) : 1));
+    if (i) g.text(12 + 3 * (tw + 4) + tw / 2, y + 44, `${roll[0].want} + 1`, { size: 11.5, color: "s3", alpha: g.seg(p, 0, 0.3) });
+    const bx = g.W * 0.48 + 20, bw = g.W - bx - 14, P = roll[i].p, a = roll[i].a;
+    g.text(bx, 22, `π(a | s = ${lbl(roll[i].s)}, R̂ = ${roll[i].want})`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.2, 0.4) });
+    P.forEach((v, k) => { const yy = 42 + k * 30, u = g.seg(p, 0.3, 0.7);
+      g.text(bx + 8, yy + 11, ARW[k], { size: 14, bold: true, alpha: u });
+      g.box(bx + 24, yy, Math.max(2, (bw - 80) * v * u), 22, { tone: k === a ? "s2" : "ink2", r: 4 });
+      g.text(bx + 30 + (bw - 80) * v * u, yy + 11, v.toFixed(2), { size: 11.5, align: "left", alpha: u, mono: true }); });
+    g.text(bx, 42 + 4 * 30 + 16, `take ${ARW[a]}`, { size: 13, align: "left", bold: true, color: "s2", alpha: g.seg(p, 0.75, 0.95) });
+  }
+  L.flow({ title: "Watch a decision transformer run: from logged trips to acting on a wanted return", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
