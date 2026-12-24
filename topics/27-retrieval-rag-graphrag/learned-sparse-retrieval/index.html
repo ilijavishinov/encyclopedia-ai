@@ -126,5 +126,52 @@ function draw() {
   L.readout("#ro", { "training step": cur.M.t, "precision@5 (BM25)": `${L.pct(r.p5, 0)} (${L.pct(bm.p5, 0)})`, "words per document": `${L.fmt(r.dw, 1)} of ${V}`, "words per query": L.fmt(r.qw, 1), "index entries read (BM25)": `${L.fmt(r.post, 0)} (${L.fmt(bm.post, 0)})` });
 }
 cur = fit(ui.v.l, false); draw(); later();
+// ---- mechanism flow: the lab's first example pair, encoded by the trained model (λ = 0.01, expanded queries) ----
+(() => {
+  const H = done["2,false"].M.H, H0 = newModel().H, [qi, di] = EX[0], Qw = W.qs[qi].w, Dw = W.docs[di].w, qe = encode(H, Qw), de = encode(H, Dw), q = qe.w, d = de.w;
+  const cols = L.range(V).filter((j) => d[j] > 0).sort((a, b) => d[b] - d[a]).slice(0, 10), extra = L.range(V).filter((j) => d[j] === 0 && Dw.some((i) => H[i * V + j] < 0)).slice(0, 2), C = [...cols, ...extra];
+  const raw = Dw.map((i) => C.map((j) => H[i * V + j])), tr = raw.map((r) => r.map((h) => Math.log(1 + relu(h)))), arg = C.map((j) => Dw.indexOf(de.from[j]));
+  const nzD = L.sum(Array.from(d).map((x) => +(x > 0))), nz0 = L.sum(Array.from(encode(H0, Dw).w).map((x) => +(x > 0))), nzQ = L.sum(Array.from(q).map((x) => +(x > 0)));
+  const D = W.docs.map((x) => encode(H, x.w).w), post = L.range(V).map((j) => L.range(ND).filter((k) => D[k][j] > 0)), qT = L.range(V).filter((j) => q[j] > 0).sort((a, b) => q[b] - q[a]);
+  const SC = D.map((x) => dot(q, x)), top = L.range(ND).sort((a, b) => SC[b] - SC[a]).slice(0, 5), reads = L.sum(qT.map((j) => post[j].length)), match = qT.filter((j) => d[j] > 0);
+  const f2 = (v) => v.toFixed(2), nm = (j) => WORDS[j], head = (g, a, b) => { g.text(12, 14, a, { size: 12.5, bold: true, align: "left", max: g.W - 24 }); if (b) g.text(12, 31, b, { size: 11.5, align: "left", color: "ink2", max: g.W - 24 }); };
+  function mat(g, p, M, opts, rowsLab) { const lx = 96, mw = g.W - lx - 12, mh = Math.min(g.H - 120, 26 * M.length), mt = g.matrix(lx, 66, mw, mh, M, opts);
+    rowsLab.forEach((t, i) => g.text(lx - 8, 66 + (i + 0.5) * mt.ch, t, { size: 11, align: "right" })); C.forEach((j, c) => g.text(lx + (c + 0.5) * mt.cw, 58, nm(j), { size: 10.5, color: Dw.includes(j) ? "ink" : "s2", bold: Dw.includes(j), max: mt.cw + 2 })); return mt; }
+  const steps = [
+    { how: 0, title: "Every position votes for every vocabulary word", dur: 4,
+      text: `The document "${say(Dw)}" goes through the model. For each of its ${Dw.length} positions, the word-prediction layer scores all ${V} words of the toy vocabulary ("which words would also fit here?"). Shown: ${C.length} of the ${V} columns. (The lab's model is a 66 × 66 table instead of BERT.)`,
+      draw(g, p) { const u = g.seg(p, 0.05, 0.8), M = raw.map((r, i) => r.map((v) => (i / Dw.length < u ? v : 0))); mat(g, p, M, { diverge: true, lo: -1, hi: 1, labels: true, digits: 1 }, Dw.map(nm)); head(g, "scores h_ij: rows = positions of the document, columns = vocabulary words", "blue: positive, red: negative · orange column names: words not in the text"); } },
+    { how: 1, title: "ReLU, log, and the maximum over positions", dur: 4,
+      text: `Negative scores become 0 (real zeros), large ones are damped by $\\log(1+x)$, and each column keeps its strongest vote: $w_j=\\max_i\\log(1+\\text{ReLU}(h_{ij}))$. "${nm(C[0])}" gets ${f2(d[C[0]])} from "${nm(de.from[C[0]])}".`,
+      draw(g, p) { const u = g.seg(p, 0.05, 0.4), M = raw.map((r, i) => r.map((v, c) => g.lerp(v, tr[i][c], u))), mt = mat(g, p, M, { tone: "s1", lo: 0, hi: 1, labels: true, digits: 1, hl: g.seg(p, 0.45, 0.7) > 0 ? C.map((j, c) => [arg[c], c]).filter(([r]) => r >= 0) : [] }, Dw.map(nm));
+        const v = g.seg(p, 0.7, 0.95), y = 66 + Dw.length * mt.ch + 10; g.text(88, y + 14, "w_j", { size: 11.5, align: "right", bold: true, alpha: v });
+        C.forEach((j, c) => { const h = 34 * (d[j] / Math.max(...d)) * v; g.box(96 + c * mt.cw + 3, y + 28 - h, mt.cw - 6, Math.max(0.5, h), { tone: Dw.includes(j) ? "s1" : "s2", r: 2, lw: 1 }); });
+        head(g, "log(1 + ReLU(h)), then the column maximum (framed)"); } },
+    { how: 2, title: "A sparse vector as long as the vocabulary", dur: 3.5,
+      text: `The document is now a vector of ${V} weights, ${nzD} of them non-zero (about 30,000 with most zero in real SPLADE). It keeps its own words (blue) and adds suggested ones (orange), such as synonyms it never contained.`,
+      draw(g, p) { const bw = (g.W - 24) / V, mx = Math.max(...d), u = g.seg(p, 0.1, 0.7), y = g.H * 0.62;
+        L.range(V).forEach((j) => { const h = (y - 60) * (d[j] / mx) * u; g.box(12 + j * bw + 0.5, y - h, bw - 1, Math.max(0.5, h), { tone: d[j] ? (Dw.includes(j) ? "s1" : "s2") : "grid", r: 1, lw: 0.5 }); });
+        g.line([[12, y], [g.W - 12, y]], { color: "axis" }); for (let k = 0; k < IDEAS; k++) if (k % 4 === 0) g.text(12 + (3 * k + 1.5) * bw, y + 12, nm(3 * k), { size: 10.5, color: "ink2" });
+        g.wrap(12, y + 30, `non-zero: ${L.range(V).filter((j) => d[j] > 0).map(nm).join(", ")}`, g.W - 24, { size: 11.5, alpha: g.seg(p, 0.7, 0.9), maxLines: 3 });
+        head(g, `document vector: ${nzD} of ${V} entries non-zero`); } },
+    { how: 3, title: "Training sharpens the table and prices every word", dur: 4,
+      text: `Training uses the contrastive loss of dense retrieval plus the penalty $\\lambda\\sum_j(\\bar w_j)^2$ (λ = 0.01 here). Before training every word suggests everything a little: this document would have ${nz0} non-zero words. After 500 steps mostly synonym blocks remain and it has ${nzD}.`,
+      draw(g, p) { const s = Math.min((g.W - 60) / 2, g.H - 90), u = g.seg(p, 0.45, 0.8), tf = (M) => L.range(V).map((i) => L.range(V).map((j) => Math.log(1 + relu(M[i * V + j]))));
+        if (!this.M0) { this.M0 = tf(H0); this.M1 = tf(H); }
+        g.matrix(20, 56, s, s, this.M0, { tone: "s1", lo: 0, hi: 1.1 }); g.text(20 + s / 2, g.H - 18, `step 0: ${nz0} words for this document`, { size: 11.5, bold: true });
+        g.matrix(40 + s, 56, s, s, this.M1, { tone: "s1", lo: 0, hi: 1.1, alpha: Math.max(0.05, u) }); g.text(40 + s * 1.5, g.H - 18, `step 500: ${nzD} words`, { size: 11.5, bold: true, alpha: Math.max(0.05, u) });
+        head(g, "weight table log(1 + ReLU(H)): row = word in the text, column = word suggested", "loss = contrastive (find the right document) + λ · Σ (average weight of each word)²"); } },
+    { how: 4, title: "Inverted index: the query reads only its own lists", dur: 4.5,
+      text: `The query "${say(Qw)}" expands to ${nzQ} weighted words. Each word's posting list holds the documents with a weight for it; the query reads ${reads} entries and adds $w^{(q)}_j w^{(d)}_j$ per document. Our document shares no word with the query yet scores ${f2(SC[di])} through ${match.map(nm).join(", ")}.`,
+      draw(g, p) { const rh = Math.min(26, (g.H - 70) / qT.length), lx = 120, lw = g.W * 0.5 - lx, rx = g.W * 0.56, k = Math.ceil(g.seg(p, 0.05, 0.7) * qT.length);
+        qT.forEach((j, r) => { const y = 50 + r * rh, on = r < k, m = d[j] > 0; g.text(lx - 52, y + rh / 2, nm(j), { size: 11.5, align: "right", bold: m, color: Qw.includes(j) ? "ink" : "s2" }); g.text(lx - 8, y + rh / 2, f2(q[j]), { size: 10.5, align: "right", mono: true, color: "ink2" });
+          g.box(lx, y + 3, Math.max(2, lw * post[j].length / ND), rh - 6, { tone: m ? "s3" : "ink2", r: 2, lw: 1, alpha: on ? 1 : 0.3 }); g.text(lx + lw * post[j].length / ND + 6, y + rh / 2, `${post[j].length} docs`, { size: 10.5, align: "left", color: "ink2", alpha: on ? 1 : 0.3 }); });
+        g.text(rx, 56, "top 5 by Σ w_q · w_d", { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.85) });
+        top.forEach((t, r) => { const a = g.seg(p, 0.75 + 0.04 * r, 0.85 + 0.04 * r); g.text(rx, 80 + r * 22, `${r + 1}. ${say(W.docs[t].w)}`, { size: 11, align: "left", bold: t === di, alpha: a, max: g.W - rx - 84 });
+          g.text(g.W - 12, 80 + r * 22, `${f2(SC[t])}${W.rel[qi][t] ? " ✓" : " ✗"}`, { size: 11, align: "right", mono: true, bold: t === di, alpha: a, color: W.rel[qi][t] ? "ink" : "s8" }); });
+        head(g, `query words (blue: typed, orange: added) and their posting lists; green: also in our document`); } },
+  ];
+  L.flow({ title: "Watch SPLADE turn a text into weighted index words", steps, height: (w) => Math.max(330, Math.min(390, w * 0.56)) });
+})();
 </script>
 </body></html>

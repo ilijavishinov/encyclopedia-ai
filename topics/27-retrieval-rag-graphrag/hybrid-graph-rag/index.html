@@ -102,5 +102,78 @@ function draw() {
   L.readout("#ro", { "best single retriever": `${RET[bs]}, ${L.pct(L.dot(solo[bs], pi), 0)}`, "equal mix": L.pct(L.dot(eq, pi), 0), "your mix": L.pct(my, 0), "best mix ★": `${L.pct(grid.best.v, 0)} at ${grid.best.w.map((v) => Math.round(v * 100)).join(" / ")}`, "router": L.pct(L.dot(route, pi), 0) });
 }
 build(); draw();
+// ---- mechanism flow: one simulated multi-hop question through three retrievers, RRF, rescaled scores, a router, top k ----
+(() => {
+  const T = 2, raw = (q) => q.z.map((z, r) => { const s = Float64Array.from(z); s[0] += r === 2 && q.u > 0.85 ? 0 : LIFT[T][r]; return s; });
+  const order = (s) => Array.from({ length: ND }, (_, i) => i).sort((a, b) => s[b] - s[a]);
+  const info = BASE[T].map((q) => { const S = raw(q), O = S.map(order), rk = O.map((o) => { const r = new Int32Array(ND); o.forEach((d, i) => (r[d] = i + 1)); return r; }); return { S, O, rk }; });
+  const qi = Math.max(0, info.findIndex((x) => x.rk[2][0] === 1 && x.rk[1][0] > 2 && x.rk[1][0] <= 12 && x.rk[0][0] > 6 && x.rk[0][0] <= 40));
+  const { S, O, rk } = info[qi], RC = ["s1", "s8", "s6"], RN = ["keyword", "vector", "graph"], nm = (d) => (d === 0 ? "★ p0" : "p" + d);
+  const cand = [...new Set([0, ...O.flatMap((o) => o.slice(0, 4))])];
+  const rrf = (d) => [0, 1, 2].map((r) => 1 / 3 / (K60 + rk[r][d])), rr = cand.map((d) => [d, rrf(d)]).sort((a, b) => L.sum(b[1]) - L.sum(a[1]));
+  const lo = S.map((s) => Math.min(...s)), hi = S.map((s) => Math.max(...s)), mm = (d) => [0, 1, 2].map((r) => ((S[r][d] - lo[r]) / (hi[r] - lo[r])) / 3);
+  const ms = cand.map((d) => [d, mm(d)]).sort((a, b) => L.sum(b[1]) - L.sum(a[1]));
+  const fullRRF = (d) => L.sum(rrf(d)), rank0 = 1 + L.range(ND).filter((d) => d && fullRRF(d) > fullRRF(0)).length, rank0m = 1 + L.range(ND).filter((d) => d && L.sum(mm(d)) > L.sum(mm(0))).length;
+  const top5 = L.range(ND).sort((a, b) => fullRRF(b) - fullRRF(a)).slice(0, 5);
+  const head = (g, a, b) => { g.text(12, 16, a, { size: 12.5, bold: true, align: "left", max: g.W - 24 }); if (b) g.text(12, 34, b, { size: 11.5, align: "left", color: "ink2", max: g.W - 24 }); };
+  function lists(g, p, { only = null, alpha = 1 } = {}) {
+    const cw = (g.W - 24) / 3, rh = Math.min(26, (g.H - 90) / 7);
+    RN.forEach((n, r) => { const x = 12 + r * cw, on = only === null || only === r, a = on ? alpha : 0.25;
+      g.box(x + 4, 50, cw - 8, 26, { tone: RC[r], text: `${n} list`, size: 12, alpha: a });
+      const k = Math.ceil(g.seg(p, 0.1 + 0.1 * r, 0.5 + 0.1 * r) * 5);
+      O[r].slice(0, k).forEach((d, i) => { const y = 84 + i * rh; if (d === 0) g.box(x + 6, y, cw - 12, rh - 3, { tone: "s4", alpha: a, r: 4 });
+        g.text(x + 12, y + rh / 2 - 1, `${i + 1}.  ${nm(d)}`, { size: 11.5, align: "left", bold: d === 0, alpha: a, mono: true });
+        g.text(x + cw - 12, y + rh / 2 - 1, S[r][d].toFixed(2), { size: 11, align: "right", color: "ink2", alpha: a, mono: true }); });
+      if (k >= 5 && rk[r][0] > 5) { const y = 84 + 5 * rh; g.text(x + 12, y + rh / 2, "…", { size: 12, align: "left", alpha: a });
+        g.box(x + 6, y + rh, cw - 12, rh - 3, { tone: "s4", alpha: a, r: 4 }); g.text(x + 12, y + rh * 1.5 - 1, `${rk[r][0]}.  ★ p0`, { size: 11.5, align: "left", bold: true, alpha: a, mono: true }); g.text(x + cw - 12, y + rh * 1.5 - 1, S[r][0].toFixed(2), { size: 11, align: "right", color: "ink2", alpha: a, mono: true }); } });
+  }
+  function stack(g, p, rows, fmt, title) {
+    const n = Math.min(8, rows.length), rh = Math.min(32, (g.H - 60) / n), mx = L.sum(rows[0][1]), bx = 78, bw = g.W - bx - 210;
+    rows.slice(0, n).forEach(([d, parts], i) => { const y = 52 + i * rh, u = g.seg(p, 0.1 + 0.05 * i, 0.5 + 0.05 * i); let x = bx;
+      g.text(12, y + rh / 2, nm(d), { size: 11.5, align: "left", bold: d === 0, mono: true });
+      parts.forEach((v, r) => { const w = (bw * v / mx) * u; if (w > 0.5) g.box(x, y + 4, w, rh - 9, { tone: RC[r], r: 2, lw: 1 }); x += w; });
+      g.text(x + 6, y + rh / 2, fmt(L.sum(parts)), { size: 11, align: "left", mono: true, alpha: u });
+      g.text(g.W - 12, y + rh / 2, `ranks ${rk.map((x) => x[d]).join(" · ")}`, { size: 10.5, align: "right", color: "ink2", mono: true, alpha: g.seg(p, 0.6, 0.8) }); });
+    RN.forEach((n, r) => { g.box(g.W - 200 + r * 64, 30, 10, 10, { tone: RC[r], r: 2, lw: 1 }); g.text(g.W - 186 + r * 64, 35, n, { size: 10.5, align: "left", color: "ink2" }); });
+  }
+  const steps = [
+    { how: 0, title: "One collection, three indexes", dur: 3.5,
+      text: "The same 300 passages are indexed three times: words in an inverted index, one embedding per passage, and a knowledge graph whose nodes point back to the passages they came from. All three can therefore answer with passage ids. (The entries shown are illustrative.)",
+      draw(g, p) {
+        const cw = (g.W - 24) / 3, y = 60, h = g.H - 150;
+        g.box(g.W / 2 - 110, g.H - 60, 220, 40, { fill: "surface", stroke: "axis", text: "300 passages  p0 … p299", size: 12.5 });
+        RN.forEach((n, r) => { const x = 12 + r * cw + 8, w = cw - 16, u = g.seg(p, 0.1 + 0.25 * r, 0.4 + 0.25 * r); g.box(x, y, w, h, { tone: RC[r], alpha: u, r: 8 });
+          g.text(x + w / 2, y + 16, ["inverted index", "embeddings", "knowledge graph"][r], { size: 12.5, bold: true, alpha: u });
+          if (r === 0) ["valve → p12, p87, p0", "Kora → p0, p203", "E-4471 → p56"].forEach((s, k) => g.text(x + 10, y + 42 + k * 20, s, { size: 11, align: "left", mono: true, alpha: u, max: w - 16 }));
+          if (r === 1) L.range(3).forEach((k) => { g.text(x + 10, y + 42 + k * 20, `p${[0, 12, 87][k]}`, { size: 11, align: "left", mono: true, alpha: u }); L.range(8).forEach((j) => g.box(x + 52 + j * Math.min(14, (w - 64) / 8), y + 35 + k * 20, Math.min(12, (w - 64) / 8 - 2), 12, { tone: (j * 7 + k * 3) % 3 ? "s8" : "grid", r: 2, lw: 0.5, alpha: u * (0.3 + ((j * 5 + k) % 4) / 5) })); });
+          if (r === 2) { const c = [[0.25, 0.35], [0.7, 0.3], [0.5, 0.75]], P = c.map(([a, b]) => [x + a * w, y + 34 + b * (h - 60)]); g.line([P[0], P[1], P[2], P[0]], { color: "s6", lw: 1.6, alpha: u }); ["Kora", "Brant", "Ilse"].forEach((s, k) => { g.dot(...P[k], 6, { tone: "s6", alpha: u }); g.text(P[k][0], P[k][1] + (k === 2 ? 15 : -13), s, { size: 11, alpha: u }); }); }
+          g.arrow(x + w / 2, y + h + 2, g.W / 2 + (r - 1) * 60, g.H - 62, { p: u, color: RC[r], alpha: 0.8 }); });
+      } },
+    { how: 1, title: "Ask all three: three ranked lists of passages", dur: 4,
+      text: `A simulated multi-hop question (one of the lab's 80, the right passage is p0, ★). The graph puts p0 first, vector search at rank ${rk[1][0]}, keyword search at rank ${rk[0][0]}. The raw scores live on different scales and cannot be added as they are.`,
+      draw(g, p) { lists(g, p); head(g, "multi-hop question → each retriever ranks all 300 passages", "showing the top 5 of each list, scores are the simulation's raw scores"); } },
+    { how: 2, title: "Fuse by rank: reciprocal rank fusion", dur: 4.5,
+      text: `Each list gives a passage $w_r/(60+\\text{rank})$ points, here with equal weights $w_r=1/3$. p0 gets $\\tfrac13\\big(\\tfrac1{${60 + rk[0][0]}}+\\tfrac1{${60 + rk[1][0]}}+\\tfrac1{61}\\big)=${fullRRF(0).toFixed(4)}$ and ends up rank ${rank0} of 300: being high on several lists beats being first on one.`,
+      draw(g, p) { stack(g, p, rr, (v) => v.toFixed(4)); head(g, "RRF(d) = Σ w_r / (60 + rank_r(d))", "bars: points from each list (ranks keyword · vector · graph on the right)"); } },
+    { how: 2, title: "Or fuse by rescaled scores", dur: 4,
+      text: `The alternative rescales each list's scores to 0–1 over all 300 passages, then takes the weighted sum. A passage that is first by a wide margin now counts for more; p0 is rank ${rank0m}. One freak score would stretch a scale for everybody.`,
+      draw(g, p) { stack(g, p, ms, (v) => v.toFixed(3)); head(g, "s(d) = Σ w_r · (s_r(d) − min) / (max − min)", "bars: rescaled score from each list"); } },
+    { how: 3, title: "Or route: ask only the retriever that fits", dur: 4,
+      text: `A router first labels the question. If it says "multi-hop" (right 80% of the time at the lab's default), only the graph is asked and p0 is first. If it errs, the keyword or vector list is used and p0 sits at rank ${rk[0][0]} or ${rk[1][0]}.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.4); lists(g, 1, { only: 2, alpha: 1 });
+        g.box(g.W / 2 - 130, 4, 260, 38, { tone: "s7", alpha: u, r: 8 }); g.text(g.W / 2, 23, "router: \u201cmulti-hop\u201d → graph only", { size: 12.5, bold: true, alpha: u });
+      } },
+    { how: 4, title: "Take the top k into the prompt", dur: 3.5,
+      text: "The fused list (RRF) is cut at k = 5 and the passages go into the prompt. A reranker could reorder the list first; the lab has none, so the order shown is the fused one.",
+      draw(g, p) {
+        const bx = g.W * 0.52, bw = g.W * 0.45; g.box(bx, 48, bw, g.H - 64, { fill: "surface", stroke: "accent", lw: 2, r: 8 }); g.text(bx + bw / 2, 64, "prompt context", { size: 12.5, bold: true, color: "accent-ink" });
+        top5.forEach((d, i) => { const u = g.seg(p, 0.1 + 0.15 * i, 0.35 + 0.15 * i), x = g.lerp(14, bx + 12, u), y = g.lerp(56 + i * 40, 82 + i * 40, u);
+          g.box(x, y, bw - 24, 32, { tone: d === 0 ? "s4" : "ink2", r: 5, text: `${i + 1}. ${nm(d)}   RRF ${fullRRF(d).toFixed(4)}`, size: 11.5 }); });
+        head(g, "fused top 5 → LLM");
+      } },
+  ];
+  L.flow({ title: "Watch hybrid retrieval fuse three ranked lists", steps, height: (w) => Math.max(320, Math.min(380, w * 0.54)) });
+})();
 </script>
 </body></html>

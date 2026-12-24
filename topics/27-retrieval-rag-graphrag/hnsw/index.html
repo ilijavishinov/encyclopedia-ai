@@ -180,5 +180,90 @@ function drawCurves() {
 }
 function draw() { drawGraph(); drawCurves(); }
 build(); draw();
+// ---- mechanism flow: insert one vector into a small HNSW (36 points, M = 3, efConstruction = 8), then answer one query (ef = 4) ----
+(() => {
+  const R = L.Random(11), N = 36, M = 3, X = L.range(N).map(() => [0.06 + 0.88 * R.u(), 0.06 + 0.88 * R.u()]), NEW = N - 1, U = 0.8, mL = 1 / Math.log(M), LEV = Math.floor(-Math.log(1 - U) * mL);
+  const g0 = new HNSW(X.slice(0, NEW), { M, efC: 8, seed: 4 }), cp = (lk) => lk.map((a) => a.map((x) => x.slice()));
+  const before = cp(g0.links), top = g0.top, ep = g0.ep; g0.X = X; g0.stamp = new Int32Array(N);
+  for (let l = 0; l <= LEV; l++) (g0.links[l] = g0.links[l] || [])[NEW] = []; g0.level[NEW] = LEV;
+  const q = X[NEW], ins = { desc: [], lay: [] }; let Wc = [[g0.dist(q, X[g0.ep]), g0.ep]];
+  for (let l = g0.top; l > LEV; l--) { const lg = []; Wc = g0.searchLayer(q, Wc.slice(0, 1), 1, l, lg); ins.desc.push({ l, lg, to: Wc[0][1] }); }
+  for (let l = Math.min(LEV, g0.top); l >= 0; l--) {
+    const lg = []; Wc = g0.searchLayer(q, Wc, g0.efC, l, lg); const cap = l ? M : 2 * M, keep = [], trace = [];
+    for (const c of Wc) { if (keep.length >= M) break; const blk = keep.find((s) => g0.dist(X[c[1]], X[s]) <= c[0]); trace.push({ id: c[1], blk }); if (blk === undefined) keep.push(c[1]); }
+    const pruned = []; for (const e of keep) { g0.links[l][NEW].push(e); const E = g0.links[l][e]; E.push(NEW); if (E.length > cap) { const b = E.slice(); g0.links[l][e] = g0.choose(E.map((x) => [g0.dist(X[e], X[x]), x]).sort((a, c) => a[0] - c[0]), cap); pruned.push({ e, lost: b.filter((x) => !g0.links[l][e].includes(x)) }); } }
+    ins.lay.push({ l, lg, cand: Wc.map((w) => w[1]), trace, keep, pruned });
+  }
+  if (LEV > g0.top) { g0.top = LEV; g0.ep = NEW; }
+  const after = g0.links, QS = [0.27, 0.68], slog = [], res = g0.search(QS, 3, 4, slog).map((w) => w[1]), ex = exact(X, QS, 3), nd = 1 + L.sum(slog.map((e) => e.seen.length));
+  const TOP = Math.max(top, LEV), nL = TOP + 1, cnt = L.range(nL).map((l) => L.range(N).filter((i) => g0.level[i] >= l).length);
+  const WT = (l) => (l === 0 ? 1 : l === 1 ? 0.75 : 0.5), SW = L.sum(L.range(nL).map(WT)); // layer 0 drawn largest
+  const box = (g, l) => { const gap = 14, s0 = Math.min((g.W - 20 - gap * (nL - 1)) / SW, g.H - 90), tot = s0 * SW + gap * (nL - 1); let x0 = (g.W - tot) / 2;
+    for (let k = TOP; k > l; k--) x0 += s0 * WT(k) + gap; return [x0, 68, s0 * WT(l)]; };
+  const P = (g, l, p) => { const [x0, y0, s] = box(g, l); return [x0 + p[0] * s, y0 + (1 - p[1]) * s]; };
+  function panels(g, { links = before, hasNew = false, dim = false } = {}) {
+    for (let l = TOP; l >= 0; l--) { const [x0, y0, s] = box(g, l);
+      g.box(x0, y0, s, s, { fill: "surface", stroke: "axis", r: 4, lw: 1 }); g.text(x0 + s / 2, y0 - 10, `layer ${l}: ${cnt[l] - (hasNew || g0.level[NEW] < l ? 0 : 1)} points`, { size: 11, color: "ink2", bold: true });
+      const ids = L.range(N).filter((i) => (i !== NEW || hasNew) && g0.level[i] >= l);
+      ids.forEach((i) => (links[l] && links[l][i] || []).forEach((j) => { if (j === NEW && !hasNew) return; if (j > i || !(links[l][j] || []).includes(i)) g.line([P(g, l, X[i]), P(g, l, X[j])], { color: "ink2", lw: 1, alpha: dim ? 0.18 : 0.38 }); }));
+      ids.forEach((i) => { if (i !== NEW) g.dot(...P(g, l, X[i]), 2.8, { tone: "ink2", alpha: 0.75 }); }); }
+  }
+  const star = (g, l, p, tone = "s8") => { const [x, y] = P(g, l, p); g.line([[x - 5, y - 5], [x + 5, y + 5]], { color: tone, lw: 2.4 }); g.line([[x - 5, y + 5], [x + 5, y - 5]], { color: tone, lw: 2.4 }); };
+  const head = (g, a, b) => { g.text(12, 16, a, { size: 12.5, bold: true, align: "left", max: g.W - 24 }); if (b) g.text(12, 34, b, { size: 11.5, align: "left", color: "ink2", max: g.W - 24 }); };
+  const walkLog = (g, lg, u, tone = "s1") => { const k = Math.ceil(u * lg.length); lg.slice(0, k).forEach((e) => { e.seen.forEach((j) => g.dot(...P(g, e.l, X[j]), 3.6, { tone: "s4" })); if (e.from !== undefined) g.arrow(...P(g, e.l, X[e.from]), ...P(g, e.l, X[e.id]), { color: tone, lw: 2.4, head: 6 }); }); return k; };
+  const L0 = ins.lay[ins.lay.length - 1], L1 = ins.lay[0];
+  const steps = [
+    { how: 0, title: "A new vector draws its top layer", dur: 3,
+      text: `35 points are already indexed (own sample, $M=3$). The new point (cross) draws $U=${U}$: $\\ell=\\lfloor-\\ln(1-U)\\cdot m_L\\rfloor=\\lfloor ${(-Math.log(1 - U) * mL).toFixed(2)}\\rfloor=${LEV}$ with $m_L=1/\\ln 3$. So it will live on layers ${LEV} down to 0; each layer holds about a third of the one below.`,
+      draw(g, p) { panels(g); for (let l = 0; l <= LEV; l++) if (g.seg(p, 0.3 + 0.2 * l, 0.5 + 0.2 * l) > 0) star(g, l, q); head(g, `insert point ${N}: U = ${U} → top layer ℓ = ${LEV}`, `layers per point: ${cnt.map((c, l) => `layer ${l} ${c}`).join(", ")}`); } },
+    { how: 1, title: "Find its neighbours: greedy descent, then a candidate search", dur: 4.5,
+      text: `From the entry point on layer ${top} the insert walks greedily towards the new point${ins.desc.length ? " down to its top layer" : ""}. On layer ${LEV} and below it runs a best-first search that keeps the ${g0.efC} closest points seen (efConstruction = ${g0.efC}); orange dots are distances computed.`,
+      draw(g, p) {
+        panels(g); for (let l = 0; l <= LEV; l++) star(g, l, q);
+        g.ring(...P(g, top, X[ep]), 7, { tone: "s1", lw: 2 });
+        const nD = ins.desc.length, u1 = g.seg(p, 0.05, 0.4), u2 = g.seg(p, 0.4, 0.95);
+        ins.desc.forEach((d, k) => walkLog(g, d.lg, L.clamp(u1 * nD - k, 0, 1)));
+        walkLog(g, L1.lg, u2);
+        if (u2 >= 1) L1.cand.forEach((i) => g.ring(...P(g, LEV, X[i]), 6, { tone: "s3", lw: 1.8 }));
+        head(g, `candidate list on layer ${LEV}: the ${L1.cand.length} closest found`, "blue: links walked · orange: distance computed · green ring: candidate");
+      } },
+    { how: 2, title: `Link on layer ${LEV}, with the diversity rule`, dur: 4.5,
+      text: `Candidates are taken from near to far. One is kept only if it is closer to the new point than to every neighbour already kept; otherwise (dashed) that neighbour already leads there. ${L1.trace.filter((t) => t.blk !== undefined).length} of ${L1.trace.length} candidates looked at are skipped, ${L1.keep.length} links are made.`,
+      draw(g, p) {
+        panels(g, { dim: true }); for (let l = 0; l <= LEV; l++) star(g, l, q);
+        const k = Math.ceil(g.seg(p, 0.05, 0.85) * L1.trace.length);
+        L1.cand.forEach((i) => g.ring(...P(g, LEV, X[i]), 6, { tone: "s3", lw: 1.2, alpha: 0.5 }));
+        L1.trace.slice(0, k).forEach((t) => { if (t.blk === undefined) { g.line([P(g, LEV, q), P(g, LEV, X[t.id])], { color: "s1", lw: 2.8 }); g.dot(...P(g, LEV, X[t.id]), 4, { tone: "s1" }); }
+          else { g.line([P(g, LEV, X[t.id]), P(g, LEV, X[t.blk])], { color: "s8", lw: 1.6, dash: [4, 3] }); g.dot(...P(g, LEV, X[t.id]), 4, { tone: "s8" }); } });
+        head(g, `layer ${LEV}: kept ${L1.trace.slice(0, k).filter((t) => t.blk === undefined).length}, skipped ${L1.trace.slice(0, k).filter((t) => t.blk !== undefined).length} (at most M = ${M} links)`, "blue: new link · red dashed: skipped, already reachable through a kept neighbour");
+      } },
+    { how: 2, title: "Same on layer 0, then prune crowded neighbours", dur: 4,
+      text: `Layer 0 repeats the search and the rule (${L0.keep.length} links). A neighbour may keep at most ${2 * M} links there (${M} on upper layers); ` + (ins.lay.some((z) => z.pruned.length) ? `${L.sum(ins.lay.map((z) => z.pruned.length))} neighbour(s) went over and dropped a link by the same rule (red).` : "none went over the limit this time, so nothing is pruned."),
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.6), w = g.seg(p, 0.6, 0.9);
+        panels(g, { links: u < 1 ? before : after, hasNew: u >= 1 }); for (let l = 0; l <= LEV; l++) star(g, l, q);
+        ins.lay.forEach((z) => { z.keep.forEach((e) => g.line([P(g, z.l, q), P(g, z.l, X[e])], { color: "s1", lw: 2.8, alpha: z.l ? 1 : Math.max(u, 0.001) }));
+          z.pruned.forEach(({ e, lost }) => lost.forEach((x) => { g.line([P(g, z.l, X[e]), P(g, z.l, X[x])], { color: "s8", lw: 2.4, dash: [4, 3], alpha: w }); g.ring(...P(g, z.l, X[e]), 6, { tone: "s8", alpha: w }); })); });
+        head(g, `point ${N} is in: ${ins.lay.map((z) => `layer ${z.l} ${z.keep.length} links`).join(", ")}`, "every one of the 36 points was inserted this way");
+      } },
+    { how: 3, title: "Search: greedy from the entry point down to layer 1", dur: 4,
+      text: `A query (red cross) starts at the entry point on layer ${g0.top}. On each upper layer it moves to whichever neighbour is closer, until none is, and then drops one layer at the same point. Long links up there cover most of the distance in a few hops.`,
+      draw(g, p) {
+        panels(g, { links: after, hasNew: true }); for (let l = 0; l <= TOP; l++) star(g, l, QS);
+        g.ring(...P(g, g0.top, X[g0.ep]), 7, { tone: "s1", lw: 2 });
+        const up = slog.filter((e) => e.l > 0); walkLog(g, up, g.seg(p, 0.1, 0.9));
+        head(g, `query at (${QS.join(", ")}): ${up.filter((e) => e.from !== undefined).length} hops on the upper layers`, "blue: hops · orange: distance computed");
+      } },
+    { how: 4, title: "Layer 0: best-first search with ef = 4", dur: 4.5,
+      text: `On layer 0 the search keeps the 4 best points seen and always expands the closest unexplored one; it stops when that one is worse than all 4. It computed ${nd} of 36 distances and returned the top 3 (green), ${res.filter((i) => ex.includes(i)).length} of which are the true 3 nearest.`,
+      draw(g, p) {
+        panels(g, { links: after, hasNew: true }); for (let l = 0; l <= TOP; l++) star(g, l, QS);
+        walkLog(g, slog.filter((e) => e.l > 0), 1); const k = walkLog(g, slog.filter((e) => e.l === 0), g.seg(p, 0.05, 0.8));
+        if (p > 0.85) res.forEach((i) => g.ring(...P(g, 0, X[i]), 6, { tone: "s3", lw: 2.4 }));
+        head(g, `layer 0: ${k} expansions${p > 0.85 ? ` · ${nd} of 36 distances · recall@3 = ${res.filter((i) => ex.includes(i)).length}/3` : ""}`, "green ring: returned top 3");
+      } },
+  ];
+  L.flow({ title: "Watch HNSW insert a vector, then search the layers", steps, height: (w) => Math.round(Math.max(250, Math.min(400, (w - 20 - 14 * (nL - 1)) / SW + 92))) });
+})();
 </script>
 </body></html>

@@ -153,5 +153,80 @@ function draw() {
   L.readout("#ro", { "needed passages: graph rank": gold.length ? gold.map((d) => rank(r.score, d)).join(", ") : "–", "needed passages: text rank": gold.length ? gold.map((d) => rank(r.sim, d)).join(", ") : "–", "most activated non-seed": ENT[tn][0] + " (" + L.pct(r.p[tn]) + ")", "seeds": [...seeds].map((i) => ENT[i][0]).join(", ") });
 }
 draw();
+// ---- mechanism flow: index the 16 passages, then answer the first question with personalized PageRank (c = 0.5, synonymy and specificity on) ----
+(() => {
+  const Q = QS.a, A = L.zeros(NE, NE), add = (a, b) => { A[a][b] += 1; A[b][a] += 1; };
+  PAS.forEach(([, tr]) => tr.forEach(([a, , b]) => add(a, b))); SYN.forEach(([a, b]) => add(a, b));
+  const deg = A.map((r) => L.sum(r)), c = 0.5, s = new Array(NE).fill(0); Q.seeds.forEach((i) => (s[i] = 1 / nPas[i])); const z = L.sum(s); s.forEach((v, i) => (s[i] = v / z));
+  const P = [s.slice()]; for (let t = 0; t < 30; t++) { const p = P[t], nx = s.map((v) => c * v); for (let i = 0; i < NE; i++) if (p[i]) for (let j = 0; j < NE; j++) if (A[i][j]) nx[j] += ((1 - c) * p[i] * A[i][j]) / deg[i]; P.push(nx); }
+  const pf = P[30], score = L.range(NP).map((d) => L.sum(L.range(NE).map((i) => pf[i] * CNT[i][d]))), od = order(score), sim = textSim(Q.q), tr = (d) => rank(sim, d);
+  const nonSeed = order(pf).filter((i) => !Q.seeds.includes(i)), pc = (v) => (100 * v).toFixed(v < 0.1 ? 1 : 0) + "%";
+  const EDG = []; PAS.forEach(([, t], d) => t.forEach(([a, r, b]) => EDG.push([a, b, d, r])));
+  const gb = (g) => [70, 62, g.W - 140, g.H - 90];
+  const at = (g, i) => { const b = gb(g); return [b[0] + ((ENT[i][1] + 0.1) / 10.2) * b[2], b[1] + (1 - ENT[i][2] / 6.2) * b[3]]; };
+  const rad = (v) => 4 + 15 * Math.sqrt(Math.min(1, v / 0.5));
+  function graph(g, { p = null, upto = NP, syn = 1, flow = 0, hl = null, vals = false } = {}) {
+    EDG.forEach(([a, b, d]) => { if (d >= upto) return; const x = at(g, a), y = at(g, b), on = hl ? hl.has(d) : false;
+      const f = p && flow ? (p[a] / deg[a] + p[b] / deg[b]) : 0;
+      g.line([x, y], { color: on ? "s2" : f > 0.01 ? "s1" : "ink2", lw: on ? 2.6 : 1.1 + 14 * f * flow, alpha: on ? 0.9 : f > 0.01 ? 0.45 + 0.4 * flow : 0.45 }); });
+    if (syn > 0) SYN.forEach(([a, b]) => g.line([at(g, a), at(g, b)], { color: "s3", lw: 2, dash: [5, 4], alpha: syn }));
+    ENT.forEach(([nm], i) => { const used = EDG.some(([a, b, d]) => d < upto && (a === i || b === i)); if (!used) return; const [x, y] = at(g, i), v = p ? p[i] : 0, r = p ? rad(v) : 4.5;
+      g.dot(x, y, r, { tone: v > 0.003 ? "s1" : "ink2", alpha: v > 0.003 ? 0.35 + 0.65 * Math.sqrt(Math.min(1, v / 0.5)) : 0.6 });
+      if (Q.seeds.includes(i) && p) g.ring(x, y, r + 4, { tone: "s4", lw: 2.5 });
+      g.text(x, y + r + 9, nm + (vals && v > 0.01 ? " " + pc(v) : ""), { size: 10.5, color: v > 0.02 ? "ink" : "ink2", bold: v > 0.05 }); });
+  }
+  const band = (g, t, o = {}) => g.text(12, 20, t, { size: 12.5, align: "left", bold: true, max: g.W - 24, ...o });
+  const steps = [
+    { how: 0, title: "Index: every passage becomes triples", dur: 5,
+      text: "An LLM reads the 16 passages one by one and writes (subject, relation, object) triples. Each phrase becomes one node, each triple a link. Here the triples were written by hand, as a careful LLM would extract them.",
+      draw(g, p) {
+        const k = Math.min(NP - 1, Math.floor(p * NP)), u = p * NP - k; graph(g, { upto: k + (p >= 1 ? 1 : u > 0.5 ? 1 : 0) });
+        band(g, `passage ${k + 1}: ${PAS[k][0]}`, { size: 12 });
+        const [a, r, b] = PAS[k][1][0]; g.text(12, 42, `→ (${ENT[a][0]}, ${r}, ${ENT[b][0]})`, { size: 12, align: "left", color: "s1", bold: true, mono: true, alpha: g.seg(u, 0.2, 0.5) || (p >= 1 ? 1 : 0), max: g.W - 24 });
+      } },
+    { how: 1, title: "Join near-synonyms", dur: 3,
+      text: "\u201cTamsin Reed\u201d and \u201cT. Reed\u201d are two nodes, but their embeddings are very close (cosine above 0.8), so a synonymy link joins them. Without it her prize would belong to a stranger. (The lab adds this one pair by hand.)",
+      draw(g, p) {
+        graph(g, { syn: g.seg(p, 0.2, 0.7) });
+        band(g, "synonymy link: cos(Tamsin Reed, T. Reed) > 0.8", { alpha: g.seg(p, 0.2, 0.6) });
+        SYN.forEach(([a, b]) => [a, b].forEach((i) => g.ring(...at(g, i), 10, { tone: "s3", lw: 2, alpha: g.seg(p, 0.1, 0.4) })));
+      } },
+    { how: 2, title: "Question: find the seeds", dur: 3.5,
+      text: `"${Q.q}" The LLM extracts "Pellmar University" and "glimmerfish", each matched to its node. Both appear in ${nPas[0]} passages, so specificity $1/|P_i|$ gives them equal ink: ${pc(s[0])} each.`,
+      draw(g, p) {
+        graph(g, { p: s.map((v) => v * g.seg(p, 0.4, 0.8)), vals: p > 0.8 });
+        band(g, Q.q);
+        g.text(12, 42, "seeds: Pellmar University, glimmerfish", { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.2, 0.4) });
+      } },
+    ...[0, 1].map((t) => ({ how: 3, title: `Personalized PageRank, step ${t + 1}`, dur: 3.5,
+      text: t === 0 ? `Half the ink (c = 0.5) jumps back to the seeds; the other half spreads evenly over each node's links. After one step the professors and the glimmerfish observers glow faintly; Tamsin Reed gets ink from both seeds: ${pc(P[1][2])}.`
+        : `Second step: every node passes half its ink on. Tamsin Reed hands some across the synonymy link to T. Reed (${pc(P[2][15])}) and back to the seeds, so her share swings to ${pc(P[2][2])} before it settles.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.15, 0.85), pp = P[t].map((v, i) => g.lerp(v, P[t + 1][i], u));
+        graph(g, { p: pp, flow: 1 - Math.abs(2 * u - 1) * 0.6, vals: p > 0.85 });
+        band(g, `p${t + 1} = c·s + (1 − c)·Wᵀ p${t}`, { mono: true });
+        g.text(12, 42, `most ink outside the seeds: ${order(P[t + 1]).filter((i) => !Q.seeds.includes(i)).slice(0, 2).map((i) => `${ENT[i][0]} ${pc(P[t + 1][i])}`).join(", ")}`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.8, 1), max: g.W - 24 });
+      } })),
+    { how: 3, title: "Repeat until the ink settles", dur: 3.5,
+      text: `After 30 steps the distribution no longer changes. Tamsin Reed, the only node next to both seeds, is the most activated non-seed with ${pc(pf[2])}; the other professors get ${pc(pf[3])} each.`,
+      draw(g, p) {
+        const k = Math.round(2 + g.seg(p, 0.05, 0.8) * 28), pp = P[k];
+        graph(g, { p: pp, vals: true });
+        band(g, `step ${k} of 30`, { mono: true });
+        g.text(12, 42, `top non-seed: ${ENT[nonSeed[0]][0]} ${pc(pf[nonSeed[0]])}`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 4, title: "Passages collect the ink of their phrases", dur: 4.5,
+      text: `$\\text{score}(d)=\\sum_i p_i n_{i,d}$: each passage adds the ink of the phrases it contains. Both needed passages (★) rank 1 and 2. Word matching (TF-IDF, purple rank) puts them at ${Q.gold.map(tr).join(" and ")}: no single passage holds both clues.`,
+      draw(g, p) {
+        const ms = Math.max(...score), rows = NP, rh = (g.H - 40) / rows, x0 = 12, bw = Math.min(200, g.W * 0.26), tx = x0 + bw + 52;
+        g.text(x0, 14, "graph score", { size: 11, bold: true, color: "s1", align: "left" }); g.text(x0 + bw + 8, 14, "TF-IDF", { size: 11, bold: true, color: "s7", align: "left" });
+        od.forEach((d, k) => { const y = 30 + k * rh, u = g.seg(p, 0.05 + 0.03 * k, 0.45 + 0.03 * k), gd = Q.gold.includes(d);
+          g.box(x0, y + 2, Math.max(1, bw * (score[d] / ms) * u), rh - 4, { tone: "s1", r: 3, lw: 1 });
+          g.text(x0 + bw + 8, y + rh / 2, "#" + tr(d), { size: 10.5, align: "left", color: "ink2", mono: true, alpha: g.seg(p, 0.6, 0.8) });
+          g.text(tx, y + rh / 2, (gd ? "★ " : "") + PAS[d][0], { size: 10.5, align: "left", bold: gd, color: gd ? "ink" : "ink2", max: g.W - tx - 8 }); });
+      } },
+  ];
+  L.flow({ title: "Watch HippoRAG index passages and spread ink from the question", steps, height: (w) => Math.max(330, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>
