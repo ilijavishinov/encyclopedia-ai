@@ -98,6 +98,65 @@ function draw() {
   L.readout("#ro", { step, "expected accuracy": L.pct(expAcc(), 1), "best achievable": L.pct(opt, 1), "zero-signal groups (last step)": L.pct(zeroFrac, 0), "KL to reference": L.fmt(kl, 3) });
 }
 init(); draw();
+
+// ---- mechanism flow: one GRPO group on a medium problem: sample, verify, group advantage, update, repeat (the lab's toy strategies) ----
+(() => {
+  const T1 = 1, G8 = 8, LR = 0.3, BETA = 0.02, REF = [0.6, 0, -0.2, 0, 0.6, 0.8], P0 = sm(REF);
+  const draw8 = (R, pi) => { const outs = L.range(G8).map(() => R.categorical(pi)), rw = outs.map((s) => (R.u() < SUC[s][T1] ? 1 : 0)); return { outs, rw }; };
+  let seed = 1, grp; for (; seed < 200; seed++) { grp = draw8(L.Random(seed), P0); const c = L.sum(grp.rw); if (c === 3 && new Set(grp.outs).size >= 4) break; }
+  const { outs, rw } = grp, mu = L.mean(rw), sd = L.std(rw), ADV = rw.map((r) => (r - mu) / (sd + 1e-4));
+  const klStep = (th, gr) => { const pi = sm(th), pr = sm(REF), kl = L.sum(pi.map((p, a) => p * Math.log(p / pr[a]))); return th.map((v, a) => v + LR * (gr[a] - BETA * pi[a] * (Math.log(pi[a] / pr[a]) - kl))); };
+  const GR = L.range(K).map((a) => L.sum(outs.map((s, i) => ADV[i] * ((a === s ? 1 : 0) - P0[a]))) / G8), TH1 = klStep(REF, GR), P1 = sm(TH1);
+  // several steps on medium problems only, 4 groups per step as in the lab's training loop
+  const SNAP = [[0, P0]]; { const R = L.Random(seed + 500); let th = REF.slice(); for (let st = 1; st <= 60; st++) { const g = new Array(K).fill(0), pi = sm(th);
+    for (let q = 0; q < 4; q++) { const d = draw8(R, pi), m = L.mean(d.rw), s = L.std(d.rw); d.outs.forEach((o, i) => { const A = (d.rw[i] - m) / (s + 1e-4); for (let a = 0; a < K; a++) g[a] += (A * ((a === o ? 1 : 0) - pi[a])) / (G8 * 4); }); }
+    th = klStep(th, g); if ([5, 20, 60].includes(st)) SNAP.push([st, sm(th)]); } }
+  const acc = (pi) => L.sum(pi.map((p, s) => p * SUC[s][T1]));
+  function policy(g, x, y, w, h, pi, { title, ghost, hl = -1, alpha = 1 } = {}) { const bw = w / K, mx = 0.5;
+    if (title) g.text(x, y - 12, title, { size: 11.5, align: "left", bold: true, alpha });
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis", alpha });
+    pi.forEach((p, a) => { const bh = (p / mx) * h, bx = x + a * bw + 5; if (ghost) g.box(bx, y + h - (ghost[a] / mx) * h, bw - 10, (ghost[a] / mx) * h, { fill: g.a("ink2", 0.18), stroke: "axis", r: 3, lw: 1, alpha, dash: [3, 3] });
+      g.box(bx + (ghost ? 4 : 0), y + h - bh, bw - 10 - (ghost ? 8 : 0), bh, { fill: g.a("s3", a === hl ? 0.95 : 0.6), stroke: "s3", r: 3, lw: 1, alpha });
+      g.text(x + (a + 0.5) * bw, y + h - bh - 9, L.pct(p, 0), { size: 10.5, bold: true, alpha }); g.text(x + (a + 0.5) * bw, y + h + 12, `S${a + 1}`, { size: 11, alpha }); g.text(x + (a + 0.5) * bw, y + h + 26, L.pct(SUC[a][T1], 0), { size: 10.5, color: "ink2", alpha }); });
+    g.text(x - 4, y + h + 26, "wins:", { size: 10.5, align: "right", color: "ink2", alpha }); }
+  const slots = (g) => { const x0 = g.W * 0.5, w = (g.W - x0 - 12) / 4, h = Math.min(66, (g.H - 80) / 2); return L.range(G8).map((i) => [x0 + (i % 4) * w, 30 + Math.floor(i / 4) * (h + 26), w - 8, h]); };
+  function cards(g, p, { reward = 0, adv = 0 } = {}) { const S = slots(g);
+    outs.forEach((s, i) => { const [x, y, w, h] = S[i], r = rw[i], u = g.seg(reward, i / G8 * 0.7, i / G8 * 0.7 + 0.3), v = g.seg(adv, 0, 0.6);
+      g.box(x, y, w, h, { tone: u > 0.5 ? (r ? "good" : "bad") : null, r: 6 }); g.text(x + w / 2, y + 14, `answer ${i + 1}`, { size: 10.5, color: "ink2" }); g.text(x + w / 2, y + 32, `S${s + 1}`, { size: 13, bold: true });
+      if (u > 0) g.text(x + w / 2, y + h - 14, r ? "✓ r = 1" : "✗ r = 0", { size: 11.5, bold: true, color: r ? "good" : "bad", alpha: u });
+      if (v > 0) g.text(x + w / 2, y + h + 9, `A = ${ADV[i] >= 0 ? "+" : ""}${ADV[i].toFixed(2)}`, { size: 11, bold: true, mono: true, alpha: v }); }); }
+  const steps = [
+    { how: 0, title: "Sample a group of G = 8 answers", dur: 4,
+      text: "The policy picks one of the lab's 6 solution strategies per answer. On a medium problem it starts with these probabilities (lower row: how often each strategy wins). Our own seeded group of 8: strategies " + outs.map((s) => "S" + (s + 1)).join(", ") + ".",
+      draw(g, p) { const w = g.W * 0.42; policy(g, 40, 40, w, g.H - 110, P0, { title: "policy π on a medium problem" }); const S = slots(g), bw = w / K;
+        outs.forEach((s, i) => { const u = g.seg(p, i * 0.09, i * 0.09 + 0.25), [x, y, sw, sh] = S[i];
+          if (u >= 1) g.box(x, y, sw, sh, { r: 6, text: `S${s + 1}`, size: 13 }); else if (u > 0) { const sx = 40 + (s + 0.5) * bw, sy = 40 + g.H - 110 - (P0[s] / 0.5) * (g.H - 110); g.dot(g.lerp(sx, x + sw / 2, u), g.lerp(sy, y + sh / 2, u), 7, { tone: "s3" }); } }); } },
+    { how: 1, title: "The verifier scores each answer", dur: 3.5,
+      text: "A checker, not a human, says right or wrong: $r_i\\in\\{0,1\\}$. In the toy, strategy $s$ wins with its fixed success rate. " + L.sum(rw) + " of the 8 answers are right.",
+      draw(g, p) { policy(g, 40, 40, g.W * 0.42, g.H - 110, P0, { title: "policy π on a medium problem", alpha: 0.45 }); cards(g, p, { reward: p }); } },
+    { how: 2, title: "Grade on a curve: the group advantage", dur: 4,
+      text: "Mean reward " + mu.toFixed(3) + ", spread " + sd.toFixed(3) + ". Right answers get $A=+" + ((1 - mu) / sd).toFixed(2) + "$, wrong ones $" + ((0 - mu) / sd).toFixed(2) + "$. Every token of an answer shares its $A$. No critic network is needed: the group is the baseline.",
+      draw(g, p) { const x0 = 50, x1 = g.W * 0.44, y0 = 40, y1 = g.H - 40, Y = (v) => g.lerp((y0 + y1) / 2, y0, v / 2), bw = (x1 - x0) / G8, u = g.seg(p, 0.3, 0.8);
+        g.text(x0, 18, `A = (r − ${mu.toFixed(3)}) / ${sd.toFixed(3)}`, { size: 12.5, align: "left", bold: true, mono: true });
+        g.line([[x0, Y(0)], [x1, Y(0)]], { color: "axis" }); [-2, -1, 0, 1, 2].forEach((v) => g.text(x0 - 5, Y(v), String(v), { size: 10.5, align: "right", color: "ink2" }));
+        ADV.forEach((a, i) => { const t = a > 0 ? "good" : "bad", h = Y(0) - Y(a * u); g.box(x0 + i * bw + 4, Math.min(Y(0), Y(0) - h), bw - 8, Math.abs(h), { fill: g.a(t, 0.65), stroke: t, r: 3, lw: 1 }); g.text(x0 + (i + 0.5) * bw, a > 0 ? Y(0) + 12 : Y(0) - 12, String(i + 1), { size: 10.5, color: "ink2" }); });
+        cards(g, p, { reward: 1, adv: p }); } },
+    { how: 3, title: "Update the policy toward the winners", dur: 4.5,
+      text: "Each answer pushes up the logit of its strategy by $A_i(1-\\pi)$ and the others down, with a small KL pull to the reference ($\\beta=0.02$, step 0.3). One group only: the win chance on this problem goes from " + L.pct(acc(P0), 1) + " to " + L.pct(acc(P1), 1) + ".",
+      draw(g, p) { const u = g.seg(p, 0.2, 0.8), P = P0.map((v, a) => g.lerp(v, P1[a], u)), x = 40, w = g.W * 0.56;
+        policy(g, x, 40, w, g.H - 110, P, { title: "policy before (dashed) and after one update", ghost: P0 });
+        const tx = x + w + 30; g.text(tx, 46, "logit change", { size: 12, align: "left", bold: true });
+        GR.forEach((d, a) => { const v = LR * d; g.text(tx, 70 + a * 22, `S${a + 1}: ${v >= 0 ? "+" : ""}${v.toFixed(3)}`, { size: 11.5, align: "left", mono: true, color: v > 0.001 ? "good" : v < -0.001 ? "bad" : "ink2", alpha: g.seg(p, 0, 0.3) }); });
+        g.text(tx, 70 + K * 22 + 10, `win chance ${L.pct(acc(P), 1)}`, { size: 12, align: "left", bold: true }); } },
+    { how: 3, title: "Repeat: new groups from the updated policy", dur: 5,
+      text: "Each step samples fresh groups (here 4 per step, medium problems only) and updates again. The probability moves to S3, the strategy that wins most often on medium problems (70%). Snapshots after 5, 20 and 60 steps.",
+      draw(g, p) { const k = Math.min(SNAP.length - 1, Math.floor(g.seg(p, 0, 0.92) * SNAP.length)), [st, pi] = SNAP[k], x = 40, w = g.W * 0.56;
+        policy(g, x, 40, w, g.H - 110, pi, { title: `policy after ${st} steps`, ghost: P0, hl: 2 });
+        const tx = x + w + 30; g.text(tx, 46, "win chance", { size: 12, align: "left", bold: true });
+        SNAP.slice(0, k + 1).forEach(([s, q], j) => g.text(tx, 72 + j * 24, `step ${s}: ${L.pct(acc(q), 1)}`, { size: 12, align: "left", mono: true, bold: j === k })); } },
+  ];
+  L.flow({ title: "Watch GRPO run: one group, graded on a curve", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 L.preview(ui.els.play, () => { trainStep(); return step < 300; }, init, { draw });
 </script>
 </body></html>

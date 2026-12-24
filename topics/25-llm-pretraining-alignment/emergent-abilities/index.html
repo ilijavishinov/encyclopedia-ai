@@ -96,5 +96,61 @@ function draw() {
   L.readout("#ro", { "trained models that score exactly 0%": `${z} of ${old.length}`, "best trained model": L.pct(old[old.length - 1].acc, 1), "forecast for 100 billion": L.pct(score(fit(l100), K), 0), "truth at 100 billion": L.pct(score(loss(l100), K), 0), "size for 10% → 50%": ui.v.world === "smooth" ? `${size(Math.max(5, reach(0.1)))} → ${reach(0.5) > 12.01 ? "over 1 trillion" : size(reach(0.5))}` : "around 20 billion", "that is": ui.v.world === "smooth" ? `${L.fmt(10 ** (reach(0.5) - reach(0.1)), 0)} times larger` : "a jump" });
 }
 measure(); draw();
+
+// ---- mechanism flow: smooth loss → per-token chance → all K tokens right → a small test reports 0% → check a finer measure ----
+(() => {
+  const K = 10, NQ = Math.round(10 ** 2.25), MX = [7, 8, 9, 10, 11], NAME = ["10M", "100M", "1B", "10B", "100B"];
+  const LS = MX.map(steady), PT = LS.map((l) => Math.exp(-l)), EM = PT.map((p) => p ** K);
+  const jumpL = (x) => { const s = L.sigmoid((x - JUMP) / 0.04); return s * steady(x) + (1 - s) * (2.4 - 0.05 * (x - X0)); };
+  const R = L.Random(11), ANS = L.range(8).map(() => L.range(K).map(() => R.u() < PT[2])), OK = ANS.filter((a) => a.every(Boolean)).length;
+  const TEST = [1, 2, 3].map((m) => { const r = L.Random(20 + m); return L.range(NQ).map(() => r.u() < EM[m]); }), HITS = TEST.map((t) => t.filter(Boolean).length);
+  const pc = (v) => (v === 0 ? "0%" : v < 0.001 ? v.toExponential(0).replace("e", "·10^") : L.pct(v, v < 0.1 ? 1 : 0));
+  function axes(g, x0, y0, x1, y1, { ylab, yt = [0, 0.5, 1], yf = (v) => L.pct(v, 0), lo = 0, hi = 1, Yf } = {}) {
+    const X = (x) => g.lerp(x0, x1, (x - 7) / 4), Y = Yf || ((v) => g.lerp(y1, y0, (v - lo) / (hi - lo)));
+    g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" }); MX.forEach((x, i) => g.text(X(x), y1 + 12, NAME[i], { size: 10.5, color: "ink2" }));
+    yt.forEach((v) => g.text(x0 - 5, Y(v), yf(v), { size: 10.5, align: "right", color: "ink2" })); if (ylab) g.text(x0, y0 - 12, ylab, { size: 11.5, align: "left", bold: true }); return { X, Y }; }
+  const xs = L.linspace(7, 11, 120);
+  const steps = [
+    { how: 0, title: "Bigger models: the loss per token falls smoothly", dur: 4,
+      text: "Five simulated models, 10 million to 100 billion parameters. The loss per answer token follows $\\ell=4\\,N^{-0.5}$ (in units of 10M): each 10× in size divides it by 3.2. The chance of one right token, $p=e^{-\\ell}$, climbs steadily.",
+      draw(g, p) { const w = g.W / 2 - 80, u = g.seg(p, 0, 0.8), k = Math.min(5, Math.ceil(u * 5));
+        const A1 = axes(g, 50, 30, 50 + w, g.H - 40, { ylab: "loss per token ℓ (log)", yt: [0.1, 1], yf: (v) => String(v), Yf: (v) => g.lerp(g.H - 40, 30, (Math.log10(v) + 1.5) / 2.2) });
+        g.line(xs.filter((x) => x <= 7 + 4 * u).map((x) => [A1.X(x), A1.Y(steady(x))]), { color: "s2", lw: 2 }); MX.slice(0, k).forEach((x, i) => { g.dot(A1.X(x), A1.Y(LS[i]), 5, { tone: "s2" }); g.text(A1.X(x) + 6, A1.Y(LS[i]) - 10, LS[i].toFixed(2), { size: 10.5, align: "left" }); });
+        const x2 = g.W / 2 + 40, A2 = axes(g, x2, 30, x2 + w - 20, g.H - 40, { ylab: "one token right: p = e^(−ℓ)" });
+        g.line(xs.filter((x) => x <= 7 + 4 * u).map((x) => [A2.X(x), A2.Y(Math.exp(-steady(x)))]), { color: "s1", lw: 2 }); MX.slice(0, k).forEach((x, i) => { g.dot(A2.X(x), A2.Y(PT[i]), 5, { tone: "s1" }); g.text(A2.X(x) - 4, A2.Y(PT[i]) - 11, L.pct(PT[i], 0), { size: 10.5, align: "right" }); }); } },
+    { how: 1, title: "Exact match: all K tokens must be right", dur: 4.5,
+      text: "The 1-billion model gets each token right with $p=" + PT[2].toFixed(2) + "$. An answer of $K=10$ tokens counts only if all ten are right. Of these 8 sampled answers, " + OK + " pass, although most tokens are right.",
+      draw(g, p) { const cw = Math.min(34, (g.W * 0.62) / K), x0 = 110, rh = (g.H - 40) / 8;
+        g.text(12, 14, "8 answers of the 1B model, 10 tokens each", { size: 12, align: "left", bold: true });
+        ANS.forEach((a, r) => { const y = 30 + r * rh, u = g.seg(p, r * 0.09, r * 0.09 + 0.25), all = a.every(Boolean); g.text(x0 - 10, y + rh / 2, `answer ${r + 1}`, { size: 11.5, align: "right", alpha: u });
+          a.forEach((ok, t) => g.box(x0 + t * cw, y + 3, cw - 4, rh - 8, { fill: g.a(ok ? "good" : "bad", 0.55), stroke: ok ? "good" : "bad", r: 3, lw: 1, alpha: u, text: ok ? "✓" : "✗", size: 12 }));
+          g.text(x0 + K * cw + 14, y + rh / 2, `${a.filter(Boolean).length}/10`, { size: 11.5, align: "left", mono: true, alpha: u });
+          g.text(x0 + K * cw + 64, y + rh / 2, all ? "counts" : "0", { size: 12, align: "left", bold: true, color: all ? "good" : "bad", alpha: u }); }); } },
+    { how: 2, title: "The probabilities multiply: p to the power K", dur: 4.5,
+      text: "Exact match is $p^{K}=e^{-K\\ell}$. Per-token chances of 28%, 67% and 88% become " + pc(EM[1]) + ", " + pc(EM[2]) + " and " + pc(EM[3]) + ". The smooth curve is pushed to the right and looks dead for a long time.",
+      draw(g, p) { const A = axes(g, 60, 30, g.W - 30, g.H - 40, { ylab: "score on the task", yt: [0, 0.25, 0.5, 0.75, 1] }), u = g.seg(p, 0.15, 0.85);
+        g.line(xs.map((x) => [A.X(x), A.Y(Math.exp(-steady(x)))]), { color: "s1", lw: 2, alpha: 0.5, dash: [5, 4] }); g.text(A.X(8.1), A.Y(0.45), "p (one token)", { size: 11.5, color: "s1", align: "left" });
+        const Kk = 1 + (K - 1) * u; g.line(xs.map((x) => [A.X(x), A.Y(Math.exp(-Kk * steady(x)))]), { color: "s1", lw: 2.6 });
+        MX.forEach((x, i) => { const v = Math.exp(-Kk * LS[i]); g.dot(A.X(x), A.Y(v), 5, { tone: "s1" }); if (u > 0.95) g.text(A.X(x) + 6, A.Y(v) - 11, pc(EM[i]), { size: 10.5, align: "left", bold: true }); });
+        g.text(A.X(10.2), A.Y(0.12), `p^K, K = ${Kk.toFixed(0)}`, { size: 12.5, bold: true, align: "left" }); } },
+    { how: 3, title: "A test with 178 questions", dur: 4.5,
+      text: "Each model answers $n=178$ questions (our own random draw). At a true rate of " + pc(EM[1]) + " the 100M model almost surely scores exactly 0% ($e^{-np^K}\\approx1$). The 1B model gets " + HITS[1] + " hits, " + L.pct(HITS[1] / NQ, 1) + ". Its progress from one in a million to 2% was invisible.",
+      draw(g, p) { const cols = 15, gw = (g.W - 60) / 3, cs = Math.min(13, (gw - 10) / cols);
+        [1, 2, 3].forEach((m, j) => { const x = 20 + j * (gw + 10), u = g.seg(p, j * 0.25, j * 0.25 + 0.4), k = Math.floor(u * NQ);
+          g.text(x, 16, `${NAME[m]} model`, { size: 12.5, align: "left", bold: true });
+          TEST[j].forEach((hit, q) => { const cx = x + (q % cols) * cs, cy = 30 + Math.floor(q / cols) * cs; g.box(cx, cy, cs - 2, cs - 2, { fill: q < k ? g.a(hit ? "good" : "ink2", hit ? 0.9 : 0.25) : g.a("grid", 0.5), stroke: q < k && hit ? "good" : "grid", r: 2, lw: 1 }); });
+          const yb = 30 + Math.ceil(NQ / cols) * cs + 18; g.text(x, yb, `${TEST[j].slice(0, k).filter(Boolean).length} of 178 right`, { size: 12, align: "left", bold: true });
+          g.text(x, yb + 18, `reported: ${L.pct(TEST[j].slice(0, k).filter(Boolean).length / NQ, 1)}`, { size: 11.5, align: "left", color: "ink2", alpha: u >= 1 ? 1 : 0.4 }); }); } },
+    { how: 4, title: "Check a finer measure: is there a real jump?", dur: 5,
+      text: "Partial credit (the share of right tokens) and the loss climb steadily here: the jump is in the ruler. In the lab's second world the loss stays at guessing level until 20 billion; then the fine measure jumps too, and that would be real emergence.",
+      draw(g, p) { const w = g.W / 2 - 80, u = g.seg(p, 0, 0.5), v = g.seg(p, 0.5, 1);
+        const A1 = axes(g, 50, 30, 50 + w, g.H - 40, { ylab: "partial credit: share of right tokens" });
+        g.line(xs.map((x) => [A1.X(x), A1.Y(Math.exp(-steady(x)))]), { color: "s1", lw: 2.4, alpha: u }); g.line(xs.map((x) => [A1.X(x), A1.Y(Math.exp(-jumpL(x)))]), { color: "s8", lw: 2.4, alpha: v });
+        const x2 = g.W / 2 + 40, A2 = axes(g, x2, 30, x2 + w - 20, g.H - 40, { ylab: "loss per token (log)", yt: [0.1, 1], yf: (q) => String(q), Yf: (q) => g.lerp(g.H - 40, 30, (Math.log10(q) + 1.5) / 2.2) });
+        g.line(xs.map((x) => [A2.X(x), A2.Y(steady(x))]), { color: "s1", lw: 2.4, alpha: u }); g.line(xs.map((x) => [A2.X(x), A2.Y(jumpL(x))]), { color: "s8", lw: 2.4, alpha: v });
+        g.text(A1.X(7.1), A1.Y(0.92), "steady world", { size: 11.5, align: "left", bold: true, color: "s1", alpha: u }); g.text(A1.X(7.1), A1.Y(0.8), "a real jump at 20B", { size: 11.5, align: "left", bold: true, color: "s8", alpha: v }); } },
+  ];
+  L.flow({ title: "Watch an ability “emerge”: from smooth loss to a sudden score", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

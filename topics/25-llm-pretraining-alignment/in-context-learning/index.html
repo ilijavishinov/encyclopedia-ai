@@ -87,5 +87,70 @@ function draw() {
   L.readout("#ro", { [`MSE/d at k = ${ui.v.k}: 1-step`]: L.fmt(at(0), 3), [`${ui.v.Ls}-step`]: L.fmt(at(1), 3), "least squares": L.fmt(at(2), 3), "softmax": L.fmt(at(3), 3) });
 }
 compute(); draw();
+
+// ---- mechanism flow: one 1-D prompt read by linear attention (= GD steps), softmax attention and least squares (own small prompt) ----
+(() => {
+  const WT = 1.4, KK = 6, XQ = 1.2, YQ = WT * XQ, ETA = 1 / (KK * (1 + Math.sqrt(1 / KK)) ** 2);
+  let X, Y; for (let sd = 1; sd < 300; sd++) { const R = L.Random(sd); X = L.range(KK).map(() => R.n()); Y = X.map((x) => WT * x + 0.1 * R.n()); const q = ETA * L.sum(X.map((x) => x * x)); if (q > 0.42 && q < 0.55 && Math.max(...X) > 1 && Math.min(...X) < -1) break; } // a prompt where one step falls short, as it does in d = 5
+  const SXX = L.sum(X.map((x) => x * x)), SXY = L.sum(X.map((x, i) => x * Y[i]));
+  const WS = [0]; for (let s = 0; s < 8; s++) { const w = WS[s]; WS.push(w - ETA * L.sum(X.map((x, i) => (w * x - Y[i]) * x))); }
+  const WLS = SXY / SXX, SC = X.map((x) => 2 * x * XQ), M0 = Math.max(...SC), EX = SC.map((s) => Math.exp(s - M0)), ZZ = L.sum(EX), AT = EX.map((e) => e / ZZ), YSM = L.sum(AT.map((a, i) => a * Y[i]));
+  const CUR = curves.map((c) => c.slice()), DK = ui.v.d;
+  const f2 = (v) => (v >= 0 ? "+" : "") + v.toFixed(2);
+  function scatter(g, { line = null, lineTone = "s4", extra = [], wts = null, pred = [], alpha = 1, show = KK } = {}) {
+    const x0 = 40, x1 = g.W * 0.56, y0 = 16, y1 = g.H - 26, X_ = (x) => g.lerp(x0, x1, (x + 2.5) / 5), Y_ = (y) => g.lerp(y1, y0, (y + 4) / 8);
+    g.line([[x0, Y_(0)], [x1, Y_(0)]], { color: "grid" }); g.line([[X_(0), y0], [X_(0), y1]], { color: "grid" });
+    g.text(x1, Y_(0) + 12, "x", { size: 11, color: "ink2", align: "right" }); g.text(X_(0) + 6, y0 + 6, "y", { size: 11, color: "ink2", align: "left" });
+    g.line([[X_(-2.5), Y_(-2.5 * WT)], [X_(2.5), Y_(2.5 * WT)]], { color: "ink2", lw: 1.2, dash: [3, 4], alpha: 0.6 });
+    extra.forEach(([w, t, a]) => g.line([[X_(-2.5), Y_(-2.5 * w)], [X_(2.5), Y_(2.5 * w)]], { color: t, lw: 1.4, alpha: a }));
+    if (line != null) g.line([[X_(-2.5), Y_(-2.5 * line)], [X_(2.5), Y_(2.5 * line)]], { color: lineTone, lw: 2.6 });
+    X.slice(0, show).forEach((x, i) => { g.dot(X_(x), Y_(Y[i]), wts ? 3 + 14 * Math.sqrt(wts[i]) : 5, { tone: "ink", alpha: wts ? 0.35 + 0.65 * wts[i] / Math.max(...wts) : alpha }); });
+    g.line([[X_(XQ), y0], [X_(XQ), y1]], { color: "accent", dash: [4, 4], lw: 1.2 }); g.text(X_(XQ) + 4, y1 - 6, "query x_q", { size: 11, align: "left", color: "accent-ink" });
+    pred.forEach(([v, t]) => { g.dot(X_(XQ), Y_(v), 6, { tone: t, stroke: "surface", lw: 1.5 }); });
+    return { X_, Y_ };
+  }
+  const RX = (g) => g.W * 0.6;
+  const steps = [
+    { how: 0, title: "A prompt of examples from a hidden line", dur: 4,
+      text: "A hidden rule $y=1.4\\,x$ (plus a little noise) produces $k=6$ example pairs, and a query $x_q=1.2$ whose answer is missing. Our own one-dimensional prompt; the lab uses $d=5$ and averages 60 prompts.",
+      draw(g, p) { const k = Math.min(KK, Math.ceil(g.seg(p, 0, 0.7) * KK)); scatter(g, { show: k });
+        const x = RX(g); g.text(x, 22, "the prompt, token by token", { size: 12, align: "left", bold: true });
+        X.slice(0, k).forEach((xx, i) => g.text(x, 46 + i * 21, `x${i + 1} = ${f2(xx)}  →  y${i + 1} = ${f2(Y[i])}`, { size: 11.5, align: "left", mono: true }));
+        g.text(x, 46 + KK * 21 + 6, `x_q = +1.20  →  ?`, { size: 12, align: "left", mono: true, bold: true, color: "accent-ink", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "One linear-attention layer = one gradient step", dur: 5,
+      text: "The query attends to each example with score $x_i x_q$ (no softmax) and adds up the values $y_i$. That equals $x_q\\cdot w_1$ with $w_1=\\eta\\sum_i y_i x_i$: one gradient step from $w=0$. Here $w_1=" + WS[1].toFixed(2) + "$, so it guesses " + (WS[1] * XQ).toFixed(2) + " (true " + YQ.toFixed(2) + ").",
+      draw(g, p) { const u = g.seg(p, 0, 0.7), k = Math.min(KK, Math.floor(u * KK + 1e-9)), part = L.sum(X.slice(0, k).map((x, i) => x * Y[i])) * ETA, done = p > 0.75;
+        scatter(g, { line: done ? WS[1] : part, pred: done ? [[WS[1] * XQ, "s4"]] : [] });
+        const x = RX(g); g.text(x, 22, `η = ${ETA.toFixed(3)}`, { size: 12, align: "left", mono: true, bold: true });
+        X.forEach((xx, i) => g.text(x, 46 + i * 20, `y·x = ${f2(Y[i] * xx)}`, { size: 11.5, align: "left", mono: true, alpha: i < k ? 1 : 0.3, color: i === k - 1 && !done ? "accent-ink" : "ink" }));
+        g.text(x, 46 + KK * 20 + 8, `w₁ = η·Σ = ${part.toFixed(2)}`, { size: 12.5, align: "left", mono: true, bold: true, color: "s4" });
+        g.text(x, 46 + KK * 20 + 30, `guess = ${(part * XQ).toFixed(2)}`, { size: 12.5, align: "left", mono: true, alpha: done ? 1 : 0.3 }); } },
+    { how: 1, title: "L layers = L gradient steps", dur: 5,
+      text: "Each further layer takes another step on the same examples: $w\\leftarrow w-\\eta\\sum_i(w x_i-y_i)x_i$. After 8 steps $w=" + WS[8].toFixed(2) + "$, close to the best fit. The line turns toward the points step by step.",
+      draw(g, p) { const s = Math.max(1, Math.min(8, Math.ceil(g.seg(p, 0, 0.9) * 8)));
+        scatter(g, { line: WS[s], lineTone: "s3", extra: WS.slice(1, s).map((w, j) => [w, "s3", 0.15 + 0.4 * (j / 8)]), pred: [[WS[s] * XQ, "s3"]] });
+        const x = RX(g); g.text(x, 22, "weight after each step", { size: 12, align: "left", bold: true });
+        WS.slice(1, s + 1).forEach((w, j) => g.text(x, 46 + j * 20, `step ${j + 1}: w = ${w.toFixed(3)}`, { size: 11.5, align: "left", mono: true, bold: j === s - 1 })); } },
+    { how: 1, title: "Softmax attention: average the similar examples", dur: 4.5,
+      text: "Softmax turns the scores $\\beta x_i x_q$ ($\\beta=2$) into weights that sum to 1 and averages the $y_i$. Dot size = weight. The examples with the largest $x$ dominate, and the guess is " + YSM.toFixed(2) + ": a kernel smoother, not a fitted line.",
+      draw(g, p) { const u = g.seg(p, 0.1, 0.6); scatter(g, { wts: AT.map((a) => g.lerp(1 / KK, a, u)), pred: u > 0.9 ? [[YSM, "s2"]] : [] });
+        const x = RX(g); g.text(x, 22, "weight  ·  y", { size: 12, align: "left", bold: true });
+        X.forEach((xx, i) => g.text(x, 46 + i * 20, `${L.pct(AT[i] * u + (1 - u) / KK, 0).padStart(4)}  ·  ${f2(Y[i])}`, { size: 11.5, align: "left", mono: true }));
+        g.text(x, 46 + KK * 20 + 8, `guess = Σ = ${YSM.toFixed(2)}`, { size: 12.5, align: "left", mono: true, bold: true, color: "s2", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 1, title: "Compare with least squares", dur: 4,
+      text: "The ideal is the least-squares line, $w=\\sum y_i x_i/\\sum x_i^2=" + WLS.toFixed(2) + "$. Guesses for $x_q$: 1 step " + (WS[1] * XQ).toFixed(2) + ", 8 steps " + (WS[8] * XQ).toFixed(2) + ", least squares " + (WLS * XQ).toFixed(2) + ", softmax " + YSM.toFixed(2) + "; the truth is " + YQ.toFixed(2) + ".",
+      draw(g, p) { const u = g.seg(p, 0, 0.5); scatter(g, { line: WLS, lineTone: "s1", extra: [[WS[1], "s4", 0.8 * u], [WS[8], "s3", 0.8 * u]], pred: [[WS[1] * XQ, "s4"], [WS[8] * XQ, "s3"], [YSM, "s2"], [WLS * XQ, "s1"]].map(([v, t]) => [v, t]) });
+        const x = RX(g); [["1 step", WS[1] * XQ, "s4"], ["8 steps", WS[8] * XQ, "s3"], ["least squares", WLS * XQ, "s1"], ["softmax", YSM, "s2"], ["truth", YQ, "ink2"]].forEach(([n, v, t], j) => {
+          g.dot(x + 6, 46 + j * 26, 5, { tone: t, alpha: g.seg(p, 0.2 + 0.1 * j, 0.4 + 0.1 * j) }); g.text(x + 18, 46 + j * 26, `${n}: ${v.toFixed(2)}`, { size: 12, align: "left", alpha: g.seg(p, 0.2 + 0.1 * j, 0.4 + 0.1 * j) }); }); } },
+    { how: 2, title: "Average many prompts, for every k", dur: 4,
+      text: "The lab repeats this for 60 random prompts in $d=" + DK + "$ dimensions and every prompt length $k$, and plots the average error of the guess. Least squares wins once $k\\ge d$; one step and softmax stay high; 8 steps come close.",
+      draw(g, p) { const x0 = 50, x1 = g.W - 30, y0 = 20, y1 = g.H - 36, X_ = (k) => g.lerp(x0, x1, (k - 1) / (KMAX - 1)), Y_ = (v) => g.lerp(y1, y0, Math.min(1.4, v) / 1.4), k = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * KMAX));
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" }); [0, 0.5, 1].forEach((v) => g.text(x0 - 5, Y_(v), String(v), { size: 10.5, align: "right", color: "ink2" })); [1, 10, 20, 30, 40].forEach((v) => g.text(X_(v), y1 + 12, String(v), { size: 10.5, color: "ink2" }));
+        g.text((x0 + x1) / 2, y1 + 26, "examples in the prompt k", { size: 11, color: "ink2" }); g.text(x0 + 4, y0, "query error / d", { size: 11, align: "left", color: "ink2" });
+        CUR.forEach((c, m) => g.line(c.slice(0, k).map((v, i) => [X_(i + 1), Y_(v)]), { color: C[m], lw: m === 2 ? 2.6 : 2 }));
+        N.forEach((n, m) => { g.line([[x1 - 210, y0 + 6 + m * 16], [x1 - 192, y0 + 6 + m * 16]], { color: C[m], lw: 2.4 }); g.text(x1 - 186, y0 + 6 + m * 16, n, { size: 10.5, align: "left", max: 186 }); }); } },
+  ];
+  L.flow({ title: "Watch in-context learning run inside attention", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

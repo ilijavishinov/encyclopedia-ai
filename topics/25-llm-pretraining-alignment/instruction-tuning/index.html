@@ -133,5 +133,54 @@ function draw() {
   L.readout("#ro", { "P(correct answer first)": f.ans >= 0 ? L.pct(pa[f.ans]) : "no correct answer known", "P(any answer word first)": L.pct(pA), "P(stop after the full stop)": L.pct(probs(M, id("."), 0)[END]), "tokens that count": `${L.sum(m)} of 10`, "unseen tasks: 4 / 48 training tasks": `${L.pct(T[1][0], 0)} / ${L.pct(T[8][0], 0)}` });
 }
 draw();
+
+// ---- mechanism flow: pairs → chat template → per-token loss → loss mask → gradient steps → the fine-tuned model answers and stops (the lab's 24-token toy) ----
+(() => {
+  const FR = FACTS[factOf("capital", "France")], Y = convo(FR), KF = FACTS.indexOf(FR), MK = maskOf("asst"), M0 = baseModel();
+  const SS = [0, 5, 20, 60], MS = SS.map((s) => (s ? sft(s, "asst") : M0)), NLL = MS.map((Mo) => L.range(1, 10).map((t) => -Math.log(probs(Mo, Y[t - 1], KF)[Y[t]])));
+  const mean = (l) => L.sum(l.map((v, i) => v * MK[i + 1])) / L.sum(MK), PA = MS.map((Mo) => probs(Mo, ASST, KF)[FR.ans]), PS = MS.map((Mo) => probs(Mo, id("."), 0)[END]);
+  const G0 = generate(M0, FR, 3), G1 = generate(MS[3], FR, 3);
+  const toneOf = (v) => { const c = CLS[v]; return c <= END ? "s7" : c === AN ? "s3" : "s2"; }, name = (v) => VOC[v];
+  const chip = (g, x, y, w, v, { alpha = 1, h = 24, dim = false } = {}) => { g.box(x, y, w, h, { tone: toneOf(v), r: 5, alpha: alpha * (dim ? 0.4 : 1), lw: 1 }); g.text(x + w / 2, y + h / 2, name(v), { size: 11.5, bold: true, alpha: alpha * (dim ? 0.5 : 1), max: w - 4 }); };
+  const rowX = (g) => { const x0 = 50, cw = (g.W - x0 - 12) / 10; return { x0, cw }; };
+  function convoRow(g, y, { upto = 10, mask = 0, alpha = 1 } = {}) { const { x0, cw } = rowX(g); Y.forEach((v, t) => { if (t < upto) chip(g, x0 + t * cw + 2, y, cw - 4, v, { alpha, dim: mask > 0.5 && !MK[t] }); }); }
+  function lossBars(g, y0, h, l, { mask = 0, ghost = null, lab = true } = {}) { const { x0, cw } = rowX(g), mx = 9, Y_ = (v) => y0 + h - (Math.min(v, mx) / mx) * h;
+    g.line([[x0, y0 + h], [g.W - 12, y0 + h]], { color: "axis" }); [0, 4, 8].forEach((v) => g.text(x0 - 6, Y_(v), String(v), { size: 10.5, align: "right", color: "ink2" }));
+    g.text(x0 - 40, y0 - 8, "−ln p(token)", { size: 11, align: "left", color: "ink2" });
+    l.forEach((v, i) => { const t = i + 1, x = x0 + t * cw + cw * 0.2, w = cw * 0.6, on = MK[t] || mask < 0.5; if (ghost) g.box(x - 3, Y_(ghost[i]), w + 6, y0 + h - Y_(ghost[i]), { fill: g.a("ink2", 0.15), stroke: "axis", r: 3, lw: 1, dash: [3, 3] });
+      g.box(x, Y_(v), w, y0 + h - Y_(v), { fill: g.a(mask > 0.5 ? (MK[t] ? "s1" : "s2") : "ink2", mask > 0.5 ? (on ? 0.75 : 0.3) : 0.4), stroke: mask > 0.5 ? (MK[t] ? "s1" : "s2") : "ink2", r: 3, lw: 1 });
+      if (lab) g.text(x + w / 2, Y_(v) - 9, v.toFixed(1), { size: 10.5, mono: true, alpha: on ? 1 : 0.5 }); }); }
+  const steps = [
+    { how: 0, title: "Collect instruction–answer pairs", dur: 3.5,
+      text: "The lab's fine-tuning set: 6 questions about France, Japan and Peru, each with its right answer. Kenya and Egypt are known from pretraining but not in this set; Ruritania is known nowhere.",
+      draw(g, p) { const cw = (g.W - 36) / 2; TRAIN.forEach((f, i) => { const u = g.seg(p, i * 0.12, i * 0.12 + 0.3), x = 12 + (i % 2) * (cw + 12), y = 16 + Math.floor(i / 2) * 50;
+          g.box(x, y, cw, 40, { fill: "surface", stroke: "axis", r: 7, lw: 1, alpha: u }); g.text(x + 12, y + 20, `${f.r} of ${f.e} ?`, { size: 12.5, align: "left", alpha: u }); g.text(x + cw - 12, y + 20, `→ ${VOC[f.ans]}`, { size: 12.5, align: "right", bold: true, color: "s3", alpha: u }); });
+        const v = g.seg(p, 0.75, 1); g.text(12, 186, "not in the set:", { size: 12, align: "left", color: "ink2", alpha: v });
+        ["Kenya (known)", "Egypt (known)", "Ruritania (unknown)"].forEach((s, i) => g.text(120 + i * 150, 186, s, { size: 12, align: "left", alpha: v })); } },
+    { how: 1, title: "Wrap each pair in the chat template", dur: 3.5,
+      text: "Special tokens mark the speakers and the end of each turn: &lt;user&gt; … &lt;end&gt; &lt;asst&gt; … &lt;end&gt;. The model reads the whole conversation as one sequence of 10 tokens.",
+      draw(g, p) { convoRow(g, 60, { upto: Math.ceil(g.seg(p, 0, 0.8) * 10) }); const { x0, cw } = rowX(g), v = g.seg(p, 0.8, 1);
+        g.text(x0 + 2.5 * cw, 104, "user turn", { size: 12, bold: true, color: "s2", alpha: v }); g.line([[x0 + 2, 96], [x0 + 6 * cw - 2, 96]], { color: "s2", lw: 2, alpha: v });
+        g.text(x0 + 8 * cw, 104, "assistant turn", { size: 12, bold: true, color: "s3", alpha: v }); g.line([[x0 + 6 * cw + 2, 96], [x0 + 10 * cw - 2, 96]], { color: "s3", lw: 2, alpha: v });
+        g.text(12, 30, "special tokens", { size: 11.5, align: "left", color: "s7", bold: true }); g.text(130, 30, "question words", { size: 11.5, align: "left", color: "s2", bold: true }); g.text(260, 30, "answer words", { size: 11.5, align: "left", color: "s3", bold: true }); } },
+    { how: 2, title: "Next-token loss on every position", dur: 4,
+      text: "The base model predicts each token from the ones before it. The template tokens surprise it most (about 7): it never learned the chat format. \u201cParis\u201d right after &lt;asst&gt; costs " + NLL[0][6].toFixed(1) + ": it often expects another question instead.",
+      draw(g, p) { convoRow(g, 16); lossBars(g, 70, g.H - 100, NLL[0].map((v) => v * g.seg(p, 0, 0.8))); } },
+    { how: 3, title: "Mask the loss: only the assistant counts", dur: 4,
+      text: "Only the assistant's 3 tokens, including its final &lt;end&gt;, are targets ($m_t=1$). The user's words are still read, but not imitated. Masked mean loss of the base model: " + mean(NLL[0]).toFixed(2) + ".",
+      draw(g, p) { const u = g.seg(p, 0.1, 0.6); convoRow(g, 16, { mask: u }); lossBars(g, 70, g.H - 100, NLL[0], { mask: u });
+        const { x0, cw } = rowX(g); g.text(x0 + 3 * cw, 56, "m = 0: read, not learned", { size: 11.5, color: "s2", bold: true, alpha: u }); g.text(x0 + 8 * cw, 56, "m = 1", { size: 11.5, color: "s1", bold: true, alpha: u }); } },
+    { how: 4, title: "A few gradient steps", dur: 5,
+      text: "Each step lowers the masked loss on all 6 pairs. After 60 steps the chance of \u201cParis\u201d right after &lt;asst&gt; grows from " + L.pct(PA[0], 0) + " to " + L.pct(PA[3], 0) + ", and the chance of stopping after the full stop from " + L.pct(PS[0], 0) + " to " + L.pct(PS[3], 0) + ".",
+      draw(g, p) { const k = Math.min(3, Math.floor(g.seg(p, 0, 0.9) * 4)); convoRow(g, 16, { mask: 1 }); lossBars(g, 70, g.H - 110, NLL[k], { mask: 1, ghost: NLL[0] });
+        g.text(g.W - 14, g.H - 18, `after ${SS[k]} steps: masked loss ${mean(NLL[k]).toFixed(2)},  P(Paris) ${L.pct(PA[k], 0)},  P(stop) ${L.pct(PS[k], 0)}`, { size: 12, align: "right", bold: true }); } },
+    { how: 5, title: "Use the result: the model answers and stops", dur: 4.5,
+      text: "Sampled from the same seed as the lab's default text: the base model drifts into more questions, the tuned one answers and ends its turn. This model is then the start, and the reference, for RLHF, DPO or GRPO.",
+      draw(g, p) { const rowG = (out, y, title, u) => { g.text(12, y - 14, title, { size: 12, align: "left", bold: true, alpha: u }); const cw = Math.min(74, (g.W - 24) / 8); out.forEach((v, i) => { const x = 12 + (i % 8) * cw, yy = y + Math.floor(i / 8) * 30; chip(g, x + 1, yy, cw - 4, v, { alpha: u }); }); };
+        g.text(12, 18, "prompt: <user> capital of France ? <end> <asst>", { size: 12, align: "left", mono: true });
+        rowG(G0, 60, "base model writes:", g.seg(p, 0.05, 0.4)); rowG(G1, 60 + 30 * Math.ceil(G0.length / 8) + 36, "after 60 SFT steps:", g.seg(p, 0.45, 0.8)); } },
+  ];
+  L.flow({ title: "Watch supervised fine-tuning run on one conversation", steps, height: (w) => Math.max(300, Math.min(340, w * 0.52)) });
+})();
 </script>
 </body></html>

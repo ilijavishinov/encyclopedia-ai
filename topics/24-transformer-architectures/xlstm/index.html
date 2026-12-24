@@ -103,5 +103,126 @@ function draw() {
   L.readout("#ro", { [`token ${last} in the final cell: LSTM / sLSTM`]: `${end(0)} / ${end(1)}`, [prev === null ? "–" : `token ${prev} just before token ${last}`]: prev === null ? "–" : `${L.pct(S[0][last - 1][prev], 0)} / ${L.pct(S[1][last - 1][prev], 0)}`, "largest sum: plain / stabilized": `10^${L.fmt(Math.max(...raw), 1)} / 10^${L.fmt(Math.max(...safe), 1)}`, "32 pairs recalled: important / others": `${L.pct(rec.vip[4], 0)} / ${L.pct(rec.rest[4], 0)}`, "32 pairs, equal gates": L.pct(rec.flat[4], 0) });
 }
 reset(); draw();
+
+// ---- mechanism flow: one jug filled by an LSTM and an sLSTM, the stabilizer, then an mLSTM matrix written and read ----
+(() => {
+  const F = 0.97, N = 19, SC = L.range(N).map((t) => (t === 4 || t === 18 ? 4 : 0));
+  const run = (gate) => { let w = []; return L.range(N).map((t) => { w = w.map((v) => v * F); w.push(gate(SC[t])); const z = L.sum(w); return { a: t >= 4 ? w[4] / z : 0, b: t >= 18 ? w[18] / z : 0, n: z }; }); };
+  const LS = run(L.sigmoid), XS = run(Math.exp);
+  // stabilizer with importance 12
+  const S12 = L.range(N).map((t) => (t === 4 || t === 18 ? 12 : 0)), RAW = [], STB = [], MM = [];
+  { let n = 0, m = -Infinity, ns = 0; S12.forEach((i) => { n = F * n + Math.exp(i); const m2 = Math.max(Math.log(F) + m, i); ns = (m === -Infinity ? 0 : Math.exp(Math.log(F) + m - m2) * ns) + Math.exp(i - m2); m = m2; RAW.push(Math.log10(n)); STB.push(Math.log10(ns)); MM.push(m); }); }
+  // mLSTM: 5 key–value pairs in a 4 × 4 matrix; values are one of 4 words (one-hot)
+  const WD = ["cat", "sun", "red", "two"], PW = [0, 1, 2, 3, 1], GT = [1, 1, 1, Math.exp(2), 1];
+  const K = [[0.2, 0.51, 0.2, -0.81], [0.7, 0.3, -0.4, 0.5], [0.49, 0.39, 0, 0.78], [-0.68, -0.2, -0.39, 0.59], [0, -0.3, -0.9, -0.3]].map((k) => { const s = Math.hypot(...k); return k.map((v) => v / s); });
+  const CS = [L.range(4).map(() => [0, 0, 0, 0])]; // C after each write
+  PW.forEach((w, p) => { const C = CS[p].map((r) => r.slice()); for (let c = 0; c < 4; c++) C[w][c] += GT[p] * K[p][c]; CS.push(C); });
+  const C5 = CS[5], NV = [0, 1, 2, 3].map((c) => L.sum(K.map((k, p) => GT[p] * k[c])));
+  const read = (q) => { const den = Math.max(Math.abs(L.sum(NV.map((v, c) => v * q[c]))), 1); return C5.map((r) => L.sum(r.map((v, c) => v * q[c])) / den); };
+  const Q4 = read(K[3]), Q5 = read(K[4]);
+  const tag = (g, x, y, s, { tone = "accent", align = "left", size = 11.5, alpha = 1 } = {}) => { g.font(size, true); const w = g.ctx.measureText(s).width + 14, h = size + 9, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+    g.box(x0, y - h / 2, w, h, { tone, r: h / 2, alpha }); g.text(x0 + w / 2, y + 0.5, s, { size, bold: true, alpha }); return w; };
+  const colOf = (t) => (t === 4 ? "s1" : t === 18 ? "s2" : null);
+  function tokens(g, upto, cur, u) {   // token row; cur moves into the jug
+    const x0 = 14, w = g.W * 0.56, cw = w / N, y = 40;
+    g.text(x0, 16, "tokens (gate score)", { size: 11.5, align: "left", color: "ink2", bold: true });
+    for (let t = 0; t < N; t++) { const c = colOf(t), on = t <= upto;
+      g.box(x0 + t * cw + 1, y - 10, cw - 2, 20, { tone: c || "ink2", r: 3, alpha: on ? 1 : 0.3, lw: 1 });
+      g.text(x0 + (t + 0.5) * cw, y, String(SC[t]), { size: 10.5, alpha: on ? 1 : 0.4, mono: true });
+      if (t % 2 === 0 || c) g.text(x0 + (t + 0.5) * cw, y + 20, String(t), { size: 10.5, color: c || "ink2", alpha: on ? 1 : 0.4 }); }
+    if (cur != null && u < 1) { const [jx, jy] = [g.W * 0.8, 70], sx = x0 + (cur + 0.5) * cw; const [x, y2] = [g.lerp(sx, jx, u), g.lerp(y, jy, u) - 30 * Math.sin(Math.PI * u)]; g.dot(x, y2, 6, { tone: colOf(cur) || "ink2" }); }
+  }
+  function jug(g, x, y, w, h, s, title, { alpha = 1 } = {}) {
+    g.text(x + w / 2, y - 12, title, { size: 12, bold: true, alpha });
+    g.line([[x, y], [x, y + h], [x + w, y + h], [x + w, y]], { color: "ink2", lw: 2, alpha });
+    const lay = [[s.a, "s1"], [s.b, "s2"], [1 - s.a - s.b, "ink2"]]; let yy = y + h;
+    lay.forEach(([v, c]) => { const hh = v * (h - 2); if (hh <= 0) return; g.box(x + 2, yy - hh, w - 4, hh, { fill: g.a(c, c === "ink2" ? 0.22 : 0.75), stroke: g.a(c, 0.9), r: 2, lw: 1, alpha }); if (hh > 16 && c !== "ink2") g.text(x + w / 2, yy - hh / 2, L.pct(v, 0), { size: 12.5, bold: true, alpha }); yy -= hh; });
+  }
+  function pour(g, p, R, gateTxt, end) {
+    const k = Math.min(end, Math.floor(g.seg(p, 0, 0.88) * (end + 1))), u = (g.seg(p, 0, 0.88) * (end + 1)) % 1;
+    tokens(g, k, p < 0.88 ? k : null, u);
+    const jx = g.W * 0.7, jw = g.W * 0.2, jy = 92, jh = g.H - 122; jug(g, jx, jy, jw, jh, R[k], `cell after token ${k}`);
+    g.text(14, 98, gateTxt, { size: 12.5, align: "left" });
+    g.text(14, 122, `old content × f = ${F} each step`, { size: 12.5, align: "left" });
+    const a = R[k].a; tag(g, 14, 160, `token 4 now fills ${L.pct(a, 0)} of the cell`, { tone: "s1" });
+    return k;
+  }
+  const steps = [
+    { how: 0, title: "Classic LSTM: fade the old, add the new", dur: 4.5,
+      text: "Each token first fades the cell by the forget gate $f=0.97$, then pours in its content with weight $i=\\sigma(\\text{score})$. Token 4 is important (score 4), but $i$ cannot exceed 1: by token 17 it fills only 9% of the cell.",
+      draw(g, p) { pour(g, p, LS, "input gate i = σ(score): 0.50, token 4: 0.98", 17);
+        g.wrap(14, 190, "Seventeen ordinary half glasses drown the one full glass.", g.W * 0.56 - 10, { size: 12, color: "ink2" }); } },
+    { how: 1, title: "sLSTM: an exponential input gate", dur: 4.5,
+      text: "Now $i=\\exp(\\text{score})$: an ordinary token pours $e^0=1$ glass, token 4 pours $e^4=54.6$. The same 17 ordinary tokens leave token 4 with 73% of the cell at token 17.",
+      draw(g, p) { pour(g, p, XS, "input gate i = exp(score): 1, token 4: 54.6", 17);
+        g.wrap(14, 190, "Only the size of a gate relative to the others matters, so a gate may be huge.", g.W * 0.56 - 10, { size: 12, color: "ink2" }); } },
+    { how: 2, title: "The normalizer: divide by the sum of the gates", dur: 4.5,
+      text: "Next to the cell $c$ runs $n$, the sum of the same weights; the output is $c/n$, a weighted average. Token 18 adds $54.6$ to $n=0.97\\cdot 50.1$, so it takes 53% at once. In the classic LSTM it gets 12%.",
+      draw(g, p) {
+        tokens(g, 18, p < 0.4 ? 18 : null, g.seg(p, 0, 0.4));
+        const u = g.seg(p, 0.35, 0.6), jh = g.H - 122, jw = g.W * 0.15;
+        jug(g, g.W * 0.62, 92, jw, jh, u > 0 ? LS[18] : LS[17], "LSTM", { alpha: 0.8 }); jug(g, g.W * 0.81, 92, jw, jh, u > 0 ? XS[18] : XS[17], "sLSTM");
+        const v = g.seg(p, 0.5, 0.8), xs = 14;
+        g.text(xs, 96, "sLSTM at token 18:", { size: 12.5, align: "left", bold: true });
+        g.text(xs, 120, `n = 0.97 × ${XS[17].n.toFixed(1)} + 54.6 = ${XS[18].n.toFixed(1)}`, { size: 12.5, align: "left", mono: true, alpha: v });
+        g.text(xs, 144, `token 18: 54.6 / ${XS[18].n.toFixed(1)} = ${L.pct(XS[18].b, 0)}`, { size: 12.5, align: "left", mono: true, alpha: v });
+        g.text(xs, 168, `token 4: ${L.pct(XS[17].a, 0)} → ${L.pct(XS[18].a, 0)}`, { size: 12.5, align: "left", mono: true, alpha: v });
+        tag(g, xs, 204, "one loud token revises the cell at a single stroke", { tone: "s2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "The stabilizer keeps the sums small", dur: 4.5,
+      text: "With importance 12, token 4 alone pours $e^{12}\\approx 163{,}000$, past the 16-bit limit. The stabilizer $m_t$ tracks the largest log-weight; $c$ and $n$ are both divided by $e^{m_t}$, so every share stays the same.",
+      draw(g, p) {
+        const x0 = 50, x1 = g.W * 0.62, y0 = 30, y1 = g.H - 40, lo = -0.5, hi = 6;
+        const X = (t) => g.lerp(x0, x1, t / (N - 1)), Y = (v) => g.lerp(y1, y0, (v - lo) / (hi - lo)), k = Math.floor(g.seg(p, 0, 0.8) * (N - 1));
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" });
+        [0, 2, 4, 6].forEach((v) => g.text(x0 - 6, Y(v), v ? "10^" + v : "1", { size: 10.5, align: "right", color: "ink2" }));
+        [0, 4, 9, 18].forEach((t) => g.text(X(t), y1 + 12, String(t), { size: 10.5, color: "ink2" })); g.text((x0 + x1) / 2, y1 + 27, "token", { size: 11, color: "ink2" });
+        const lim = Math.log10(65504); g.line([[x0, Y(lim)], [x1, Y(lim)]], { color: "s8", dash: [4, 4], lw: 1.3 }); g.text(x1, Y(lim) + 10, "16-bit limit", { size: 11, align: "right", color: "s8" });
+        g.line(L.range(k + 1).map((t) => [X(t), Y(RAW[t])]), { color: "s2", lw: 2.4 }); g.line(L.range(k + 1).map((t) => [X(t), Y(STB[t])]), { color: "s1", lw: 2.4 });
+        g.dot(X(k), Y(RAW[k]), 4, { tone: "s2" }); g.dot(X(k), Y(STB[k]), 4, { tone: "s1" });
+        const tx = x1 + 18; g.text(tx, 40, `token ${k}`, { size: 12.5, align: "left", bold: true });
+        g.text(tx, 64, `plain n = ${Math.round(10 ** RAW[k]).toLocaleString("en")}`, { size: 12, align: "left", color: "s2", mono: true });
+        g.text(tx, 86, `m = ${Number.isFinite(MM[k]) ? MM[k].toFixed(2) : "–"}`, { size: 12, align: "left", mono: true });
+        g.text(tx, 108, `stabilized n = ${(10 ** STB[k]).toFixed(2)}`, { size: 12, align: "left", color: "s1", mono: true });
+        g.wrap(tx, 134, "m = max(ln f + m_prev, ln i)", g.W - tx - 8, { size: 11.5, color: "ink2", mono: true });
+        g.wrap(tx, 172, "c and n shrink by the same factor, so c/n is the same.", g.W - tx - 8, { size: 12, alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 4, title: "mLSTM: write key–value pairs into a matrix", dur: 5,
+      text: "An mLSTM cell is a matrix $C$. Each token adds $i\\,v\\,k^{\\top}$: its value (here one of 4 words) times its key. Pair 4 is important, $i=e^2=7.4$; the others have $i=1$. Our own 5 pairs in a 4 × 4 matrix, forget gate 1.",
+      draw(g, p) {
+        const k = Math.min(5, Math.floor(g.seg(p, 0, 0.92) * 5.999)), rx = 14, rw = g.W * 0.5, rh = Math.min(40, (g.H - 40) / 5);
+        g.text(rx, 14, "pairs: key k (4 numbers) → value v", { size: 11.5, align: "left", color: "ink2", bold: true });
+        K.forEach((key, pi) => { const y = 28 + pi * rh, on = pi < k, now = pi === k - 1;
+          g.box(rx, y, rw, rh - 6, { tone: now ? "accent" : null, alpha: on ? 1 : 0.45, r: 6, glow: now ? 0.6 : 0 });
+          g.text(rx + 8, y + (rh - 6) / 2, `${pi + 1}`, { size: 12, align: "left", bold: true, alpha: on ? 1 : 0.5 });
+          g.matrix(rx + 24, y + 5, rw * 0.5, rh - 16, [key], { lo: -1, hi: 1, diverge: true, labels: true, alpha: on ? 1 : 0.4 });
+          g.text(rx + 30 + rw * 0.5, y + (rh - 6) / 2, `→ ${WD[PW[pi]]}`, { size: 12, align: "left", bold: true, alpha: on ? 1 : 0.5 });
+          if (GT[pi] > 1) g.text(rx + rw - 6, y + (rh - 6) / 2, "i = 7.4", { size: 11.5, align: "right", bold: true, color: "s1", alpha: on ? 1 : 0.5 }); });
+        const mx = g.W * 0.6, mw = Math.min(g.W * 0.32, 220), mh = Math.min(g.H - 90, 200), my = 40;
+        g.text(mx + mw / 2, 20, k ? `C after pair ${k}` : "C (empty)", { size: 12.5, bold: true });
+        const M = g.matrix(mx, my, mw, mh, CS[k], { lo: -5, hi: 5, diverge: true, labels: true, hl: k ? [0, 1, 2, 3].map((c) => [PW[k - 1], c]) : [] });
+        WD.forEach((w, r) => g.text(mx - 6, M.cell(r, 0)[1], w, { size: 11.5, align: "right" }));
+        g.text(mx + mw / 2, my + mh + 14, "row = word, column = key part", { size: 11, color: "ink2" });
+      } },
+    { how: 4, title: "mLSTM: ask with a query", dur: 5,
+      text: "Reading multiplies $C$ by a query $q$ (divided by $|n^{\\top}q|$): each word gets a score. Asking with key 4 returns two clearly. Asking with key 5 returns two as well, not sun: the loud pair crowds out a quiet one. No hidden-to-hidden link, so all tokens can be processed in parallel.",
+      draw(g, p) {
+        const qs = [[3, Q4], [4, Q5]], cw = (g.W - 40) / 2;
+        qs.forEach(([pi, R], j) => { const x = 14 + j * (cw + 12), u = g.seg(p, j * 0.4, j * 0.4 + 0.45), want = PW[pi], got = R.indexOf(Math.max(...R));
+          g.text(x + cw / 2, 16, `query q = key ${pi + 1} (stored: ${WD[want]})`, { size: 12.5, bold: true });
+          g.matrix(x + cw * 0.2, 30, cw * 0.6, 22, [K[pi]], { lo: -1, hi: 1, diverge: true, labels: true });
+          g.arrow(x + cw / 2, 56, x + cw / 2, 84, { p: u });
+          g.text(x + cw / 2, 96, "C q / |nᵀq|", { size: 11.5, color: "ink2", mono: true, alpha: u });
+          const bx = x + 20, bw = cw - 40, by = 112, bh = g.H - 112 - 50, mx = Math.max(...Q4.map(Math.abs), ...Q5.map(Math.abs));
+          g.line([[bx, by + bh], [bx + bw, by + bh]], { color: "axis" });
+          R.forEach((v, c) => { const bwid = bw / 4, h = Math.max(0, v) / mx * bh * u, tone = c === got ? (c === want ? "good" : "bad") : "ink2";
+            g.box(bx + c * bwid + 6, by + bh - h, bwid - 12, h, { fill: g.a(tone, 0.6), stroke: tone, r: 3, lw: 1 });
+            g.text(bx + (c + 0.5) * bwid, by + bh - h - 9, v.toFixed(2), { size: 11, mono: true, alpha: u });
+            g.text(bx + (c + 0.5) * bwid, by + bh + 12, WD[c], { size: 11.5, bold: c === want }); });
+          tag(g, x + cw / 2, g.H - 14, got === want ? `recalled: ${WD[got]}` : `recalled: ${WD[got]}, not ${WD[want]}`, { tone: got === want ? "good" : "bad", align: "center", alpha: g.seg(p, j * 0.4 + 0.4, j * 0.4 + 0.55) }); });
+      } },
+  ];
+  L.flow({ title: "Watch xLSTM run: gates fill the cell, then a matrix memory", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

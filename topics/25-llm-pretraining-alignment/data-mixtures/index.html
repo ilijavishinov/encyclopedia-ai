@@ -108,5 +108,78 @@ function draw() {
   L.readout("#ro", { "your mixture": pct(mix), "loss: web / code / math": l.map(f4).join(" / "), "your goal (lower is better)": f4(obj(l)), "best mixture": `${pct(best.a)} (${f4(best.v)})`, "predicted from test runs": guess ? `${pct(guess.a)} (${f4(obj(train(guess.a, T)))})` : "press ▶" });
 }
 map(); draw();
+
+// ---- mechanism flow: domains, goal, 24 small test runs, regression, the big run and a final phase (the lab's skill model at its default length) ----
+(() => {
+  const TT = 10 ** 2.5, avg = (l) => (l[0] + l[1] + l[2]) / 3;
+  const trainP = (ph) => { const w = new Float64Array(F); ph.forEach(([a, t]) => advance(w, a, t)); return losses(w); };
+  const curve = (ph) => { const w = new Float64Array(F), out = []; let done = 0; ph.forEach(([a, t]) => { const n = Math.max(6, Math.round((46 * t) / TT)); for (let k = 0; k < n; k++) { advance(w, a, t / n); done += t / n; out.push([done / TT, losses(w)]); } }); return out; };
+  const LN = trainP([[NAT, TT]]);
+  const R = L.Random(4), RUNS = L.range(24).map(() => { const e = [R.exp(1) + 0.02, R.exp(1) + 0.02, R.exp(1) + 0.02], s = L.sum(e), a = e.map((v) => v / s), l = trainP([[a, TT / SMALL]]); return { a, l, v: avg(l) }; });
+  const A6 = L.range(6).map((i) => L.range(6).map((j) => L.sum(RUNS.map((r) => phi(r.a)[i] * phi(r.a)[j])) + (i === j ? 1e-4 : 0))), b6 = L.range(6).map((i) => L.sum(RUNS.map((r) => phi(r.a)[i] * Math.log(r.v)))), CF = L.solve(A6, b6);
+  const GR = []; for (let i = 0; i <= M; i++) for (let j = 0; i + j <= M; j++) { const a = [i / M, j / M, Math.max(0, 1 - (i + j) / M)]; GR.push({ a, pv: L.dot(phi(a), CF), tv: avg(trainP([[a, TT]])) }); }
+  const PG = GR.reduce((p, q) => (q.pv < p.pv ? q : p)), BG = GR.reduce((p, q) => (q.tv < p.tv ? q : p)), LP = trainP([[PG.a, TT]]);
+  GR.slice().sort((x, y) => x.pv - y.pv).forEach((q, i) => (q.rk = i / (GR.length - 1)));
+  const CB = curve([[PG.a, TT]]), CN = curve([[NAT, TT]]), SP = [0.1, 0.5, 0.4], CS = curve([[NAT, TT * 0.9], [SP, TT * 0.1]]), LS = CS[CS.length - 1][1], LE = trainP([[NAT.map((v, d) => 0.9 * v + 0.1 * SP[d]), TT]]);
+  const sv = RUNS.map((r) => r.v).sort((x, y) => x - y), rlo = Math.log(sv[0]), rhi = Math.log(sv[sv.length - 1]);
+  const pc = (a) => a.map((v) => Math.round(100 * v)).join(" / "), f3 = (v) => L.fmt(v, v < 0.01 ? 3 : 3);
+  const tri = (g) => { const s = Math.min(g.W * 0.5, (g.H - 60) / 0.87), x0 = 30, y0 = g.H - 28; return { s, P: (a) => [x0 + s * (a[1] + a[2] / 2), y0 - s * a[2] * 0.866] }; };
+  function frame(g, T) { const c = [T.P([1, 0, 0]), T.P([0, 1, 0]), T.P([0, 0, 1])]; g.line([...c, c[0]], { color: "ink2", lw: 1.4 });
+    g.text(c[0][0], c[0][1] + 14, "web", { size: 12, color: "s1", bold: true }); g.text(c[1][0], c[1][1] + 14, "code", { size: 12, color: "s2", bold: true }); g.text(c[2][0] + 26, c[2][1] + 4, "math", { size: 12, color: "s3", bold: true }); }
+  function lossBars(g, x, y, w, l, { title, alpha = 1, max = 0.11 } = {}) { if (title) g.text(x, y - 12, title, { size: 11.5, align: "left", bold: true, alpha });
+    DOM.forEach((d, k) => { const yy = y + k * 22; g.text(x + 40, yy + 8, d, { size: 11.5, align: "right", alpha }); g.box(x + 46, yy + 2, Math.max(1, ((w - 100) * Math.min(l[k], max)) / max), 13, { fill: g.a(COL[k], 0.75), stroke: COL[k], r: 3, lw: 1, alpha }); g.text(x + 52 + ((w - 100) * Math.min(l[k], max)) / max, yy + 8, f3(l[k]), { size: 11, align: "left", mono: true, alpha }); }); }
+  function curves(g, x, y, w, h, C, { k = C.length, ghost = null, phase = null } = {}) {
+    const lo = -3, Y = (v) => y + h * (Math.log10(Math.max(v, 1e-3)) / lo), X = (t) => x + w * t;
+    if (phase) g.box(X(phase[0]), y, X(phase[1]) - X(phase[0]), h, { fill: g.a("s4", 0.18), stroke: "grid", r: 0, lw: 1 });
+    g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" }); [1, 0.1, 0.01, 0.001].forEach((v) => g.text(x - 5, Y(v), String(v), { size: 10.5, align: "right", color: "ink2" }));
+    g.text(x + w / 2, y + h + 13, "progress of the training", { size: 11, color: "ink2" });
+    if (ghost) DOM.forEach((_, d) => g.line(ghost.map(([t, l]) => [X(t), Y(l[d])]), { color: COL[d], lw: 1.2, dash: [4, 4], alpha: 0.6 }));
+    DOM.forEach((_, d) => g.line(C.slice(0, k).map(([t, l]) => [X(t), Y(l[d])]), { color: COL[d], lw: 2.4 }));
+  }
+  const steps = [
+    { how: 0, title: "Sort the data into domains", dur: 3.5,
+      text: "The data as found: 85% web, 10% code, 5% math. Trained on it at the lab's default length, the model is excellent on web text but lags on code and math. (A toy linear model with 200 skills, no real text.)",
+      draw(g, p) { const w = g.W - 40, u = g.seg(p, 0, 0.5); let x = 20; NAT.forEach((v, d) => { g.box(x, 30, w * v * u, 40, { tone: COL[d], r: 4 }); if (w * v * u > 40) g.text(x + (w * v * u) / 2, 50, `${DOM[d]} ${Math.round(100 * v)}%`, { size: 12.5, bold: true }); x += w * v * u; });
+        L.range(5).forEach((k) => g.doc(20 + k * 46, 86, 40, 50, "web", { lines: 3, tone: "s1", hl: [[0, "s1"]], alpha: u })); g.doc(260, 86, 40, 50, "code", { lines: 3, hl: [[0, "s2"]], alpha: u }); g.doc(306, 86, 40, 50, "math", { lines: 3, hl: [[0, "s3"]], alpha: u });
+        lossBars(g, 20, 178, Math.min(g.W - 40, 420), LN, { title: "loss after training on 85 / 10 / 5", alpha: g.seg(p, 0.5, 0.9) }); } },
+    { how: 1, title: "Decide what should be good", dur: 3.5,
+      text: "The goal weights $u$ say what you care about; here all three domains equally, so the score is the mean loss: " + f3(avg(LN)) + " for the data as found. The shares $\\alpha$ that the model reads are a separate choice.",
+      draw(g, p) { const u = g.seg(p, 0.2, 0.7), bw = (g.W - 80) / 2;
+        [["α: what the model reads", NAT], ["u: what should be good", [1 / 3, 1 / 3, 1 / 3]]].forEach(([t, v], c) => { const x = 20 + c * (bw + 40); g.text(x + bw / 2, 22, t, { size: 12.5, bold: true, alpha: c ? u : 1 });
+          v.forEach((s, d) => { const h = (g.H - 110) * s, xx = x + 20 + d * (bw - 40) / 3; g.box(xx, g.H - 50 - h, (bw - 40) / 3 - 14, h, { tone: COL[d], r: 4, alpha: c ? u : 1 }); g.text(xx + ((bw - 40) / 3 - 14) / 2, g.H - 50 - h - 10, L.pct(s, 0), { size: 12, bold: true, alpha: c ? u : 1 }); g.text(xx + ((bw - 40) / 3 - 14) / 2, g.H - 36, DOM[d], { size: 11.5, alpha: c ? u : 1 }); }); });
+        g.text(g.W / 2, g.H - 12, `score = (${LN.map(f3).join(" + ")}) / 3 = ${f3(avg(LN))}`, { size: 12, mono: true, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Train 24 small models on random mixtures", dur: 5,
+      text: "Each test run reads a random mixture, 30 times less data than the real run, and its three losses are measured. These are the same 24 mixtures the lab's \u2018Small test runs\u2019 draws first. Darker dot = lower mean loss.",
+      draw(g, p) { const T = tri(g), k = Math.min(24, Math.ceil(g.seg(p, 0, 0.9) * 24)); frame(g, T);
+        RUNS.slice(0, k).forEach((r, i) => { const [x, y] = T.P(r.a), t = 1 - (Math.log(r.v) - rlo) / (rhi - rlo); g.dot(x, y, 6, { fill: g.a("s4", 0.25 + 0.75 * t), stroke: "s4", lw: 1 }); if (i === k - 1) g.ring(x, y, 10, { tone: "ink" }); });
+        const r = RUNS[Math.max(0, k - 1)], x = T.s + 70;
+        g.text(x, 26, `test run ${k} of 24`, { size: 12.5, align: "left", bold: true });
+        g.text(x, 48, `mixture ${pc(r.a)}`, { size: 12, align: "left", mono: true });
+        lossBars(g, x, 82, g.W - x - 10, r.l, { title: "its losses (short run)", max: 0.4 });
+        g.text(x, 160, `mean loss = ${f3(r.v)}`, { size: 12.5, align: "left", bold: true, mono: true }); } },
+    { how: 3, title: "Fit a simple function, pick its minimum", dur: 4.5,
+      text: "A quadratic in the web and code shares is fitted to the log of the 24 measured scores. Its lowest point (ring) predicts " + pc(PG.a) + " web/code/math. The truly best mixture (cross) is " + pc(BG.a) + ".",
+      draw(g, p) { const T = tri(g), u = g.seg(p, 0, 0.6), st = T.s / M;
+        GR.forEach((q) => { const [x, y] = T.P(q.a), t = 1 - q.rk; g.dot(x, y, st * 0.62, { fill: g.a("s4", (0.04 + 0.86 * t ** 2) * u) }); });
+        frame(g, T); RUNS.forEach((r) => { const [x, y] = T.P(r.a); g.dot(x, y, 2.5, { tone: "ink2", alpha: 0.7 }); });
+        const v = g.seg(p, 0.6, 0.85), [px, py] = T.P(PG.a), [bx, by] = T.P(BG.a); g.ring(px, py, 11, { tone: "ink", lw: 2.5, alpha: v });
+        g.line([[bx - 6, by - 6], [bx + 6, by + 6]], { color: "s8", lw: 3, alpha: v }); g.line([[bx - 6, by + 6], [bx + 6, by - 6]], { color: "s8", lw: 3, alpha: v });
+        const x = T.s + 70; g.text(x, 30, "log loss ≈ c₀ + c₁·web + c₂·code", { size: 12, align: "left", mono: true }); g.text(x, 50, "+ c₃·web² + c₄·code² + c₅·web·code", { size: 12, align: "left", mono: true });
+        g.text(x, 90, `ring: predicted best ${pc(PG.a)}`, { size: 12, align: "left", alpha: v }); g.text(x, 112, `cross: true best ${pc(BG.a)}`, { size: 12, align: "left", color: "s8", alpha: v });
+        g.text(x, 146, `real mean loss: ${f3(LP[0] / 3 + LP[1] / 3 + LP[2] / 3)} vs best ${f3(BG.tv)}`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Train the large model on the chosen mixture", dur: 4.5,
+      text: "The full-length run reads the predicted mixture. Dashed: the same run on the data as found. Web gets a little worse, code and math much better, and the mean loss falls from " + f3(avg(LN)) + " to " + f3(avg(LP)) + ".",
+      draw(g, p) { const k = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * CB.length)), w = g.W * 0.58; curves(g, 50, 16, w, g.H - 60, CB, { k, ghost: CN });
+        lossBars(g, w + 70, 50, g.W - w - 80, LP, { title: `final, mix ${pc(PG.a)}`, alpha: g.seg(p, 0.85, 1) });
+        lossBars(g, w + 70, 160, g.W - w - 80, LN, { title: "as found 85 / 10 / 5", alpha: g.seg(p, 0.85, 1) * 0.7 }); } },
+    { how: 4, title: "Often: switch to a richer mixture at the end", dur: 4.5,
+      text: "Data as found, but the last 10% reads a special mix (50% code, 40% math). Code ends at " + f3(LS[1]) + "; the same texts spread evenly give " + f3(LE[1]) + ". Web rises from " + f3(LN[0]) + " to " + f3(LS[0]) + ": the last data is remembered best.",
+      draw(g, p) { const k = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * CS.length)), w = g.W * 0.58; curves(g, 50, 16, w, g.H - 60, CS, { k, ghost: CN, phase: [0.9, 1] });
+        g.text(50 + w * 0.95, 26, "special", { size: 11, color: "ink2" });
+        lossBars(g, w + 70, 50, g.W - w - 80, LS, { title: "special phase at the end", alpha: g.seg(p, 0.85, 1) });
+        lossBars(g, w + 70, 160, g.W - w - 80, LE, { title: "same texts mixed evenly", alpha: g.seg(p, 0.85, 1) * 0.7 }); } },
+  ];
+  L.flow({ title: "Watch a data mixture get chosen: small runs, a fit, one big run", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

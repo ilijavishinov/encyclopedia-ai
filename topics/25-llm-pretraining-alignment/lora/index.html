@@ -110,5 +110,57 @@ function draw() {
   L.readout("#ro", { "trainable params (LoRA)": `${lora} = r·(d+k)`, "full fine-tune params": full, "ratio": `${(full / lora).toFixed(1)}×`, "error / floor": `${L.fmt(err(), 3)} / ${L.fmt(floor, 3)}` });
 }
 target(); init(); for (let i = 0; i < 100; i++) { trainStep(); if (step % 10 === 0) hist.push([step, err()]); } draw();
+
+// ---- mechanism flow: freeze W0, add B·A with B = 0, train only A and B (own copy, same start as the lab), the rank floor, merge ----
+(() => {
+  const RR = 2, W0f = W0.map((r) => r.slice()), DT = Dt.map((r) => r.slice()), SV = svals.slice(), MXD = Math.max(...DT.flat().map(Math.abs)), FLOOR = L.sum(SV.slice(RR).map((s) => s * s)), E0 = L.sum(DT.flat().map((v) => v * v));
+  const R9 = L.Random(9), A0 = L.range(RR).map(() => L.range(d).map(() => R9.n(0, 1 / Math.sqrt(d)))), SNAPS = [0, 20, 100, 300, 1000, 3000];
+  const R5 = L.Random(2), XV = L.range(d).map(() => R5.n());
+  let TR = null; // lazy: 3,000 gradient steps on A and B, run when the reader first reaches the training step
+  const train = () => { if (TR) return TR; let a = A0.map((r) => r.slice()), b = L.zeros(d, RR); const out = [], hs = []; for (let s = 0; s <= 3000; s++) { const M = L.matmul(b, a), E = DT.map((row, i) => row.map((v, j) => M[i][j] - v));
+      if (s % 20 === 0) hs.push([s, L.sum(E.flat().map((v) => v * v))]); if (SNAPS.includes(s)) out.push({ s, M, E: L.sum(E.flat().map((v) => v * v)), B: b.map((r) => r.slice()), A: a.map((r) => r.slice()) });
+      const gB = L.matmul(E, L.T(a)), gA = L.matmul(L.T(b), E); b = b.map((row, i) => row.map((v, k) => v - 0.05 * gB[i][k])); a = a.map((row, k) => row.map((v, j) => v - 0.05 * gA[k][j])); }
+    return (TR = { snaps: out, hist: hs }); };
+  const heat = (g, x, y, w, h, M, s, { title, alpha = 1, frozen = false } = {}) => { const R = M.length, C = M[0].length, cw = w / C, ch = h / R; g.ctx.save(); g.ctx.globalAlpha = alpha;
+    for (let i = 0; i < R; i++) for (let j = 0; j < C; j++) { g.ctx.fillStyle = L.rgbStr(L.div(L.clamp(M[i][j] / s, -1, 1))); g.ctx.fillRect(x + j * cw, y + i * ch, cw + 0.3, ch + 0.3); } g.ctx.restore();
+    g.box(x, y, w, h, { fill: "rgba(0,0,0,0)", stroke: frozen ? "ink" : "axis", r: 0, lw: frozen ? 2 : 1, alpha, dash: frozen ? [4, 3] : null }); if (title) g.text(x + w / 2, y - 10, title, { size: 11.5, bold: true, alpha }); };
+  const S0 = Math.max(...W0f.flat().map(Math.abs));
+  const steps = [
+    { how: 0, title: "Freeze the pretrained weight", dur: 3.5,
+      text: "The lab's pretrained $W_0$ is a 32 × 32 matrix (red +, blue −). It is frozen: no gradient, no optimizer state. An input $x$ still flows through it as before: $h=W_0x$.",
+      draw(g, p) { const s = Math.min(g.H - 70, g.W * 0.36), x0 = g.W * 0.3, y0 = 36; heat(g, x0, y0, s, s, W0f, S0, { title: "W₀ (frozen, 1,024 weights)", frozen: true });
+        heat(g, x0 - 40, y0, 12, s, XV.map((v) => [v]), 2.5, { title: "x" }); const u = g.seg(p, 0.2, 0.8), hv = W0f.map((r) => L.dot(r, XV));
+        g.arrow(x0 + s + 10, y0 + s / 2, x0 + s + 50, y0 + s / 2, { p: u }); heat(g, x0 + s + 60, y0, 12, s, hv.map((v) => [v]), 3, { title: "h", alpha: u });
+        g.text(x0 + s / 2, y0 + s + 18, "frozen: no gradient, no optimizer state", { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "Add a low-rank detour B·A, with B = 0", dur: 4,
+      text: "Next to $W_0$ runs a detour through two thin matrices: $A$ (2 × 32, random) squeezes $x$ to 2 numbers, $B$ (32 × 2, all zero) expands them back. Because $B=0$, $BA=0$ and the model starts exactly as pretrained.",
+      draw(g, p) { const s = Math.min(g.H - 80, g.W * 0.3), y0 = 40, x0 = 30; heat(g, x0, y0, s, s, W0f, S0, { title: "W₀", frozen: true }); g.text(x0 + s + 18, y0 + s / 2, "+", { size: 20, bold: true });
+        const bx = x0 + s + 40, u = g.seg(p, 0.1, 0.6); heat(g, bx, y0, 14, s, L.zeros(d, RR), 1, { title: "B", alpha: u }); g.text(bx + 7, y0 + s + 14, "32 × 2", { size: 10.5, color: "ink2", alpha: u });
+        heat(g, bx + 26, y0 + s / 2 - 7, s, 14, A0, 0.4, { alpha: u }); g.text(bx + 26 + s / 2, y0 + s / 2 - 18, "A (2 × 32, random)", { size: 11.5, bold: true, alpha: u });
+        const v = g.seg(p, 0.6, 0.95); g.text(bx + 26 + s + 14, y0 + s / 2, "=", { size: 20, bold: true, alpha: v }); heat(g, bx + 26 + s + 34, y0 + s * 0.15, s * 0.7, s * 0.7, L.zeros(d, d), 1, { title: "B·A = 0", alpha: v }); } },
+    { how: 2, title: "Train only A and B", dur: 5.5,
+      text: "Gradient descent moves $A$ and $B$ toward the target update $\\Delta W^*$ (true rank 6); $W_0$ never changes. The same start as the lab's ▶ Train (rank 2, step size 0.05); here 3,000 steps are computed once, when you first reach this step.",
+      draw(g, p) { const T = train(), k = Math.min(SNAPS.length - 1, Math.floor(g.seg(p, 0, 0.92) * SNAPS.length)), sn = T.snaps[k], s = Math.min(g.H - 90, (g.W - 230) / 3), y0 = 40;
+        heat(g, 20, y0, s, s, DT, MXD, { title: "target ΔW*" }); heat(g, 30 + s, y0, s, s, sn.M, MXD, { title: `B·A, step ${sn.s}` }); heat(g, 40 + 2 * s, y0, s, s, DT.map((r, i) => r.map((v, j) => v - sn.M[i][j])), MXD, { title: "residual" });
+        const x0 = 60 + 3 * s, x1 = g.W - 14, ey0 = y0, ey1 = y0 + s, X = (t) => g.lerp(x0, x1, t / 3000), Y = (v) => g.lerp(ey1, ey0, v / E0);
+        g.line([[x0, ey0], [x0, ey1], [x1, ey1]], { color: "axis" }); g.line([[x0, Y(FLOOR)], [x1, Y(FLOOR)]], { color: "s2", dash: [5, 4], lw: 1.5 });
+        g.line(T.hist.filter(([t]) => t <= sn.s).map(([t, e]) => [X(t), Y(e)]), { color: "s1", lw: 2 }); g.text(x0, ey0 - 10, "error ‖ΔW* − BA‖²", { size: 11, align: "left", bold: true });
+        g.text(20, y0 + s + 22, `error ${sn.E.toFixed(2)} (start ${E0.toFixed(2)}, floor ${FLOOR.toFixed(2)})`, { size: 12, align: "left", bold: true, mono: true }); } },
+    { how: 2, title: "Rank 2 can only learn the 2 largest directions", dur: 4,
+      text: "$\\Delta W^*$ has 6 singular values. A rank-2 product keeps at most the 2 largest, so the error cannot fall below $\\sum_{i>2}\\sigma_i^2=" + FLOOR.toFixed(2) + "$ (the dashed floor). With $r\\ge6$ it would reach 0.",
+      draw(g, p) { const x0 = 60, x1 = g.W * 0.6, y0 = 30, y1 = g.H - 40, bw = (x1 - x0) / 6, Y = (v) => g.lerp(y1, y0, v / 3.3);
+        g.line([[x0, y1], [x1, y1]], { color: "axis" }); SV.forEach((v, i) => { const u = g.seg(p, i * 0.08, i * 0.08 + 0.3), keep = i < RR; g.box(x0 + i * bw + 6, Y(v * u), bw - 12, y1 - Y(v * u), { fill: g.a(keep ? "s1" : "ink2", keep ? 0.75 : 0.3), stroke: keep ? "s1" : "axis", r: 3, lw: 1 });
+          g.text(x0 + (i + 0.5) * bw, Y(v * u) - 9, `σ${i + 1} = ${v.toFixed(2)}`, { size: 10.5, alpha: u }); }); g.line([[x0 + RR * bw, y0], [x0 + RR * bw, y1]], { color: "s2", dash: [4, 3], lw: 2 });
+        const x = x1 + 30, v = g.seg(p, 0.6, 0.9); g.text(x, 50, "kept by rank 2", { size: 12, align: "left", bold: true, color: "s1" }); g.text(x, 74, `σ₁² + σ₂² = ${(SV[0] ** 2 + SV[1] ** 2).toFixed(2)}`, { size: 12, align: "left", mono: true });
+        g.text(x, 110, "lost: the floor", { size: 12, align: "left", bold: true, color: "s2", alpha: v }); g.text(x, 134, `σ₃² + … + σ₆² = ${FLOOR.toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: v }); } },
+    { how: 3, title: "Merge for inference", dur: 4,
+      text: "After training, $W=W_0+BA$ is added up once and stored as one matrix, so inference costs exactly as much as before. Only $r(d+k)=2\\cdot64=128$ numbers were trained instead of 1,024; for a 4096 × 4096 matrix with $r=8$ the saving is 256×.",
+      draw(g, p) { const T = train(), fin = T.snaps[T.snaps.length - 1].M, s = Math.min(g.H - 80, g.W * 0.24), y0 = 40, u = g.seg(p, 0.2, 0.7);
+        heat(g, 20, y0, s, s, W0f, S0, { title: "W₀" }); g.text(30 + s, y0 + s / 2, "+", { size: 20, bold: true }); heat(g, 44 + s, y0, s, s, fin, S0, { title: "B·A (trained)" });
+        g.text(54 + 2 * s, y0 + s / 2, "=", { size: 20, bold: true }); heat(g, 68 + 2 * s, y0, s, s, W0f.map((r, i) => r.map((v, j) => v + u * fin[i][j])), S0, { title: "W (merged)" });
+        g.text(20, y0 + s + 24, `trained numbers: ${RR * 2 * d} instead of ${d * d}  ·  extra cost at inference: none`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.7, 1) }); } },
+  ];
+  L.flow({ title: "Watch LoRA run: a frozen matrix and a trainable low-rank detour", steps, height: (w) => Math.max(300, Math.min(340, w * 0.52)) });
+})();
 </script>
 </body></html>
