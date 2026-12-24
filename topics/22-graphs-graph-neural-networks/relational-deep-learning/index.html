@@ -102,5 +102,74 @@ function draw() {
   const row = table(T, false)[who], p = L.sigmoid(models[h][strict ? 0 : 1](row)), came = mine.some((o) => o.d >= T && o.d < T + 30), a = aucs[h]; L.readout("#ro", { "chance to order in 30 days": L.pct(p, 0), "what happened": came ? "ordered again" : "stayed away", "rows the model can see": 1 + (h > 0 ? use.length : 0) + (h > 1 ? allp.size : 0) + (h > 2 ? third : 0), ...(strict ? { "AUC": L.fmt(a.ok, 3) } : { "AUC in the leaky test": L.fmt(a.seen, 3), "AUC in real use": L.fmt(a.real, 3) }), "customers who order again": L.pct(L.mean(TEST.flatMap(label)), 0), "orders in the database": O.length });
 }
 build(); draw();
+// ---- mechanism flow: a tiny shop database turned into a graph, one training row, its time-respecting neighbourhood and a toy prediction ----
+(() => {
+  const CU = ["Ana", "Ben", "Cleo"], PD = ["kettle", "lamp", "mug"], T0 = 50, TT = 80;
+  const OR = [[0, 0, 10, 0], [1, 1, 20, 1], [2, 1, 30, 2], [0, 1, 35, 0], [1, 0, 40, 5], [2, 2, 45, 4], [1, 1, 60, 5], [1, 2, 62, 5], [2, 2, 75, 4], [0, 2, 95, 0]].map(([c, p, d, r], i) => ({ i, c, p, d, r }));
+  const lab = (c, T) => +OR.some((o) => o.c === c && o.d >= T && o.d < T + 30);
+  const W = 0; // Ana is the training row shown up close
+  const hop1 = OR.filter((o) => o.c === W && o.d < T0), hop2 = [...new Set(hop1.map((o) => o.p))], hop3 = OR.filter((o) => o.c !== W && hop2.includes(o.p) && o.d < T0), late = OR.filter((o) => o.c !== W && hop2.includes(o.p) && o.d >= T0);
+  const quality = hop2.map((p) => { const rs = hop3.filter((o) => o.p === p && o.r).map((o) => o.r); return rs.length ? L.mean(rs) : 3; });
+  const wts = hop1.map((o) => Math.exp(-(T0 - o.d) / 25)), qOf = (o) => quality[hop2.indexOf(o.p)], Q = L.sum(hop1.map((o, k) => wts[k] * qOf(o))) / L.sum(wts), PRED = L.sigmoid(1.5 * (Q - 3));
+  const gw = (g) => g.W * 0.62, col = (g, k) => 10 + (k + 0.5) * ((gw(g) - 20) / 3), bw = (g) => (gw(g) - 20) / 3 - 14;
+  const cy = (g, c) => 40 + (c + 0.5) * ((g.H - 50) / 3), oy = (g, i) => 34 + (i + 0.5) * ((g.H - 40) / 10), py = cy;
+  const star = (r) => (r ? "★" + r : "–");
+  function db(g, { links = 0, on = null, alpha = 1, showT = null } = {}) {
+    [["customers", 0], ["orders", 1], ["products", 2]].forEach(([t, k]) => g.text(col(g, k), 14, t, { size: 12, bold: true, color: "ink2" }));
+    if (links > 0) OR.forEach((o) => { const a = !on || (on.o.has(o.i) && (on.c.has(o.c) || on.p.has(o.p))), x1 = col(g, 1);
+      if (!on || (on.o.has(o.i) && on.c.has(o.c))) g.arrow(x1 - bw(g) / 2, oy(g, o.i), col(g, 0) + bw(g) / 2, cy(g, o.c), { p: links, color: "s1", lw: 1.4, alpha: (a ? 0.8 : 0.15) * alpha, head: 5 });
+      if (!on || (on.o.has(o.i) && on.p.has(o.p))) g.arrow(x1 + bw(g) / 2, oy(g, o.i), col(g, 2) - bw(g) / 2, py(g, o.p), { p: links, color: "s4", lw: 1.4, alpha: (a ? 0.8 : 0.15) * alpha, head: 5 }); });
+    const al = (set, k) => (!on ? 1 : set.has(k) ? 1 : 0.22) * alpha;
+    CU.forEach((nm, c) => g.box(col(g, 0) - bw(g) / 2, cy(g, c) - 16, bw(g), 32, { tone: "s1", text: nm, sub: "customer " + (c + 1), size: 12, alpha: al(on ? on.c : null, c) }));
+    PD.forEach((nm, p) => g.box(col(g, 2) - bw(g) / 2, py(g, p) - 16, bw(g), 32, { tone: "s4", text: nm, sub: "product " + (p + 1), size: 12, alpha: al(on ? on.p : null, p) }));
+    const rh = Math.min(26, (g.H - 40) / 10 - 4);
+    OR.forEach((o) => { const fut = showT != null && o.d >= showT; g.box(col(g, 1) - bw(g) / 2, oy(g, o.i) - rh / 2, bw(g), rh, { tone: fut ? null : o.r ? (o.r > 3 ? "s3" : "s8") : null, dash: fut ? [3, 3] : null, alpha: al(on ? on.o : null, o.i) * (fut ? 0.6 : 1), r: 5 });
+      g.text(col(g, 1), oy(g, o.i), `#${o.i + 1} · day ${o.d} · ${star(o.r)}`, { size: 10.5, alpha: al(on ? on.o : null, o.i) * (fut ? 0.6 : 1), max: bw(g) - 6 }); });
+  }
+  const rx = (g) => gw(g) + 8, rw = (g) => g.W - gw(g) - 18;
+  const steps = [
+    { how: 0, title: "Every row becomes a node", dur: 3.5,
+      text: "A made-up shop with three tables: 3 customers, 3 products, 10 orders. Each row becomes one node; its columns (day, rating, name) become the node's features. Green and red orders carry a good or a bad rating.",
+      draw(g, p) { db(g, { alpha: g.seg(p, 0, 0.6) }); const x0 = rx(g), w = rw(g); g.text(x0, 30, "one table per kind of node", { size: 12, bold: true, align: "left", max: w }); g.wrap(x0, 96, "#: order id, ★: rating, –: none", w, { size: 11, color: "ink2" });
+        g.wrap(x0, 52, "order row: id, customer id, product id, day, rating", w, { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "Every foreign key becomes a link", dur: 3.5,
+      text: "Each order row holds two foreign keys: the customer who placed it and the product it contains. Each becomes a link, usable in both directions, and keeps its type: \u201cplaced by\u201d (blue) or \u201ccontains\u201d (yellow).",
+      draw(g, p) { db(g, { links: g.seg(p, 0.05, 0.8) }); const x0 = rx(g), w = rw(g); g.text(x0, 30, "two kinds of link", { size: 12, bold: true, align: "left" }); g.chip(x0, 56, "order → customer", { tone: "s1", align: "left" }); g.chip(x0, 84, "order → product", { tone: "s4", align: "left" });
+        g.wrap(x0, 110, `${OR.length * 2} links, from ${OR.length} orders`, w, { size: 11.5, color: "ink2" }); } },
+    { how: 2, title: "Write the training table with SQL", dur: 4,
+      text: `Question: will a customer order again within 30 days after day $T$? For $T=${T0}$ the history gives the answers: ${CU.map((c, k) => `${c} ${lab(k, T0) ? "yes" : "no"}`).join(", ")}. Each row (who, when, answer) is one training example.`,
+      draw(g, p) { db(g, { links: 1, alpha: 0.35 }); const x0 = rx(g), w = rw(g), cw = w / 3; g.text(x0, 30, "training table", { size: 12, bold: true, align: "left" });
+        ["who", "T", "ordered?"].forEach((h, k) => g.text(x0 + k * cw, 56, h, { size: 11, bold: true, color: "ink2", align: "left" }));
+        CU.forEach((c, k) => { const a = g.seg(p, 0.15 + 0.2 * k, 0.35 + 0.2 * k), y = 80 + 24 * k; g.text(x0, y, c, { size: 11.5, align: "left", alpha: a }); g.text(x0 + cw, y, String(T0), { size: 11.5, mono: true, align: "left", alpha: a }); g.chip(x0 + 2 * cw, y, lab(k, T0) ? "yes" : "no", { tone: lab(k, T0) ? "good" : "bad", align: "left", alpha: a, size: 10.5 }); });
+        g.wrap(x0, 160, `answer = any order on days ${T0}–${T0 + 29}`, w, { size: 11, color: "ink2" }); } },
+    { how: 3, title: `Collect Ana's rows within 3 hops, older than day ${T0}`, dur: 5,
+      text: `Hop 1: her orders before day ${T0} (${hop1.map((o) => o.i + 1).join(", ")}). Hop 2: their products. Hop 3: other people's orders of those products (${hop3.map((o) => o.i + 1).join(", ")}). Order ${late.map((o) => o.i + 1).join(", ")} is from day ${late.map((o) => o.d).join(", ")}: the future, so it is left out.`,
+      draw(g, p) { const k = p < 0.25 ? 0 : p < 0.5 ? 1 : p < 0.75 ? 2 : 3, on = { c: new Set([W]), o: new Set(k >= 1 ? hop1.map((o) => o.i) : []), p: new Set(k >= 2 ? hop2 : []) }; if (k >= 3) hop3.forEach((o) => on.o.add(o.i));
+        db(g, { links: 1, on, showT: T0 }); if (k >= 3) late.forEach((o) => { const rh = Math.min(26, (g.H - 40) / 10 - 4), x = col(g, 1) - bw(g) / 2 - 2, y = oy(g, o.i) - rh / 2 - 2; g.line([[x, y], [x + bw(g) + 4, y], [x + bw(g) + 4, y + rh + 4], [x, y + rh + 4]], { color: "bad", lw: 2, close: true, dash: [4, 3] }); }); const x0 = rx(g); g.text(x0, 30, `hops followed: ${k}`, { size: 12.5, bold: true, align: "left" });
+        [["start: Ana", 1], ["her orders", hop1.length], ["their products", hop2.length], ["others' orders", hop3.length]].forEach(([t, nn], q) => g.text(x0, 56 + 22 * q, `${t}: ${nn}`, { size: 11.5, align: "left", alpha: q <= k ? 1 : 0.3 }));
+        g.text(x0, 150, `left out (day ≥ ${T0}): ${late.length}`, { size: 11.5, align: "left", color: "bad", alpha: k >= 3 ? 1 : 0.3 }); } },
+    { how: 4, title: "Pass messages back to Ana and predict", dur: 5,
+      text: `Toy version with hand-set weights (the real model learns them). Products hear their ratings: ${hop2.map((q, k) => `${PD[q]} ${quality[k].toFixed(1)}`).join(", ")}. Ana's orders pass these on, recent ones weigh more: ${Q.toFixed(2)}. Prediction: ${L.pct(PRED, 0)} chance to order again (truth: no).`,
+      draw(g, p) { db(g, { links: 1, on: { c: new Set([W]), o: new Set([...hop1, ...hop3].map((o) => o.i)), p: new Set(hop2) }, showT: T0 }); const u1 = g.seg(p, 0, 0.3), u2 = g.seg(p, 0.35, 0.65), u3 = g.seg(p, 0.7, 0.95);
+        hop3.forEach((o) => { const t = g.lerp(0, 1, u1), A = [col(g, 1) + bw(g) / 2, oy(g, o.i)], B = [col(g, 2) - bw(g) / 2, py(g, o.p)]; if (u1 > 0 && u1 < 1) g.dot(g.lerp(A[0], B[0], t), g.lerp(A[1], B[1], t), 5, { tone: "s2" }); });
+        hop2.forEach((q, k) => g.chip(col(g, 2), py(g, q) + 26, `rating ${quality[k].toFixed(1)}`, { tone: quality[k] > 3 ? "good" : "bad", alpha: u1, size: 10.5 }));
+        hop1.forEach((o, k) => { const A = [col(g, 2) - bw(g) / 2, py(g, o.p)], B = [col(g, 1) + bw(g) / 2, oy(g, o.i)]; if (u2 > 0 && u2 < 1) g.dot(g.lerp(A[0], B[0], u2), g.lerp(A[1], B[1], u2), 5, { tone: "s2" });
+          const C2 = [col(g, 1) - bw(g) / 2, oy(g, o.i)], D = [col(g, 0) + bw(g) / 2, cy(g, W)]; if (u3 > 0 && u3 < 1) g.dot(g.lerp(C2[0], D[0], u3), g.lerp(C2[1], D[1], u3), 5, { tone: "s2" }); });
+        const x0 = rx(g), w = rw(g); g.text(x0, 30, "messages towards Ana", { size: 12, bold: true, align: "left" });
+        hop1.forEach((o, k) => g.text(x0, 56 + 20 * k, `order ${o.i + 1}: ${qOf(o).toFixed(1)} × weight ${wts[k].toFixed(2)}`, { size: 11, mono: true, align: "left", alpha: u2, max: w }));
+        g.text(x0, 106, `Ana: ${Q.toFixed(2)}`, { size: 12, bold: true, align: "left", alpha: u3 }); g.text(x0, 130, `σ(1.5·(${Q.toFixed(2)} − 3)) = ${PRED.toFixed(2)}`, { size: 11.5, mono: true, align: "left", alpha: u3, max: w }); } },
+    { how: 5, title: "Test on later dates than all training dates", dur: 4,
+      text: `Training rows use $T=${T0}$ (and earlier dates); the test asks about $T=${TT}$, a moment the model has never seen, exactly as in real use. At $T=${TT}$ the answers are: ${CU.map((c, k) => `${c} ${lab(k, TT) ? "yes" : "no"}`).join(", ")}.`,
+      draw(g, p) { const x0 = 70, w = g.W - x0 - 20, X = (d) => x0 + (d / 120) * w, rh = (g.H - 80) / 3;
+        g.box(X(0), 30, X(T0) - X(0), g.H - 70, { fill: g.a("s1", 0.08), stroke: "grid", r: 4 }); g.box(X(T0), 30, X(TT) - X(T0), g.H - 70, { fill: g.a("ink2", 0.05), stroke: "grid", r: 4 });
+        g.text((X(0) + X(T0)) / 2, 20, "training: model sees days < 50", { size: 11.5, bold: true, color: "s1" }); g.text((X(T0) + X(120)) / 2, 20, "test question at T = 80", { size: 11.5, bold: true, color: "s2", alpha: g.seg(p, 0.4, 0.7) });
+        g.box(X(T0), 34, X(T0 + 30) - X(T0), 10, { fill: "s4", stroke: "s4", r: 3, alpha: 0.6 }); g.box(X(TT), 34, X(TT + 30) - X(TT), 10, { fill: "s2", stroke: "s2", r: 3, alpha: 0.6 * g.seg(p, 0.4, 0.7) });
+        CU.forEach((c, k) => { const y = 60 + (k + 0.5) * rh; g.text(x0 - 8, y, c, { size: 12, bold: true, align: "right" }); g.line([[X(0), y], [X(120), y]], { color: "grid", lw: 1 });
+          OR.filter((o) => o.c === k).forEach((o) => g.dot(X(o.d), y, 7, { tone: o.r ? (o.r > 3 ? "s3" : "s8") : "ink2" })); });
+        [T0, TT].forEach((t, k) => { g.line([[X(t), 30], [X(t), g.H - 40]], { color: "ink", lw: 2, alpha: k ? g.seg(p, 0.4, 0.7) : 1 }); g.text(X(t), g.H - 28, `T = ${t}`, { size: 11.5, bold: true, alpha: k ? g.seg(p, 0.4, 0.7) : 1 }); });
+        L.range(5).forEach((q) => g.text(X(q * 30), g.H - 12, "day " + q * 30, { size: 10.5, color: "ink2" })); } },
+  ];
+  L.flow({ title: "Watch a database become a graph and answer one prediction question", steps, height: (w) => Math.max(330, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

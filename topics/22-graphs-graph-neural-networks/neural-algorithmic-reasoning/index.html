@@ -108,5 +108,75 @@ function draw() {
   const sh = (a, i) => L.pct(curves[a][i], curves[a][i] < 0.1 ? 1 : 0); L.readout("#ro", { "training step": `${step} of ${STEPS}`, "round shown": `${r} of ${T.length - 1}`, "nodes within 5% here": L.pct(L.mean(d.map((_, v) => +(isNaN(y[v]) || bad(v) < 0.05))), 0), "error on 8 nodes: max / mean / sum": ["max", "mean", "sum"].map((a) => sh(a, 0)).join(" / "), "error on 64 nodes: max / mean / sum": ["max", "mean", "sum"].map((a) => sh(a, 3)).join(" / ") });
 }
 init(); test(); draw();
+// ---- mechanism flow: hints from Bellman–Ford, one learned round (f, max, g) up close, then the rollout on a larger graph ----
+(() => {
+  const bf = (g) => { let d = new Array(g.n).fill(NaN); d[0] = 0; const T = [d]; for (let t = 0; t < 20; t++) { const o = new Array(g.n).fill(NaN); g.dir.forEach(([u, v, w]) => { if (!isNaN(d[u]) && (isNaN(o[v]) || d[u] + w < o[v])) o[v] = d[u] + w; }); if (o.every((x, i) => x === d[i] || (isNaN(x) && isNaN(d[i])))) break; T.push((d = o)); } return T; };
+  const lay = (gr, sd) => { const n = gr.n, R = L.Random(sd); let P = L.range(n).map(() => [R.n(0, 1), R.n(0, 0.6)]); for (let it = 0; it < 250; it++) { const f = P.map((q) => [-0.01 * q[0], -0.03 * q[1]]); for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) { const dx = P[a][0] - P[b][0], dy = P[a][1] - P[b][1], q = 0.012 / (dx * dx + dy * dy + 0.005); f[a][0] += q * dx; f[a][1] += q * dy; f[b][0] -= q * dx; f[b][1] -= q * dy; } gr.E.forEach(([a, b]) => { const dx = P[a][0] - P[b][0], dy = P[a][1] - P[b][1]; f[a][0] -= 0.05 * dx; f[a][1] -= 0.05 * dy; f[b][0] += 0.05 * dx; f[b][1] += 0.05 * dy; }); P = P.map((q, i) => [q[0] + L.clamp(f[i][0], -0.1, 0.1), q[1] + L.clamp(f[i][1], -0.1, 0.1)]); } return P; };
+  const g8 = graph(8, L.Random(3)), T8 = bf(g8), P8 = lay(g8, 9);
+  // the node and round shown up close: the one with the most reached neighbours (incoming messages)
+  let best = [0, 1, -1]; for (let t = 0; t < T8.length - 1; t++) for (let v = 1; v < 8; v++) { const k = g8.dir.filter(([u, x]) => x === v && !isNaN(T8[t][u])).length + (T8[t + 1][v] !== T8[t][v] ? 10 : 0); if (k > best[2]) best = [t, v, k]; }
+  const [TT, V] = best, IN = g8.dir.filter(([u, x]) => x === V && !isNaN(T8[TT][u]));
+  const g16 = graph(16, L.Random(41)), T16 = bf(g16), p16 = lay(g16, 9);
+  const fmsg = (net, x, w) => { const [A, B] = net.W, z = L.range(H).map((h) => Math.max(0, x * A[h] + w * A[H + h] + A[2 * H + h])); return L.range(H).map((o) => B[H * H + o] + L.sum(z.map((zh, h) => zh * B[h * H + o]))); };
+  const rnd = (net, g, d) => forward(net, g.n, g.dir, d);
+  const f2 = (x) => (isNaN(x) ? "∞" : x.toFixed(2));
+  function small(g, gr, P, vals, { box, hot = -1, inL = null, r = 13, colOf = null, labels = true } = {}) {
+    const [bx, by, bw, bh] = box, xs = P.map((q) => q[0]), ys = P.map((q) => q[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const at = (i) => [bx + r + ((P[i][0] - x0) / (x1 - x0 || 1)) * (bw - 2 * r), by + r + ((P[i][1] - y0) / (y1 - y0 || 1)) * (bh - 2 * r)];
+    gr.E.forEach(([a, b, w]) => { const A = at(a), B = at(b), on = inL && inL.some(([u, v]) => (u === a && v === b) || (u === b && v === a)); g.line([A, B], { color: on ? "s1" : "ink2", lw: on ? 3 : 1.2, alpha: on ? 0.9 : 0.5 });
+      if (labels) { const m = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2]; g.dot(m[0], m[1], 10, { fill: "surface" }); g.text(m[0], m[1], w.toFixed(1), { size: 10.5, color: "ink2" }); } });
+    L.range(gr.n).forEach((i) => { const [x, y] = at(i), c = colOf ? colOf(i) : isNaN(vals[i]) ? null : "s1";
+      g.dot(x, y, r, { fill: c ? g.a(c, L.isDark() ? 0.45 : 0.3) : "surface", stroke: i === hot ? "ink" : "ink2", lw: i === hot ? 3 : 1 }); if (r >= 11) g.text(x, y, f2(vals[i]), { size: 10.5, bold: true, color: isNaN(vals[i]) ? "ink2" : "ink" }); });
+    const [sx, sy] = at(0); g.ring(sx, sy, r + 4, { tone: "ink" });
+  }
+  const lb = (g) => [10, 12, g.W * 0.44, g.H - 24], rx = (g) => g.W * 0.48, rw = (g) => g.W - g.W * 0.48 - 10;
+  const name = (u) => (u === V ? "self" : "n" + u);
+  function stack(g, p, upto) {                              // the message vectors into V, one row each, and their max
+    const net = nets.max, M = IN.map(([u, , w]) => fmsg(net, T8[TT][u], w)), cmb = L.range(H).map((o) => Math.max(...M.map((m) => m[o]))), lo = Math.min(...M.flat()), hi = Math.max(...M.flat());
+    const x0 = rx(g) + 112, w = rw(g) - 112, rh = Math.min(26, (g.H - 90) / (IN.length + 2));
+    IN.forEach(([u, , wt], k) => { const y = 34 + k * rh, a = g.seg(p, k / IN.length * 0.5, (k + 1) / IN.length * 0.5);
+      g.text(rx(g), y + rh / 2, `${name(u)}: ${f2(T8[TT][u])}+${wt.toFixed(2)}`, { size: 10.5, align: "left", alpha: a, max: 110, mono: true });
+      g.matrix(x0, y + 2, w, rh - 4, [M[k]], { lo, hi, diverge: true, alpha: a, hl: upto >= 1 ? L.range(H).filter((o) => M[k][o] === cmb[o]).map((o) => [0, o]) : [] }); });
+    return { M, cmb, lo, hi, x0, w, rh, y: 34 + IN.length * rh + 10 };
+  }
+  const steps = [
+    { how: 0, title: "Hints: run the real algorithm and record every round", dur: 4,
+      text: `Bellman–Ford on one random 8-node training graph, start ringed. After each round every node holds its shortest distance using at most that many links. These ${T8.length} states are the hints.`,
+      draw(g, p) { const k = Math.min(T8.length - 1, Math.floor(g.seg(p, 0, 0.9) * T8.length)); small(g, g8, P8, T8[k], { box: lb(g) });
+        const x0 = rx(g), w = rw(g), cw = (w - 30) / T8.length, rh = Math.min(26, (g.H - 40) / 9); g.text(x0, 16, "hint table: distance after round t", { size: 12, bold: true, align: "left", max: w });
+        L.range(T8.length).forEach((t) => g.text(x0 + 30 + (t + 0.5) * cw, 36, "t=" + t, { size: 10.5, color: "ink2", alpha: t <= k ? 1 : 0.3 }));
+        L.range(8).forEach((v) => { const y = 36 + (v + 1) * rh; g.text(x0 + 4, y, String(v), { size: 11, bold: true, align: "left" }); L.range(k + 1).forEach((t) => g.text(x0 + 30 + (t + 0.5) * cw, y, f2(T8[t][v]), { size: 10.5, mono: !isNaN(T8[t][v]), color: isNaN(T8[t][v]) ? "ink2" : "ink" })); }); } },
+    { how: 1, title: `Message: f turns (value, length) into a vector`, dur: 4,
+      text: `Up close: node ${V} in round ${TT + 1}, with ${IN.length} incoming messages${IN.some(([u]) => u === V) ? " (one is its own value, link length 0)" : " from reached neighbours"}. The small network $f$ reads the sender's value and the link length and outputs 8 numbers (blue +, orange −).`,
+      draw(g, p) { small(g, g8, P8, T8[TT], { box: lb(g), hot: V, inL: IN }); g.text(rx(g), 16, `messages into node ${V}: f(value, length)`, { size: 12, bold: true, align: "left", max: rw(g) }); stack(g, p, 0); } },
+    { how: 2, title: "Combine: the maximum of each of the 8 numbers", dur: 3.5,
+      text: "The messages are merged position by position. With the maximum, each of the 8 numbers comes from one message (outlined); their order does not matter. Mean or sum would blend all of them instead.",
+      draw(g, p) { small(g, g8, P8, T8[TT], { box: lb(g), hot: V, inL: IN }); g.text(rx(g), 16, "combine by maximum", { size: 12, bold: true, align: "left" }); const s = stack(g, 1, 1), u = g.seg(p, 0.2, 0.7);
+        g.text(rx(g), s.y + s.rh / 2, "max", { size: 11.5, bold: true, align: "left", alpha: u }); g.matrix(s.x0, s.y + 2, s.w, s.rh - 4, [s.cmb], { lo: s.lo, hi: s.hi, diverge: true, alpha: u }); } },
+    { how: 3, title: "Update: g turns the vector into the new value", dur: 4,
+      text: `A linear layer $g$ maps the 8 combined numbers to one number: the new value of node ${V}. The algorithm itself would compute the minimum of (value + length) over the messages. Compare the two.`,
+      draw(g, p) { small(g, g8, P8, T8[TT], { box: lb(g), hot: V, inL: IN }); const s = stack(g, 1, 1), out = rnd(nets.max, g8, T8[TT])[V], truthV = T8[TT + 1][V], u = g.seg(p, 0.2, 0.6);
+        g.text(rx(g), 16, "update", { size: 12, bold: true, align: "left" }); g.text(rx(g), s.y + s.rh / 2, "max", { size: 11.5, bold: true, align: "left" }); g.matrix(s.x0, s.y + 2, s.w, s.rh - 4, [s.cmb], { lo: s.lo, hi: s.hi, diverge: true });
+        const y = s.y + s.rh + 18; g.arrow(s.x0 + s.w / 2, s.y + s.rh, s.x0 + s.w / 2, y + 6, { p: u }); g.text(rx(g), y + 22, `network: ${out.toFixed(3)}`, { size: 12.5, bold: true, align: "left", color: "s1", alpha: u });
+        g.text(rx(g), y + 44, `algorithm: min(value + length) = ${truthV.toFixed(3)}`, { size: 12, align: "left", alpha: g.seg(p, 0.5, 0.8), max: rw(g) }); g.text(rx(g), y + 64, `(network after ${step} training steps)`, { size: 10.5, color: "ink2", align: "left", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 4, title: "Train: one network round should equal one algorithm round", dur: 4,
+      text: "The same $f$, max and $g$ run at every node. The loss compares the network's round with the next hint, node by node, squared. Training (the lab's ▶ Train) does this on many random 8-node graphs and nudges $f$ and $g$.",
+      draw(g, p) { const pr = rnd(nets.max, g8, T8[TT]), y = T8[TT + 1], top = Math.max(...y.filter(isFinite), ...pr.filter(isFinite)) * 1.1; small(g, g8, P8, pr, { box: lb(g), hot: V });
+        const x0 = rx(g), w = rw(g), bh = g.H - 90, bw = w / 8; g.text(x0, 16, `round ${TT} → ${TT + 1}, all 8 nodes`, { size: 12, bold: true, align: "left" });
+        L.range(8).forEach((v) => { const u = g.seg(p, v / 10, v / 10 + 0.3), hy = isNaN(y[v]) ? 0 : (bh * y[v]) / top, hp = isNaN(pr[v]) ? 0 : (bh * Math.max(0, pr[v])) / top, X = x0 + v * bw;
+          g.box(X + 3, 40 + bh - hy, bw / 2 - 4, hy, { fill: "ink2", stroke: "ink2", r: 2, alpha: 0.6 }); g.box(X + bw / 2, 40 + bh - hp * u, bw / 2 - 4, hp * u, { fill: "s1", stroke: "s1", r: 2 }); g.text(X + bw / 2, 52 + bh, String(v), { size: 10.5, color: "ink2" }); });
+        const ok = L.range(8).filter((v) => !isNaN(y[v]) && !isNaN(pr[v])), mse = L.mean(ok.map((v) => (pr[v] - y[v]) ** 2));
+        g.text(x0, g.H - 14, `grey: next hint, blue: network · squared error ${mse.toFixed(4)}`, { size: 11, align: "left", alpha: g.seg(p, 0.6, 0.9), max: w }); } },
+    { how: 5, title: "New, larger graph: feed the output back in, round after round", dur: 5.5,
+      text: `A 16-node graph, twice the training size: the trained round is applied again and again to its own output. Values spread from the start one link per round. Green: within 5% of the true distance, red: off by 30% or more.`,
+      draw(g, p) { const R = T16.length - 1, k = Math.min(R, Math.floor(g.seg(p, 0, 0.9) * (R + 1))); let d = new Array(16).fill(NaN); d[0] = 0; for (let t = 0; t < k; t++) d = rnd(nets.max, g16, d);
+        const y = T16[k], size = L.mean(T16[R].map(Math.abs)), err = (v) => Math.abs(d[v] - y[v]) / size;
+        small(g, g16, p16, d, { box: [10, 12, g.W * 0.66, g.H - 24], r: 12, labels: false, colOf: (v) => (isNaN(y[v]) ? null : err(v) < 0.05 ? "s3" : err(v) > 0.3 ? "s8" : "s4") });
+        const x0 = g.W * 0.7, w = g.W - x0 - 10, okN = L.range(16).filter((v) => !isNaN(y[v]) && err(v) < 0.05).length, reach = y.filter((x) => !isNaN(x)).length;
+        g.text(x0, 20, `round ${k} of ${R}`, { size: 12.5, bold: true, align: "left" }); g.text(x0, 44, `reached: ${reach} of 16`, { size: 12, align: "left" }); g.text(x0, 66, `within 5%: ${okN} of ${reach}`, { size: 12, align: "left" });
+        g.wrap(x0, 90, ui.v.task === "short" ? `network after ${step} training steps; numbers in nodes: its values` : "note: the lab is set to averaging, so this network learned averaging", w, { size: 10.5, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a graph network learn and run one Bellman–Ford round at a time", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

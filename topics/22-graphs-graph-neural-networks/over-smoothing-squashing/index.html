@@ -113,5 +113,69 @@ function draw() {
   L.readout("#ro", { layers: l, "differences left": pc(left(F1[l])), "sender's share": h1[l] > 1e-9 ? pc(h1[l]) : "0 (out of reach)", "distance": `${hops(recv, E)[send]} hops`, "effective resistance": L.fmt(resist(Lp, recv, send), 2), "spectral gap λ₂": L.fmt(1 - S1.mu[1], 3) });
 }
 build(); draw();
+// ---- mechanism flow: repeated averaging on the lab's default graph (two groups, one bridge), smoothing then squashing ----
+(() => {
+  const B = base("two"), N2 = B.m, P2 = B.p, E2 = B.e;
+  const Ahat = (e) => { const A = L.eye(N2); e.forEach(([a, b]) => (A[a][b] = A[b][a] = 1)); const d = A.map(L.sum); return { A: A.map((r, i) => r.map((v, j) => v / Math.sqrt(d[i] * d[j]))), d }; };
+  const { A: A1, d: D1 } = Ahat(E2), ev = L.eigSym(A1), ord = L.range(N2).sort((a, b) => ev.values[b] - ev.values[a]), MU = ord.map((k) => ev.values[k]), U1 = ev.vectors.map((r) => r[ord[0]]);
+  const leftL = (l, a = 0) => { let f = MU.map(() => 1); for (let q = 0; q < l; q++) f = MU.map((m, k) => (1 - a) * m * f[k] + a); return L.mean(f.slice(1).map((v) => v * v)); };
+  const mv = (A, x) => A.map((r) => L.sum(r.map((v, j) => v * x[j])));
+  const R = L.Random(3), X = L.range(N2).map(() => 2 * R.u() - 1), HS = [X]; for (let l = 1; l <= 40; l++) HS.push(mv(A1, HS[l - 1]));
+  const diff = (h) => { const c = L.sum(h.map((v, i) => v * U1[i])); return h.map((v, i) => v - c * U1[i]); }, D0 = Math.max(...diff(X).map(Math.abs));
+  const hopsF = (s, e) => { const d = new Array(N2).fill(99), Q = [s]; d[s] = 0; while (Q.length) { const v = Q.shift(); e.forEach(([a, b]) => { const u = a === v ? b : b === v ? a : -1; if (u >= 0 && d[u] === 99) { d[u] = d[v] + 1; Q.push(u); } }); } return d; };
+  const RECV = L.argmin(P2.map((p) => p[0])), HOP = hopsF(RECV, E2), SEND = L.argmax(HOP), DIST = HOP[SEND];
+  const rows = (A) => { const r = [L.range(N2).map((i) => +(i === RECV))]; for (let l = 1; l <= 12; l++) r.push(mv(A, r[l - 1])); return r; };
+  const RW = rows(A1), share = (r) => r[SEND] / L.sum(r);
+  // rewiring: the one new edge that lowers the total effective resistance most (as in the lab)
+  const K = L.zeros(N2, N2); E2.forEach(([a, b]) => { K[a][a]++; K[b][b]++; K[a][b]--; K[b][a]--; }); const ek = L.eigSym(K), Lp = L.zeros(N2, N2);
+  ek.values.forEach((v, k) => { if (v > 1e-9) for (let i = 0; i < N2; i++) for (let j = 0; j < N2; j++) Lp[i][j] += (ek.vectors[i][k] * ek.vectors[j][k]) / v; });
+  let NEW = null, bs = -1; const has = new Set(E2.map(([a, b]) => Math.min(a, b) * N2 + Math.max(a, b)));
+  for (let i = 0; i < N2; i++) for (let j = i + 1; j < N2; j++) { if (has.has(i * N2 + j)) continue; let s = 0; for (let k = 0; k < N2; k++) s += (Lp[k][i] - Lp[k][j]) ** 2; s /= 1 + Lp[i][i] + Lp[j][j] - 2 * Lp[i][j]; if (s > bs + 1e-12) { bs = s; NEW = [i, j]; } }
+  const RW2 = rows(Ahat([...E2, NEW]).A);
+  const pc = (v) => (v >= 1e-3 ? (100 * v).toFixed(v < 0.1 ? 2 : 1) + "%" : (100 * v).toPrecision(2) + "%");
+  const at = (g, i) => { const w = g.W * 0.6 - 20, h = g.H - 24, s = Math.min(w / 3.2, h / 2.2); return [10 + w / 2 + P2[i][0] * s, 12 + h / 2 - P2[i][1] * s]; };
+  function net(g, colOf, { extra = null, ringR = false, hl = null } = {}) {
+    E2.forEach(([a, b]) => { const br = (a < 14) !== (b < 14); g.line([at(g, a), at(g, b)], { color: br ? "ink" : "ink2", lw: br ? 3 : 1, alpha: br ? 0.9 : 0.55 }); });
+    if (extra) g.line([at(g, extra[0]), at(g, extra[1])], { color: "s3", lw: 2.6, dash: [6, 4] });
+    if (hl) hl.forEach((u) => g.line([at(g, RECV), at(g, u)], { color: "s1", lw: 3 }));
+    L.range(N2).forEach((i) => { const [x, y] = at(g, i); g.dot(x, y, 8, { fill: colOf(i), stroke: "ink2", lw: 1 }); });
+    if (ringR) { const [x, y] = at(g, RECV), [sx, sy] = at(g, SEND); g.ring(x, y, 13, { tone: "s1", lw: 3 }); g.ring(sx, sy, 13, { tone: "s2", lw: 3 }); }
+  }
+  const dcol = (g, v) => (v >= 0 ? g.a("s1", Math.min(1, v) * 0.9 + 0.04) : g.a("s2", Math.min(1, -v) * 0.9 + 0.04));
+  const hcol = (r) => { const tot = L.sum(r), mx = Math.max(...r.map((v, i) => (i === RECV ? 0 : v)), 1e-12); return (i) => (r[i] / tot < 1e-9 ? "surface" : L.rgbStr(L.seq(0.05 + 0.8 * Math.min(1, Math.sqrt(r[i] / mx))))); };
+  const NB = L.range(N2).filter((j) => A1[RECV][j] > 0), rx = (g) => g.W * 0.62, rw = (g) => g.W - g.W * 0.62 - 10;
+  const curve = (g, x0, y0, w, h, f, upto, tone, lo = -4) => { const pts = L.range(upto + 1).map((l) => [x0 + (l / 40) * w, y0 + (Math.max(lo, Math.log10(Math.max(1e-12, f(l)))) / lo) * h]); g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); g.line(pts, { color: tone, lw: 2.4 }); return pts[pts.length - 1]; };
+  const steps = [
+    { how: 0, title: "One layer: every node becomes a weighted average", dur: 4,
+      text: `The lab's graph: two groups of 14 joined by one bridge (thick). Each node starts with a random number (blue +, orange −). One layer replaces it by $\\sum_u \\hat A_{vu}h_u$ over itself and its neighbours, weights $1/\\sqrt{d_vd_u}$.`,
+      draw(g, p) { const u = g.seg(p, 0.3, 0.8), h = HS[0].map((v, i) => g.lerp(v, HS[1][i], u)); net(g, (i) => dcol(g, diff(h)[i] / D0), { hl: NB.filter((j) => j !== RECV) });
+        const [x, y] = at(g, RECV); g.ring(x, y, 13, { tone: "ink", lw: 2.5 }); const x0 = rx(g), w = rw(g); g.text(x0, 18, "new value of the ringed node", { size: 12, bold: true, align: "left", max: w });
+        NB.forEach((j, k) => g.text(x0, 42 + k * 20, `${A1[RECV][j].toFixed(2)} × ${HS[0][j] >= 0 ? " " : ""}${HS[0][j].toFixed(2)}${j === RECV ? "  (itself)" : ""}`, { size: 11, mono: true, align: "left", alpha: g.seg(p, 0.1 * k, 0.1 * k + 0.2) }));
+        g.text(x0, 50 + NB.length * 20, `= ${HS[1][RECV].toFixed(2)}`, { size: 12, mono: true, bold: true, align: "left", alpha: u }); } },
+    { how: 1, title: "Stack layers: the differences shrink", dur: 5.5,
+      text: `Repeating the layer is $\\hat{\\mathbf A}^L\\mathbf X$. Colour shows how much each node differs from the common state, which fades. The slowest pattern shrinks by $1-\\lambda_2=${MU[1].toFixed(3)}$ per layer. Left after 12 layers: ${pc(leftL(12))} (averaged over random inputs).`,
+      draw(g, p) { const l = Math.round(g.seg(p, 0, 0.95) * 40); net(g, (i) => dcol(g, diff(HS[l])[i] / D0)); const x0 = rx(g), w = rw(g);
+        g.text(x0, 18, `layers L = ${l}`, { size: 12.5, bold: true, align: "left" }); g.text(x0, 40, `differences left: ${pc(leftL(l))}`, { size: 12, align: "left", color: "s1" });
+        const end = curve(g, x0 + 6, 60, w - 12, g.H - 96, (q) => leftL(q), l, "s1"); g.dot(end[0], end[1], 4.5, { tone: "s1" }); g.text(x0 + 6, g.H - 24, "0", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w - 6, g.H - 24, "40 layers", { size: 10.5, color: "ink2", align: "right" }); g.text(x0 + 10, 66, "100%", { size: 10.5, color: "ink2", align: "left" }); } },
+    { how: 2, title: "Influence: the walks from sender to receiver", dur: 5,
+      text: `How much the receiver (blue ring) hears of every node after $L$ layers is the row $(\\hat{\\mathbf A}^L)_{v\\cdot}$: all walks of length $L$. The sender (orange ring) is ${DIST} hops away, so it gets exactly 0 until $L=${DIST}$.`,
+      draw(g, p) { const l = Math.min(DIST, 1 + Math.floor(g.seg(p, 0, 0.95) * DIST)); net(g, hcol(RW[l]), { ringR: true }); const x0 = rx(g);
+        g.text(x0, 18, `layers L = ${l}`, { size: 12.5, bold: true, align: "left" }); L.range(DIST).forEach((q) => g.text(x0, 44 + q * 21, `L = ${q + 1}: sender's share ${RW[q + 1][SEND] > 1e-12 ? pc(share(RW[q + 1])) : "0"}`, { size: 11.5, align: "left", alpha: q < l ? 1 : 0.25, bold: q === l - 1 })); } },
+    { how: 3, title: "Squashing: everything from the far side crosses one bridge", dur: 4.5,
+      text: `At $L=${DIST}$ the sender's share is ${pc(share(RW[DIST]))}, although an equal share would be ${pc(1 / N2)}: its message is mixed with its whole group and has to pass the one bridge. At 12 layers it is ${pc(share(RW[12]))}, but only ${pc(leftL(12))} of the differences are left.`,
+      draw(g, p) { const r = RW[DIST], tot = L.sum(r), own = L.sum(r.filter((_, i) => i < 14)) / tot, oth = L.sum(r.filter((_, i) => i >= 14)) / tot; net(g, hcol(r), { ringR: true }); const x0 = rx(g), w = rw(g), u = g.seg(p, 0.1, 0.7);
+        g.text(x0, 18, `what the receiver hears, L = ${DIST}`, { size: 12, bold: true, align: "left", max: w });
+        [["own group", own, "s1"], ["other group", oth, "ink2"], ["the sender", share(r), "s2"], ["equal share", 1 / N2, "s3"]].forEach(([lab, v, tone], k) => { const y = 44 + k * 38; g.text(x0, y, lab, { size: 11.5, align: "left" });
+          g.box(x0, y + 8, Math.max(2, (w - 60) * v * u), 12, { fill: tone, stroke: tone, r: 3 }); g.text(x0 + Math.max(2, (w - 60) * v * u) + 6, y + 14, pc(v), { size: 11, bold: true, align: "left" }); }); } },
+    { how: 4, title: "Remedies: an extra edge, or a residual link", dur: 5,
+      text: `Rewiring adds the edge that lowers the resistance most (dashed): the sender's share at $L=${DIST}$ rises from ${pc(share(RW[DIST]))} to ${pc(share(RW2[DIST]))}. A residual link $\\alpha=0.2$ keeps ${pc(leftL(40, 0.2))} of the differences at 40 layers (${pc(leftL(40))} without).`,
+      draw(g, p) { net(g, hcol(RW2[DIST]), { ringR: true, extra: NEW }); const x0 = rx(g), w = rw(g); g.text(x0, 18, "two different repairs", { size: 12, bold: true, align: "left" });
+        g.text(x0, 44, `+1 edge: sender ${pc(share(RW[DIST]))} → ${pc(share(RW2[DIST]))}`, { size: 11.5, align: "left", color: "s2", max: w });
+        g.text(x0, 70, "differences left, residual α:", { size: 11.5, align: "left", alpha: g.seg(p, 0.3, 0.5) }); const u = g.seg(p, 0.35, 0.95), l = Math.round(u * 40);
+        const e1 = curve(g, x0 + 6, 86, w - 12, g.H - 120, (q) => leftL(q), l, "s1"), e2 = curve(g, x0 + 6, 86, w - 12, g.H - 120, (q) => leftL(q, 0.2), l, "s3");
+        if (u > 0) { g.text(e1[0] - 4, e1[1] - 9, "α = 0", { size: 10.5, color: "s1", align: "right" }); g.text(e2[0] - 4, e2[1] - 9, "α = 0.2", { size: 10.5, color: "s3", align: "right" }); } } },
+  ];
+  L.flow({ title: "Watch repeated averaging blur the nodes and squash a far message", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
