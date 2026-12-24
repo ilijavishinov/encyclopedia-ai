@@ -445,7 +445,7 @@
   G("attention sink", "Early tokens (often the first) that soak up a lot of attention by default; keeping them in the cache lets models stream past their window.", "gated-attention");
   G("PagedAttention|vLLM", "Storing the KV cache in fixed-size pages (like virtual memory) to avoid fragmentation and share prefixes between requests.", "continuous-batching");
   G("HBM|SRAM|memory bandwidth", "GPU memory tiers: large but slower high-bandwidth memory (HBM) vs. tiny, very fast on-chip SRAM. Moving data between them often dominates run time.", "flash-attention");
-  G("random features", "Random projections whose dot products approximate a kernel (e.g. the softmax kernel in Performers), turning a kernel method into a linear one.", "linear-attention");
+  G("random features", "Random projections whose dot products approximate a kernel (e.g. the softmax kernel in Performers), turning a kernel method into a linear one.", "random-fourier-features");
   G("over-smoothing", "In deep GNNs, repeated neighbour averaging makes all node representations converge to the same vector, erasing class differences.", "over-smoothing-squashing");
   G("adjacency matrix", "A matrix A with A_ij = 1 if nodes i and j are connected (or the edge weight), 0 otherwise.", "graph-matrices");
   G("Hebbian learning|Hebbian", "\"Neurons that fire together wire together\": strengthen a connection in proportion to the correlation of the two units' activity.", "hopfield");
@@ -953,7 +953,7 @@
   G("pose", "The position, orientation (and possibly scale) of an object or part relative to a reference frame.", "capsule-networks");
   G("equivariance|equivariant", "A representation is equivariant when transforming the input (shift, rotate) transforms the representation in a matching way, instead of leaving it unchanged (invariance).", "equivariant-networks");
   G("invariance|invariant", "A representation is invariant when it stays the same under a transformation of the input, such as a small shift.", "capsule-networks");
-  G("random Fourier features", "A random cosine embedding whose dot products approximate a Gaussian kernel, turning \"closeness\" of points into near-1 dot products.", "capsule-networks");
+  G("random Fourier features", "A random cosine embedding whose dot products approximate a Gaussian kernel, turning \"closeness\" of points into near-1 dot products.", "random-fourier-features");
   G("adjoint method|adjoint sensitivity", "Computing gradients of a loss through an ODE solution by solving a second ODE backwards in time, using constant memory.", "neural-odes");
   G("homeomorphism", "A continuous, invertible deformation with a continuous inverse; it can stretch and bend space but never tear it or glue parts together.", "neural-odes");
   G("augmented neural ODE", "A neural ODE whose state is padded with extra zero dimensions, giving the flow room to move points around each other.", "neural-odes");
@@ -1906,7 +1906,7 @@
   G("out-of-fold prediction|out-of-fold predictions", "The prediction for a row made by a model that was trained without the fold containing that row, so it is as honest as a test prediction.", "stacking-blending");
   G("meta-model|metamodel", "In stacking, the second-level model whose inputs are the predictions of the base models.", "stacking-blending");
   G("hard voting|hard vote|majority voting", "Combining classifiers by counting their predicted labels: the class named most often wins.", "voting-averaging");
-  G("forecast combination puzzle|equal average", "The repeated finding that a plain average of forecasts is hard to beat with estimated weights, because the weights themselves are noisy.", "voting-averaging");
+  G("forecast combination puzzle|equal average", "The repeated finding that a plain average of forecasts is hard to beat with estimated weights, because the weights themselves are noisy.", "forecast-combinations");
 
   G("Wasserstein distance|Wasserstein|earth mover's distance", "The smallest average distance that probability mass must be moved to turn one distribution into another; unlike KL it knows how far apart things are.", "optimal-transport");
   G("optimal transport|transport plan", "The problem of moving one distribution onto another at the least total cost (mass times distance); the solution says which mass goes where.", "optimal-transport");
@@ -2996,7 +2996,7 @@
   G("QK-norm|QK normalization|query-key normalization", "Rescaling queries and keys to a fixed size before they are multiplied, so that attention logits stay bounded however large the weights grow.", "loss-spikes");
   G("z-loss", "A small extra loss, a constant times (log Z) squared, that keeps the normaliser of the softmax near 1 and stops the output logits from drifting.", "loss-spikes");
   G("soft-capping|logit soft-capping", "Squeezing logits smoothly below a maximum c with c times tanh(z/c).", "loss-spikes");
-  G("edge of stability", "The finding that during training the largest curvature rises until it hovers around 2 divided by the learning rate, the limit of stable gradient descent.", "loss-spikes");
+  G("edge of stability", "The finding that during training the largest curvature rises until it hovers around 2 divided by the learning rate, the limit of stable gradient descent.", "edge-of-stability");
   G("attention logit|attention logits", "The score of a query with a key before the softmax turns the scores into attention weights.", "loss-spikes");
   G("model merging|weight merging", "Combining the weights of several trained networks into one network by arithmetic alone, without further training.", "model-merging");
   G("task vector|task vectors", "The weights after fine-tuning minus the weights before: everything a network changed to learn one task.", "model-merging");
@@ -3856,11 +3856,32 @@
   G("ε-constraint method|epsilon-constraint method", "Turning a multi-objective problem into single-objective ones: minimise one objective subject to caps on the others, then vary the caps. It can reach every Pareto-optimal point.", "multi-objective-optimization");
   G("weighted-sum scalarization|weighted sum method|weighted-sum method|linear scalarization", "Minimising a weighted sum of the objectives. Each weight gives a Pareto-optimal point, but parts of a front that bend inwards (non-convex) are never found.", "multi-objective-optimization");
   G("multi-objective optimization|multiobjective optimization|multi-objective optimisation|multi-criteria optimization", "Optimising several conflicting objectives at once; the answer is a set of trade-offs (the Pareto front) instead of a single best point.", "multi-objective-optimization");
+  G("neural collapse", "The end state of a classifier trained past zero training error: last-layer features shrink onto their class means, the means spread into a symmetric simplex and the class weights point at them.", "neural-collapse");
+  G("unconstrained features model|unconstrained feature model|layer-peeled model", "A toy model of a deep classifier in which the last-layer features are free parameters trained together with the class weights, on the grounds that a big network can produce any features it wants.", "neural-collapse");
+  G("simplex equiangular tight frame|simplex ETF", "K vectors of equal length, summing to zero, with every pair at the same angle (cosine −1/(K−1)): the most spread-out arrangement of K directions, e.g. an equilateral triangle or a regular tetrahedron.", "neural-collapse");
+  G("terminal phase of training", "The stretch of training after the training error has reached zero, during which the loss keeps falling.", "neural-collapse");
+  G("minority collapse", "With strongly imbalanced classes, the classifier vectors of the rare classes are squeezed toward each other, which hurts accuracy on exactly those classes.", "neural-collapse");
+  G("nearest class mean|nearest-class-mean|nearest class centre", "A classifier that assigns an input to the class whose mean feature vector is closest.", "neural-collapse");
   G("submodular function|submodularity|submodular set function", "A score of sets with diminishing returns: adding an item to a set never helps more than adding it to a smaller subset. Coverage, facility location and mutual information of sensors are examples.", "submodular-optimization");
   G("lazy greedy|lazy greedy algorithm|accelerated greedy", "Greedy selection that keeps earlier marginal gains in a priority queue as upper bounds and re-evaluates only the top candidate; for submodular scores it picks the same set with far fewer evaluations (Minoux, 1978).", "submodular-optimization");
   G("marginal gain|marginal gains", "What adding one item to the current set increases the score by: f(S ∪ {s}) − f(S).", "submodular-optimization");
   G("facility location function|facility location objective|facility location problem", "Score of a set of sites: every demand point is served by its most similar chosen site, and the similarities are summed. It is monotone submodular.", "submodular-optimization");
   G("maximum coverage problem|maximum coverage|max coverage", "Choose k sets so that their union covers as many elements as possible. NP-hard; greedy reaches at least 1 − 1/e of the optimum, and nothing in polynomial time does better unless P = NP.", "submodular-optimization");
   G("greedy algorithm|greedy algorithms|greedy selection", "Building a solution one step at a time, always taking the choice that looks best right now and never undoing it. For monotone submodular scores under a size budget it is provably within 1 − 1/e of the optimum.", "submodular-optimization");
+  G("progressive sharpening", "The rise of the largest Hessian eigenvalue (the sharpness) during full-batch training of a neural network, until it reaches 2 divided by the learning rate.", "edge-of-stability");
+  G("self-stabilization|self-stabilisation", "The mechanism that keeps gradient descent at the edge of stability: oscillating along the sharpest direction pushes the weights toward lower curvature, so the sharpness falls back to about 2 divided by the learning rate.", "edge-of-stability");
+  G("top Hessian eigenvalue|largest Hessian eigenvalue|largest eigenvalue of the Hessian", "The curvature of the loss along its steepest-curving direction (often called sharpness); gradient descent with learning rate η is stable along that direction only if it is below 2/η.", "edge-of-stability");
+  G("catapult mechanism|catapult phase", "Early in training with a large learning rate, the loss first shoots up and then the network lands in a flatter region that tolerates that learning rate.", "edge-of-stability");
+  G("shift-invariant kernel|stationary kernel|translation-invariant kernel", "A kernel that depends only on the difference of its two inputs, k(x − x′), such as the RBF kernel; by Bochner's theorem it is an average of waves.", "random-fourier-features");
+  G("Fastfood", "A cheaper version of random Fourier features (2013) that replaces the dense random frequency matrix by products of structured matrices, so features cost D log d instead of D·d operations.", "random-fourier-features");
+  G("landmark points|Nyström landmarks", "The few data points a Nyström approximation uses as references: every point is described by its kernel values to them.", "random-fourier-features");
+  G("forecast combination|forecast combinations|combining forecasts|combined forecast", "A weighted average of forecasts of the same quantity from different methods; because their errors partly cancel, it is usually more accurate than the individual forecasts.", "forecast-combinations");
+  G("Bates–Granger weights|Bates-Granger weights|Bates–Granger formula", "The weights that minimise the mean squared error of a combination of forecasts, computed from the forecasts' error variances and covariances.", "forecast-combinations");
+  G("FFORMA", "Feature-based forecast model averaging (2020): a meta-model learns, from features of each time series, how to weight a set of standard forecasting methods; second in the M4 competition.", "forecast-combinations");
+  G("dynamic regression|regression with ARIMA errors|ARIMAX", "A regression of a series on external drivers (prices, adverts, weather, possibly lagged) whose leftover error is modelled as an ARIMA process instead of being treated as independent noise.", "dynamic-regression");
+  G("distributed lag|distributed lags|distributed lag model|Almon lag", "A regression in which a driver affects the target over several periods, with one coefficient (lag weight) for each delay; the Almon version forces the lag weights onto a smooth polynomial.", "dynamic-regression");
+  G("quasi-differencing|quasi-differenced|quasi-difference", "Replacing each value by itself minus φ times the previous value, which turns errors that follow an AR(1) process with coefficient φ into independent ones (the trick behind Cochrane–Orcutt).", "dynamic-regression");
+  G("transfer function model|transfer function models", "A time-series model in which a driver passes through a set of lag weights (a filter) into the target, with an ARIMA model for the remaining noise.", "dynamic-regression");
+  G("dynamic harmonic regression|Fourier terms", "Seasonality captured by sine and cosine pairs at the seasonal frequency and its multiples, used as regressors next to ARMA errors; it handles long or several seasonal periods better than a seasonal ARIMA.", "dynamic-regression");
   window.GLOSSARY = out;
 })();
