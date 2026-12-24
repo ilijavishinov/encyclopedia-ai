@@ -94,5 +94,80 @@ function draw() {
   const s = scores(); L.readout("#ro", { "tokens read": t, "surprise, last 20 tokens": L.fmt(L.mean(sur.slice(-20)), 2), "error on old keys: window": L.fmt(s[0], 3), "error on old keys: memory": L.fmt(s[1], 3), "memory size": ui.v.mem === "deep" ? `${3 * H} weights` : "2 weights" });
 }
 init(); draw();
+
+// ---- mechanism flow: a copy of the lab's starting memory (same seed and settings) reads its first 400 tokens; one write is taken apart ----
+(() => {
+  const TH = 0.08, ETA = 0.5, AL = 0.002, LR = TH * (1 - ETA), q = 1 / Math.sqrt(H), TD = 130, SNAP = [0, 20, 80, 160, 400];
+  const R0 = L.Random(31), a = L.range(H).map(() => (R0.u() < 0.5 ? -1 : 1) * (6 + 12 * R0.u()));
+  const Wm = { a, b: a.map((v, i) => -v * ((2.2 * (i + R0.u())) / H - 1.1)), o: a.map(() => R0.n(0, 0.01)) }, Sm = { a: a.map(() => 0), b: a.map(() => 0), o: a.map(() => 0) };
+  const rec = (k) => { let s = 0; for (let i = 0; i < H; i++) s += Math.tanh(k * Wm.a[i] + Wm.b[i]) * Wm.o[i]; return s * q; };
+  const curve = () => XS.map(rec), KS = [], VS = [], SU = [], CUR = {}; let D = null;
+  for (let t = 0; t <= 400; t++) {
+    if (SNAP.includes(t)) CUR[t] = curve(); if (t === 400) break;
+    const k = -1 + 2 * ((t % ROUND) / (ROUND - 1)) + R0.n(0, 0.02), v = story(k, 0) + R0.n(0, 0.03); KS.push(k); VS.push(v);
+    const guess = rec(k), e = 2 * (guess - v), gO = [], sOld = Sm.o.slice(); let g2 = 0;
+    if (t === TD) D = { k, v, guess, before: curve() };
+    for (let i = 0; i < H; i++) { const h = Math.tanh(k * Wm.a[i] + Wm.b[i]), d = e * Wm.o[i] * (1 - h * h) * q, go = e * h * q; Wm.o[i] *= 1 - AL;
+      for (const [w, s, gg] of [[Wm.a, Sm.a, d * k], [Wm.b, Sm.b, d], [Wm.o, Sm.o, go]]) { g2 += gg * gg; s[i] = ETA * s[i] - LR * gg; w[i] += s[i]; } gO.push(go); }
+    SU.push(Math.sqrt(g2)); if (t === TD) Object.assign(D, { gO, sOld, sNew: Sm.o.slice(), sur: Math.sqrt(g2), after: curve() });
+  }
+  const win = (k, n) => { let s = 0, z = 1e-12, m = 0; for (let i = Math.max(0, n - WIN); i < n; i++) { const w = Math.exp(-(((k - KS[i]) / 0.05) ** 2) / 2); s += w * VS[i]; z += w; m = Math.max(m, w); } return m > 0.002 ? s / z : 0; };
+  const WINC = XS.map((k) => win(k, 400)), err = (c) => Math.sqrt(L.mean(XS.map((k, i) => (c[i] - story(k, 0)) ** 2)));
+  function panel(g, { x = 50, y = 22, w, h } = {}) { w ??= g.W * 0.5 - 60; h ??= g.H - 56; const X = (k) => x + ((k + 1) / 2) * w, Y = (v) => y + h / 2 - (v / 1.45) * (h / 2);
+    g.box(x, y, w, h, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); g.line(XS.map((k) => [X(k), Y(story(k, 0))]), { color: "ink2", lw: 1.3, dash: [2, 4] });
+    g.text(x + w / 2, y + h + 12, "key (what is asked)", { size: 10.5, color: "ink2" }); g.text(x - 6, y + 8, "value", { size: 10.5, color: "ink2", align: "right" }); return { X, Y, x, y, w, h }; }
+  const crv = (g, P, c, o = {}) => g.line(XS.map((k, i) => [P.X(k), P.Y(L.clamp(c[i], -1.45, 1.45))]), { color: "s1", lw: 2.6, ...o });
+  function vb(g, x, y, w, h, vals, tone, { lim, alpha = 1, label } = {}) { lim ??= Math.max(...vals.map(Math.abs), 1e-12); const bw = w / vals.length, z = y + h / 2; g.line([[x, z], [x + w, z]], { color: "axis", lw: 1 });
+    vals.forEach((v, k) => { const bh = (v / lim) * (h / 2); g.box(x + k * bw + 0.5, bh > 0 ? z - bh : z, Math.max(1, bw - 1), Math.max(1, Math.abs(bh)), { fill: tone, stroke: tone, r: 0, lw: 0, alpha }); });
+    if (label) g.text(x, y - 4, label, { size: 11, align: "left", color: "ink2", alpha }); }
+  const rx = (g) => g.W * 0.5 + 10, rw = (g) => g.W * 0.5 - 26;
+  const steps = [
+    { how: 0, title: "Each token brings a key and a value", dur: 4,
+      text: `The lab's toy story: a token's key is a number from −1 to 1 and its value is the story's answer there (dashed curve). Keys sweep across the range every ${ROUND} tokens. Here the first 80 tokens arrive.`,
+      draw(g, p) { const P = panel(g), n = Math.floor(g.seg(p, 0, 0.9) * 80); for (let i = 0; i < n; i++) g.dot(P.X(KS[i]), P.Y(VS[i]), i === n - 1 ? 5 : 2.8, { tone: i === n - 1 ? "s2" : "ink2", alpha: i === n - 1 ? 1 : 0.5 });
+        if (n) { const i = n - 1; g.text(rx(g), 50, `token ${i + 1}`, { size: 14, bold: true, align: "left" }); g.text(rx(g), 76, `key k = ${KS[i].toFixed(2)}`, { size: 13, align: "left", mono: true }); g.text(rx(g), 98, `value v = ${VS[i].toFixed(2)}`, { size: 13, align: "left", mono: true }); }
+        g.wrap(rx(g), 130, "The memory never stores these pairs. It only uses each one once, for a training step, and then drops it.", rw(g), { size: 12, color: "ink2", alpha: g.seg(p, 0.6, 1) }); } },
+    { how: 1, title: "The memory guesses the value from the key", dur: 3.5,
+      text: `$M$ is a two-layer network with ${H} hidden units (the lab's memory, a fresh copy). At token ${TD + 1}, key ${D.k.toFixed(2)}: it answers ${D.guess.toFixed(2)}, the true value is ${D.v.toFixed(2)}. Blue: $M$'s answer for every key.`,
+      draw(g, p) { const P = panel(g); for (let i = 0; i < TD; i++) g.dot(P.X(KS[i]), P.Y(VS[i]), 2.4, { tone: "ink2", alpha: 0.3 }); crv(g, P, D.before, { alpha: g.seg(p, 0, 0.4) });
+        const u = g.seg(p, 0.4, 0.8), x = P.X(D.k); g.dot(x, P.Y(D.v), 6, { tone: "s2" }); g.dot(x, P.Y(D.guess), 6, { tone: "s1", alpha: u }); g.line([[x, P.Y(D.v)], [x, P.Y(D.guess)]], { color: "bad", lw: 2.5, alpha: u });
+        g.text(rx(g), 50, `guess M(k) = ${D.guess.toFixed(3)}`, { size: 13, align: "left", mono: true, color: "s1", alpha: u }); g.text(rx(g), 74, `true v    = ${D.v.toFixed(3)}`, { size: 13, align: "left", mono: true, alpha: u });
+        g.text(rx(g), 104, `loss (M(k) − v)² = ${((D.guess - D.v) ** 2).toFixed(4)}`, { size: 13, align: "left", bold: true, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Surprise = the gradient of that error", dur: 4,
+      text: `Backpropagation gives the gradient of the loss for all ${3 * H} memory weights. Its size is the surprise, ${D.sur.toFixed(3)} here. Shown: the part for the ${H} output weights. A well-predicted token gives a tiny one.`,
+      draw(g, p) { const P = panel(g); crv(g, P, D.before); g.dot(P.X(D.k), P.Y(D.v), 6, { tone: "s2" });
+        vb(g, rx(g), 50, rw(g), g.H * 0.4, D.gO, "s4", { alpha: g.seg(p, 0.1, 0.6), label: `∂loss/∂(output weight i), i = 1…${H}` });
+        const y = 70 + g.H * 0.4, sl = SU.slice(0, TD + 1), mx = Math.max(...SU.slice(0, 400)), w = rw(g), hh = g.H - y - 30;
+        g.text(rx(g), y, "surprise of every token so far", { size: 11, align: "left", color: "ink2", alpha: g.seg(p, 0.5, 0.9) });
+        g.line(sl.map((s, i) => [rx(g) + (i / 400) * w, y + 8 + hh - (s / mx) * hh]), { color: "s1", lw: 1.3, alpha: g.seg(p, 0.5, 0.9) }); g.dot(rx(g) + (TD / 400) * w, y + 8 + hh - (D.sur / mx) * hh, 4, { tone: "s2", alpha: g.seg(p, 0.5, 0.9) }); } },
+    { how: 3, title: "Step with momentum", dur: 4,
+      text: `The step mixes this surprise with the fading previous step: $S \\leftarrow \\eta S - \\theta' \\nabla$ with $\\eta = ${ETA}$, $\\theta' = ${LR}$ (the lab's θ times $1-\\eta$). Weights move by $S$, so a big surprise keeps acting on the next tokens too.`,
+      draw(g, p) { const x = 150, w = g.W - 170, h = (g.H - 50) / 3 - 14, lim = Math.max(...D.sNew.map(Math.abs), ...D.sOld.map(Math.abs), ...D.gO.map((v) => Math.abs(v * LR)));
+        [["η · previous step", D.sOld.map((v) => ETA * v), "ink2"], ["− θ′ · gradient", D.gO.map((v) => -LR * v), "s4"], ["= new step S", D.sNew, "s1"]].forEach(([lab, vals, t], r) => { const y = 24 + r * (h + 18), u = g.seg(p, r * 0.3, r * 0.3 + 0.35);
+          g.text(x - 10, y + h / 2, lab, { size: 12, bold: true, align: "right", alpha: u }); vb(g, x, y, w, h, vals, t, { lim, alpha: u }); });
+        g.text(x + w, g.H - 8, `output weights 1…${H}, same scale in all rows`, { size: 10.5, align: "right", color: "ink2" }); } },
+    { how: 4, title: "Forget a little, every token", dur: 3,
+      text: `Before each step the output weights are multiplied by $1-\\alpha = ${1 - AL}$. Tiny per token, but a weight that is never refreshed keeps only $${(1 - AL) ** 500 > 0 ? ((1 - AL) ** 500 * 100).toFixed(0) : 0}\\%$ of itself after 500 tokens. That frees room on very long texts.`,
+      draw(g, p) { const x = 70, w = g.W - 110, y = 40, h = g.H - 90, X = (t) => x + (t / 1500) * w, Y = (v) => y + h - v * h;
+        g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" }); g.text(x - 6, y, "1", { size: 11, align: "right", color: "ink2" }); g.text(x - 6, y + h, "0", { size: 11, align: "right", color: "ink2" });
+        const n = Math.round(g.seg(p, 0, 0.85) * 1500); g.line(L.range(n + 1).map((t) => [X(t), Y((1 - AL) ** t)]), { color: "s1", lw: 2.4 });
+        [500, 1000].forEach((t) => { if (n >= t) { g.dot(X(t), Y((1 - AL) ** t), 4, { tone: "s1" }); g.text(X(t) + 6, Y((1 - AL) ** t) - 10, `${t} tokens: ${((1 - AL) ** t * 100).toFixed(0)}%`, { size: 11.5, align: "left" }); } });
+        g.text(x + w / 2, g.H - 18, "tokens without a refresh", { size: 11, color: "ink2" }); g.text(x + 6, y - 14, "share of an untouched output weight that is left", { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 5, title: "Recall without writing, next to the window", dur: 4,
+      text: `After 400 tokens a query just runs through $M$, nothing is changed. Error against the story: memory ${err(CUR[400]).toFixed(2)}, attention over the last ${WIN} tokens ${err(WINC).toFixed(2)} (it knows nothing outside its window). Titans combines both.`,
+      draw(g, p) { const P = panel(g, { w: g.W - 110 }); for (let i = 400 - WIN; i < 400; i++) g.dot(P.X(KS[i]), P.Y(VS[i]), 4, { tone: "s2" });
+        g.line(XS.map((k, i) => [P.X(k), P.Y(WINC[i])]), { color: "s2", lw: 2, dash: [6, 4], alpha: g.seg(p, 0.1, 0.5) }); crv(g, P, CUR[400], { alpha: g.seg(p, 0.4, 0.8) });
+        g.text(P.x + 8, P.y + 14, "blue: memory   orange dashed: window attention   dotted: story", { size: 11, align: "left", color: "ink2" }); } },
+    { title: "Reading on: the memory learns the story", dur: 4.5,
+      text: "The same write runs at every token. Snapshots of $M$ after 20, 80, 160 and 400 tokens: each pass over the keys sharpens the curve. Right: the surprise of every token, spiking where $M$ is still wrong.",
+      draw(g, p) { const P = panel(g), k = Math.min(SNAP.length - 1, 1 + Math.floor(g.seg(p, 0, 0.9) * (SNAP.length - 1)));
+        SNAP.slice(1, k + 1).forEach((t, j) => crv(g, P, CUR[t], { alpha: j === k - 1 ? 1 : 0.25, lw: j === k - 1 ? 2.8 : 1.4 }));
+        g.text(P.x + 8, P.y + 14, `after ${SNAP[k]} tokens`, { size: 12.5, bold: true, align: "left" });
+        const x = rx(g), w = rw(g), y = 40, h = g.H - 90, mx = Math.max(...SU), n = SNAP[k]; g.text(x, y - 10, "surprise per token", { size: 11.5, align: "left", color: "ink2" });
+        g.line([[x, y + h], [x + w, y + h]], { color: "axis" }); g.line(SU.slice(0, n).map((s, i) => [x + (i / 400) * w, y + h - (s / mx) * h]), { color: "s1", lw: 1.3 });
+        g.text(x + w, y + h + 14, "token 400", { size: 10.5, align: "right", color: "ink2" }); g.text(x, y + h + 14, "1", { size: 10.5, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch the neural memory learn while it reads", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

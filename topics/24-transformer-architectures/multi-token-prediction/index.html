@@ -96,5 +96,110 @@ function draw() {
 }
 train(); startDecode(); draw();
 L.preview(ui.els.play, () => decodeStep() && steps.length < 14, startDecode, { draw });
+
+// ---- mechanism flow: one position through trunk and heads, the summed loss, then three self-speculative passes (reuses the lab's count-table heads) ----
+(() => {
+  const H0 = heads, K = 4;
+  const dist = (i, a, b) => { const m = H0[i].get(a + "|" + b); if (!m) return [[".", 1]]; let tot = 0; m.forEach((c) => (tot += c)); return [...m].sort((x, y) => y[1] - x[1]).map(([w, c]) => [w, c / tot]); };
+  const pr = (i, a, b, w) => (dist(i, a, b).find((q) => q[0] === w) || [w, 0])[1];
+  // a training window from the lab's held-out text: context (x_{t-1}, x_t) and its 4 true next tokens
+  let T0 = 1; for (let t = 1; t + K < test.length; t++) if (test[t - 1] === "the" && test[t] === "cat" && L.range(K).every((i) => pr(i, "the", "cat", test[t + i + 1]) > 0)) { T0 = t; break; }
+  const truth = L.range(K).map((i) => test[T0 + i + 1]), Pt = truth.map((w, i) => pr(i, "the", "cat", w)), NL = Pt.map((p) => -Math.log(p)), LS = L.sum(NL);
+  const D = L.range(K).map((i) => dist(i, "the", "cat").slice(0, 3));
+  // decoding exactly as in the lab, with its own seeded sampler so the flow always shows the same three passes
+  function sim(seed) {
+    const R = L.Random(seed), samp = (a, b) => { const d = dist(0, a, b); let u = R.u(); for (const [w, p] of d) { u -= p; if (u <= 0) return w; } return d[d.length - 1][0]; };
+    const out = ["the", "cat"], P = []; let pending = samp("the", "cat");
+    for (let s = 0; s < 3; s++) {
+      const n = out.length, a = out[n - 2], b = out[n - 1], row = [{ w: pending, kind: "main" }], ctx = [a, b, pending]; let next = null;
+      for (let i = 1; i < K; i++) { const d = dist(i, a, b)[0][0], m = samp(ctx[ctx.length - 2], ctx[ctx.length - 1]);
+        if (m === d) { row.push({ w: d, kind: "acc", m }); ctx.push(m); } else { row.push({ w: d, kind: "rej", m }); next = m; break; } }
+      if (next === null) next = samp(ctx[ctx.length - 2], ctx[ctx.length - 1]);
+      const em = row.filter((x) => x.kind !== "rej").map((x) => x.w);
+      P.push({ before: out.slice(), row, next, em }); out.push(...em); pending = next;
+    }
+    return { P, out };
+  }
+  let S = sim(1);
+  for (let s = 1; s < 300; s++) { const c = sim(s); const tot = L.sum(c.P.map((q) => q.em.length)); if (c.P[0].row.some((x) => x.kind === "acc") && c.P.some((q) => q.row.some((x) => x.kind === "rej")) && tot >= 6) { S = c; break; } }
+  const P = S.P, tpp = L.mean(P.map((q) => q.em.length));
+  const tone = (k) => (k === "main" ? "s1" : k === "acc" ? "good" : "s2");
+  const words = (g, x, y, ws, { size = 12.5, alpha = 1, hl = -1 } = {}) => { let xx = x; ws.forEach((w, k) => { g.font(size, true); const tw = g.ctx.measureText(w).width + 14;
+    g.box(xx, y - 12, tw, 24, { tone: k >= hl && hl >= 0 ? "good" : "ink2", text: w, size, alpha, r: 5 }); xx += tw + 5; }); return xx; };
+  function trunk(g, p0 = 1) {
+    const cx = g.W * 0.16, y0 = g.H - 46;
+    words(g, cx - 58, y0, ["the", "cat"], { alpha: p0 });
+    g.arrow(cx, y0 - 14, cx, g.H * 0.58, { p: p0 });
+    g.box(cx - 70, g.H * 0.36, 140, g.H * 0.2, { tone: "ink2", text: "shared trunk", sub: "reads x≤t", alpha: p0 });
+    g.arrow(cx, g.H * 0.36, cx, g.H * 0.24, { p: p0 });
+    g.box(cx - 62, g.H * 0.12, 124, g.H * 0.11, { tone: "accent", text: "h_t", sub: "≈ (the, cat)", size: 13, alpha: p0 });
+    return [cx + 62, g.H * 0.175];
+  }
+  const headY = (g, i) => 22 + i * ((g.H - 44) / K);
+  function headsPic(g, u, { showDist = true } = {}) {
+    const [hx, hy] = trunk(g), x0 = g.W * 0.4, hh = (g.H - 44) / K - 10;
+    for (let i = 0; i < K; i++) { const y = headY(g, i), ui = g.seg(u, i * 0.18, i * 0.18 + 0.35);
+      g.arrow(hx, hy, x0, y + hh / 2, { p: ui, alpha: 0.7, bend: 0.06 * (i - 1.5) });
+      g.box(x0, y, 92, hh, { tone: i === 0 ? "s1" : "s4", text: `head ${i + 1}`, sub: `→ x(t+${i + 1})`, size: 12, alpha: ui });
+      if (showDist) D[i].forEach(([w, q], k) => { const bx = x0 + 104, bw = (g.W - bx - 70) * q * ui, yy = y + 4 + k * (hh / 3);
+        g.box(bx, yy, Math.max(2, bw), hh / 3 - 4, { tone: i === 0 ? "s1" : "s4", r: 3, alpha: k === 0 ? 1 : 0.55 });
+        g.text(bx + Math.max(2, bw) + 6, yy + hh / 6 - 2, `${w} ${(100 * q).toFixed(0)}%`, { size: 11, align: "left", alpha: ui, bold: k === 0 }); }); }
+  }
+  function passRow(g, q, y, h, u, { full = false } = {}) {
+    const x0 = full ? 110 : 70, sw = Math.min(130, (g.W - x0 - 150) / K);
+    q.row.forEach((x, i) => { const ui = g.seg(u, i * 0.22, i * 0.22 + 0.3), xx = x0 + i * (sw + 6);
+      g.box(xx, y, sw, h, { tone: tone(x.kind), text: x.kind === "rej" ? "✗ " + x.w : x.w, size: 12.5, alpha: ui, lw: 2 });
+      if (full) { g.text(xx + sw / 2, y - 10, i === 0 ? "head 1 (last pass)" : `draft, head ${i + 1}`, { size: 10.5, color: "ink2", alpha: ui, max: sw + 4 });
+        if (i > 0) g.text(xx + sw / 2, y + h + 13, `main samples: ${x.m} ${x.kind === "acc" ? "✓" : "≠"}`, { size: 11, alpha: g.seg(u, i * 0.22 + 0.15, i * 0.22 + 0.32), max: sw + 4 }); } });
+    for (let i = q.row.length; i < K; i++) { const xx = x0 + i * (sw + 6); g.box(xx, y, sw, h, { fill: "surface", stroke: "grid", dash: [3, 3], text: "not used", size: 11, color: "ink2", bold: false, alpha: g.seg(u, 0.7, 0.9) }); }
+    const xe = x0 + K * (sw + 6) + 6, ue = g.seg(u, 0.75, 1);
+    g.text(xe, y + h / 2 - 8, `+${q.em.length} token${q.em.length > 1 ? "s" : ""}`, { size: 12.5, bold: true, align: "left", alpha: ue });
+    g.text(xe, y + h / 2 + 9, `next: ${q.next}`, { size: 11, color: "s1", align: "left", alpha: ue });
+  }
+  const steps = [
+    { how: 0, title: "The shared trunk reads the context", dur: 3,
+      text: "The prompt is “the cat”. The trunk turns everything up to position $t$ into one hidden state $\\mathbf h_t$. In the lab's toy the trunk is replaced by a lookup: its state is just the last two tokens.",
+      draw(g, p) { trunk(g, g.seg(p, 0, 0.8)); g.wrap(g.W * 0.4, g.H * 0.3, "One hidden state per position. Every head on the next step reads this same vector, so the extra heads cost only a little compute.", g.W * 0.55, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.6, 1) }); } },
+    { how: 1, title: "Each head guesses a different future token", dur: 4,
+      text: `From the same $\\mathbf h_t$, head $i$ predicts the token $i$ steps ahead. Head 1 says “${D[0][0][0]}”, head 2 “${D[1][0][0]}”, head 3 “${D[2][0][0]}”, head 4 “${D[3][0][0]}”. The top-3 bars show that the far heads are less sure.`,
+      draw(g, p) { headsPic(g, p); } },
+    { how: 2, title: "Training: add up all the heads' losses", dur: 4.5,
+      text: `In one training window the true next tokens are “${truth.join(" ")}”. Each head pays $-\\log p$ for its true token; the loss is their sum, $${LS.toFixed(2)}$ ($w_i=1$). The lab's heads are count tables, so “training” is counting.`,
+      draw(g, p) {
+        trunk(g); const x0 = g.W * 0.4, hh = (g.H - 44) / K - 10, bx = x0 + 104, bw = g.W - bx - 90, mx = Math.max(...NL, 1);
+        for (let i = 0; i < K; i++) { const y = headY(g, i), ui = g.seg(p, i * 0.15, i * 0.15 + 0.3);
+          g.box(x0, y, 92, hh, { tone: i === 0 ? "s1" : "s4", text: `head ${i + 1}`, sub: `true: ${truth[i]}`, size: 12 });
+          g.text(bx, y + 9, `p(${truth[i]}) = ${Pt[i].toFixed(2)}`, { size: 11.5, align: "left", alpha: ui });
+          g.box(bx, y + 20, Math.max(2, bw * (NL[i] / mx) * 0.8 * ui), Math.min(16, hh - 24), { tone: "s2", r: 3 });
+          g.text(bx + Math.max(2, bw * (NL[i] / mx) * 0.8 * ui) + 6, y + 20 + Math.min(8, (hh - 24) / 2), `−log p = ${NL[i].toFixed(2)}`, { size: 11.5, align: "left", alpha: ui }); }
+        g.box(g.W * 0.4, g.H - 22, g.W * 0.6 - 12, 20, { tone: "accent", text: `L = ${NL.map((v) => v.toFixed(2)).join(" + ")} = ${LS.toFixed(2)}`, size: 12, r: 10, alpha: g.seg(p, 0.75, 1) });
+      } },
+    { how: 3, title: "Inference, pass 1: draft ahead, then verify", dur: 5,
+      text: `Blue is the main head's token from the previous pass. Heads 2–4 draft the next ones. In the same forward pass the main head samples each position itself: a draft is kept only if it equals that sample, so the output distribution does not change.`,
+      draw(g, p) { const q = P[0], y = g.H * 0.4, h = 44;
+        g.text(12, 22, "text so far:", { size: 12, align: "left", color: "ink2" }); words(g, 92, 22, q.before);
+        passRow(g, q, y, h, p, { full: true });
+        const rj = q.row.find((x) => x.kind === "rej");
+        g.wrap(12, y + h + 44, rj ? `First mismatch: draft “${rj.w}” ≠ main “${rj.m}”. Everything after it is dropped; the main sample “${rj.m}” starts the next pass.` : `All drafts matched; the main head's sample after the last draft, “${q.next}”, is a free bonus that starts the next pass.`, g.W - 24, { size: 12, alpha: g.seg(p, 0.8, 1), maxLines: 2 });
+      } },
+    { how: 3, title: "Passes 2 and 3: the loop repeats", dur: 4.5,
+      text: `Each pass appends the accepted tokens and hands its main-head sample to the next pass. Here the three passes emit ${P.map((q) => q.em.length).join(", ")} tokens. (Own seeded sample, so rows differ from the lab's ▶ Decode run.)`,
+      draw(g, p) { const h = Math.min(40, (g.H - 110) / 3 - 14);
+        P.forEach((q, r) => { const y = 34 + r * (h + 30), u = r === 0 ? 1 : g.seg(p, (r - 1) * 0.5, (r - 1) * 0.5 + 0.5);
+          g.text(12, y + h / 2, `pass ${r + 1}`, { size: 12, align: "left", bold: true, alpha: r === 0 ? 1 : Math.min(1, u * 3) }); passRow(g, q, y, h, u); });
+        g.text(12, g.H - 26, "emitted:", { size: 12, align: "left", color: "ink2" });
+        const shown = 2 + L.sum(P.slice(0, 1 + Math.floor(Math.min(2, p * 2.2))).map((q) => q.em.length));
+        words(g, 72, g.H - 26, S.out.slice(0, shown), { size: 11.5, hl: 2 });
+      } },
+    { title: "Result: several tokens per forward pass", dur: 3,
+      text: `Plain decoding emits exactly 1 token per forward pass. With 4 heads this run averages ${tpp.toFixed(2)}, and the text is still a sample from the main head alone. Predictable text means more accepted drafts.`,
+      draw(g, p) { const bw = g.W * 0.18, base = g.H - 50, sc = (g.H - 110) / Math.max(2.2, tpp + 0.3);
+        [["plain decoding", 1, "ink2"], ["MTP self-speculation", tpp, "good"]].forEach(([lab, v, t], k) => { const x = g.W * 0.25 + k * g.W * 0.3, hh = sc * v * g.seg(p, 0, 0.7);
+          g.box(x, base - hh, bw, hh, { tone: t, r: 4 }); g.text(x + bw / 2, base - hh - 12, v.toFixed(2), { size: 13, bold: true, alpha: g.seg(p, 0.5, 0.8) }); g.text(x + bw / 2, base + 16, lab, { size: 12 }); });
+        g.line([[g.W * 0.2, base], [g.W * 0.8, base]], { color: "axis" }); g.text(g.W / 2, 18, "tokens emitted per forward pass", { size: 12.5, bold: true });
+      } },
+  ];
+  L.flow({ title: "Watch multi-token prediction run: one position, the summed loss, then self-speculative decoding", steps, height: (w) => Math.max(300, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

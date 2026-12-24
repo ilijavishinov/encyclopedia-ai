@@ -112,5 +112,71 @@ function draw() {
   L.readout("#ro", { "largest difference between the forms": forms.length > 1 ? (diff === 0 ? "0" : diff.toExponential(0)) : "no recurrent form", "numbers kept in memory now": size, "fade per token": m === "soft" ? "–" : L.fmt(c.f, 3), "sequential steps to train on this text": m === "ret" ? `1 parallel, ${Math.ceil(N / C)} chunkwise, ${N} recurrent` : m === "rwkv" ? `1 parallel, ${N} recurrent` : "1 parallel" });
 }
 draw();
+
+// ---- mechanism flow: RetNet on the lab's sentence (its q, k, v; lab defaults: half-life 4 tokens, chunks of 4), all three forms ----
+(() => {
+  const f = 0.5 ** (1 / 4), CH = 4, I = 8, A = L.zeros(N, N);
+  for (let i = 0; i < N; i++) for (let j = 0; j <= i; j++) A[i][j] = L.dot(Q[i], K0[j]) * f ** (i - j);
+  const par = L.matmul(A, V), St = [], rec = []; let S = L.zeros(D, D);
+  for (let i = 0; i < N; i++) { const kv = K0[i].map((a) => V[i].map((b) => a * b)); S = S.map((r, a) => r.map((v, b) => f * v + kv[a][b])); St.push({ fS: St.length ? St[i - 1].S.map((r) => r.map((v) => f * v)) : L.zeros(D, D), kv, S }); rec.push(L.range(D).map((b) => L.sum(Q[i].map((q, a) => q * S[a][b])))); }
+  const diff = Math.max(...par.flatMap((r, n) => r.map((v, d) => Math.abs(v - rec[n][d])))), big = Math.max(...A.flat().map(Math.abs)), sm = Math.max(...St.flatMap((s) => s.S.flat().map(Math.abs)));
+  const sc = L.range(I + 1).map((j) => L.dot(Q[I], K0[j])), fd = L.range(I + 1).map((j) => f ** (I - j));
+  function vb(g, x, y, w, h, vals, tone, { lim, alpha = 1, hl = -1, toneOf } = {}) {
+    lim ??= Math.max(...vals.map(Math.abs), 1e-9); const bw = w / vals.length, z = y + h / 2; g.line([[x, z], [x + w, z]], { color: "axis", lw: 1, alpha });
+    vals.forEach((v, k) => { const bh = (v / lim) * (h / 2), t = toneOf ? toneOf(k) : tone; g.box(x + k * bw + 2, bh > 0 ? z - bh : z, bw - 4, Math.max(1, Math.abs(bh)), { fill: t, stroke: t, r: 2, lw: 0.5, alpha: alpha * (hl >= 0 && k !== hl ? 0.4 : 1) }); });
+  }
+  const wordsRow = (g, y, cur, { upto = N, size = 11.5 } = {}) => { const x0 = 70, w = (g.W - 90) / N; WORDS.forEach((wd, i) => g.text(x0 + (i + 0.5) * w, y, wd, { size, bold: i === cur, color: i === cur ? "s2" : "ink", alpha: i < upto ? 1 : 0.35, max: w })); return { x0, w }; };
+  const tri = (g, x, y, s, { rows = N, hlRow = -1, chunks = false, u = 1 } = {}) => {
+    const M = A.map((r, i) => r.map((v, j) => (j > i || i >= rows ? 0 : v / big))); const m = g.matrix(x, y, s, s, M, { lo: -1, hi: 1, diverge: true, hl: hlRow >= 0 ? L.range(hlRow + 1).map((j) => [hlRow, j]) : [] });
+    if (chunks) for (let c = 0; c < N; c += CH) { const e = Math.min(N, c + CH); g.ctx.save(); g.ctx.strokeStyle = g.c("s4"); g.ctx.lineWidth = 2.4; g.ctx.globalAlpha = u; g.ctx.strokeRect(x + c * s / N, y + c * s / N, (e - c) * s / N, (e - c) * s / N); g.ctx.restore(); }
+    WORDS.forEach((wd, i) => g.text(x - 5, y + (i + 0.5) * s / N, wd, { size: 10.5, align: "right", color: i === hlRow ? "s2" : "ink2", bold: i === hlRow })); return m;
+  };
+  const steps = [
+    { how: 0, title: "Every token gets a query, a key and a value", dur: 3.5,
+      text: "The lab's sentence of 13 words; each word vector (6 numbers) is multiplied by three weight matrices, exactly as in attention. Shown: the 6 numbers of $q$, $k$ and $v$ for every word.",
+      draw(g, p) { const { x0, w } = wordsRow(g, 18, -1), h = (g.H - 60) / 3 - 10;
+        [["q", Q, "s2"], ["k", K0, "s1"], ["v", V, "s3"]].forEach(([nm, M, t], r) => { const y = 34 + r * (h + 12), u = g.seg(p, r * 0.25, r * 0.25 + 0.4);
+          g.text(x0 - 12, y + h / 2, nm, { size: 14, bold: true, align: "right", color: t, alpha: u });
+          M.forEach((vec, i) => g.matrix(x0 + i * w + 3, y, w - 6, h, vec.map((v) => [v]), { lo: -2, hi: 2, diverge: true, alpha: u })); }); } },
+    { how: 1, title: "Weight of an old token = score × fade", dur: 4.5,
+      text: `At “${WORDS[I]}” the weight of word $j$ is $(q_i\\cdot k_j)\\,\\gamma^{\\,i-j}$ with fade $\\gamma = ${f.toFixed(3)}$ per token (half-life 4). The fade is the same for every query, so old words keep their relative importance.`,
+      draw(g, p) { const { x0, w } = wordsRow(g, 18, I, { upto: I + 1 }), bw = w * (I + 1), h = (g.H - 70) / 3 - 10, rows = [["q · k", sc, "s1"], ["γ^(i−j)", fd, "s4"], ["weight", sc.map((v, j) => v * fd[j]), "s2"]];
+        rows.forEach(([nm, vals, t], r) => { const y = 36 + r * (h + 12), u = g.seg(p, r * 0.3, r * 0.3 + 0.35); g.text(x0 - 8, y + h / 2, nm, { size: 12, bold: true, align: "right", alpha: u });
+          vb(g, x0, y, bw, h, vals, t, { alpha: u, lim: Math.max(...rows[0][1].map(Math.abs)) * (r === 1 ? 1 / Math.max(...rows[0][1].map(Math.abs)) : 1) }); });
+        g.text(x0 + bw + 14, 36 + 2.5 * (h + 12) - 6, "older words fade,", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1) }); g.text(x0 + bw + 14, 36 + 2.5 * (h + 12) + 10, "the newest counts fully", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Parallel form: the whole table at once", dur: 4,
+      text: "During training all words are known, so the full lower-triangular table $(QK^\\top)\\odot \\Gamma$ is built in one go and multiplied by $V$. One big matrix product, ideal for a GPU. Blue: positive weights, orange: negative.",
+      draw(g, p) { const s = Math.min(g.H - 40, g.W * 0.5), x = 80; tri(g, x, 16, s, { rows: Math.ceil(g.seg(p, 0, 0.7) * N), hlRow: p > 0.7 ? N - 1 : -1 });
+        const xo = x + s + 40, wo = g.W - xo - 16; g.text(xo, 30, "output row “mill” = row · V", { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.7, 1) });
+        vb(g, xo, 50, wo, s * 0.5, par[N - 1], "s1", { alpha: g.seg(p, 0.75, 1) }); g.text(xo, 50 + s * 0.5 + 18, "parallel output (6 numbers)", { size: 11, align: "left", color: "ink2", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 3, title: "Recurrent form: fade the state, add the token", dur: 6,
+      text: "When generating, words come one at a time. The state is a 6 × 6 matrix: fade it by $\\gamma$, add $k_t v_t^\\top$, read the output as $q_t S_t$. The memory never grows, however long the text.",
+      draw(g, p) { const t = Math.min(N - 1, Math.floor(p * N)), st = St[t]; wordsRow(g, 16, t, { upto: t + 1 });
+        const s = Math.min(g.H * 0.45, (g.W - 160) / 3.6), y = 44, xs = [40, 40 + s + 50, 40 + 2 * (s + 50)];
+        [[st.fS, "γ · S(t−1)"], [st.kv, "k_t v_tᵀ"], [st.S, "S(t)"]].forEach(([M, lab], k) => { g.matrix(xs[k], y, s, s, M.map((r) => r.map((v) => v / sm)), { lo: -1, hi: 1, diverge: true }); g.text(xs[k] + s / 2, y + s + 12, lab, { size: 12, bold: true }); });
+        g.text(xs[0] + s + 25, y + s / 2, "+", { size: 22, bold: true }); g.text(xs[1] + s + 25, y + s / 2, "=", { size: 22, bold: true });
+        const xo = xs[2] + s + 30, wo = g.W - xo - 12; if (wo > 60) { vb(g, xo, y, wo, s, rec[t], "s3", { lim: Math.max(...rec.flat().map(Math.abs)) }); g.text(xo + wo / 2, y + s + 12, "q_t S(t)", { size: 12, bold: true }); }
+        g.text(40, g.H - 20, `word ${t + 1} of ${N}: memory = 36 numbers`, { size: 12.5, align: "left", bold: true }); } },
+    { how: 3, title: "Both forms give the same numbers", dur: 3,
+      text: `Output at “mill”, computed both ways: the table row times $V$ and the running state. The largest difference over all 13 words is ${diff.toExponential(0)}, pure rounding.`,
+      draw(g, p) { const x = 90, w = g.W - 180, h = g.H - 80, bw = w / D, lim = Math.max(...par[N - 1].map(Math.abs), ...rec[N - 1].map(Math.abs)) * 1.1, z = 30 + h / 2;
+        g.line([[x, z], [x + w, z]], { color: "axis" });
+        for (let d = 0; d < D; d++) [[par[N - 1][d], "s1"], [rec[N - 1][d], "s3"]].forEach(([v, t], k) => { const u = g.seg(p, k * 0.4, k * 0.4 + 0.4), bh = (v / lim) * (h / 2) * u; g.box(x + d * bw + 8 + k * (bw - 16) / 2, bh > 0 ? z - bh : z, (bw - 16) / 2 - 3, Math.max(1, Math.abs(bh)), { tone: t, r: 3 }); });
+        g.text(x, g.H - 20, "parallel form", { size: 12, bold: true, align: "left", color: "s1" }); g.text(x + 120, g.H - 20, "recurrent form", { size: 12, bold: true, align: "left", color: "s3" }); } },
+    { how: 4, title: "Chunkwise form: parallel inside, recurrent between", dur: 4,
+      text: `For long inputs RetNet cuts the text into chunks (here ${CH} words). Inside a chunk the small table is computed in parallel; the state carries everything earlier from chunk to chunk, so only ${Math.ceil(N / CH)} sequential steps remain.`,
+      draw(g, p) { const s = Math.min(g.H - 40, g.W * 0.5), x = 80; tri(g, x, 16, s, { chunks: true, u: g.seg(p, 0, 0.4) });
+        const nc = Math.ceil(N / CH), xo = x + s + 40, k = Math.floor(g.seg(p, 0.35, 0.95) * nc * 0.999);
+        for (let c = 0; c < nc; c++) { const y = 26 + c * ((s - 20) / nc), on = c <= k; g.box(xo, y, 80, 30, { tone: on ? "s4" : null, text: `chunk ${c + 1}`, size: 11.5, alpha: on ? 1 : 0.4 });
+          if (c < nc - 1) { g.arrow(xo + 90, y + 15, xo + 90, y + 15 + (s - 20) / nc, { p: c < k ? 1 : 0, bend: -0.5 }); g.text(xo + 116, y + 15 + (s - 20) / nc / 2, "state", { size: 10.5, align: "left", color: "ink2", alpha: c < k ? 1 : 0 }); } } } },
+    { how: 5, title: "Heads with different fades", dur: 3.5,
+      text: "Each head (RetNet) or channel (RWKV) has its own fade. Here are three: half-lives of 1, 4 and 16 words. The fast one hears only the last few words; the slow one still hears “the spy” at the end.",
+      draw(g, p) { const { x0, w } = wordsRow(g, 18, N - 1), h = (g.H - 70) / 3 - 10;
+        [1, 4, 16].forEach((hl, r) => { const ff = 0.5 ** (1 / hl), vals = L.range(N).map((j) => ff ** (N - 1 - j)), y = 36 + r * (h + 12), u = g.seg(p, r * 0.3, r * 0.3 + 0.35);
+          g.text(x0 - 8, y + h / 2, `half-life ${hl}`, { size: 11.5, bold: true, align: "right", alpha: u });
+          vals.forEach((v, j) => g.box(x0 + j * w + 3, y + h * (1 - v), w - 6, Math.max(1, h * v), { tone: ["s2", "s1", "s3"][r], r: 2, alpha: u })); }); } },
+  ];
+  L.flow({ title: "Watch RetNet run its three equivalent forms on the lab's sentence", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

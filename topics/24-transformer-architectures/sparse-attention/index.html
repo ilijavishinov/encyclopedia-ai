@@ -84,5 +84,57 @@ function draw() {
   L.readout("#ro", { "attended pairs": `${nz} / ${full}`, "fraction of full cost": L.pct(nz / full, 1), "layers until token 0 reaches the last token": need, "layers until every token reaches it": all || "—", "max keys per query": Math.max(...M.map((r) => r.filter(Boolean).length)) });
 }
 draw();
+
+// ---- mechanism flow: masks on 16 tokens, the bucket-brigade relay across layers, a global hub, and the cost ----
+(() => {
+  const n = 16, w = 4, mk = (f, causal = true) => L.range(n).map((i) => L.range(n).map((j) => (causal && j > i ? null : f(i, j))));
+  const FULL = mk(() => true), WIN = mk((i, j) => i - j < w), DIL = mk((i, j) => i - j < w || (i - j) % w === 0), GLB = mk((i, j) => Math.abs(i - j) < w || i === 0 || j === 0, false);
+  const cnt = (M) => L.sum(M.map((r) => r.filter((v) => v === true).length));
+  const rel = (M, depth) => { const out = [new Array(n).fill(false)]; out[0][n - 1] = true; for (let l = 0; l < depth; l++) { const c = out[l].slice(); for (let i = 0; i < n; i++) if (out[l][i]) for (let j = 0; j < n; j++) if (M[i][j] === true) c[j] = true; out.push(c); } return out; };
+  const hops = (M) => { const r = rel(M, 20); return r.findIndex((c) => c[0]); };
+  const RW = rel(WIN, hops(WIN)), RD = rel(DIL, hops(DIL)), HW = hops(WIN), HD = hops(DIL), HG = rel(GLB, 20).findIndex((c) => c.every(Boolean));
+  function mask(g, M, { x = 40, rows = n, hl = -1, s } = {}) {
+    s ??= Math.min(g.H - 50, g.W * 0.42); const c = s / n;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const v = M[i][j], on = v === true && i < rows; g.box(x + j * c + 0.5, 26 + i * c + 0.5, c - 1, c - 1, { fill: v === null ? "surface" : on ? "s1" : "grid", stroke: v === null ? "grid" : on ? "s1" : "grid", r: 1, lw: 0.5, alpha: v === null ? 0.5 : on && hl >= 0 && i !== hl ? 0.45 : 1 }); }
+    g.text(x + s / 2, 14, "mask: row = query, column = key", { size: 11.5, color: "ink2" }); if (hl >= 0) g.ctx.save(), g.ctx.strokeStyle = g.c("ink"), g.ctx.lineWidth = 2, g.ctx.strokeRect(x, 26 + hl * c, s, c), g.ctx.restore();
+    return { s, c, x };
+  }
+  function relay(g, M, R, k, { x0, w: ww, title } = {}) {
+    const lv = R.length, y0 = 40, h = g.H - 80, dy = h / Math.max(1, lv - 1), X = (j) => x0 + (j + 0.5) * ww / n, Y = (l) => y0 + l * dy;
+    for (let l = 0; l < Math.min(k, lv - 1); l++) for (let i = 0; i < n; i++) if (R[l][i]) for (let j = 0; j < n; j++) if (M[i][j] === true && i !== j) g.line([[X(i), Y(l)], [X(j), Y(l + 1)]], { color: "s2", lw: 1, alpha: 0.35 });
+    for (let l = 0; l < lv; l++) { g.text(x0 - 6, Y(l), l ? `${l} layer${l > 1 ? "s" : ""} back` : "last token", { size: 10.5, align: "right", color: "ink2", alpha: l <= k ? 1 : 0.35 });
+      for (let j = 0; j < n; j++) g.dot(X(j), Y(l), 4.5, { tone: l <= k && R[l][j] ? "s2" : "grid" }); }
+    g.text(x0 + ww / 2, g.H - 22, "token 0  →  token 15", { size: 11, color: "ink2" }); if (title) g.text(x0 + ww / 2, 14, title, { size: 11.5, color: "ink2" });
+  }
+  const steps = [
+    { how: 0, title: "Full causal attention: every earlier token", dur: 3.5,
+      text: `On 16 tokens (the lab uses 40), each query row compares with itself and all earlier keys. That is ${cnt(FULL)} pairs, growing as $N^2/2$.`,
+      draw(g, p) { const r = Math.ceil(g.seg(p, 0, 0.85) * n); const { s } = mask(g, FULL, { rows: r, hl: r - 1 }); g.text(60 + s, g.H / 2 - 10, `${cnt(mk((i, j) => i < r))} of ${cnt(FULL)} pairs`, { size: 14, bold: true, align: "left" }); g.text(60 + s, g.H / 2 + 14, `row ${r}: ${r} keys`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 0, title: "Sliding window: only the last w tokens", dur: 4,
+      text: `With window $w = ${w}$ each query sees itself and the 3 tokens before it. The window slides down the diagonal: ${cnt(WIN)} pairs instead of ${cnt(FULL)}, and the cost grows only as $N\\cdot w$.`,
+      draw(g, p) { const r = Math.ceil(g.seg(p, 0, 0.85) * n); const { s } = mask(g, WIN, { rows: r, hl: r - 1 }); g.text(60 + s, g.H / 2 - 10, `${cnt(mk((i, j) => i < r && i - j < w))} of ${cnt(FULL)} pairs`, { size: 14, bold: true, align: "left" }); g.text(60 + s, g.H / 2 + 14, `row ${r}: at most ${w} keys`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 1, title: "Stacking layers relays information backwards", dur: 5,
+      text: `One layer lets the last token hear 3 tokens back; the next layer lets those hear 3 further, like a bucket brigade. After $L$ layers the reach is $L(w-1)$, so token 0 is reached after ${HW} layers.`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0, 0.9) * (RW.length - 1) + 0.0001); relay(g, WIN, RW, k, { x0: 120, w: g.W - 140, title: "orange: tokens that can influence the last token" }); } },
+    { how: 1, title: "Dilated: holes that other offsets fill", dur: 4,
+      text: `The strided pattern adds every ${w}th earlier token to the window. Long jumps and short steps combine, and token 0 is reached after ${HD} layers instead of ${HW}.`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0.15, 0.9) * (RD.length - 1) + 0.0001), s = Math.min(g.H - 50, g.W * 0.3); mask(g, DIL, { x: 16, s }); relay(g, DIL, RD, k, { x0: 16 + s + 100, w: g.W - s - 130 }); } },
+    { how: 0, title: "Global tokens: a hub reached in two hops", dur: 4.5,
+      text: `BigBird-style, bidirectional: token 0 is global, it sees everyone and everyone sees it. Layer 1: the hub collects from all tokens. Layer 2: every token reads the hub: all 16 reach the last token after ${HG} layers. In a causal model the hub sees only itself.`,
+      draw(g, p) { const s = Math.min(g.H - 50, g.W * 0.36); mask(g, GLB, { x: 16, s });
+        const x0 = 16 + s + 50, ww = g.W - x0 - 20, X = (j) => x0 + (j + 0.5) * ww / n, Y = [40, g.H / 2, g.H - 50], u1 = g.seg(p, 0.15, 0.5), u2 = g.seg(p, 0.55, 0.9);
+        ["input", "after layer 1", "after layer 2"].forEach((t, l) => { g.text(x0 + ww, Y[2 - l] + 16, t, { size: 10.5, align: "right", color: "ink2" }); for (let j = 0; j < n; j++) g.dot(X(j), Y[2 - l], 4.5, { tone: j === 0 ? "s4" : "grid" }); });
+        for (let j = 1; j < n; j++) g.arrow(X(j), Y[2], X(0), Y[1], { p: u1, color: "s2", alpha: 0.5, head: 4, lw: 1 });
+        for (let j = 1; j < n; j++) g.arrow(X(0), Y[1], X(j), Y[0], { p: u2, color: "s2", alpha: 0.5, head: 4, lw: 1 });
+        g.text(X(0), Y[1] - 12, "hub", { size: 11, bold: true, alpha: u1 }); } },
+    { how: 2, title: "What it costs", dur: 3.5,
+      text: "Work per layer is the number of filled cells. For a long text the window pays $N\\cdot w$, full attention $N^2/2$: at 100,000 tokens and a window of 4,096 that is about 12 times less.",
+      draw(g, p) { const rows = [["full causal", cnt(FULL), "s8"], [`window w = ${w}`, cnt(WIN), "s1"], ["dilated", cnt(DIL), "s3"]], mx = cnt(FULL), bw = g.W - 260;
+        g.text(16, 20, "attended pairs on 16 tokens, causal", { size: 11.5, align: "left", color: "ink2" });
+        rows.forEach(([t, v, tone], k) => { const y = 44 + k * ((g.H - 70) / 3), u = g.seg(p, k * 0.15, k * 0.15 + 0.4); g.text(150, y + 14, t, { size: 12, align: "right", bold: true });
+          g.box(160, y, Math.max(2, bw * v / mx * u), 28, { tone, r: 4 }); g.text(166 + bw * v / mx * u, y + 14, `${Math.round(v)}`, { size: 12, align: "left", bold: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch sparse attention run: masks, the layer-by-layer relay, and a global hub", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

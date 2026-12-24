@@ -79,5 +79,61 @@ function draw() {
   L.readout("#ro", { "patches N": `${G} × ${G} = ${N}`, "numbers per patch P²·3": Pz * Pz * 3, "attention score entries N²": (N * N).toLocaleString(), "relative attention cost (vs P = 16)": L.fmt((N * N) / 36 ** 2, 2) + "×", "effective patches attended (e^entropy)": L.fmt(Math.exp(ent), 1) });
 }
 gen(); draw();
+
+// ---- mechanism flow: the lab's house scene cut into 16 × 16 patches, projected to tokens, attended, pooled into [CLS] ----
+(() => {
+  const PZ = 16, G = S / PZ, NP = G * G, D = 8, R = L.Random(16), IM = IMG.map((r) => r.map((p) => p.slice()));
+  const cv = document.createElement("canvas"); cv.width = cv.height = S; const cx = cv.getContext("2d"), id = cx.createImageData(S, S);
+  IM.forEach((row, y) => row.forEach((p, x) => { const k = 4 * (y * S + x); id.data[k] = p[0]; id.data[k + 1] = p[1]; id.data[k + 2] = p[2]; id.data[k + 3] = 255; })); cx.putImageData(id, 0, 0);
+  const PS = L.range(NP).map((i) => { const r = Math.floor(i / G), c = i % G, px = []; let s = [0, 0, 0]; for (let y = 0; y < PZ; y++) for (let x = 0; x < PZ; x++) { const p = IM[r * PZ + y][c * PZ + x]; px.push(...p); s = s.map((v, k) => v + p[k]); } return { r, c, px, col: s.map((v) => v / PZ / PZ) }; });
+  const WP = L.range(PZ * PZ * 3).map(() => L.range(D).map(() => R.n(0, 1 / Math.sqrt(PZ * PZ)))), PE = L.range(NP).map(() => L.range(D).map(() => R.n(0, 0.3)));
+  const TOK = PS.map((p, i) => L.range(D).map((d) => { let s = 0; for (let k = 0; k < p.px.length; k++) s += (p.px[k] / 255 - 0.5) * WP[k][d]; return s + PE[i][d]; }));
+  const att = (q) => { const sc = PS.map((p) => { const dc = Math.hypot(...p.col.map((v, i) => (v - q.col[i]) / 255)) / Math.sqrt(3), dp = Math.hypot(p.r - q.r, p.c - q.c) / G; return -(dc + 0.3 * dp) / 0.08; }); const m = Math.max(...sc), e = sc.map((v) => Math.exp(v - m)), z = L.sum(e); return e.map((v) => v / z); };
+  const A = PS.map(att), Q = 3 * G + 3, AQ = A[Q], eff = Math.exp(-L.sum(AQ.map((v) => (v > 0 ? v * Math.log(v) : 0))));
+  const CLS = L.range(D).map((d) => L.mean(TOK.map((t) => t[d])));
+  const img = (g, x, y, s, { grid = 0, dim = null, hl = -1 } = {}) => { const c = g.ctx; c.save(); c.imageSmoothingEnabled = false; c.drawImage(cv, x, y, s, s); c.restore(); const ps = s / G;
+    if (dim) PS.forEach((p, i) => g.box(x + p.c * ps, y + p.r * ps, ps, ps, { fill: "surface", stroke: "surface", r: 0, lw: 0, alpha: 0.8 * (1 - Math.sqrt(dim[i] / Math.max(...dim))) }));
+    if (grid > 0) for (let k = 1; k < G; k++) { g.line([[x + k * ps, y], [x + k * ps, y + s * grid]], { color: "surface", lw: 1.5 }); g.line([[x, y + k * ps], [x + s * grid, y + k * ps]], { color: "surface", lw: 1.5 }); }
+    if (hl >= 0) { const p = PS[hl]; g.ctx.save(); g.ctx.strokeStyle = g.c("s4"); g.ctx.lineWidth = 3; g.ctx.strokeRect(x + p.c * ps, y + p.r * ps, ps, ps); g.ctx.restore(); } return ps; };
+  const rgb = (p) => `rgb(${p.col.map(Math.round).join(",")})`;
+  const tokRow = (g, x, y, w, { n = NP, cls = false, hl = -1 } = {}) => { const k = NP + (cls ? 1 : 0), tw = w / k; if (cls) { g.box(x + 1, y, tw - 2, tw, { fill: "ink", stroke: "ink", r: 2 }); }
+    PS.forEach((p, i) => { if (i < n) g.box(x + (i + (cls ? 1 : 0)) * tw + 1, y, tw - 2, tw, { fill: rgb(p), stroke: i === hl ? "s4" : rgb(p), lw: i === hl ? 2.5 : 1, r: 2 }); }); return tw; };
+  const vb = (g, x, y, w, h, v, tone) => { const lim = Math.max(...v.map(Math.abs)), bw = w / v.length, z = y + h / 2; g.line([[x, z], [x + w, z]], { color: "axis", lw: 1 }); v.forEach((a, k) => { const bh = (a / lim) * (h / 2); g.box(x + k * bw + 2, bh > 0 ? z - bh : z, bw - 4, Math.max(1, Math.abs(bh)), { fill: tone, stroke: tone, r: 2, lw: 0.5 }); }); };
+  const side = (g) => Math.min(g.H - 50, g.W * 0.42);
+  const steps = [
+    { how: 0, title: "Cut the image into patches", dur: 3.5,
+      text: `The lab's 96 × 96 scene, cut into patches of $P = 16$ pixels (the paper's “16 × 16 words”; the lab starts at 12). That gives $N = 96^2/16^2 = ${NP}$ patches, read row by row like words.`,
+      draw(g, p) { const s = side(g); img(g, 20, 20, s, { grid: g.seg(p, 0.1, 0.6) }); const tw = tokRow(g, 40 + s, 20 + s / 2 - 10, g.W - s - 60, { n: Math.floor(g.seg(p, 0.5, 0.95) * NP) });
+        g.text(40 + s, 20 + s / 2 - 24, `${NP} patches, in reading order`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Flatten each patch and project it to a token", dur: 4.5,
+      text: `One patch is $16 \\times 16 \\times 3 = ${PZ * PZ * 3}$ numbers. A learned matrix maps them to a $D$-number token (768 in ViT-Base; here $D = 8$ with random weights), and a learned position embedding is added.`,
+      draw(g, p) { const s = side(g) * 0.8, ps = img(g, 20, 20, s, { grid: 1, hl: Q }), pp = PS[Q], u = g.seg(p, 0, 0.35), x1 = 40 + s, w = g.W - x1 - 20;
+        const sx = g.lerp(20 + pp.c * ps, x1, u), sy = g.lerp(20 + pp.r * ps, 24, u); g.box(sx, sy, ps, ps, { fill: rgb(pp), stroke: "s4", lw: 2, r: 0 });
+        const n = Math.round(g.seg(p, 0.3, 0.6) * 64); for (let k = 0; k < n; k++) g.box(x1 + ps + 10 + k * ((w - ps - 10) / 64), 24, (w - ps - 10) / 64, ps * 0.6, { fill: `rgb(${pp.px.slice(k * 12, k * 12 + 3).join(",")})`, stroke: "grid", r: 0, lw: 0.3 });
+        g.text(x1 + ps + 10, 24 + ps * 0.6 + 12, `flattened: ${PZ * PZ * 3} numbers (every 4th pixel shown)`, { size: 11, align: "left", color: "ink2", alpha: g.seg(p, 0.4, 0.6) });
+        const y2 = 90 + ps, h = Math.max(40, (g.H - y2 - 30) / 2 - 10), u2 = g.seg(p, 0.6, 1);
+        if (u2 > 0) { g.text(x1, y2 - 8, "× learned matrix  →  token (8 numbers)", { size: 11.5, align: "left", bold: true, alpha: u2 }); g.ctx.save(); g.ctx.globalAlpha = u2; vb(g, x1, y2, w * 0.7, h, TOK[Q].map((v, d) => v - PE[Q][d]), "s1");
+          g.text(x1, y2 + h + 12, "+ position embedding of patch (3, 3)", { size: 11.5, align: "left", bold: true }); vb(g, x1, y2 + h + 20, w * 0.7, h, PE[Q], "s3"); g.ctx.restore(); } } },
+    { how: 2, title: "Prepend [CLS], run the transformer encoder", dur: 4.5,
+      text: `A learnable [CLS] token goes in front: ${NP + 1} tokens. Every token attends to every other, already in layer 1. Shown: the wall patch (yellow) with the lab's stand-in attention (colour plus position).`,
+      draw(g, p) { const s = side(g), u = g.seg(p, 0.3, 0.8); img(g, 20, 20, s, { grid: 1, dim: u > 0 ? AQ.map((v) => g.lerp(Math.max(...AQ), v, u)) : null, hl: Q });
+        const x1 = 40 + s, w = g.W - x1 - 16, tw = tokRow(g, x1, 30, w, { cls: true, hl: Q }); g.text(x1 + tw / 2, 30 + tw + 10, "CLS", { size: 10.5, bold: true });
+                g.wrap(x1, g.H * 0.3, `Patches left clear: where the wall patch looks, mostly other wall patches. About ${eff.toFixed(0)} effective partners.`, w, { size: 12, color: "ink2", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "All pairs at once: the attention table", dur: 3.5,
+      text: `The full table has $N^2 = ${NP * NP}$ entries (stand-in scores, one row per query patch; the wall patch's row is outlined). With $P = 8$ it would be ${(144 ** 2).toLocaleString("en")}: the cost grows with the square of the patch count.`,
+      draw(g, p) { const s = side(g), x = 20 + 18; g.matrix(x, 26, s - 18, s - 18, A.map((r) => r.map((v) => Math.sqrt(v))), { tone: "s2", lo: 0, alpha: g.seg(p, 0, 0.6), hl: L.range(NP).map((j) => [Q, j]) });
+        PS.forEach((pp, i) => { const c = (s - 18) / NP; g.box(x - 14, 26 + i * c, 10, c, { fill: rgb(pp), stroke: rgb(pp), r: 0, lw: 0 }); g.box(x + i * c, 12, c, 10, { fill: rgb(pp), stroke: rgb(pp), r: 0, lw: 0 }); });
+        const x1 = 50 + s, rows = [["P = 32", 9], ["P = 16", NP], ["P = 8", 144], ["P = 6", 256]], mx = Math.log10(256 ** 2), w = g.W - x1 - 120;
+        g.text(x1, 26, "table entries N² (log scale)", { size: 11.5, align: "left", color: "ink2" });
+        rows.forEach(([lab, n], k) => { const y = 44 + k * 40, u = g.seg(p, 0.4 + 0.12 * k, 0.6 + 0.12 * k); g.text(x1, y + 12, lab, { size: 12, bold: true, align: "left" }); g.box(x1 + 56, y, Math.max(2, w * Math.log10(n * n) / mx * u), 24, { tone: n === NP ? "s2" : "ink2", r: 4 }); g.text(x1 + 62 + w * Math.log10(n * n) / mx * u, y + 12, (n * n).toLocaleString("en"), { size: 11.5, align: "left", alpha: u }); }); } },
+    { how: 3, title: "Classify from the final [CLS] token", dur: 3.5,
+      text: "After the last layer, [CLS] has gathered information from all patches, and a linear head maps it to class scores. The lab trains no classifier, so the vector shown is just the mean of the 36 tokens.",
+      draw(g, p) { const s = side(g) * 0.8, x1 = 40 + s, w = g.W - x1 - 20, u = g.seg(p, 0, 0.5); img(g, 20, 20, s, { grid: 1 });
+        const tw = tokRow(g, x1, 30, w, { cls: true }); PS.forEach((pp, i) => g.arrow(x1 + (i + 1.5) * tw, 30, x1 + tw / 2, 28, { bend: -0.25, p: u, color: "ink2", lw: 0.6, alpha: 0.4, head: 3 }));
+        const y2 = 60 + tw; g.text(x1, y2, "final [CLS] vector", { size: 11.5, align: "left", bold: true, alpha: g.seg(p, 0.4, 0.7) }); if (p > 0.4) vb(g, x1, y2 + 10, w * 0.6, g.H * 0.25, CLS, "ink2");
+        const y3 = y2 + g.H * 0.25 + 40; g.box(x1, y3, w * 0.6, 34, { tone: "s1", text: "linear head → softmax over classes", size: 12, alpha: g.seg(p, 0.7, 1) }); } },
+  ];
+  L.flow({ title: "Watch a Vision Transformer read an image: patches, tokens, attention, [CLS]", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -92,5 +92,58 @@ function draw() {
   L.readout("#ro", { "allowed pairs in self-attention": `${nAllowed} / ${n * n}`, "generation": f === "enc" ? "not native (fills blanks)" : "left-to-right", "examples": { enc: "BERT, RoBERTa, ModernBERT", dec: "GPT, Llama, Claude, Qwen, DeepSeek", prefix: "UniLM, UL2, PaLI", encdec: "Transformer, T5, BART, Whisper" }[f] });
 }
 remask(); draw();
+
+// ---- mechanism flow: one attention row with and without the mask, then one training sentence through each family ----
+(() => {
+  const n = SRC.length, W = SRC.map(tok), T = TGT.map(tok), SC = [0.8, 1.2, 0.3, -0.2, 0.6, 1.5, -0.4, 0.1], QI = 3, MK = [2, 6], PRE = 4;
+  const sm = (v) => { const m = Math.max(...v.filter(isFinite)), e = v.map((x) => (isFinite(x) ? Math.exp(x - m) : 0)), z = L.sum(e); return e.map((x) => x / z); };
+  const PF = sm(SC), PC = sm(SC.map((v, j) => (j <= QI ? v : -Infinity)));
+  const ok = { enc: () => true, dec: (i, j) => j <= i, prefix: (i, j) => (j < PRE ? true : j <= i && i >= PRE) };
+  function grid(g, x, y, s, f, { rows = n, hl = -1, labels = W, cols = W, tone = "s1", nr = labels.length } = {}) {
+    const c = s / n; for (let i = 0; i < nr; i++) { g.text(x - 5, y + (i + 0.5) * c, labels[i], { size: 10.5, align: "right", color: i === hl ? "s2" : "ink2", bold: i === hl });
+      for (let j = 0; j < cols.length; j++) { const a = f(i, j) && i < rows; g.box(x + j * c + 1, y + i * c + 1, c - 2, c - 2, { fill: a ? (i === hl ? "s2" : tone) : "grid", stroke: a ? (i === hl ? "s2" : tone) : "grid", r: 2, lw: 0.5, alpha: a ? (hl >= 0 && i !== hl ? 0.4 : 0.85) : 0.6 }); } }
+    cols.forEach((w, j) => g.text(x + (j + 0.5) * c, y + nr * c + 10, w, { size: 10, color: "ink2", max: c + 4 })); return c;
+  }
+  const side = (g) => Math.min(g.H - 70, g.W * 0.4);
+  function objective(g, x, y, c, items, u = 1) { items.forEach(([inp, tgt, on], j) => { const yy = y + j * c; g.box(x, yy + 2, 64, c - 4, { tone: on ? "s4" : null, text: inp, size: 11, bold: false, alpha: u }); if (tgt) g.text(x + 72, yy + c / 2, "→ " + tgt, { size: 11.5, bold: true, align: "left", alpha: u }); }); }
+  const steps = [
+    { how: 0, title: "One layer, one mask: what the mask does", dur: 4.5,
+      text: `The query “${W[QI]}” scores all 8 keys (made-up scores). The mask adds 0 where looking is allowed and $-\\infty$ where it is blocked, before the softmax. Without blocks every word gets weight; with the causal mask, later words get exactly 0.`,
+      draw(g, p) { const x = 110, w = g.W - 140, bw = w / n, h = (g.H - 110) / 3;
+        W.forEach((t, j) => g.text(x + (j + 0.5) * bw, 16, t, { size: 11.5, bold: j === QI, color: j === QI ? "s2" : "ink" }));
+        const row = (y, lab, vals, tone, u, fmt, blocked) => { g.text(x - 8, y + h / 2, lab, { size: 11.5, bold: true, align: "right", alpha: u }); const mx = Math.max(...vals.map(Math.abs));
+          vals.forEach((v, j) => { const bh = Math.abs(v) / mx * (h - 14) * u, bl = blocked && blocked(j); if (bl) g.text(x + (j + 0.5) * bw, y + h - 8, "−∞ → 0", { size: 10.5, color: "bad", alpha: u }); else { g.box(x + j * bw + 6, y + h - bh, bw - 12, bh, { tone, r: 3, alpha: u }); g.text(x + (j + 0.5) * bw, y + h - bh - 8, fmt(v), { size: 10.5, alpha: u }); } }); };
+        row(30, "scores", SC, "ink2", g.seg(p, 0, 0.3), (v) => v.toFixed(1));
+        row(40 + h, "no mask", PF, "s1", g.seg(p, 0.3, 0.6), (v) => v.toFixed(2));
+        row(50 + 2 * h, "causal", PC, "s1", g.seg(p, 0.6, 0.9), (v) => v.toFixed(2), (j) => j > QI); } },
+    { how: 2, title: "Encoder (BERT): see everything, fill in blanks", dur: 4.5,
+      text: `Every token may look at every other: a full mask, ${n * n} allowed pairs. Training hides some words (here “${W[MK[0]]}” and “${W[MK[1]]}”; the lab draws them at random) and predicts only those, using both sides.`,
+      draw(g, p) { const s = side(g); grid(g, 70, 20, s, ok.enc, { rows: Math.ceil(g.seg(p, 0, 0.5) * n) });
+        const x = 70 + s + 16, u = g.seg(p, 0.5, 1), c = s / n; g.text(x, 12, "input → target", { size: 11, align: "left", color: "ink2", alpha: u });
+        objective(g, x, 20, c, W.map((t, j) => [MK.includes(j) ? "[MASK]" : t, MK.includes(j) ? t : null, MK.includes(j)]), u); const xw = x + 150, w = g.W - xw - 10;
+        if (w > 90) g.wrap(xw, 30, `Loss from ${MK.length} of ${n} positions only; each of them sees the whole sentence. Good for understanding, not for writing.`, w, { size: 12, color: "ink2", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 1, title: "Decoder (GPT): only the past, predict the next word", dur: 5,
+      text: `The causal mask is lower-triangular. Each row is one token and what it may see: “${W[0]}” sees only itself, “${W[n - 1]}” sees all. Every position predicts the next word, so one sentence gives ${n - 1} training signals.`,
+      draw(g, p) { const s = side(g), r = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.85) * n)); grid(g, 70, 20, s, ok.dec, { hl: r });
+        const x = 70 + s + 16, c = s / n; g.text(x, 12, "input → target", { size: 11, align: "left", color: "ink2" });
+        objective(g, x, 20, c, W.map((t, j) => [t, j < n - 1 && j <= r ? W[j + 1] : null, j <= r])); const xw = x + 150, w = g.W - xw - 10;
+        if (w > 90) g.wrap(xw, 30, "At generation time the predicted word is appended and the next row runs: the mask makes training and writing the same computation.", w, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 0, title: "Prefix-LM: a two-way prompt, a one-way answer", dur: 4,
+      text: `The first ${PRE} words form a prompt that sees itself in both directions (the boxed block); the rest is causal and gets the loss. UniLM, one UL2 mode and PaliGemma work like this.`,
+      draw(g, p) { const s = side(g), c = grid(g, 70, 20, s, ok.prefix, { rows: Math.ceil(g.seg(p, 0, 0.6) * n) }); g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.globalAlpha = g.seg(p, 0.5, 0.8); g.ctx.strokeRect(70, 20, PRE * c, PRE * c); g.ctx.restore();
+        const x = 70 + s + 16; objective(g, x, 20, c, W.map((t, j) => [t, j >= PRE - 1 && j < n - 1 ? W[j + 1] : null, j >= PRE - 1 && j < n - 1])); g.text(x, 12, "input → target", { size: 11, align: "left", color: "ink2" });
+        const xw = x + 150, w = g.W - xw - 10; if (w > 90) g.wrap(xw, 30, "Boxed rows: the prompt. From its last word on, each word predicts the next one.", w, { size: 12, color: "ink2" }); } },
+    { how: 0, title: "Encoder–decoder: read the source, then write", dur: 5.5,
+      text: `The encoder reads the English sentence once, both ways. The decoder writes “${T.slice(0, 3).join(" ")}” word by word: causal attention to its own words, cross-attention to all source words.`,
+      draw(g, p) { const s = Math.min(g.H * 0.5, g.W * 0.33), c = s / n, k = Math.min(T.length - 1, Math.floor(g.seg(p, 0.25, 0.95) * T.length));
+        grid(g, 70, 20, s, ok.enc, { tone: "s1" }); g.text(70 + s / 2, 12, "encoder self-attention", { size: 11, color: "ink2" });
+        const y2 = 20 + s + 46; g.text(70 + s / 2, y2 - 8, "cross-attention (decoder → encoder)", { size: 11, color: "ink2", alpha: g.seg(p, 0.2, 0.4) });
+        for (let t = 0; t <= k; t++) { g.text(65, y2 + (t + 0.5) * c, T[t], { size: 10.5, align: "right", color: t === k ? "s2" : "ink2", bold: t === k }); for (let j = 0; j < n; j++) g.box(70 + j * c + 1, y2 + t * c + 1, c - 2, c - 2, { fill: t === k ? "s2" : "s3", stroke: t === k ? "s2" : "s3", r: 2, lw: 0.5, alpha: t === k ? 0.85 : 0.4 }); }
+        const x3 = 70 + s + 70; g.text(x3 + T.length * c / 2, y2 - 8, "decoder (causal)", { size: 11, color: "ink2", alpha: g.seg(p, 0.2, 0.4) });
+        for (let t = 0; t <= k; t++) for (let u = 0; u < T.length; u++) g.box(x3 + u * c + 1, y2 + t * c + 1, c - 2, c - 2, { fill: u <= t ? (t === k ? "s2" : "s1") : "grid", stroke: u <= t ? (t === k ? "s2" : "s1") : "grid", r: 2, lw: 0.5, alpha: u <= t ? (t === k ? 0.85 : 0.4) : 0.6 });
+        const xo = x3 + T.length * c + 30, wo = g.W - xo - 10; if (wo > 80) { g.text(xo, 30, "output so far:", { size: 11.5, align: "left", color: "ink2" }); T.slice(0, k + 1).forEach((t, j) => g.text(xo, 54 + j * 22, `${j + 1}. ${t}`, { size: 13, align: "left", bold: j === k, color: j === k ? "s2" : "ink" })); } } },
+  ];
+  L.flow({ title: "Watch the same layer become an encoder, a decoder or both", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

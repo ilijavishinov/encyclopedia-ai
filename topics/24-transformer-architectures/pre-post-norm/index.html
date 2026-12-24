@@ -169,5 +169,66 @@ function draw() {
   L.readout("#ro", { step, "loss: post-norm": L.fmt(last[0], 2), "pre-norm": L.fmt(last[1], 2), "pre + post": L.fmt(last[2], 2), "reordered": L.fmt(last[3], 2), "last layer's gradient, post ÷ pre": L.fmt(stats.post.gr[nl - 1] / stats.pre.gr[nl - 1], 1) + "×" });
 }
 init(); draw();
+
+// ---- mechanism flow: one token vector through a layer for each wiring, then the stream size and the gradients of the lab's fresh 4-layer nets ----
+(() => {
+  const NL = ui.v.layers, ST = JSON.parse(JSON.stringify(stats)), lg = (v) => Math.log10(v);
+  const geo = (g) => { const yr = 34, yb = g.H * 0.3, x0 = 16, x1 = g.W - 16, sp = (x1 - x0) / 2; return { yr, yb, x0, x1, sub: [0, 1].map((k) => { const a = x0 + k * sp + 14, p = x0 + (k + 1) * sp - 70; return { a, p, f: (a + p) / 2 }; }) }; };
+  function layer(g, kind, u, { sizes = null } = {}) {
+    const [, tone, before, after, road] = KIND[kind], G = geo(g), ink = "ink2";
+    g.line([[G.x0, G.yr], [G.x1, G.yr]], { color: "s1", lw: 6, alpha: 0.4 }); g.text(G.x0, G.yr - 15, "residual stream", { size: 11, align: "left", color: "ink2" });
+    G.sub.forEach((s, k) => { g.line([[s.a, G.yr], [s.a, G.yb], [s.p, G.yb], [s.p, G.yr]], { color: ink, lw: 1.6 });
+      const bw = Math.min(110, (s.p - s.a) * 0.42); g.box(s.f - bw / 2, G.yb - 15, bw, 30, { tone: "s1", text: k ? "feed-forward" : "attention", size: 12, fill: "surface" }); g.box(s.f - bw / 2, G.yb - 15, bw, 30, { tone: "s1", text: k ? "feed-forward" : "attention", size: 12 });
+      const nb = (x, y) => { g.box(x - 22, y - 12, 44, 24, { fill: "surface", stroke: "s4" }); g.box(x - 22, y - 12, 44, 24, { tone: "s4", text: "norm", size: 11 }); };
+      if (before) nb((s.a + s.f - bw / 2) / 2, G.yb); if (after) nb((s.p + s.f + bw / 2) / 2, G.yb);
+      g.dot(s.p, G.yr, 9, { fill: "surface", stroke: ink }); g.text(s.p, G.yr, "+", { size: 14, bold: true });
+      if (road) nb(s.p + 32, G.yr); });
+    if (u == null) return G;
+    // token: main dot on the road, a copy through the detour; radius ∝ log size of the stream
+    const k = u < 0.5 ? 0 : 1, v = (u - 0.5 * k) * 2, s = G.sub[k], sz0 = k ? sizes[0] : 1.41, sz1 = sizes[k], r = (z) => 5 + 4 * Math.max(0, lg(z) + 0.4);
+    const path = [[s.a, G.yr], [s.a, G.yb], [s.p, G.yb], [s.p, G.yr]], start = k ? G.sub[0].p + (road ? 60 : 12) : G.x0 + 6;
+    const vv = g.seg(v, 0, 0.7), mainX = v < 0.7 ? g.lerp(start, s.p, vv) : g.lerp(s.p, s.p + (road ? 60 : 24), g.seg(v, 0.75, 1)), sz = v < 0.72 ? sz0 : sz1;
+    if (v < 0.72) { const [cx, cy] = g.along(path, vv); g.dot(cx, cy, 5, { tone: tone, alpha: 0.9 }); }
+    g.dot(mainX, G.yr, r(sz), { tone: tone, stroke: "surface" }); g.text(mainX, G.yr + r(sz) + 10, `size ${sz.toFixed(1)}`, { size: 11, bold: true });
+    return G;
+  }
+  function sizeBars(g, kind, n, { lab = "size of the stream after each sublayer (fresh net, log scale)" } = {}) {
+    const KS = [].concat(kind), y = g.H * 0.3 + 40, h = g.H - y - 30, w = g.W - 90, S = ST[KS[0]].rms, top = Math.max(2.2, ...Object.values(ST).map((q) => lg(Math.max(...q.rms)) + 0.4)), bw = w / S.length, z0 = -0.4;
+    g.text(60, y - 6, lab, { size: 11.5, align: "left", color: "ink2" });
+    [0, 1, 2, 3].filter((e) => e <= top).forEach((e) => { const yy = y + h - (e - z0) / (top - z0) * h; g.line([[60, yy], [60 + w, yy]], { color: "grid", lw: 1 }); g.text(54, yy, ["1", "10", "100", "1000"][e], { size: 10.5, align: "right", color: "ink2" }); });
+    KS.forEach((kk, j) => ST[kk].rms.forEach((v, i) => { if (i >= n) return; const bh = (lg(v) - z0) / (top - z0) * h, ww = (bw - 6) / KS.length, x = 60 + i * bw + 3 + j * ww; g.box(x, y + h - bh, ww - (KS.length > 1 ? 2 : 0), bh, { tone: KIND[kk][1], r: 3 }); g.text(x + ww / 2, y + h - bh - 9, v.toFixed(1), { size: 10.5, bold: true }); }));
+    S.forEach((_, i) => g.text(60 + (i + 0.5) * bw, y + h + 10, `L${Math.floor(i / 2) + 1} ${i % 2 ? "ffn" : "att"}`, { size: 10.5, color: "ink2" }));
+  }
+  const runStep = (kind) => (g, p) => { const u = g.seg(p, 0, 0.6); layer(g, kind, u < 1 ? u : 0.999, { sizes: ST[kind].rms }); sizeBars(g, kind, u < 0.5 ? 0 : u < 0.999 ? 1 : 2 + Math.floor(g.seg(p, 0.6, 1) * (2 * NL - 2))); };
+  const f1 = (k) => ST[k].rms.at(-1).toFixed(1);
+  const steps = [
+    { how: 0, title: "One layer: a road with two detours", dur: 3,
+      text: `Every layer has two sublayers: attention (mixes the tokens) and the feed-forward network (each token alone). Numbers come from the lab's fresh ${NL}-layer networks, averaged over 4 seeds.`,
+      draw(g, p) { const G = layer(g, "none"); g.wrap(30, G.yb + 50, "Each detour reads the token's vector, computes something, and adds the result back onto the road. The question is where the norm goes.", g.W - 60, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.3, 0.8) }); } },
+    { how: 1, title: "No norm: every addition makes the vector bigger", dur: 4.5,
+      text: `$x + f(x)$, again and again. Nothing rescales the stream, so its size grows with every sublayer: from about 1.4 to ${f1("none")} after ${NL} layers.`,
+      draw: runStep("none") },
+    { how: 2, title: "Post-norm: a toll gate on the road", dur: 4.5,
+      text: `$x_{l+1} = \\mathrm{Norm}(x_l + f(x_l))$. After every addition the whole stream, old part included, is rescaled to size 1. The road is never free: every gradient must pass through all the norms.`,
+      draw: runStep("post") },
+    { how: 3, title: "Pre-norm: the gate guards only the detour", dur: 4.5,
+      text: `$x_{l+1} = x_l + f(\\mathrm{Norm}(x_l))$. The sublayer reads a normalized copy, the answer is added to the untouched stream. The stream grows slowly (to ${f1("pre")}); one final norm sits before the output layer.`,
+      draw: runStep("pre") },
+    { how: 3, title: "Backward: the free road carries the gradient", dur: 4,
+      text: `Gradients of each layer's weights in the same fresh nets. Pre-norm's identity route plus the final norm's division by the stream size keep them small; post-norm's last layer gets ${(ST.post.gr[NL - 1] / ST.pre.gr[NL - 1]).toFixed(1)}× more, which is why it needs a warm-up.`,
+      draw(g, p) { const y = 56, h = g.H - 106, w = g.W - 120, bw = w / NL, mx = Math.max(...ST.post.gr, ...ST.pre.gr), u = g.seg(p, 0, 0.8);
+        g.text(70, 14, "size of the gradient of each layer's weights (fresh nets)", { size: 12, align: "left", color: "ink2" });
+        for (let l = 0; l < NL; l++) { const ui = g.seg(u, (NL - 1 - l) / NL * 0.7, (NL - 1 - l) / NL * 0.7 + 0.3);
+          [["post", 0], ["pre", 1]].forEach(([k, j]) => { const v = ST[k].gr[l], bh = h * v / mx * ui, x = 70 + l * bw + 8 + j * (bw - 16) / 2;
+            g.box(x, y + h - bh, (bw - 16) / 2 - 4, bh, { tone: KIND[k][1], r: 3 }); g.text(x + (bw - 16) / 4 - 2, y + h - bh - 9, v.toFixed(2), { size: 10.5, alpha: ui }); });
+          g.text(70 + (l + 0.5) * bw, y + h + 12, `layer ${l + 1}`, { size: 11, color: "ink2" }); }
+        g.arrow(g.W - 30, 32, 80, 32, { p: g.seg(p, 0, 0.7), color: "ink2", alpha: 0.6 }); g.text(g.W - 34, 44, "gradient flows from the output back", { size: 10.5, align: "right", color: "ink2" });
+        g.text(70, g.H - 14, "post-norm", { size: 11.5, bold: true, align: "left", color: KIND.post[1] }); g.text(150, g.H - 14, "pre-norm", { size: 11.5, bold: true, align: "left", color: KIND.pre[1] }); } },
+    { how: 4, title: "Newer mixes keep the road free", dur: 4.5,
+      text: `Gemma 2 puts a norm before and after each sublayer; OLMo 2 only after it, but still inside the detour. Both normalize what is added, so the stream stays small (${f1("sand")} and ${f1("reord")}) and the road stays free.`,
+      draw(g, p) { const k = p < 0.5 ? "sand" : "reord", u = g.seg(p < 0.5 ? p * 2 : (p - 0.5) * 2, 0, 0.7); layer(g, k, Math.min(0.999, u), { sizes: ST[k].rms }); sizeBars(g, ["sand", "reord"], 2 * NL, { lab: "stream size after each sublayer: Gemma 2 (left bar), OLMo 2 (right bar)" }); } },
+  ];
+  L.flow({ title: "Watch a token travel the residual stream: no norm, post-norm, pre-norm and the newer mixes", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

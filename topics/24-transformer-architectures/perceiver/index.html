@@ -124,5 +124,91 @@ function draw() {
   L.readout("#ro", { "training step": `${net.t} / ${MAX}`, "error on this signal": res.err.toFixed(3), "error in training (last 50)": L.mean(net.curve.slice(-50)).toFixed(3), "reading table M × N": `${M} × ${N} = ${(M * N).toLocaleString("en")}`, "change if the input order is reversed": res.order < 1e-9 ? "none (" + (res.order ? res.order.toExponential(0) : "0") + ")" : res.order.toExponential(1) });
 }
 newSignal(); net = nets[8] = makeNet(L.Random(20 + seed), 8); net.R = L.Random(60 + seed); train(net, net.R, 70, MAX); look(); draw();
+
+// ---- mechanism flow: the lab's current network reads 32 points, thinks, and writes the curve (recomputed whenever a step is shown) ----
+(() => {
+  const NP = 32, QI = Math.round(0.37 * (OUTS - 1));
+  function fwd(n, ts0, ys0) { // the lab's forward pass, keeping all three attention tables: read, think, write
+    const keep = []; tape = []; const N = ts0.length, F = mat(N, FD), V = mat(N, FD + 1), Q = mat(OUTS, FD), Z = mat(n.M, D);
+    ts0.forEach((t, i) => { feat(t, F.v, i * FD); for (let e = 0; e < FD; e++) V.v[i * (FD + 1) + e] = F.v[i * FD + e] * ys0[i]; V.v[i * (FD + 1) + FD] = 1; }); qs.forEach((t, i) => feat(t, Q.v, i * FD)); Z.v.set(n.Z.v);
+    let z = add(Z, attend(lin(Z, n.zq), lin(F, n.ik), lin(V, n.iv), 1, keep));
+    let u = norm(z); z = add(z, attend(lin(u, n.sq), lin(u, n.sk), lin(u, n.sv), 1, keep)); u = norm(z); z = add(z, lin(relu(lin(u, n.A)), n.B));
+    u = norm(z); const o = attend(lin(Q, n.oq), lin(u, n.ok), lin(u, n.ov), 1, keep); const y = Array.from(lin(relu(lin(cat(o, Q), n.C)), n.E).v); tape = []; return { keep, y };
+  }
+  let S = null;
+  function upd() {
+    const R = L.Random(77), t0 = L.range(NP).map(() => R.u()), y0 = t0.map(at), M = net.M, r = fwd(net, t0, y0), rv = fwd(net, t0.slice().reverse(), y0.slice().reverse());
+    const ord = L.range(NP).sort((a, b) => t0[a] - t0[b]), read = L.range(M).map((m) => ord.map((j) => r.keep[0][m * NP + j]));
+    const own = ord.map((j) => { let b = 0; for (let m = 1; m < M; m++) if (r.keep[0][m * NP + j] > r.keep[0][b * NP + j]) b = m; return b; });
+    const think = L.range(M).map((i) => L.range(M).map((j) => r.keep[1][i * M + j])), wq = L.range(M).map((m) => r.keep[2][QI * M + m]);
+    S = { t0, y0, ord, M, read, own, think, wq, y: r.y, err: Math.sqrt(L.mean(r.y.map((v, i) => (v - at(qs[i])) ** 2))), rev: Math.max(...r.y.map((v, i) => Math.abs(v - rv.y[i]))), step: net.t };
+  }
+  upd();
+  const hue = (m) => `s${(m % 8) + 1}`;
+  const pb = (g) => ({ x: 46, y: 26, w: g.W - 60, h: g.H * 0.36 });
+  function plot(g, { pts = 1, own = 0, curve = 0, q = false } = {}) {
+    const b = pb(g), X = (t) => b.x + t * b.w, Y = (v) => b.y + b.h / 2 - (v / 1.8) * (b.h / 2);
+    g.line([[b.x, Y(0)], [b.x + b.w, Y(0)]], { color: "grid" });
+    g.line(L.range(G + 1).map((i) => [X(i / G), Y(truth[i])]), { color: "ink", lw: 1.4, dash: [5, 4], alpha: 0.7 });
+    S.ord.forEach((j, k) => g.dot(X(S.t0[j]), Y(S.y0[j]), 4, { tone: own > 0.5 ? hue(S.own[k]) : "ink2", alpha: pts, stroke: "surface", lw: 1 }));
+    if (curve > 0) g.line(qs.slice(0, Math.max(2, Math.round(curve * OUTS))).map((t, i) => [X(t), Y(S.y[i])]), { color: "s1", lw: 2.6 });
+    if (q) { g.line([[X(qs[QI]), b.y], [X(qs[QI]), b.y + b.h]], { color: "accent", lw: 1.5, dash: [3, 3] }); }
+    g.text(b.x, b.y - 12, `the lab's signal (dashed) and ${NP} points of it`, { size: 11.5, align: "left", color: "ink2" });
+    g.text(b.x + b.w, b.y - 12, `network after ${S.step} training steps, M = ${S.M}`, { size: 11.5, align: "right", color: "ink2" });
+    return { X, Y, b };
+  }
+  const lowY = (g) => g.H * 0.36 + 50;
+  const steps = [
+    { how: 0, title: "Make a list of elements", dur: 4,
+      text: "32 points of the lab's signal (own fixed sample, not the slider's N) become a plain list. Each element is its value plus a position code: sine and cosine waves of 8 frequencies.",
+      draw(g, p) { plot(g, { pts: 1 }); const y0 = lowY(g), h = g.H - y0 - 24, w = g.W - 92, u = g.seg(p, 0.15, 0.9), k = Math.round(u * NP);
+        const Mx = L.range(1 + FD).map((r) => L.range(NP).map((c) => { if (c >= k) return 0; const t = S.t0[c]; if (r === 0) return S.y0[c] / 1.6; const o = new Float64Array(FD); feat(t, o, 0); return o[r - 1]; }));
+        g.matrix(80, y0, w, h, Mx, { lo: -1, hi: 1, diverge: true });
+        g.text(74, y0 + h / (FD + 1) / 2, "value", { size: 10.5, align: "right", color: "ink2" }); g.text(74, y0 + h * 0.55, "position", { size: 10.5, align: "right", color: "ink2" }); g.text(74, y0 + h * 0.55 + 13, "code", { size: 10.5, align: "right", color: "ink2" });
+        g.text(80 + w, g.H - 10, `element ${Math.max(1, k)} of ${NP} (one column each, order does not matter)`, { size: 11, align: "right", color: "ink2" }); } },
+    { how: 1, title: "Read: the latents attend to the input", dur: 4.5,
+      text: "Each latent sends a query; the elements supply keys and values. One row per latent, one column per element (sorted by time), so the table grows only linearly. Points take the colour of their strongest reader.",
+      draw(g, p) { const u = g.seg(p, 0.1, 0.9), mm = Math.ceil(u * S.M); plot(g, { own: u > 0.95 ? 1 : 0 });
+        const y0 = lowY(g), h = g.H - y0 - 22, w = g.W - 92, rh = h / S.M;
+        S.read.forEach((row, m) => { if (m >= mm) return; const hi = Math.max(...row); row.forEach((v, c) => g.box(80 + c * (w / NP) + 0.5, y0 + m * rh + 0.5, w / NP - 1, rh - 1, { fill: hue(m), stroke: hue(m), r: 0, lw: 0, alpha: 0.06 + 0.9 * v / hi })); });
+        for (let m = 0; m < S.M; m++) g.dot(66, y0 + (m + 0.5) * rh, Math.min(7, rh * 0.38), { tone: hue(m), alpha: m < mm ? 1 : 0.25 });
+        g.text(80 + w, g.H - 8, `reading table: ${S.M} × ${NP} = ${S.M * NP} entries (full attention: ${NP} × ${NP})`, { size: 11, align: "right", color: "ink2" }); } },
+    { how: 2, title: "Think: the latents talk among themselves", dur: 4,
+      text: "Now only the latents take part: self-attention between them, then a feed-forward layer. Its table is M × M, whatever the length of the input, so this part can be made deep cheaply.",
+      draw(g, p) { const cx = g.W * 0.27, cy = g.H / 2, R0 = Math.min(g.H * 0.36, g.W * 0.2), M = S.M, P = (m) => [cx + R0 * Math.cos(2 * Math.PI * m / M - Math.PI / 2), cy + R0 * Math.sin(2 * Math.PI * m / M - Math.PI / 2)];
+        const u = g.seg(p, 0.1, 0.8);
+        for (let i = 0; i < M; i++) for (let j = 0; j < M; j++) if (i !== j && S.think[i][j] > 1.5 / M) { const [x1, y1] = P(j), [x2, y2] = P(i); g.arrow(x1, y1, x2, y2, { p: u, color: hue(i), alpha: Math.min(1, S.think[i][j] * 1.6), bend: 0.12, head: 5 }); }
+        for (let m = 0; m < M; m++) { const [x, y] = P(m); g.dot(x, y, 10, { tone: hue(m) }); g.text(x, y, String(m + 1), { size: 10.5, bold: true, color: "ink" }); }
+        const s = Math.min(g.H - 80, g.W * 0.36), mx = g.W * 0.56;
+        const mt = g.matrix(mx, 40, s, s, S.think, { lo: 0, hi: Math.max(...S.think.flat()), tone: "s1", alpha: g.seg(p, 0.3, 0.7) });
+        g.text(mx + s / 2, 24, `self-attention among latents (${M} × ${M})`, { size: 11.5, color: "ink2" }); g.text(mx - 6, 40 + s / 2, "latent", { size: 10.5, color: "ink2", align: "right" });
+        g.box(mx, 40 + s + 10, s, 26, { tone: "ink2", text: "+ feed-forward layer", size: 12, alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 3, title: "Read and think again (original model)", dur: 3.5,
+      text: "The original Perceiver alternates several rounds of reading and thinking, sharing weights between rounds, so latents can look again at details they missed. The lab's small network uses one round.",
+      draw(g, p) { const y = g.H * 0.42, bw = Math.min(110, g.W * 0.15), gap = (g.W - 24 - 5 * bw) / 4, X = (k) => 12 + k * (bw + gap);
+        [["input list", `${NP} elements`, "ink2"], ["read", `${S.M} × ${NP}`, "s4"], ["think", `${S.M} × ${S.M}`, "s1"], ["read again", `${S.M} × ${NP}`, "s4"], ["think again", "…", "s1"]].forEach(([t, s, tone], k) => {
+          const u = g.seg(p, k * 0.16, k * 0.16 + 0.2); g.box(X(k), y, bw, 52, { tone, text: t, sub: s, size: 12.5, alpha: k > 2 ? u * 0.75 : u, dash: k > 2 ? [5, 4] : null });
+          if (k) g.arrow(X(k - 1) + bw + 3, y + 26, X(k) - 4, y + 26, { p: u }); });
+        g.arrow(X(0) + bw / 2, y + 54, X(3) + bw / 2, y + 56, { p: g.seg(p, 0.5, 0.8), bend: 0.12, dash: [4, 3], color: "s4" });
+        g.text(g.W / 2, y + 120, "the input is only ever touched by the read steps", { size: 12, color: "ink2", alpha: g.seg(p, 0.7, 1) });
+        g.text(g.W / 2, y - 30, "work: N·M per read + M² per think, never N²", { size: 13, bold: true, alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 4, title: "Write: an output query asks the latents", dur: 4,
+      text: "Position 0.37 is coded as a query that looks at the finished latents. The bars are its attention weights; the answer is the weighted mix, decoded to one number.",
+      draw(g, p) { const { X, Y } = plot(g, { own: 1, q: true }); const y0 = lowY(g), h = g.H - y0 - 34, w = Math.min(g.W * 0.5, S.M * 40), u = g.seg(p, 0.1, 0.6);
+        g.bars(80, y0, w, h, S.wq.map((v) => v * u), { max: Math.max(...S.wq), toneOf: hue, labels: L.range(S.M).map((m) => `${m + 1}`) });
+        g.text(80, y0 - 8, "attention of query p = 0.37 over the latents", { size: 11.5, align: "left", color: "ink2" });
+        const a = g.seg(p, 0.65, 1), yy = S.y[QI]; g.dot(X(qs[QI]), Y(yy), 6, { tone: "s1", alpha: a, stroke: "surface" });
+        g.text(g.W - 16, y0 + h / 2 - 10, `answer y(0.37) = ${yy.toFixed(2)}`, { size: 13, bold: true, align: "right", alpha: a, color: "s1" });
+        g.text(g.W - 16, y0 + h / 2 + 12, `true value ${at(qs[QI]).toFixed(2)}`, { size: 12, align: "right", alpha: a, color: "ink2" }); } },
+    { how: 4, title: "Ask every position: the rebuilt curve", dur: 3.5,
+      text: "The same for 161 positions, also between the input points. Reversing the order of the 32 inputs changes nothing: positions live only in the codes.",
+      draw(g, p) { plot(g, { own: 1, curve: g.seg(p, 0, 0.75) }); const y0 = lowY(g), a = g.seg(p, 0.75, 1);
+        g.text(46, y0 + 14, `error on these 161 positions: ${S.err.toFixed(3)}`, { size: 13, bold: true, align: "left", alpha: a });
+        g.text(46, y0 + 38, `largest change when the 32 inputs are reversed: ${S.rev < 1e-9 ? "0 (up to rounding)" : S.rev.toExponential(1)}`, { size: 12, align: "left", alpha: a });
+        g.wrap(46, y0 + 62, "Train the lab's network further and replay: the reading table gets sharper and the blue curve closer to the dashed one.", g.W - 70, { size: 12, color: "ink2", alpha: a }); } },
+  ];
+  const api = L.flow({ title: "Watch the Perceiver run: read, think, write", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+  api.section.addEventListener("flowstep", upd);
+})();
 </script>
 </body></html>
