@@ -109,5 +109,83 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { fitStep(); return iter < 120; }, init, { draw });
+// ---- mechanism flow: one IRT fit on the lab's starting data (40 models x 100 items), run privately so the lab is untouched ----
+(() => {
+  const Yf = Y.map((r) => r.slice()), BK = BRK.slice(), TT = TH.slice(), nB = BK.filter(Boolean).length;
+  const acc = Yf.map((r) => L.mean(r)), pv = L.range(N).map((i) => L.mean(Yf.map((r) => r[i])));
+  const z = acc.map(lgt), mz = L.mean(z), sz = L.std(z) || 1;
+  let T = z.map((v) => (v - mz) / sz), Bb = pv.map((v) => -lgt(v)), Aa = new Array(N).fill(1);
+  const ll = () => { let s = 0; for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) { const q = L.clamp(L.sigmoid(Aa[i] * (T[j] - Bb[i])), 1e-9, 1 - 1e-9); s += Yf[j][i] ? Math.log(q) : Math.log(1 - q); } return s; };
+  const step = () => { // the lab's fitStep, on private copies
+    const gt = new Float64Array(M), ht = new Float64Array(M), gb = new Float64Array(N), hb = new Float64Array(N), ga = new Float64Array(N), ha = new Float64Array(N);
+    for (let j = 0; j < M; j++) for (let i = 0; i < N; i++) { const d = T[j] - Bb[i], p = L.sigmoid(Aa[i] * d), r = Yf[j][i] - p, w = p * (1 - p);
+      gt[j] += Aa[i] * r; ht[j] += Aa[i] * Aa[i] * w; gb[i] -= Aa[i] * r; hb[i] += Aa[i] * Aa[i] * w; ga[i] += d * r; ha[i] += d * d * w; }
+    for (let j = 0; j < M; j++) T[j] += 0.7 * (gt[j] - T[j]) / (ht[j] + 1);
+    for (let i = 0; i < N; i++) { Bb[i] = L.clamp(Bb[i] + 0.7 * (gb[i] - Bb[i] / 9) / (hb[i] + 1 / 9), -6, 6); Aa[i] = L.clamp(Aa[i] + 0.7 * (ga[i] - (Aa[i] - 1) / 4) / (ha[i] + 0.25), -3, 4); } };
+  const SNAP = [0, 3, 10, 120], snaps = [], LL = [];
+  for (let it = 0; it <= 120; it++) { LL.push(ll()); if (SNAP.includes(it)) snaps.push({ it, T: T.slice(), B: Bb.slice(), A: Aa.slice(), r: spearman(T, TT) }); if (it < 120) step(); }
+  const fin = snaps[snaps.length - 1], fl = L.range(N).filter((i) => fin.A[i] < 0.3), caught = fl.filter((i) => BK[i]).length;
+  const good = L.range(N).filter((i) => !BK[i]), easy = good.sort((x, y) => fin.B[x] - fin.B[y])[Math.round(good.length * 0.15)], hard = good[Math.round(good.length * 0.85)];
+  const sharp = L.range(N).filter((i) => !BK[i] && Math.abs(fin.B[i]) < 0.6).sort((x, y) => fin.A[y] - fin.A[x])[0], bad = L.range(N).filter((i) => BK[i]).sort((x, y) => fin.A[x] - fin.A[y])[0];
+  const EX = [[easy, "easy item", "s3"], [sharp, "sharp item", "s1"], [hard, "hard item", "s7"], [bad, "broken item", "s8"]];
+  const jb = L.argmax(fin.T), jm = L.range(M).sort((x, y) => fin.T[x] - fin.T[y])[M >> 1];
+  const infF = (t, i) => { const p = L.sigmoid(fin.A[i] * (t - fin.B[i])); return fin.A[i] ** 2 * p * (1 - p); }, tinfo = (t) => L.sum(L.range(N).map((i) => infF(t, i)));
+  const XS = L.linspace(-4, 4, 81), TI = XS.map(tinfo), TIm = Math.max(...TI), tpk = XS[L.argmax(TI)];
+  const mat = (g, x, y, w, h, ro, co, u = 1) => { const R = Math.max(1, Math.round(M * u)); g.matrix(x, y, w, h * R / M, ro.slice(0, R).map((j) => co.map((i) => Yf[j][i])), { lo: 0, hi: 1, tone: "s1" }); };
+  const sortBy = (s) => [L.range(M).sort((x, y) => s.T[y] - s.T[x]), L.range(N).sort((x, y) => s.B[x] - s.B[y])];
+  const curve = (g, x, y, w, h, f, opt) => g.line(XS.map((t) => [x + ((t + 4) / 8) * w, y + h - f(t) * h]), opt);
+  const axes = (g, x, y, w, h, yl) => { g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" }); [-4, -2, 0, 2, 4].forEach((t) => g.text(x + ((t + 4) / 8) * w, y + h + 11, String(t), { size: 10.5, color: "ink2" }));
+    g.text(x + w / 2, y + h + 26, "ability θ", { size: 11, color: "ink2" }); g.text(x + 4, y - 8, yl, { size: 11, color: "ink2", align: "left" }); };
+  const steps = [
+    { how: 0, title: "Collect the response matrix", dur: 4,
+      text: `40 models × 100 questions: a blue cell means solved. This is the lab's starting data (default settings, ${nB} broken items hidden among the 100). Here the rows are sorted by plain accuracy, from ${L.pct(Math.max(...acc), 0)} down to ${L.pct(Math.min(...acc), 0)}.`,
+      draw(g, p) { const ro = L.range(M).sort((x, y) => acc[y] - acc[x]), co = L.range(N).sort((x, y) => pv[y] - pv[x]), w = g.W * 0.62, h = g.H - 50;
+        mat(g, 30, 20, w, h, ro, co, g.seg(p, 0, 0.75)); g.text(30 + w / 2, g.H - 16, "100 items, by share solved →", { size: 11.5, color: "ink2" });
+        g.ctx.save(); g.ctx.translate(14, 20 + h / 2); g.ctx.rotate(-Math.PI / 2); g.text(0, 0, "40 models, by accuracy", { size: 11.5, color: "ink2" }); g.ctx.restore();
+        const x = 30 + w + 20, tw = g.W - x - 12, u = g.seg(p, 0.75, 1);
+        g.wrap(x, 30, "Plain accuracy counts every item the same, whether it is trivial, sharp or broken.", tw, { size: 12, alpha: u });
+        g.wrap(x, 100, `item solved by most models: ${L.pct(Math.max(...pv), 0)}; by fewest: ${L.pct(Math.min(...pv), 0)}`, tw, { size: 11.5, color: "ink2", alpha: u }); } },
+    { how: 1, title: "Model: an S-curve per item", dur: 4.5,
+      text: "The chance that a model of ability $\\theta$ solves item $i$ is $\\sigma(a_i(\\theta-b_i))$: $b$ shifts the curve, $a$ sets its steepness, and $a<0$ means stronger models fail more often (a wrong answer key). The four curves use the parameters this fit will find.",
+      draw(g, p) { const x = 46, y = 24, w = g.W * 0.56, h = g.H - 70; axes(g, x, y, w, h, "P(correct)");
+        g.line([[x, y + h / 2], [x + w, y + h / 2]], { color: "grid", dash: [3, 3] });
+        EX.forEach(([i, nm, t], k) => { const u = g.seg(p, k * 0.22, k * 0.22 + 0.3); if (u <= 0) return; const lim = -4 + 8 * u;
+          g.line(XS.filter((q) => q <= lim).map((q) => [x + ((q + 4) / 8) * w, y + h - L.sigmoid(fin.A[i] * (q - fin.B[i])) * h]), { color: t, lw: 2.4 });
+          const ty = 34 + k * 46, tx = x + w + 24; g.text(tx, ty, nm, { size: 12.5, bold: true, color: t, align: "left", alpha: u });
+          g.text(tx, ty + 18, `a = ${fin.A[i].toFixed(2)}, b = ${fin.B[i].toFixed(2)}`, { size: 11.5, mono: true, align: "left", alpha: u, max: g.W - tx - 6 }); }); } },
+    { how: 2, title: "Fit everything at once: watch the iterations", dur: 6,
+      text: `Start from plain accuracies, then improve all 40 abilities and 200 item parameters together (damped Newton steps on the log-likelihood with mild priors). Shown: iterations ${SNAP.join(", ")}. The matrix is re-sorted by fitted $\\theta$ and $b$ and turns into a staircase.`,
+      draw(g, p) { const k = Math.min(SNAP.length - 1, Math.floor(p * SNAP.length * 0.999)), s = snaps[k], [ro, co] = sortBy(s), w = g.W * 0.5, h = g.H - 60;
+        mat(g, 16, 30, w, h, ro, co); g.text(16, 16, `iteration ${s.it}`, { size: 13, bold: true, align: "left" });
+        g.text(16 + w / 2, g.H - 16, "items: easy → hard (fitted b)", { size: 11.5, color: "ink2" });
+        const x = 16 + w + 40, y = 30, cw = g.W - x - 16, ch = (g.H - 110) * 0.55, lo = LL[0], hi = LL[120];
+        g.line([[x, y], [x, y + ch], [x + cw, y + ch]], { color: "axis" }); g.text(x, y - 10, "log-likelihood", { size: 11, color: "ink2", align: "left" });
+        const upto = s.it, pts = LL.slice(0, upto + 1).map((v, t) => [x + (t / 120) * cw, y + ch - ((v - lo) / (hi - lo || 1)) * ch]);
+        if (pts.length > 1) g.line(pts, { color: "s2", lw: 2 }); const last = pts[pts.length - 1]; g.dot(last[0], last[1], 4, { tone: "s2" });
+        g.text(x + cw, y + ch + 12, "iteration 120", { size: 10.5, color: "ink2", align: "right" }); g.text(x, y + ch + 12, "0", { size: 10.5, color: "ink2", align: "left" });
+        g.text(x, y + ch + 34, `log-lik = ${LL[s.it].toFixed(0)}`, { size: 12, mono: true, align: "left" });
+        g.text(x, y + ch + 54, `rank corr. with true ability: ${s.r.toFixed(3)}`, { size: 12, align: "left", max: cw });
+        g.text(x, y + ch + 74, `discrimination a: ${Math.min(...s.A).toFixed(2)} … ${Math.max(...s.A).toFixed(2)}`, { size: 12, align: "left", max: cw }); } },
+    { how: 3, title: "Flag weak and broken items", dur: 4.5,
+      text: `Each item's fitted discrimination $a$, sorted. ${fl.length} items have $a<0.3$ and are flagged (red); ${caught} of them are among the ${nB} truly broken ones (marked below the bars). A flagged item gets its key and prompt checked by hand.`,
+      draw(g, p) { const ord = L.range(N).sort((x, y) => fin.A[x] - fin.A[y]), x0 = 40, w = g.W - 60, y0 = 30, h = g.H - 90, lo = Math.min(-1.2, ...fin.A), hi = Math.max(...fin.A), Y0 = (v) => y0 + h - ((v - lo) / (hi - lo)) * h, bw = w / N, u = g.seg(p, 0, 0.6);
+        g.line([[x0, Y0(0)], [x0 + w, Y0(0)]], { color: "axis" }); g.line([[x0, Y0(0.3)], [x0 + w, Y0(0.3)]], { color: "s8", dash: [4, 3], alpha: g.seg(p, 0.5, 0.7) });
+        g.text(x0 + w, Y0(0.3) - 8, "a = 0.3", { size: 10.5, color: "s8", align: "right", alpha: g.seg(p, 0.5, 0.7) });
+        [lo, 0, hi].forEach((v) => g.text(x0 - 6, Y0(v), v.toFixed(1), { size: 10.5, color: "ink2", align: "right" }));
+        ord.forEach((i, k) => { const v = fin.A[i] * u, f = fin.A[i] < 0.3 && p > 0.6; g.box(x0 + k * bw + 0.5, Math.min(Y0(v), Y0(0)), Math.max(1, bw - 1), Math.max(1, Math.abs(Y0(v) - Y0(0))), { fill: f ? "s8" : "s1", stroke: f ? "s8" : "s1", r: 1, lw: 0.5, alpha: f ? 1 : 0.55 });
+          if (BK[i]) g.text(x0 + (k + 0.5) * bw, y0 + h + 12, "▲", { size: 10.5, color: "ink", alpha: g.seg(p, 0.7, 0.9) }); });
+        g.text(x0, y0 + h + 30, `▲ truly broken (${nB})   ·   flagged ${fl.length}, caught ${caught}`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 4, title: "Add up item information", dur: 5,
+      text: `Item information $a^2p(1-p)$ peaks at the item's difficulty and grows with $a^2$; the benchmark's information is the sum over items, highest near $\\theta = ${tpk.toFixed(1)}$. The best model (θ = ${fin.T[jb].toFixed(2)}) is measured with SE $1/\\sqrt{I} = ${(1 / Math.sqrt(tinfo(fin.T[jb]))).toFixed(2)}$, a middle one with ${(1 / Math.sqrt(tinfo(fin.T[jm]))).toFixed(2)}.`,
+      draw(g, p) { const x = 46, y = 24, w = g.W - 80, h = g.H - 70, im = Math.max(...EX.map(([i]) => Math.max(...XS.map((t) => infF(t, i))))), u1 = g.seg(p, 0, 0.45), u2 = g.seg(p, 0.45, 0.85); axes(g, x, y, w, h, "information");
+        EX.slice(0, 3).forEach(([i, nm, t]) => curve(g, x, y + h * 0.55, w, h * 0.45, (q) => infF(q, i) / im, { color: t, lw: 1.8, alpha: u1 * (1 - 0.6 * u2) }));
+        g.text(x + w, y + h * 0.5, "three single items (scaled)", { size: 11, color: "ink2", align: "right", alpha: u1 * (1 - 0.6 * u2) });
+        const lim = -4 + 8 * u2; if (u2 > 0) g.line(XS.filter((q) => q <= lim).map((q, k) => [x + ((q + 4) / 8) * w, y + h - (TI[k] / TIm) * h * 0.95]), { color: "s2", lw: 2.8 });
+        g.text(x + ((tpk + 4) / 8) * w, y + h * 0.05 - 6, `sum of ${N} items (peak ${TIm.toFixed(0)})`, { size: 12, bold: true, color: "s2", alpha: u2 });
+        fin.T.forEach((t) => g.line([[x + ((t + 4) / 8) * w, y + h], [x + ((t + 4) / 8) * w, y + h - 8]], { color: "ink", lw: 1.2, alpha: g.seg(p, 0.85, 1) }));
+        g.text(x + ((fin.T[jb] + 4) / 8) * w, y + h - 16, "best model", { size: 11, alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch IRT fit a benchmark: matrix, S-curves, fit, flags, information", steps, height: (w) => Math.max(320, Math.min(390, w * 0.56)) });
+})();
 </script>
 </body></html>

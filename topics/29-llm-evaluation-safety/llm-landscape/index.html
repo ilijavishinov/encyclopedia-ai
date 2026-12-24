@@ -170,5 +170,55 @@ function draw() {
   L.readout("#ro", { "model": a[0], "FLOPs / token ≈ 2·active": (2 * a[2]).toFixed(1) + " GFLOP", "weights in memory": memGB >= 1000 ? (memGB / 1000).toFixed(2) + " TB" : memGB.toFixed(0) + " GB", "80 GB GPUs for weights alone": gpus, "active fraction": ((100 * a[2]) / a[1]).toFixed(1) + "%" });
 }
 draw();
+// ---- mechanism flow: one token through a mixture-of-experts layer (Mistral Large 4 sizes from the table; toy router scores) ----
+(() => {
+  const M = ARCH.find((a) => a[0] === "Mistral Large 4"), Dn = ARCH.find((a) => a[0].startsWith("dense")), NE = 128, K = 4, R = L.Random(9), TOKS = ["The", "integral", "of"];
+  const route = () => { const z = L.range(NE).map(() => R.n(0, 1)), p = L.softmax(z.map((v) => 1.6 * v)), top = L.range(NE).sort((a, b) => p[b] - p[a]).slice(0, K), s = L.sum(top.map((i) => p[i])); return { p, top, gate: top.map((i) => p[i] / s) }; };
+  const RT = TOKS.map(route), r0 = RT[1], used = new Set(RT.flatMap((r) => r.top));
+  const gb = (b, bits) => (b * bits) / 8, gpus = (b, bits) => Math.ceil(gb(b, bits) / 80);
+  const experts = (g, x, y, w, h, hl, { shared = true, alpha = 1, glow = null } = {}) => { const cols = 32, rows = NE / cols, cw = w / cols, ch = Math.min(18, (h - 30) / rows);
+    for (let i = 0; i < NE; i++) { const on = hl.has(i); g.box(x + (i % cols) * cw + 1, y + Math.floor(i / cols) * (ch + 3), cw - 2, ch, { tone: on ? "s2" : null, fill: on ? null : "surface", stroke: on ? "s2" : "grid", r: 2, lw: on ? 1.6 : 0.8, alpha, glow: glow && glow.has(i) ? 1 : 0 }); }
+    if (shared) g.box(x, y + rows * (ch + 3) + 6, w, 22, { tone: "s1", text: "shared expert (always on)", size: 11.5, alpha });
+    return y + rows * (ch + 3) + (shared ? 34 : 6); };
+  const steps = [
+    { how: 0, title: "Dense layer vs mixture of experts", dur: 4,
+      text: `A dense model runs every weight for every token: the 70B reference spends 70B parameters per token. A MoE layer splits the feed-forward block into many experts; ${M[0]} has ${NE} experts plus 1 shared one, and ${K} are picked per token (table: ${M[1] / 1000}T total, ${M[2]}B active).`,
+      draw(g, p) { const w = (g.W - 60) / 2, u1 = g.seg(p, 0, 0.45), u2 = g.seg(p, 0.4, 0.9);
+        g.text(20 + w / 2, 18, "dense: one big feed-forward block", { size: 12.5, bold: true, alpha: Math.max(0.3, u1) });
+        g.box(20, 40, w, 120, { tone: "s1", alpha: u1, text: "all weights run", sub: `${Dn[2]}B per token`, size: 13 });
+        g.text(40 + w + w / 2, 18, `MoE: ${NE} experts + 1 shared`, { size: 12.5, bold: true, alpha: Math.max(0.3, u2) });
+        experts(g, 40 + w, 40, w, 140, new Set(), { alpha: Math.max(0.15, u2) });
+        g.wrap(20, 200, "Same skeleton (attention + feed-forward, layer after layer); only the feed-forward part is split.", g.W - 40, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "The router scores every expert", dur: 4.5,
+      text: `For the token \u201c${TOKS[1]}\u201d, a small router (one matrix) gives a score to each of the ${NE} experts; softmax turns them into weights. The top ${K} are kept and their weights renormalised: ${r0.gate.map((v) => v.toFixed(2)).join(", ")}. (Router scores here are a toy draw, not the real model's.)`,
+      draw(g, p) { const x0 = 20, w = g.W - 40, h = 130, bw = w / NE, mx = Math.max(...r0.p), u = g.seg(p, 0, 0.5), u2 = g.seg(p, 0.5, 0.9);
+        g.box(x0, 12, 110, 28, { tone: "s7", text: `token \u201c${TOKS[1]}\u201d`, size: 12 }); g.arrow(x0 + 116, 26, x0 + 150, 26, { p: u }); g.box(x0 + 156, 12, 90, 28, { text: "router", size: 12, alpha: Math.max(0.3, u) });
+        r0.p.forEach((v, i) => { const on = r0.top.includes(i) && u2 > 0, bh = (v / mx) * h * u; g.box(x0 + i * bw + 0.3, 60 + h - bh, Math.max(1, bw - 0.6), Math.max(1, bh), { fill: on ? "s2" : "ink2", stroke: on ? "s2" : "ink2", r: 0, lw: 0.5, alpha: on ? 1 : 0.45 }); });
+        g.text(x0, 60 + h + 12, "expert 1", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w, 60 + h + 12, `expert ${NE}`, { size: 10.5, color: "ink2", align: "right" });
+        r0.top.forEach((i, k) => { const x = x0 + (i + 0.5) * bw; g.dot(x, 60 + h - (r0.p[i] / mx) * h - 6, 2.5, { tone: "s2", alpha: u2 }); void x; g.text(x0 + k * 130, 230, `#${i + 1}: gate ${r0.gate[k].toFixed(2)}`, { size: 12, bold: true, align: "left", color: "s2", alpha: g.seg(p, 0.7 + 0.05 * k, 0.8 + 0.05 * k) }); }); } },
+    { how: 2, title: `Only ${K} experts and the shared one compute`, dur: 4.5,
+      text: `The token's vector goes through the shared expert and the ${K} chosen experts; their outputs are added, weighted by the gates. Everything else stays idle, so the compute per token is about $2N_{\\text{active}} = ${2 * M[2]}$ GFLOP, less than the dense 70B model's ${2 * Dn[2]}.`,
+      draw(g, p) { const w = g.W * 0.56, sel = new Set(r0.top), yb = experts(g, 20, 20, w, 130, sel, { glow: g.seg(p, 0.2, 0.5) > 0 ? sel : null });
+        const ox = 20 + w + 40, oy = 60, u = g.seg(p, 0.4, 0.8);
+        g.box(ox, oy, g.W - ox - 20, 46, { tone: "s3", alpha: u, text: "output = shared + Σ gate · expert", size: 12 });
+        r0.top.forEach((i, k) => { const cx = 20 + ((i % 32) + 0.5) * (w / 32), cy = 20 + Math.floor(i / 32) * (Math.min(18, 100 / 4) + 3) + 9; g.arrow(cx, cy, ox, oy + 23, { p: u, color: "s2", alpha: 0.7, bend: 0.1 }); });
+        g.arrow(20 + w / 2, yb - 16, ox, oy + 30, { p: u, color: "s1", alpha: 0.7, bend: -0.1 });
+        const u2 = g.seg(p, 0.75, 1), bx = 20, by = yb + 14, bw = g.W - 40;
+        [[`${M[0]}: ${M[2]}B of ${M[1]}B used`, M[2] / M[1], "s2"], [`dense 70B: 70B of 70B used`, 1, "s1"]].forEach(([s, f, t], k) => { const y = by + k * 34;
+          g.box(bx, y, bw, 22, { fill: "surface", stroke: "grid", r: 4, lw: 1, alpha: u2 }); g.box(bx, y, Math.max(2, bw * f * u2), 22, { tone: t, r: 4, lw: 1 }); g.text(bx + 8, y + 11, s, { size: 11.5, bold: true, align: "left", alpha: u2 }); }); } },
+    { how: 2, title: "Each token picks its own experts, so all must be stored", dur: 4.5,
+      text: `Three tokens of one sentence, three different expert sets: over a batch nearly every expert is busy, so all ${M[1]}B weights must sit in memory. At 8 bits that is ${gb(M[1], 8).toFixed(0)} GB, ${gpus(M[1], 8)} GPUs of 80 GB, against ${gpus(Dn[1], 8)} for the dense 70B model, although the MoE computes less per token.`,
+      draw(g, p) { const w = (g.W - 60) / 3;
+        RT.forEach((r, k) => { const x = 20 + k * (w + 10), u = g.seg(p, k * 0.22, k * 0.22 + 0.3);
+          g.box(x + w / 2 - 50, 10, 100, 26, { tone: "s7", text: `\u201c${TOKS[k]}\u201d`, size: 12, alpha: Math.max(0.3, u) });
+          experts(g, x, 46, w, 100, u > 0.5 ? new Set(r.top) : new Set(), { shared: false });
+          g.text(x + w / 2, 132, `experts ${r.top.map((i) => "#" + (i + 1)).join(", ")}`, { size: 11, alpha: u, max: w }); });
+        const u2 = g.seg(p, 0.7, 1), y = 166, bw = g.W - 40, mx = gb(M[1], 8);
+        g.text(20, y, "weights to hold at 8 bits", { size: 12, bold: true, align: "left", alpha: u2 });
+        [[`${M[0]}: ${mx.toFixed(0)} GB → ${gpus(M[1], 8)} × 80 GB GPUs`, 1, "s2"], [`dense 70B: ${gb(Dn[1], 8).toFixed(0)} GB → ${gpus(Dn[1], 8)} GPU`, gb(Dn[1], 8) / mx, "s1"]].forEach(([s, f, t], k) => { const yy = y + 14 + k * 32;
+          g.box(20, yy, Math.max(2, bw * f * u2), 22, { tone: t, r: 4, lw: 1 }); g.text(28, yy + 11, s, { size: 11.5, bold: true, align: "left", alpha: u2 }); }); } },
+  ];
+  L.flow({ title: "Watch one token pass a mixture-of-experts layer", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

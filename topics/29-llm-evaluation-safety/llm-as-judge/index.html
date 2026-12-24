@@ -100,5 +100,65 @@ function draw() {
     "agreement with a human (non-tie pairs): pairwise / pointwise": `${L.pct(agree.jh, 0)} / ${L.pct(agree.pp, 0)}`, "human–human agreement": L.pct(agree.hh, 0), "right winner with 100 prompts: pointwise / pairwise": `${L.pct(fpt[4], 0)} / ${L.pct(fpw[4], 0)}` });
 }
 init(); draw();
+// ---- mechanism flow: one judge run pointwise and pairwise, aggregation, and validation with Cohen's kappa (own seeded sample, lab's toy judge without rubric) ----
+(() => {
+  const Rf = L.Random(77), P = prm(), sj = ui.v.sj, gap = ui.v.gap;
+  const dist = (q) => { const dr = Rf.n(0, P.drift), nz = Rf.n(0, sj), m = P.c + P.sl * (q + dr + nz); return { dr, nz, m, pr: L.softmax(S10.map((s) => -((s - m) ** 2) / (2 * P.w * P.w))) }; };
+  const qa = -0.3, qb = 0.5, dA = dist(qa), dB = dist(qb), am = (d) => S10[L.argmax(d.pr)], wa = (d) => L.sum(d.pr.map((p, i) => p * S10[i]));
+  const pv = (a, b) => { const e = Rf.n(0, sj * Math.SQRT2), d = b - a + e; return { e, d, v: d > 0.1 ? 1 : d < -0.1 ? 0 : 0.5 }; }, ex = pv(qa, qb), ex2 = pv(qa, qb);
+  const NP = 20, rows = L.range(NP).map(() => { const d = Rf.n(), a = d + Rf.n(0, 0.7), b = d + gap + Rf.n(0, 0.7); return { a: am(dist(a)), b: am(dist(b)), w: pv(a, b).v }; });
+  const mA = L.mean(rows.map((r) => r.a)), mB = L.mean(rows.map((r) => r.b)), seD = L.std(rows.map((r) => r.b - r.a)) / Math.sqrt(NP), wr = L.mean(rows.map((r) => r.w)), seW = L.std(rows.map((r) => r.w)) / Math.sqrt(NP);
+  const hum = (a, b) => { const d = b - a + Rf.n(0, 0.5); return d > 0.25 ? 1 : d < -0.25 ? 0 : 0.5; }, NV = 300, CM = [0, 1, 2].map(() => [0, 0, 0]), CH = [0, 1, 2].map(() => [0, 0, 0]), ci = (v) => (v === 0 ? 0 : v === 0.5 ? 1 : 2);
+  for (let k = 0; k < NV; k++) { const d = Rf.n(), a = d + Rf.n(0, 0.7), b = d + Rf.n(0, 0.7), h1 = hum(a, b), h2 = hum(a, b); CM[ci(h1)][ci(pv(a, b).v)]++; CH[ci(h1)][ci(h2)]++; }
+  const kap = (C) => { const n = L.sum(C.flat()), po = L.sum([0, 1, 2].map((i) => C[i][i])) / n, pe = L.sum([0, 1, 2].map((i) => (L.sum(C[i]) / n) * (L.sum(C.map((r) => r[i])) / n))); return { po, pe, k: (po - pe) / (1 - pe) }; }, KJ = kap(CM), KH = kap(CH);
+  const VN = ["A better", "tie", "B better"], VT = ["s2", "neutral", "s3"], vt = (v) => VT[ci(v)], vn = (v) => ["A", "tie", "B"][ci(v)];
+  const probs = (g, x, y, w, h, d, tone, u) => { const bw = w / 10, mx = Math.max(...d.pr);
+    d.pr.forEach((p, i) => { const bh = (p / mx) * h * u; g.box(x + i * bw + 1, y + h - bh, bw - 2, Math.max(1, bh), { tone: S10[i] === am(d) ? tone : null, fill: S10[i] === am(d) ? null : "grid", stroke: S10[i] === am(d) ? tone : "grid", r: 2, lw: 1 }); g.text(x + (i + 0.5) * bw, y + h + 10, String(i + 1), { size: 10.5, color: "ink2" }); });
+    g.line([[x + ((wa(d) - 0.5) / 10) * w, y - 4], [x + ((wa(d) - 0.5) / 10) * w, y + h]], { color: "ink", lw: 2, dash: [3, 3], alpha: u }); };
+  const steps = [
+    { how: 0, title: "Write the judge prompt", dur: 4,
+      text: "The prompt fixes the task, a rubric with anchored levels, and the format: reasoning first, then the verdict on its own line. The lab's toy judge runs without the detailed rubric (its default), so its scale drifts from call to call.",
+      draw(g, p) { const x = 30, w = g.W - 60, parts = [["Task", "Rate how helpful the answer is to the user's question."], ["Rubric", "2 = wrong or off-topic · 5 = correct but incomplete · 9 = correct, complete, clear"], ["Format", "Think step by step, then write \u201cScore: N\u201d (1–10) on the last line."], ["Input", "Question: … Answer: …"]];
+        g.box(x - 10, 14, w + 20, g.H - 28, { fill: "surface", stroke: "axis", r: 8 });
+        parts.forEach(([h, t], k) => { const y = 30 + k * ((g.H - 60) / 4), u = g.seg(p, k * 0.2, k * 0.2 + 0.25);
+          g.box(x, y, 90, 30, { tone: ["s1", "s4", "s7", "ink2"][k], text: h, size: 12.5, alpha: u }); g.wrap(x + 104, y + 6, t, w - 110, { size: 12.5, alpha: u, maxLines: 2 }); }); } },
+    { how: 1, title: "Pointwise: score each answer alone", dur: 5,
+      text: `The judge reads one answer and puts probability on the 10 score tokens. Answer A (true quality ${qa}) gets argmax ${am(dA)}, weighted $\\sum_s s\\,p(s) = ${wa(dA).toFixed(2)}$; answer B (${qb}) gets ${am(dB)} and ${wa(dB).toFixed(2)}. This call's scale drift was ${dA.dr >= 0 ? "+" : "−"}${Math.abs(dA.dr).toFixed(2)} for A and ${dB.dr >= 0 ? "+" : "−"}${Math.abs(dB.dr).toFixed(2)} for B.`,
+      draw(g, p) { const cw = (g.W - 50) / 2;
+        [["answer A", dA, "s2"], ["answer B", dB, "s3"]].forEach(([nm, d, t], k) => { const x = 20 + k * (cw + 10), u = g.seg(p, k * 0.4, k * 0.4 + 0.45);
+          g.box(x, 14, cw, 32, { tone: t, text: nm, size: 12.5 }); g.text(x + 4, 64, "p(score token)", { size: 11, color: "ink2", align: "left" });
+          probs(g, x, 76, cw, g.H - 160, d, t, u);
+          g.text(x, g.H - 52, `argmax: ${am(d)}`, { size: 13, bold: true, align: "left", alpha: u }); g.text(x, g.H - 30, `weighted (dashed): ${wa(d).toFixed(2)}`, { size: 12.5, align: "left", alpha: u }); }); } },
+    { how: 2, title: "Pairwise: both answers in one call", dur: 4.5,
+      text: `Now the judge sees A and B together and says which is better. The drift hits both and cancels; only the reading noise is left: B − A = ${(qb - qa).toFixed(2)} + noise ${ex.e >= 0 ? "+" : "−"}${Math.abs(ex.e).toFixed(2)} → ${VN[ci(ex.v)]}. The swapped call gives ${VN[ci(ex2.v)]}. (This toy judge has no position bias; see judge biases.)`,
+      draw(g, p) { const w = Math.min(160, g.W * 0.22), u1 = g.seg(p, 0, 0.3), u2 = g.seg(p, 0.3, 0.6), u3 = g.seg(p, 0.6, 0.95), cx = g.W / 2;
+        [[0, "A", "B", ex], [1, "B", "A", ex2]].forEach(([k, l, r, e]) => { const y = 30 + k * (g.H / 2 - 10), uu = k ? u3 : g.seg(p, 0, 0.6);
+          g.text(20, y + 16, k ? "swapped order" : "order 1", { size: 12, bold: true, align: "left", color: "ink2", alpha: Math.max(0.3, uu) });
+          g.box(130, y, w, 34, { tone: l === "A" ? "s2" : "s3", text: `answer ${l}`, size: 12.5, alpha: Math.max(0.3, uu) }); g.box(140 + w, y, w, 34, { tone: r === "A" ? "s2" : "s3", text: `answer ${r}`, size: 12.5, alpha: Math.max(0.3, uu) });
+          g.arrow(150 + 2 * w, y + 17, 190 + 2 * w, y + 17, { p: k ? u3 : u2 });
+          const v = e.v; g.box(200 + 2 * w, y, Math.min(130, g.W - 220 - 2 * w), 34, { tone: vt(v), text: VN[ci(v)], size: 13, alpha: k ? u3 : u2 });
+          g.text(130, y + 54, `B − A seen as ${(qb - qa).toFixed(2)} ${e.e >= 0 ? "+" : "−"} ${Math.abs(e.e).toFixed(2)} = ${e.d.toFixed(2)}  (tie if within ±0.1)`, { size: 11.5, mono: true, align: "left", alpha: k ? u3 : u2, max: g.W - 140 }); }); } },
+    { how: 3, title: `Aggregate over ${NP} prompts`, dur: 5,
+      text: `Two systems with a true gap of ${gap} (B better), ${NP} prompts. Pointwise: compare the mean scores, B − A = ${(mB - mA).toFixed(2)} ± ${(1.96 * seD).toFixed(2)}. Pairwise: B's win rate with ties as half = ${L.pct(wr, 0)} ± ${L.pct(1.96 * seW, 0)}. Own seeded draw${mB < mA ? "; with so few prompts the pointwise means even point the wrong way" : ""}.`,
+      draw(g, p) { const cols = Math.min(NP, 20), cw = (g.W - 120) / cols, sh = Math.ceil(g.seg(p, 0, 0.7) * NP);
+        ["A score", "B score", "pair"].forEach((s, k) => g.text(100, 30 + k * 34, s, { size: 11.5, bold: true, color: "ink2", align: "right" }));
+        rows.slice(0, sh).forEach((r, i) => { const x = 110 + i * cw;
+          g.box(x + 1, 18, cw - 2, 24, { tone: "s2", text: String(r.a), size: 11 }); g.box(x + 1, 52, cw - 2, 24, { tone: "s3", text: String(r.b), size: 11 }); g.box(x + 1, 86, cw - 2, 24, { tone: vt(r.w), text: vn(r.w) === "tie" ? "=" : vn(r.w), size: 11 }); });
+        const u = g.seg(p, 0.7, 1), y = 140, w = (g.W - 60) / 2;
+        g.box(20, y, w, 70, { tone: "s2", alpha: u, text: `pointwise: A ${mA.toFixed(2)} vs B ${mB.toFixed(2)}`, sub: `difference ${(mB - mA).toFixed(2)} ± ${(1.96 * seD).toFixed(2)} (95%)`, size: 13 });
+        g.box(40 + w, y, w, 70, { tone: "s3", alpha: u, text: `pairwise: B wins ${L.pct(wr, 0)}`, sub: `± ${L.pct(1.96 * seW, 0)} (95%), ties count ½`, size: 13 });
+        g.text(g.W / 2, y + 96, "error bars: standard error over prompts × 1.96", { size: 11, color: "ink2", alpha: u }); } },
+    { how: 4, title: "Validate against human labels: agreement and Cohen's κ", dur: 5,
+      text: `${NV} pairs labelled by a simulated human and by the judge; ties count as a third label (the lab's readout leaves them out). Agreement $p_o = ${KJ.po.toFixed(2)}$, chance $p_e = ${KJ.pe.toFixed(2)}$ from the label shares, $\\kappa = ${KJ.k.toFixed(2)}$. Two humans: $\\kappa = ${KH.k.toFixed(2)}$, the ceiling.`,
+      draw(g, p) { const sz = Math.min(g.H - 90, (g.W - 120) / 2 - 40), cell = sz / 3;
+        [[CM, "human × judge", KJ, 20], [CH, "human × human", KH, 60 + sz + 40]].forEach(([C, nm, K, x0], t) => { const u = g.seg(p, t * 0.45, t * 0.45 + 0.4), x = x0 + 50, y = 46;
+          g.text(x + sz / 2, 16, nm, { size: 12.5, bold: true, alpha: Math.max(0.3, u) });
+          ["A", "tie", "B"].forEach((s, k) => { g.text(x - 8, y + (k + 0.5) * cell, s, { size: 11, color: "ink2", align: "right" }); g.text(x + (k + 0.5) * cell, y - 8, s, { size: 11, color: "ink2" }); });
+          const mx = Math.max(...C.flat()); C.forEach((row, i) => row.forEach((v, j) => g.box(x + j * cell + 2, y + i * cell + 2, cell - 4, cell - 4, { tone: i === j ? "s3" : "s8", alpha: u * (0.25 + 0.75 * v / mx), r: 4, lw: 1 }) || g.text(x + (j + 0.5) * cell, y + (i + 0.5) * cell, String(v), { size: 13, bold: true, alpha: u })));
+          g.text(x + sz / 2, y + sz + 18, `p_o ${K.po.toFixed(2)} · p_e ${K.pe.toFixed(2)} · κ ${K.k.toFixed(2)}`, { size: 12, bold: true, alpha: u, max: sz + 40 }); });
+        g.text(20, g.H - 10, "rows: first human, columns: judge / second human", { size: 10.5, color: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch an LLM judge grade: prompt, pointwise, pairwise, aggregate, validate", steps, height: (w) => Math.max(320, Math.min(380, w * 0.54)) });
+})();
 </script>
 </body></html>

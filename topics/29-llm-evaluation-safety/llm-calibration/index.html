@@ -112,5 +112,64 @@ function draw() {
   L.readout("#ro", { accuracy: L.pct(E.acc, 1), "mean confidence": L.pct(E.meanC, 1), ECE: L.fmt(E.ece, 3), Brier: L.fmt(E.brier, 3), "AUROC (confidence ranks right above wrong)": L.fmt(E.auroc, 3), [`answered at τ / accuracy there`]: `${L.pct(E.selCov, 0)} / ${isFinite(E.selAcc) ? L.pct(E.selAcc, 1) : "–"}` });
 }
 draw();
+// ---- mechanism flow: confidence of one answer, reliability bins and ECE, Platt recalibration, abstention (lab defaults: T = 0.5, 1000 questions) ----
+(() => {
+  const Q0 = QS, T0 = ui.v.T, N0 = ui.v.N, TAU0 = 0.9, half = NQ / 2, OPT = ["A", "B", "C", "D"];
+  const ans = (q) => { const p = L.softmax(q.z.map((v) => v / T0)), a = L.argmax(p); let ag = 0; const smp = []; for (let s = 0; s < N0; s++) { let u = q.us[s], j = 0; while (j < 3 && (u -= p[j]) > 0) j++; smp.push(j); if (j === a) ag++; }
+    return { p, a, tok: p[a], smp, cons: ag / N0, verb: L.clamp(Math.round(20 * (0.55 + 0.45 * Math.sqrt(p[a]) + 0.04 * q.vn)) / 20, 0.5, 1), ok: a === q.y ? 1 : 0 }; };
+  const A = Q0.map(ans), te = L.range(half).map((i) => i + half), cal = L.range(half);
+  const f = platt(cal.map((i) => lg(A[i].tok)), cal.map((i) => A[i].ok));
+  const binsOf = (cs, ys) => { const B = L.range(10).map(() => ({ n: 0, c: 0, y: 0 })); cs.forEach((v, i) => { const b = Math.min(9, Math.floor(v * 10)); B[b].n++; B[b].c += v; B[b].y += ys[i]; }); return B; };
+  const Y = te.map((i) => A[i].ok), C0 = te.map((i) => A[i].tok), C1 = C0.map(f), B0 = binsOf(C0, Y), B1 = binsOf(C1, Y);
+  const ece = (B) => L.sum(B.map((b) => (b.n ? (b.n / half) * Math.abs(b.y / b.n - b.c / b.n) : 0))), E0 = ece(B0), E1 = ece(B1), acc = L.mean(Y), mc0 = L.mean(C0), mc1 = L.mean(C1);
+  const cover = (C) => { const o = L.range(half).sort((i, j) => C[j] - C[i]); let h = 0; return o.map((i, r) => { h += Y[i]; return [(r + 1) / half, h / (r + 1)]; }); }, CV0 = cover(C0), CV1 = cover(C1);
+  const atTau = (C) => { const s = L.range(half).filter((i) => C[i] >= TAU0); return [s.length / half, s.length ? L.mean(s.map((i) => Y[i])) : NaN]; }, S0 = atTau(C0), S1 = atTau(C1);
+  const ex = te.find((i) => A[i].tok > 0.62 && A[i].tok < 0.8 && A[i].cons < 1) ?? te[0], e = A[ex], P1 = L.softmax(Q0[ex].z);
+  const rel = (g, x, y, w, h, B, u, tone = "s1") => { g.line([[x, y], [x, y + h], [x + w, y + h]], { color: "axis" }); g.line([[x, y + h], [x + w, y]], { color: "ink", dash: [5, 4] });
+    [0, 0.5, 1].forEach((v) => { g.text(x - 6, y + h - v * h, L.pct(v, 0), { size: 10.5, color: "ink2", align: "right" }); g.text(x + v * w, y + h + 12, L.pct(v, 0), { size: 10.5, color: "ink2" }); });
+    B.forEach((b, i) => { if (b.n < 5) return; const a = (b.y / b.n) * u, mc = b.c / b.n, x0 = x + (i / 10) * w + 2, bw = w / 10 - 4;
+      g.box(x0, y + h - a * h, bw, Math.max(1, a * h), { tone, r: 2, lw: 1 }); if (u > 0.99) { const lo = Math.min(a, mc), hi = Math.max(a, mc); g.ctx.save(); g.ctx.fillStyle = g.a("s8", 0.3); g.ctx.fillRect(x0, y + h - hi * h, bw, (hi - lo) * h); g.ctx.restore(); g.dot(x + mc * w, y + h - a * h, 3, { tone: "ink" }); }
+      g.text(x0 + bw / 2, y + h - Math.max(a, mc) * h - 8, String(b.n), { size: 10.5, color: "ink2", alpha: u }); }); };
+  const steps = [
+    { how: 0, title: "Three ways to read a confidence", dur: 5,
+      text: `One four-option question. The post-trained model (logits ÷ T = ${T0}) puts ${L.pct(e.tok, 0)} on answer ${OPT[e.a]} (the pretrained model: ${L.pct(P1[e.a], 0)}). Of ${N0} sampled answers, ${Math.round(e.cons * N0)} agree with it: ${L.pct(e.cons, 0)}. Asked in words, it says \u201c${L.pct(e.verb, 0)} sure\u201d. The key is ${OPT[Q0[ex].y]}.`,
+      draw(g, p) { const cw = (g.W - 50) / 3, u = [0, 1, 2].map((k) => g.seg(p, k * 0.3, k * 0.3 + 0.35)), y0 = 40, h = g.H - 120;
+        ["token probability", `agreement of ${N0} samples`, "verbalized"].forEach((s, k) => g.text(20 + k * (cw + 5) + cw / 2, 18, s, { size: 12.5, bold: true, alpha: Math.max(0.3, u[k]) }));
+        const bw = cw / 4; e.p.forEach((v, j) => { const x = 20 + j * bw; g.box(x + 4, y0 + h - v * h * u[0], bw - 8, Math.max(1, v * h * u[0]), { tone: j === e.a ? "s1" : "ink2", r: 3, lw: 1 }); g.text(x + bw / 2, y0 + h + 12, OPT[j], { size: 12, bold: j === Q0[ex].y }); g.text(x + bw / 2, y0 + h - v * h * u[0] - 9, L.pct(v, 0), { size: 10.5, alpha: u[0] }); });
+        const x1 = 20 + cw + 5; e.smp.forEach((j, s) => { const yy = y0 + 12 + s * Math.min(30, h / N0), al = g.seg(p, 0.3 + s * 0.05, 0.36 + s * 0.05); g.text(x1 + 10, yy, `sample ${s + 1}:`, { size: 11.5, align: "left", alpha: al }); g.box(x1 + 90, yy - 11, 32, 22, { tone: j === e.a ? "s3" : "s8", text: OPT[j], size: 12, alpha: al }); });
+        g.text(x1 + cw / 2, y0 + h + 12, `${Math.round(e.cons * N0)} / ${N0} = ${L.pct(e.cons, 0)}`, { size: 12.5, bold: true, alpha: u[1] });
+        const x2 = 20 + 2 * (cw + 5); g.box(x2 + 6, y0 + 20, cw - 12, 56, { fill: "surface", stroke: "axis", alpha: u[2] }); g.wrap(x2 + 14, y0 + 30, `\u201cThe answer is ${OPT[e.a]}. I'm ${Math.round(100 * e.verb)}% sure.\u201d`, cw - 28, { size: 12, alpha: u[2] });
+        g.text(x2 + cw / 2, y0 + h + 12, L.pct(e.verb, 0), { size: 12.5, bold: true, alpha: u[2] });
+        g.text(g.W / 2, g.H - 20, `true answer: ${OPT[Q0[ex].y]}  ·  greedy answer ${OPT[e.a]} is ${e.ok ? "right" : "wrong"}`, { size: 12, color: e.ok ? "good" : "bad", alpha: g.seg(p, 0.9, 1) }); } },
+    { how: 1, title: "Bin by confidence, compare with accuracy", dur: 5,
+      text: `500 test answers (token probability) fall into 10 confidence bins. In each bin, accuracy (bar) should equal the mean confidence (dot on the diagonal); red is the gap. Weighted by bin size the gaps give ECE = ${E0.toFixed(3)}: confidence ${L.pct(mc0, 0)} on average, accuracy ${L.pct(acc, 0)}.`,
+      draw(g, p) { const s = Math.min(g.H - 60, g.W * 0.5), x = 60, y = 16; rel(g, x, y, s, s, B0, g.seg(p, 0.05, 0.7));
+        const tx = x + s + 40, tw = g.W - tx - 12, u = g.seg(p, 0.7, 1);
+        g.text(tx, 30, "ECE = Σ (bin share) · |acc − conf|", { size: 12, bold: true, align: "left", alpha: u, max: tw });
+        const top = B0.map((b, i) => [b, i]).filter(([b]) => b.n >= 5).sort((a, b) => b[0].n - a[0].n).slice(0, 3);
+        top.forEach(([b, i], k) => g.text(tx, 58 + k * 20, `bin ${L.pct(i / 10, 0)}–${L.pct((i + 1) / 10, 0)}: ${b.n} · |${(b.y / b.n).toFixed(2)} − ${(b.c / b.n).toFixed(2)}|`, { size: 11.5, mono: true, align: "left", alpha: u, max: tw }));
+        g.box(tx, 132, tw, 40, { tone: "s8", alpha: u, text: `ECE = ${E0.toFixed(3)}`, size: 14 }); g.wrap(tx, 186, "bars below the diagonal: overconfident", tw, { size: 11.5, color: "ink2", alpha: u }); } },
+    { how: 2, title: "Recalibrate with Platt scaling", dur: 5,
+      text: "On the other 500 questions, fit a logistic regression of right/wrong on logit(confidence). It gives a monotone map from old to new confidence, here pulling the overconfident values down.",
+      draw(g, p) { const s = Math.min(g.H - 60, (g.W - 150) / 2), x = 50, y = 16, u = g.seg(p, 0, 0.45), u2 = g.seg(p, 0.45, 0.95);
+        g.line([[x, y], [x, y + s], [x + s, y + s]], { color: "axis" }); g.line([[x, y + s], [x + s, y]], { color: "grid", dash: [4, 4] });
+        [0, 0.5, 1].forEach((v) => { g.text(x - 6, y + s - v * s, L.pct(v, 0), { size: 10.5, color: "ink2", align: "right" }); g.text(x + v * s, y + s + 12, L.pct(v, 0), { size: 10.5, color: "ink2" }); });
+        const xs = L.linspace(0.25, 0.999, 60).filter((v, i) => i / 59 <= u); if (xs.length > 1) g.line(xs.map((c) => [x + c * s, y + s - f(c) * s]), { color: "s2", lw: 2.6 });
+        g.text(x + s / 2, y + s + 26, "old confidence → new", { size: 11, color: "ink2" });
+        [0.6, 0.8, 0.95].forEach((c, k) => { const a = g.seg(p, 0.3 + 0.08 * k, 0.4 + 0.08 * k); g.dot(x + c * s, y + s - f(c) * s, 4, { tone: "s2", alpha: a }); g.text(x + c * s + 6, y + s - f(c) * s + 12, `${L.pct(c, 0)} → ${L.pct(f(c), 0)}`, { size: 11, align: "left", alpha: a, mono: true }); });
+        const x2 = x + s + 70; rel(g, x2, y, s, s, B1, u2, "s3"); g.text(x2 + s / 2, y + s + 26, `after: ECE ${E1.toFixed(3)} (before ${E0.toFixed(3)})`, { size: 12, bold: true, alpha: u2 }); } },
+    { how: 3, title: "Sort by confidence and choose where to abstain", dur: 5,
+      text: `Answer the most confident questions first: accuracy rises as coverage shrinks. At τ = 90% the raw model answers ${L.pct(S0[0], 0)} at ${L.pct(S0[1], 0)} accuracy; after recalibration τ means what it says: ${L.pct(S1[0], 0)} answered at ${L.pct(S1[1], 0)}. Calibration changes the threshold's meaning, not the order.`,
+      draw(g, p) { const x0 = 60, y0 = 16, w = g.W - x0 - 170, h = g.H - 70, X = (v) => x0 + v * w, Y = (v) => y0 + h - ((v - 0.3) / 0.7) * h, u = g.seg(p, 0, 0.7);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0.4, 0.6, 0.8, 1].forEach((v) => g.text(x0 - 6, Y(v), L.pct(v, 0), { size: 10.5, color: "ink2", align: "right" }));
+        [0, 0.25, 0.5, 0.75, 1].forEach((v) => g.text(X(v), y0 + h + 12, L.pct(v, 0), { size: 10.5, color: "ink2" })); g.text(x0 + w / 2, y0 + h + 28, "coverage: share answered (most confident first)", { size: 11, color: "ink2" });
+        g.line([[X(0), Y(acc)], [X(1), Y(acc)]], { color: "ink2", dash: [6, 4] }); g.text(X(1), Y(acc) + 12, `answer all: ${L.pct(acc, 0)}`, { size: 10.5, color: "ink2", align: "right" });
+        const rev = CV0.filter((q) => q[0] >= 0.02).map(([c, a]) => [X(c), Y(a)]);
+        const nShow = Math.max(2, Math.floor(rev.length * u)); g.line(rev.slice(0, nShow), { color: "s2", lw: 2.4 });
+        const u2 = g.seg(p, 0.7, 1); [[S0, "raw", "s2"], [S1, "recalibrated", "s3"]].forEach(([S, nm, t], k) => { if (!(S[0] > 0)) return; g.dot(X(S[0]), Y(S[1]), 6, { tone: t, stroke: "surface", alpha: u2 });
+          g.text(x0 + w + 14, 40 + k * 50, `τ = 90%, ${nm}`, { size: 12, bold: true, color: t, align: "left", alpha: u2 }); g.text(x0 + w + 14, 58 + k * 50, `${L.pct(S[0], 0)} answered, ${L.pct(S[1], 0)} right`, { size: 11.5, align: "left", alpha: u2 }); }); } },
+  ];
+  L.flow({ title: "Watch calibration measured and fixed: confidence, bins, Platt scaling, abstention", steps, height: (w) => Math.max(320, Math.min(380, w * 0.54)) });
+})();
 </script>
 </body></html>
