@@ -126,5 +126,73 @@ function draw() {
 }
 function ctx2(s, x, y) { const c = Ps.ctx; c.save(); c.translate(Ps.X(x), Ps.Y(y)); c.rotate(-Math.PI / 2); c.font = "600 10.5px " + getComputedStyle(document.body).fontFamily; c.fillStyle = L.col("surface"); c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(s, 0, 0); c.restore(); }
 load(); draw();
+
+// ---- mechanism flow: Kahn's algorithm with its counters and ready list, the stuck circle, then both critical-path passes (the lab's ML pipeline) ----
+(() => {
+  const T = EX.ml.t.map(([nm, t, r]) => ({ n: nm, t, r: r.slice() })), n = T.length, BK = EX.ml.back;
+  const lev = []; T.forEach((k, i) => (lev[i] = k.r.length ? 1 + Math.max(...k.r.map((j) => lev[j])) : 0)); const nL = Math.max(...lev) + 1, col = L.range(nL).map((l) => L.range(n).filter((i) => lev[i] === l)), row = [];
+  col.forEach((c) => c.forEach((i, q) => (row[i] = q - (c.length - 1) / 2)));
+  for (let it = 0; it < 12; it++) col.forEach((c) => { const want = (i) => { const nb = [...T[i].r, ...L.range(n).filter((j) => T[j].r.includes(i))]; return nb.length ? L.mean(nb.map((j) => row[j])) : 0; }; c.map((i) => [want(i), i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).forEach(([, i], q) => (row[i] = q - (c.length - 1) / 2)); });
+  const rows = Math.max(...col.map((c) => c.length));
+  const reqA = (i) => T[i].r, reqB = (i) => (i === BK[1] ? [...T[i].r, BK[0]] : T[i].r);
+  function snaps(req) { const succ = (i) => L.range(n).filter((j) => req(j).includes(i)), open = L.range(n).map((i) => req(i).length), ready = L.range(n).filter((i) => !open[i]), out = [], S = [{ open: open.slice(), ready: ready.slice(), out: [], dec: [], u: -1 }];
+    while (ready.length) { const u = ready.shift(); out.push(u); const dec = succ(u); dec.forEach((v) => { if (--open[v] === 0) ready.push(v); }); S.push({ open: open.slice(), ready: ready.slice(), out: out.slice(), dec, u }); } return S; }
+  const SA = snaps(reqA), SB = snaps(reqB), ORD = SA[SA.length - 1].out, succA = (i) => L.range(n).filter((j) => T[j].r.includes(i));
+  const ES = new Array(n).fill(0); ORD.forEach((v) => T[v].r.forEach((u) => (ES[v] = Math.max(ES[v], ES[u] + T[u].t)))); const END = Math.max(...ES.map((e, i) => e + T[i].t));
+  const LF = []; ORD.slice().reverse().forEach((v) => (LF[v] = Math.min(END, ...succA(v).map((s) => LF[s] - T[s].t)))); const LS = LF.map((f, i) => f - T[i].t), SL = LS.map((l, i) => l - ES[i]);
+  const crit = (i) => SL[i] === 0, critE = (u, v) => crit(u) && crit(v) && ES[u] + T[u].t === ES[v];
+  const geo = (g) => { const gh = g.H * 0.6, cw = (g.W - 20) / nL, hw = Math.min(42, cw * 0.45), hh = 19, rh = Math.min(74, (gh - 30) / rows);
+    return { hw, hh, at: (i) => [10 + (lev[i] + 0.5) * cw, 24 + gh / 2 + row[i] * rh], gh }; };
+  function graph(g, G, { fill = () => null, outline = () => null, chip = () => null, edgeC = () => null, sub = (i) => T[i].t + " h", back = false, dim = () => false } = {}) {
+    T.forEach((k, v) => k.r.forEach((u) => { const [x1, y1] = G.at(u), [x2, y2] = G.at(v), c = edgeC(u, v); g.arrow(x1 + G.hw, y1, x2 - G.hw - 2, y2, { color: c || "ink2", lw: c ? 2.6 : 1.3, alpha: c ? 1 : 0.55, head: 7 }); }));
+    if (back) { const [x1, y1] = G.at(BK[0]), [x2, y2] = G.at(BK[1]), yb = G.gh + 22, c = g.ctx; c.save(); c.strokeStyle = g.c("s8"); c.lineWidth = 2.6; c.setLineDash([6, 4]); c.beginPath(); c.moveTo(x1, y1 + G.hh); c.bezierCurveTo(x1, yb, x2, yb, x2, y2 + G.hh + 6); c.stroke(); c.restore(); g.arrow(x2, y2 + G.hh + 12, x2, y2 + G.hh + 1, { color: "s8", lw: 2.6, head: 7 }); }
+    T.forEach((k, i) => { const [x, y] = G.at(i), f = fill(i), o = outline(i);
+      g.box(x - G.hw, y - G.hh, 2 * G.hw, 2 * G.hh, { tone: f, stroke: o || f || "axis", lw: o ? 3 : 1.3, text: k.n, sub: sub(i), size: k.n.length > 8 ? 10.5 : 11.5, alpha: dim(i) ? 0.4 : 1 });
+      const c = chip(i); if (c) g.chip(x + G.hw - 2, y - G.hh - 2, c[0], { tone: c[1], size: 10.5 }); });
+  }
+  function lists(g, y, ready, out, { stuck = null } = {}) {
+    const row = (yy, label, items, tone) => { g.text(14, yy, label, { size: 12, align: "left", bold: true, color: "ink2" }); let x = 80, line = 0;
+      items.forEach((i) => { g.font(10.5, true); const w = g.ctx.measureText(T[i].n).width + 14; if (x + w > g.W - 10) { x = 80; line++; } g.chip(x, yy + line * 22, T[i].n, { tone, size: 10.5, align: "left" }); x += w + 4; }); return line; };
+    const extra = row(y, "ready:", ready, "s3"); const l2 = row(y + 26 + extra * 22, "output:", out, "s1");
+    if (stuck) g.text(14, y + 52 + (extra + l2) * 22, stuck, { size: 12.5, align: "left", bold: true, color: "s8" });
+  }
+  const cnt = (s) => (i) => (s.out.includes(i) ? null : [String(s.open[i]), s.open[i] ? "accent" : "s6"]);
+  const steps = [
+    { how: 0, title: "Count the incoming arrows of every task", dur: 3.5,
+      text: `The lab's machine-learning pipeline: ${n} tasks, an arrow means "must finish before". Each task gets a counter of open requirements: "deploy" waits for 3 tasks, "evaluate" for 2, "ingest" for none.`,
+      draw(g, p) { const G = geo(g), s = SA[0]; graph(g, G, { chip: (i) => (g.seg(p, 0.1 + (0.6 * i) / n, 0.2 + (0.6 * i) / n) > 0.5 ? cnt(s)(i) : null) }); } },
+    { how: 1, title: "Tasks with count 0 go on the ready list", dur: 3,
+      text: `Only "${SA[0].ready.map((i) => T[i].n).join('", "')}" has no requirements, so the ready list starts with it. A graph without circles always has at least one such task.`,
+      draw(g, p) { const G = geo(g), s = SA[0]; graph(g, G, { chip: cnt(s), outline: (i) => (s.ready.includes(i) && g.seg(p, 0.2, 0.5) > 0.5 ? "s3" : null) }); lists(g, G.gh + 54, g.seg(p, 0.3, 0.6) > 0.5 ? s.ready : [], []); } },
+    { how: 2, title: "Take a ready task, output it, subtract 1 from its followers", dur: 5,
+      text: `"ingest" is written to the output and "clean" loses its only requirement (1 → 0), so it becomes ready. Then "clean" is taken: "split" and "EDA" drop to 0 and join the ready list.`,
+      draw(g, p) { const G = geo(g), k = p < 0.5 ? 1 : 2, s = SA[k], prev = SA[k - 1], u = g.seg(p, k === 1 ? 0.05 : 0.55, k === 1 ? 0.3 : 0.8), shownS = u > 0.5 ? s : { ...prev, out: [...prev.out, s.u] };
+        graph(g, G, { fill: (i) => (shownS.out.includes(i) ? "s1" : null), chip: cnt(shownS), outline: (i) => (i === s.u ? "ink" : shownS.ready.includes(i) && u > 0.5 ? "s3" : null), edgeC: (a, b) => (a === s.u && s.dec.includes(b) ? "accent" : null) });
+        s.dec.forEach((v) => { const [x, y] = G.at(v); g.text(x, y + G.hh + 12, "−1", { size: 12, bold: true, color: "accent-ink", alpha: g.seg(p, k === 1 ? 0.15 : 0.65, k === 1 ? 0.3 : 0.8) }); });
+        lists(g, G.gh + 54, shownS.ready, shownS.out); } },
+    { how: 3, title: "Repeat until the ready list is empty", dur: 6,
+      text: `The loop goes on until all ${n} tasks are listed. Every task in the output comes after all its requirements. Other valid orders exist; this one takes ready tasks first come, first served.`,
+      draw(g, p) { const G = geo(g), k = Math.min(SA.length - 1, 2 + Math.floor(g.seg(p, 0.02, 0.92) * (SA.length - 2.001))), s = SA[k];
+        graph(g, G, { fill: (i) => (s.out.includes(i) ? "s1" : null), chip: cnt(s), outline: (i) => (i === s.u && k < SA.length - 1 ? "ink" : s.ready.includes(i) ? "s3" : null), edgeC: (a, b) => (a === s.u && s.dec.includes(b) && k < SA.length - 1 ? "accent" : null) });
+        lists(g, G.gh + 54, s.ready, s.out); } },
+    { how: 3, title: "With a circle the ready list runs dry", dur: 4.5,
+      text: `Add the lab's feedback arrow ${EX.ml.why}. Now "features" waits for "evaluate", which waits (via tune and train) for "features". After ${SB[SB.length - 1].out.length} of ${n} tasks nothing is ready: no valid order exists.`,
+      draw(g, p) { const G = geo(g), k = Math.min(SB.length - 1, Math.floor(g.seg(p, 0.05, 0.8) * (SB.length - 0.001))), s = SB[k], end = k === SB.length - 1;
+        graph(g, G, { back: true, fill: (i) => (s.out.includes(i) ? "s1" : end ? "s8" : null), chip: cnt(s), outline: (i) => (s.ready.includes(i) ? "s3" : null) });
+        lists(g, G.gh + 54, s.ready, s.out, { stuck: end ? `stuck: ${n - s.out.length} tasks wait forever` : null }); } },
+    { how: 4, title: "Forward pass: earliest start of each task", dur: 5,
+      text: `Walk through the output order. A task can start when its last requirement is done: earliest start = max(start + duration) over its requirements. "deploy" can start at hour ${ES[n - 1]} and the project ends at hour ${END}.`,
+      draw(g, p) { const G = geo(g), k = Math.ceil(g.seg(p, 0.03, 0.9) * n), seen = new Set(ORD.slice(0, k)), cur = ORD[Math.max(0, k - 1)];
+        graph(g, G, { fill: (i) => (seen.has(i) ? "s1" : null), outline: (i) => (i === cur && k < n ? "ink" : null), sub: (i) => (seen.has(i) ? `${T[i].t} h, start ${ES[i]}` : `${T[i].t} h`), edgeC: (a, b) => (b === cur && k <= n && T[b].r.includes(a) && ES[a] + T[a].t === ES[b] && p < 0.95 ? "accent" : null) });
+        g.text(14, G.gh + 60, `finish = ${k === n ? END + " h" : "…"}`, { size: 13, align: "left", bold: true });
+        g.text(14, G.gh + 82, "accent arrow: the requirement that decides the start", { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 4, title: "Backward pass: latest start, slack and the critical path", dur: 5,
+      text: `Walk back from the end: latest start = min(latest start of followers) − duration. Slack = latest − earliest. The orange tasks have no slack: the critical path of ${END} hours. "EDA" may slip ${SL[3]} hours, "docs" ${SL[8]}.`,
+      draw(g, p) { const G = geo(g), R = ORD.slice().reverse(), k = Math.ceil(g.seg(p, 0.03, 0.8) * n), seen = new Set(R.slice(0, k)), u = g.seg(p, 0.82, 1);
+        graph(g, G, { fill: (i) => (seen.has(i) ? (crit(i) && u > 0 ? "s2" : "s1") : null), sub: (i) => (seen.has(i) ? `slack ${SL[i]} h` : `start ${ES[i]}`), edgeC: (a, b) => (u > 0 && critE(a, b) ? "s2" : null) });
+        g.text(14, G.gh + 60, u > 0 ? `critical path: ${ORD.filter(crit).map((i) => T[i].n).join(" → ")} = ${END} h` : `latest starts computed: ${k} of ${n}`, { size: 12.5, align: "left", bold: true, color: u > 0 ? "s2" : "ink", max: g.W - 24 }); } },
+  ];
+  L.flow({ title: "Watch Kahn's algorithm order the tasks, then find the critical path", steps, height: (w) => Math.max(340, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

@@ -117,5 +117,116 @@ function draw() {
   L.readout("#ro", { "shortest path (picture)": short.length ? short.length - 1 : "none", "greedy path": stuck ? "gets stuck" : greedy.length - 1, "path length, 200 people": L.fmt(curve.L[ui.v.p], 1), "clustering, 200 people": L.fmt(curve.C[ui.v.p], 2), "hand-overs at r = 0 / best": `${L.fmt(T[0], 0)} / ${L.fmt(T[b], 0)}`, "best r": L.fmt(RS[b], 2) });
 }
 init(); draw();
+
+// ---- mechanism flow: build the circle, rewire, measure C and L, route a letter (own copy of the lab's default network) ----
+(() => {
+  const K = 4, P = 0.1, SEED = 3, R = L.Random(SEED), moves = [];
+  // same steps as world(N, 4, 0.1, 0, Random(3)), but logging every rewired link [i, old end, new end]
+  const A = L.range(N).map(() => new Set()), add = (i, j) => { A[i].add(j); A[j].add(i); };
+  for (let i = 0; i < N; i++) for (let d = 1; d <= K / 2; d++) add(i, (i + d) % N);
+  const A0 = A.map((x) => [...x]);
+  for (let d = 1; d <= K / 2; d++) for (let i = 0; i < N; i++) { const u = R.u(); if (u >= P) continue; const j = (i + d) % N; if (!A[i].has(j)) continue; let q = -1; for (let tr = 0; tr < 50; tr++) { const w = (i + (R.u() < 0.5 ? 1 : -1) * jump(R.u(), Math.floor(N / 2), 0) + N) % N; if (w !== i && !A[i].has(w)) { q = w; break; } } if (q >= 0) { A[i].delete(j); A[j].delete(i); add(i, q); moves.push([i, j, q]); } }
+  const A1 = A.map((x) => [...x]), M = moves.length;
+  const edges = (B) => { const e = []; B.forEach((v, i) => v.forEach((j) => { if (j > i) e.push([i, j]); })); return e; };
+  const E0 = edges(A0), E1 = edges(A1), isNew = (i, j) => moves.some((m) => (m[0] === i && m[2] === j) || (m[0] === j && m[2] === i));
+  const C0 = clustering(A0), C1 = clustering(A1), L0 = pathLen(A0), L1 = pathLen(A1);
+  const ci = (B, i) => { const v = B[i]; let e = 0; for (let a = 0; a < v.length; a++) for (let b = 0; b < a; b++) if (B[v[a]].includes(v[b])) e++; return { e, pairs: (v.length * (v.length - 1)) / 2 }; };
+  const F = L.range(N).find((i) => A1[i].length === 4 && A1[i].some((j) => isNew(i, j))) ?? 0, cF = ci(A1, F), FN = A1[F];
+  const dF = bfs(A1, F), dF0 = bfs(A0, F), maxD = Math.max(...dF), cnt = L.range(maxD).map((k) => dF.filter((x) => x === k + 1).length);
+  const mF = L.mean([...dF].filter((x) => x > 0)), mF0 = L.mean([...dF0].filter((x) => x > 0));
+  const CL = curve.L.map((v) => v / curve.L[0]), CC = curve.C.map((v) => v / curve.C[0]);   // the lab's 200-people sweep (k = 4)
+  const S = 0, T = 24, dT = bfs(A1, T), SH = [S]; while (SH[SH.length - 1] !== T) { const v = SH[SH.length - 1]; SH.push(A1[v].find((w) => dT[w] === dT[v] - 1)); }
+  const GR = [S]; while (GR[GR.length - 1] !== T) { const v = GR[GR.length - 1], w = A1[v].slice().sort((a, b) => ring(a, T, N) - ring(b, T, N))[0]; if (w === undefined || ring(w, T, N) >= ring(v, T, N)) break; GR.push(w); }
+  const stuck = GR[GR.length - 1] !== T;
+  const geo = (g) => { const Rr = Math.min(g.H / 2 - 34, g.W * 0.29), cx = g.W - Rr - 34, cy = g.H / 2 + 2; return { R: Rr, cx, cy, lw: cx - Rr - 40, at: (i, f = 1) => [cx + f * Rr * Math.sin((TWO * i) / N), cy - f * Rr * Math.cos((TWO * i) / N)] }; };
+  const pts = (G, i, j) => { const a = G.at(i), b = G.at(j), d = ring(i, j, N); if (d > K / 2) return [a, b];
+    const h = 1 + 0.07 * (d - 1) * d, mx = (a[0] + b[0]) / 2 - G.cx, my = (a[1] + b[1]) / 2 - G.cy, l = Math.hypot(mx, my) || 1, c = [G.cx + (mx / l) * G.R * h, G.cy + (my / l) * G.R * h];
+    return L.linspace(0, 1, 10).map((t) => [(1 - t) ** 2 * a[0] + 2 * t * (1 - t) * c[0] + t * t * b[0], (1 - t) ** 2 * a[1] + 2 * t * (1 - t) * c[1] + t * t * b[1]]); };
+  const net = (g, G, E, { alpha = 1, hlNew = true } = {}) => E.forEach(([i, j]) => { const nw = hlNew && isNew(i, j); g.line(pts(G, i, j), { color: nw ? "s3" : "ink2", lw: nw ? 1.8 : 1.2, alpha: (nw ? 0.85 : 0.5) * alpha }); });
+  const people = (g, G, { tone = () => "ink2", alpha = () => 1 } = {}) => { for (let i = 0; i < N; i++) { const [x, y] = G.at(i); g.dot(x, y, 3.6, { tone: tone(i), alpha: alpha(i) }); } };
+  const lines = (g, G, arr, y0 = 26, alpha = 1) => arr.forEach(([s, o], k) => g.text(14, y0 + k * 22, s, { size: 12.5, align: "left", max: G.lw, alpha, ...(o || {}) }));
+  const steps = [
+    { how: 0, title: "Start with an ordered circle", dur: 3.5,
+      text: `The lab's default picture: ${N} people on a circle, each linked to the 2 nearest on either side ($k = 4$, ${E0.length} links). Friends of a friend are often friends ($C = ${C0.toFixed(2)}$), but a letter crosses the circle in many small hops: $L = ${L0.toFixed(2)}$ on average.`,
+      draw(g, p) { const G = geo(g);
+        E0.forEach(([i, j]) => { const d = ring(i, j, N), u = g.seg(p, d === 1 ? 0 : 0.35, d === 1 ? 0.4 : 0.75); if (u > 0) { const q = pts(G, i, j); g.line(q.slice(0, Math.max(2, Math.ceil(u * q.length))), { color: "ink2", lw: 1.2, alpha: 0.5 }); } });
+        people(g, G);
+        lines(g, G, [[`${N} people, k = ${K}`, { bold: true, size: 13 }], ["links to the 1st neighbours, then the 2nd", { color: "ink2" }]]);
+        const u = g.seg(p, 0.75, 1);
+        lines(g, G, [[`${E0.length} links`], [`clustering C = ${C0.toFixed(2)}`, { color: "s3", bold: true }], [`average path L = ${L0.toFixed(2)}`, { color: "s1", bold: true }]], 90, u);
+      } },
+    { how: 1, title: "Rewire each link with probability p", dur: 5,
+      text: `Every link is visited once (first the 1st-neighbour links, then the 2nd). With probability $p = 10\\%$ one end is taken off and attached to a random person. In this network ${M} of ${E0.length} links moved (about $0.1\\times ${E0.length}$ expected); they are drawn green.`,
+      draw(g, p) { const G = geo(g), m = Math.min(M, Math.floor(g.seg(p, 0.05, 0.9) * (M + 0.999))), done = moves.slice(0, m);
+        const cur = new Set(E0.map(([i, j]) => i + "-" + j)), kk = (i, j) => (i < j ? i + "-" + j : j + "-" + i);
+        done.forEach(([i, j, q]) => { cur.delete(kk(i, j)); cur.add(kk(i, q)); });
+        const E = [...cur].map((s) => s.split("-").map(Number));
+        done.forEach(([i, j]) => g.line(pts(G, i, j), { color: "bad", lw: 1.2, dash: [3, 3], alpha: 0.6 }));
+        net(g, G, E);
+        if (m < M) { const [i, j, q] = moves[m], loc = (g.seg(p, 0.05, 0.9) * (M + 0.999)) % 1, [x, y] = G.at(i); g.ring(x, y, 9, { tone: "ink" }); const a = G.at(i), b = G.at(q); g.line([a, [g.lerp(a[0], b[0], loc), g.lerp(a[1], b[1], loc)]], { color: "s3", lw: 2 }); }
+        people(g, G);
+        lines(g, G, [["rewiring p = 10 %", { bold: true, size: 13 }], [`links moved: ${m} of ${E0.length}`], ["red dashed = old end removed", { color: "ink2", size: 11.5 }], ["green = new random end", { color: "ink2", size: 11.5 }]]);
+        if (m > 0) { const [i, j, q] = moves[m - 1]; g.text(14, 130, `last: ${i}–${j} became ${i}–${q}`, { size: 12, align: "left", mono: true, max: G.lw }); }
+      } },
+    { how: 2, title: "Measure clustering, one person at a time", dur: 4,
+      text: `Take person ${F}: ${FN.length} friends, so ${cF.pairs} possible pairs among them. Only ${cF.e} ${cF.e === 1 ? "pair is" : "pairs are"} linked (green), so $C_{${F}} = ${cF.e}/${cF.pairs} = ${(cF.e / cF.pairs).toFixed(2)}$; one of the links was rewired. Averaged over all ${N} people: $C = ${C1.toFixed(2)}$, against ${C0.toFixed(2)} on the circle.`,
+      draw(g, p) { const G = geo(g), on = new Set([F, ...FN]);
+        net(g, G, E1, { alpha: 0.35 });
+        FN.forEach((j) => g.line(pts(G, F, j), { color: "accent", lw: 2.2, alpha: g.seg(p, 0, 0.25) }));
+        const pr = []; for (let a = 0; a < FN.length; a++) for (let b = 0; b < a; b++) pr.push([FN[a], FN[b]]);
+        pr.forEach(([a, b], k) => { const u = g.seg(p, 0.3 + 0.07 * k, 0.4 + 0.07 * k), ok = A1[a].includes(b);
+          if (u > 0) g.line(ring(a, b, N) <= K / 2 ? pts(G, a, b) : [G.at(a), G.at(b)], { color: ok ? "good" : "bad", lw: ok ? 3 : 1.4, dash: ok ? null : [4, 4], alpha: u }); });
+        people(g, G, { tone: (i) => (i === F ? "accent" : on.has(i) ? "accent" : "ink2"), alpha: (i) => (on.has(i) ? 1 : 0.4) });
+        const [x, y] = G.at(F); g.ring(x, y, 9, { tone: "ink" }); g.text(...G.at(F, 1.12), String(F), { size: 12, bold: true });
+        lines(g, G, [[`person ${F}: ${FN.length} friends`, { bold: true, size: 13 }], [`${cF.pairs} friend pairs, ${cF.e} linked`, { alpha: g.seg(p, 0.7, 0.85) }], [`C_${F} = ${cF.e}/${cF.pairs} = ${(cF.e / cF.pairs).toFixed(2)}`, { color: "s3", bold: true, alpha: g.seg(p, 0.75, 0.9) }],
+          [`average over all: C = ${C1.toFixed(2)}`, { color: "s3", alpha: g.seg(p, 0.85, 1) }], [`(circle: ${C0.toFixed(2)})`, { color: "ink2", alpha: g.seg(p, 0.85, 1) }]]);
+      } },
+    { how: 2, title: "Measure path length with a breadth-first search", dur: 4.5,
+      text: `From person ${F} the search reaches the friends (1 step), their friends (2 steps) and so on, ring by ring. Everybody is reached within ${maxD} steps, ${mF.toFixed(2)} on average (on the circle ${mF0.toFixed(2)}). Repeated from every person: $L = ${L1.toFixed(2)}$, against ${L0.toFixed(2)} on the circle.`,
+      draw(g, p) { const G = geo(g), lev = g.seg(p, 0, 0.8) * (maxD + 0.999);
+        net(g, G, E1, { alpha: 0.4 });
+        people(g, G, { tone: (i) => (dF[i] <= lev ? (dF[i] === 0 ? "ink" : "s1") : "ink2"), alpha: (i) => (dF[i] <= lev ? 1 : 0.35) });
+        for (let i = 0; i < N; i++) if (dF[i] > 0 && dF[i] <= lev) g.text(...G.at(i, 1.1), String(dF[i]), { size: 10.5, color: "s1", bold: true });
+        const [x, y] = G.at(F); g.ring(x, y, 9, { tone: "ink" });
+        lines(g, G, [[`steps from person ${F}`, { bold: true, size: 13 }]]);
+        const bw = Math.min(G.lw - 10, 30 * maxD), bx = 16, by = 50, bh = 90, shown = cnt.map((c, k) => (k + 1 <= lev ? c : 0));
+        g.bars(bx, by, bw, bh, shown, { tone: "s1", max: Math.max(...cnt), labels: cnt.map((c, k) => String(k + 1)) });
+        cnt.forEach((c, k) => { if (k + 1 <= lev) g.text(bx + (k + 0.5) * (bw / maxD), by + bh - (c / Math.max(...cnt)) * bh - 8, String(c), { size: 10.5, color: "ink2" }); });
+        g.text(bx, by + bh + 24, "people at each distance", { size: 11, align: "left", color: "ink2" });
+        lines(g, G, [[`mean from ${F}: ${mF.toFixed(2)} (circle ${mF0.toFixed(2)})`, { size: 12 }], [`all people: L = ${L1.toFixed(2)}`, { color: "s1", bold: true }], [`(circle: L = ${L0.toFixed(2)})`, { color: "ink2" }]], by + bh + 50, g.seg(p, 0.8, 1));
+      } },
+    { how: 3, title: "Repeat for every p: the small-world window", dur: 4.5,
+      text: `The lab repeats both measurements for 11 values of $p$ on 200 people (the middle plot). At $p = 2\\%$ the path length has fallen to ${L.pct(CL[5], 0)} of the circle's, while ${L.pct(CC[5], 0)} of the clustering is left. Only near $p = 100\\%$ does the clustering vanish as well.`,
+      draw(g, p) { const x0 = 56, x1 = g.W - 24, y0 = 40, y1 = g.H - 44, X = (v) => x0 + ((v + 3.4) / 3.4) * (x1 - x0), Y = (v) => y1 - v * (y1 - y0), xs = PS.map(px), n = 1 + g.seg(p, 0.05, 0.85) * 10;
+        g.box(X(-2), y0 - 6, X(-1) - X(-2), y1 - y0 + 6, { fill: g.a("accent", 0.08), stroke: g.a("accent", 0.4), dash: [4, 4], r: 4, alpha: g.seg(p, 0.85, 1) });
+        g.text((X(-2) + X(-1)) / 2, y0 - 16, "small world", { size: 12, bold: true, color: "accent-ink", alpha: g.seg(p, 0.85, 1) });
+        g.line([[x0, y0 - 6], [x0, y1], [x1, y1]], { color: "axis" });
+        [[-3.4, "0"], [-3, "0.1%"], [-2, "1%"], [-1, "10%"], [0, "100%"]].forEach(([v, s]) => g.text(X(v), y1 + 14, s, { size: 11, color: "ink2" }));
+        [0, 0.5, 1].forEach((v) => g.text(x0 - 8, Y(v), v.toFixed(1), { size: 11, color: "ink2", align: "right" }));
+        g.text((x0 + x1) / 2, y1 + 32, "rewiring p (log scale)", { size: 11.5, color: "ink2" });
+        [[CC, "s3"], [CL, "s1"]].forEach(([v, c]) => { const q = []; for (let k = 0; k < 11; k++) { if (k > n) break; const f = Math.min(1, n - k); q.push([X(k ? g.lerp(xs[k - 1], xs[k], f) : xs[0]), Y(k ? g.lerp(v[k - 1], v[k], f) : v[0])]); }
+          g.line(q, { color: c, lw: 2.4 }); q.forEach(([x, y], k) => { if (k < Math.floor(n) + 1) g.dot(x, y, 3.2, { tone: c }); }); });
+        const u = g.seg(p, 0.85, 1);
+        g.text(X(xs[5]) - 8, Y(CC[5]) - 14, `C keeps ${L.pct(CC[5], 0)}`, { size: 12, color: "s3", bold: true, align: "left", alpha: u });
+        g.text(X(xs[5]) - 10, Y(CL[5]) + 18, `L down to ${L.pct(CL[5], 0)}`, { size: 12, color: "s1", bold: true, align: "right", alpha: u });
+        g.text(x0 + 6, 16, "relative to p = 0, 200 people", { size: 12, align: "left", color: "ink2" });
+      } },
+    { how: 4, title: "Greedy routing: pass to the friend nearest the target", dur: 5,
+      text: `A letter from person ${S} to person ${T}. Each holder knows only their own friends and passes it to the one closest to ${T} on the circle (orange). ${stuck ? `It gets stuck after ${GR.length - 1} hand-overs: no friend is closer.` : `It arrives after ${GR.length - 1} hand-overs.`} The shortest path (blue) needs ${SH.length - 1}: it exists, but nobody sees the whole map.`,
+      draw(g, p) { const G = geo(g), u = g.seg(p, 0.05, 0.9), hop = u * (GR.length - 1), h = Math.min(GR.length - 1, Math.floor(hop));
+        net(g, G, E1, { alpha: 0.5 });
+        for (let k = 1; k < SH.length; k++) g.line(pts(G, SH[k - 1], SH[k]), { color: "s1", lw: 7, alpha: 0.35 * g.seg(p, 0, 0.1) });
+        for (let k = 1; k <= h; k++) g.line(pts(G, GR[k - 1], GR[k]), { color: "s2", lw: 2.8 });
+        people(g, G);
+        const holder = GR[h];
+        if (h < GR.length - 1) A1[holder].forEach((w) => g.text(...G.at(w, 1.12), String(ring(w, T, N)), { size: 10.5, color: w === GR[h + 1] ? "s2" : "ink2", bold: w === GR[h + 1] }));
+        [[S, "sender"], [T, "target"]].forEach(([i, w]) => { const [x, y] = G.at(i); g.dot(x, y, 6.5, { tone: "ink" }); g.text(x + 12, y + (i === S ? -6 : 6), w, { size: 12, bold: true, align: "left" }); });
+        const tk = h < GR.length - 1 ? g.along(pts(G, GR[h], GR[h + 1]), hop - h) : G.at(GR[GR.length - 1]); g.dot(tk[0], tk[1], 6, { tone: "s2", stroke: "surface", lw: 2 });
+        if (stuck && u >= 1) { const [x, y] = G.at(GR[GR.length - 1]); g.text(x, y - 14, "stuck", { size: 12, bold: true, color: "bad" }); }
+        lines(g, G, [[`hand-overs: ${h}`, { bold: true, size: 13 }], [`holder: person ${holder}`], ["numbers = friend's distance to target", { color: "ink2", size: 11.5 }], [`greedy: ${GR.length - 1}${stuck ? " (stuck)" : ""}`, { color: "s2", bold: true, alpha: g.seg(p, 0.9, 1) }], [`shortest: ${SH.length - 1}`, { color: "s1", bold: true, alpha: g.seg(p, 0.9, 1) }]]);
+      } },
+  ];
+  L.flow({ title: "Watch a small world being built, measured and navigated", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

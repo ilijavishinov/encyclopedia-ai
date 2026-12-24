@@ -100,5 +100,109 @@ function draw() {
   const pk = L.argmax(Wk[h0 - 1]) - KM; L.readout("#ro", { "horizon": `${5 * h0} min`, "road network": `${L.fmt(mod.net.err[h0 - 1], 1)} km/h`, "own history": `${L.fmt(mod.own.err[h0 - 1], 1)} km/h`, "last value": `${L.fmt(mod.last.err[h0 - 1], 1)} km/h`, "strongest weight": pk ? `${Math.abs(pk)} ${pk > 0 ? "ahead" : "behind"}` : "the sensor itself" });
 }
 world(); fit(); draw();
+
+// ---- mechanism flow: one forecast assembled from graph hops and history (frozen copy of the lab's default model) ----
+(() => {
+  const X = xte, HH = Gte.H, NET = mod.net.W, OWN = mod.own.W, V = who, T0 = now, h6 = 5;   // default: 6 hops, directed, wave 0.6, sensor 4
+  const fc = (w, v) => { let s = w[DIM - 1]; for (let k = 0; k <= 2 * KM; k++) for (let l = 0; l < LAG; l++) s += w[k * LAG + l] * HH[T0 - l][k][v]; return s; };
+  const ahead = [V]; for (let k = 1; k <= KM; k++) { const a = ahead[k - 1]; ahead.push(a >= 0 && down[a] >= 0 ? down[a] : -1); }
+  const behind = [[V]]; for (let k = 1; k <= KM; k++) behind.push(behind[k - 1].flatMap((u) => ups[u]));
+  const F = L.range(LAG).map((l) => L.range(2 * KM + 1).map((c) => HH[T0 - l][c][V]));           // rows: lag, cols: -6..6 stations
+  const TH = L.range(LAG).map((l) => L.range(2 * KM + 1).map((c) => NET[h6][c * LAG + l])), CT = F.map((r, l) => r.map((v, c) => v * TH[l][c]));
+  const bias = NET[h6][DIM - 1], xh = fc(NET[h6], V), real = X[T0 + h6 + 1][V], xo = fc(OWN[h6], V);
+  const order = L.range(2 * KM + 1).sort((a, b) => Math.abs(L.sum(CT.map((r) => r[b]))) - Math.abs(L.sum(CT.map((r) => r[a]))));
+  const top = order[0] - KM, curN = L.range(HZ).map((h) => spd(fc(NET[h], V))), curO = L.range(HZ).map((h) => spd(fc(OWN[h], V)));
+  const all = L.range(N).map((v) => fc(NET[h6], v)), allO = L.range(N).map((v) => fc(OWN[h6], v)), truth = L.range(N).map((v) => X[T0 + h6 + 1][v]);
+  const mae = (a) => L.mean(a.map((x, v) => Math.abs(spd(x) - spd(truth[v])))), eN = mae(all), eO = mae(allO);
+  const kmh = (x) => Math.round(spd(x));
+  let pal = null; const warm = (v) => L.rgbStr(L.mix(pal[0], pal[1], L.clamp(v, 0, 1) ** 0.8));
+  const at = (b, v) => [b.x + ((pos[v][0] - 0.4) / 9.14) * b.w, b.y + ((1.57 - pos[v][1]) / 3.14) * b.h];
+  function map(g, b, val, { ring = [], dim = null, rtone = "ink", arrows = true } = {}) {
+    pal = [L.hex2rgb(L.col("neutral")), L.hex2rgb(L.col("s8"))];
+    down.forEach((d, v) => { if (d >= 0) g.line([at(b, v), at(b, d)], { color: warm(Math.max(0, (val[v] + val[d]) / 2)), lw: 7, alpha: dim && !dim.has(v) ? 0.35 : 0.8 }); });
+    if (arrows) [2, 13, 21].forEach((v) => { const a = at(b, v), c = at(b, down[v]), dx = c[0] - a[0], dy = c[1] - a[1], l = Math.hypot(dx, dy); g.arrow(a[0] + dx * 0.3 - (dy / l) * 11, a[1] + dy * 0.3 + (dx / l) * 11 - 2, a[0] + dx * 0.75 - (dy / l) * 11, a[1] + dy * 0.75 + (dx / l) * 11 - 2, { color: "ink2", lw: 1.3, head: 6 }); });
+    for (let v = 0; v < N; v++) { const [x, y] = at(b, v); g.dot(x, y, 6, { fill: warm(Math.max(0, val[v])), stroke: "ink2", lw: 1, alpha: dim && !dim.has(v) ? 0.35 : 1 }); }
+    ring.forEach((v) => { const [x, y] = at(b, v); g.ring(x, y, 10, { tone: rtone, lw: 2.4 }); });
+    const [cx, cy] = at(b, 0); g.text(cx, cy + 18, "city", { size: 11.5, bold: true });
+  }
+  const band = (g) => ({ x: 34, y: 16, w: g.W - 68, h: g.H * 0.36 });
+  const lowY = (g) => g.H * 0.36 + 46;
+  const lagLab = (l) => (l ? `−${5 * l} min` : "now");
+  const steps = [
+    { how: 0, title: "Sensors become nodes, roads become directed links", dur: 3.5,
+      text: `The lab's ${N} simulated sensors: two motorways merge into one road to the city, and each link points in the driving direction. Colour is congestion now; we forecast the ringed sensor ${V}.`,
+      draw(g, p) { const b = band(g), x = X[T0]; map(g, b, x, { ring: g.seg(p, 0.5, 0.7) > 0 ? [V] : [] });
+        const y = lowY(g); g.text(34, y, "a node = one sensor, a link = road towards the city", { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.2, 0.5) });
+        g.text(34, y + 22, `${N} nodes, ${N - 1} links; the two motorways meet at sensor 9`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.3, 0.6) });
+        const cw = Math.min(200, g.W * 0.3), cx = 34, cy = y + 50; pal = [L.hex2rgb(L.col("neutral")), L.hex2rgb(L.col("s8"))];
+        for (let i = 0; i < 40; i++) g.ctx.fillStyle = warm(i / 39), g.ctx.fillRect(cx + (i * cw) / 40, cy, cw / 40 + 1, 12);
+        g.text(cx, cy + 26, "free road", { size: 11, align: "left", color: "ink2" }); g.text(cx + cw, cy + 26, "jam", { size: 11, align: "right", color: "ink2" });
+      } },
+    { how: 1, title: "Every node keeps a short history", dur: 3.5,
+      text: `Each sensor remembers its last ${LAG} values, 5 minutes apart: 30 minutes. Sensor ${V} is still free (${kmh(X[T0][V])} km/h), while sensor ${ahead[2]}, two stations ahead, has slowed to ${kmh(X[T0][ahead[2]])} km/h.`,
+      draw(g, p) { const b = band(g); map(g, b, X[T0], { ring: [V, ahead[2]], dim: new Set([V, ahead[2]]) });
+        const y0 = lowY(g), bh = g.H - y0 - 40, gw = Math.min(300, (g.W - 90) / 2);
+        [[V, "sensor " + V + " (ours), speed km/h"], [ahead[2], "sensor " + ahead[2] + " (2 ahead), km/h"]].forEach(([s, name], q) => { const bx = 40 + q * (gw + 30), bw = gw, vals = L.range(LAG).map((i) => X[T0 - (LAG - 1 - i)][s]);
+          g.text(bx, y0 - 8, name, { size: 12.5, align: "left", bold: true });
+          vals.forEach((v, i) => { const u = g.seg(p, 0.1 + 0.12 * i, 0.25 + 0.12 * i), h = Math.max(2, (spd(v) / 110) * bh) * u, x = bx + (i * bw) / LAG + 3, w = bw / LAG - 6;
+            g.box(x, y0 + 12 + bh - h, w, h, { fill: warm(v), stroke: "ink2", lw: 1, r: 3, alpha: u > 0 ? 1 : 0 });
+            g.text(x + w / 2, y0 + 4 + bh - h, String(kmh(v)), { size: 10.5, alpha: u, max: w + 6 });
+            g.text(x + w / 2, y0 + bh + 24, lagLab(LAG - 1 - i).replace(" min", ""), { size: 10.5, color: "ink2", max: w + 6 }); }); });
+      } },
+    { how: 2, title: "Space step: collect the values 1, 2, … hops ahead and behind", dur: 5,
+      text: `Walking with the arrows gives the sensors ahead (${ahead.slice(1).filter((a) => a >= 0).join(", ")}; past the city there is nothing, so 0). Walking against them gives the sensors behind, averaging both motorways after the merge. Each hop fills one column of the input grid.`,
+      draw(g, p) { const b = band(g), kk = Math.min(KM, Math.floor(g.seg(p, 0.05, 0.85) * (KM + 1)));
+        const ra = ahead[kk] >= 0 ? [ahead[kk]] : [], rb = kk ? behind[kk] : [];
+        map(g, b, X[T0], { ring: [V], arrows: false }); ra.forEach((v) => { const [x, y] = at(b, v); g.ring(x, y, 11, { tone: "s1", lw: 2.6 }); }); rb.forEach((v) => { const [x, y] = at(b, v); g.ring(x, y, 11, { tone: "s7", lw: 2.6 }); });
+        const y0 = lowY(g), gw = Math.min(g.W - 120, 420), gh = g.H - y0 - 34, gx = 84, cwid = gw / (2 * KM + 1);
+        const M = F.map((r) => r.map((v, c) => (Math.abs(c - KM) <= kk ? v : 0))); pal = [L.hex2rgb(L.col("neutral")), L.hex2rgb(L.col("s8"))];
+        M.forEach((r, l) => r.forEach((v, c) => { const x = gx + c * cwid, y = y0 + (l * gh) / LAG; g.ctx.fillStyle = Math.abs(c - KM) <= kk ? warm(v) : g.a("grid", 0.5); g.ctx.fillRect(x + 0.5, y + 0.5, cwid - 1, gh / LAG - 1); }));
+        [-kk, kk].forEach((k) => g.box(gx + (k + KM) * cwid, y0, cwid, gh, { fill: "rgba(0,0,0,0)", stroke: k < 0 ? "s7" : "s1", lw: 2, r: 2, alpha: kk ? 1 : 0 }));
+        L.range(LAG).forEach((l) => g.text(gx - 6, y0 + ((l + 0.5) * gh) / LAG, lagLab(l), { size: 10.5, align: "right", color: "ink2" }));
+        L.range(2 * KM + 1).forEach((c) => g.text(gx + (c + 0.5) * cwid, y0 + gh + 10, String(c - KM), { size: 10.5, color: c === KM ? "ink" : "ink2", bold: c === KM }));
+        g.text(gx, y0 + gh + 25, "← behind", { size: 11, align: "left", color: "s7", bold: true }); g.text(gx + gw, y0 + gh + 25, "ahead →", { size: 11, align: "right", color: "s1", bold: true });
+        g.text(gx + gw + 12, y0 + 10, `hop ${kk}`, { size: 13, align: "left", bold: true });
+      } },
+    { how: 3, title: "Time step: weigh every cell and add up", dur: 5,
+      text: `The 30-minute forecast has one learned weight per cell (blue +, orange −). Input × weight, summed with the bias, gives congestion ${xh.toFixed(2)}, i.e. ${kmh(xh)} km/h. Right now the biggest part comes from ${top > 0 ? top + (top > 1 ? " stations" : " station") + " ahead" : top < 0 ? -top + " behind" : "the sensor itself"}. The lab's time model is linear; real ones use a GRU, convolution or attention.`,
+      draw(g, p) { const gap = 22, mw = Math.min(250, (g.W - 70 - 2 * gap) / 3), mh = Math.min(180, g.H * 0.46), x0 = 50, y0 = 34;
+        const cur = Math.floor(g.seg(p, 0.35, 0.85) * (2 * KM + 1.999)), shown = CT.map((r) => r.map((v, c) => (c <= cur ? v : 0)));
+        const mx = Math.max(...CT.flat().map(Math.abs));
+        pal = [L.hex2rgb(L.col("neutral")), L.hex2rgb(L.col("s8"))];
+        const cw = mw / (2 * KM + 1), ch = mh / LAG;
+        F.forEach((r, l) => r.forEach((v, c) => { g.ctx.fillStyle = warm(v); g.ctx.fillRect(x0 + c * cw + 0.5, y0 + l * ch + 0.5, cw - 1, ch - 1); }));
+        g.matrix(x0 + mw + gap, y0, mw, mh, TH, { diverge: true, alpha: g.seg(p, 0, 0.3) });
+        g.matrix(x0 + 2 * (mw + gap), y0, mw, mh, shown, { diverge: true, lo: -mx, hi: mx, hl: cur >= 0 && p < 1 ? L.range(LAG).map((l) => [l, Math.min(cur, 2 * KM)]) : [] });
+        [["input x (congestion)", 0], ["weights θ, 30 min", 1], ["x × θ", 2]].forEach(([s, k]) => g.text(x0 + k * (mw + gap) + mw / 2, y0 - 14, s, { size: 11.5, bold: true, max: mw + gap }));
+        g.text(x0 + mw + gap / 2, y0 + mh / 2, "×", { size: 16, bold: true }); g.text(x0 + 2 * mw + 1.5 * gap, y0 + mh / 2, "=", { size: 16, bold: true });
+        L.range(LAG).forEach((l) => g.text(x0 - 5, y0 + (l + 0.5) * ch, lagLab(l), { size: 10, align: "right", color: "ink2" }));
+        [0, 1, 2].forEach((k) => { g.text(x0 + k * (mw + gap), y0 + mh + 10, "behind", { size: 10.5, align: "left", color: "ink2" }); g.text(x0 + k * (mw + gap) + mw, y0 + mh + 10, "ahead", { size: 10.5, align: "right", color: "ink2" }); });
+        const part = L.sum(shown.flat()) + bias, y = y0 + mh + 42, u = g.seg(p, 0.85, 1);
+        g.text(x0, y, `sum so far + bias ${bias.toFixed(2)} = ${part.toFixed(2)}`, { size: 13, align: "left", bold: true, mono: true });
+        g.text(x0, y + 24, `forecast in 30 min: ${kmh(xh)} km/h`, { size: 13, align: "left", bold: true, color: "s1", alpha: u });
+        g.text(x0, y + 46, `own history only: ${kmh(xo)} km/h,  really: ${kmh(real)} km/h`, { size: 12, align: "left", color: "ink2", alpha: u });
+      } },
+    { how: 4, title: "One set of weights per horizon: the whole next hour", dur: 4.5,
+      text: `The same is done with 12 weight grids, one per 5 minutes up to an hour. The road-network forecast (blue) sees the jam coming; the own-history model (orange) only extends the recent trend. Dashed: what really happened.`,
+      draw(g, p) { const x0 = 56, x1 = g.W - 20, y0 = 22, y1 = g.H - 40, X_ = (m) => x0 + ((m + 120) / 180) * (x1 - x0), Y_ = (s) => y1 - ((s - 20) / 90) * (y1 - y0), n = g.seg(p, 0.1, 0.9) * HZ;
+        g.box(X_(0), y0, X_(60) - X_(0), y1 - y0, { fill: g.a("grid", 0.35), stroke: "grid", r: 0 });
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis" });
+        [-120, -60, 0, 30, 60].forEach((m) => g.text(X_(m), y1 + 13, String(m), { size: 10.5, color: "ink2" })); [40, 60, 80, 100].forEach((s) => g.text(x0 - 6, Y_(s), String(s), { size: 10.5, color: "ink2", align: "right" }));
+        g.text((x0 + x1) / 2, y1 + 29, "minutes from now", { size: 11, color: "ink2" }); g.text(x0 + 4, y0 + 8, "speed at sensor " + V + ", km/h", { size: 11.5, align: "left", color: "ink2" });
+        g.line(L.range(25).map((i) => [X_(5 * (i - 24)), Y_(spd(X[T0 + i - 24][V]))]), { color: "ink", lw: 2 });
+        g.line(L.range(HZ + 1).map((i) => [X_(5 * i), Y_(spd(X[T0 + i][V]))]), { color: "ink", lw: 1.5, dash: [4, 4], alpha: g.seg(p, 0.9, 1) });
+        [[curO, "s2"], [curN, "s1"]].forEach(([c, t]) => { const q = [[X_(0), Y_(spd(X[T0][V]))]]; for (let h = 0; h < HZ && h < n; h++) { const f = Math.min(1, n - h), prev = h ? c[h - 1] : spd(X[T0][V]); q.push([X_(5 * (h + f)), Y_(g.lerp(prev, c[h], f))]); } g.line(q, { color: t, lw: 2.8 }); });
+        g.chip(X_(30), Y_(curN[5]) - 18, `${Math.round(curN[5])} km/h`, { tone: "s1", alpha: n > 6 ? 1 : 0 });
+      } },
+    { how: 4, title: "Shared weights: every sensor at once", dur: 4,
+      text: `The very same weights run at all ${N} sensors in one matrix product. Top: the forecast for 30 minutes ahead; bottom: what happened. Typical miss at this moment ${eN.toFixed(1)} km/h (own history only: ${eO.toFixed(1)}).`,
+      draw(g, p) { const h = (g.H - 70) / 2, b1 = { x: 34, y: 26, w: g.W - 68, h: h - 24 }, b2 = { x: 34, y: 26 + h + 22, w: g.W - 68, h: h - 24 }, u = g.seg(p, 0, 0.6);
+        map(g, b1, X[T0].map((x, v) => g.lerp(x, all[v], u)), { arrows: false }); g.text(10, 12, `forecast for +30 min (road network)`, { size: 12, align: "left", bold: true, color: "s1" });
+        map(g, b2, truth, { arrows: false }); g.text(10, 26 + h + 8, "what really happened", { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.5, 0.8) });
+        g.text(g.W - 10, 12, `miss ${eN.toFixed(1)} vs ${eO.toFixed(1)} km/h`, { size: 12, align: "right", color: "ink2", alpha: g.seg(p, 0.7, 1) });
+      } },
+  ];
+  L.flow({ title: "Watch a spatio-temporal graph model make one forecast", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

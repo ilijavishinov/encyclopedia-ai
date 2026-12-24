@@ -118,5 +118,107 @@ function draw() {
   L.readout("#ro", { "gradient steps": f ? gdStep : "–", "signal error before → after": clean ? `${L.fmt(rms(x, clean), 2)} → ${L.fmt(rms(y, clean), 2)}` : "–", "farthest node reached": `${reach} hops`, "filter error, this graph": err(g.lam), "filter error, new graph": err(other.lam) });
 }
 setup(); fit(); draw();
+
+// ---- mechanism flow: exact spectral filter, then ChebNet rounds, then one GCN layer (frozen copy of the lab's default: sensor graph, noisy signal, low-pass, K = 8) ----
+(() => {
+  const G0 = spectrum("sensor", false), GL = spectrum("sensor", true), n = G0.n, K = 8, f = TARGET.low;
+  const R = L.Random(8), w = [0, 1, 0.8, 0.6, 0.5], cl = L.range(n).map((i) => Math.sqrt(n) * 0.75 * L.sum(w.map((c, k) => c * G0.U[k][i]))), x = cl.map((v) => v + R.n(0, 0.7));
+  // theta for K = 8, low-pass, this graph (the lab's default fit)
+  const T = G0.lam.map((l) => cheb(l, K)), Mm = L.range(K + 1).map((i) => L.range(K + 1).map((j) => L.mean(T.map((r) => r[i] * r[j])))), bv = L.range(K + 1).map((i) => L.mean(T.map((r, q) => r[i] * f(G0.lam[q]))));
+  let v0 = Mm.map(() => 1), nr = 1; for (let i = 0; i < 30; i++) { v0 = L.matvec(Mm, v0); nr = L.norm(v0); v0 = v0.map((q) => q / nr); }
+  const th = new Array(K + 1).fill(0); for (let s = 0; s < 1200; s++) { const gr = L.matvec(Mm, th); for (let k = 0; k <= K; k++) th[k] -= (gr[k] - bv[k]) / nr; }
+  const hx = G0.U.map((u) => L.dot(u, x)), hy = hx.map((c, k) => c * f(G0.lam[k])), yE = new Array(n).fill(0); G0.U.forEach((u, k) => u.forEach((q, i) => (yE[i] += hy[k] * q)));
+  const Lt = (v) => L.matvec(G0.S, v).map((q) => -q);
+  const chebRun = (x0) => { const Tk = [x0, Lt(x0)]; for (let k = 2; k <= K; k++) { const c = Lt(Tk[k - 1]).map((q, i) => 2 * q - Tk[k - 2][i]); Tk.push(c); } const ys = []; let y = new Array(n).fill(0); for (let k = 0; k <= K; k++) { y = y.map((q, i) => q + th[k] * Tk[k][i]); ys.push(y); } return ys; };
+  const YS = chebRun(x), SP = 0, dS = hops(n, G0.E, SP), spk = L.range(n).map((i) => (i === SP ? 1 : 0)), SY = chebRun(spk);
+  const reach = SY.map((y) => Math.max(0, ...L.range(n).filter((i) => Math.abs(y[i]) > 1e-12).map((i) => dS[i])));
+  const e0 = rms(x, cl), eE = rms(yE, cl), eP = rms(YS[K], cl);
+  const lamMax = Math.max(...G0.lam), lamMaxL = Math.max(...GL.lam), deg = L.range(n).map((i) => G0.E.filter(([a, b]) => a === i || b === i).length);
+  const FC = L.range(n).sort((a, b) => deg[b] - deg[a])[Math.floor(n / 3)], nbF = [FC, ...G0.E.filter(([a, b]) => a === FC || b === FC).map(([a, b]) => (a === FC ? b : a))], dl = deg.map((d) => d + 1);
+  const gcnW = nbF.map((j) => 1 / Math.sqrt(dl[FC] * dl[j])), gcnY = L.sum(nbF.map((j, q) => gcnW[q] * x[j]));
+  const col = (q, m) => (Math.abs(q) < 1e-12 ? L.col("neutral") : L.rgbStr(L.div(L.clamp(q / m, -1, 1))));
+  function graph(g, b, vals, m, { alpha = 1, ring = [], hl = null, r } = {}) {
+    const at = (i) => [b.x + G0.pos[i][0] * b.s, b.y + (1 - G0.pos[i][1]) * b.s], rr = r || Math.max(3.5, b.s / 42);
+    G0.E.forEach(([a, c]) => g.line([at(a), at(c)], { color: "ink2", lw: 1, alpha: 0.35 * alpha * (hl && !(hl.has(a) && hl.has(c)) ? 0.4 : 1) }));
+    for (let i = 0; i < n; i++) { const [px, py] = at(i); g.dot(px, py, rr, { fill: col(vals[i], m), stroke: "ink2", lw: 0.8, alpha: alpha * (hl && !hl.has(i) ? 0.3 : 1) }); }
+    ring.forEach((i) => { const [px, py] = at(i); g.ring(px, py, rr + 4, { tone: "ink", lw: 2 }); });
+    return at;
+  }
+  function specPlot(g, b, { stems = null, stems2 = null, curves = [], ylo = -0.3, yhi = 1.2, label = "", ticks = false } = {}) {
+    const X_ = (l) => b.x + (l / 2) * b.w, Y_ = (v) => b.y + b.h - ((v - ylo) / (yhi - ylo)) * b.h;
+    g.line([[b.x, b.y], [b.x, b.y + b.h]], { color: "axis" }); g.line([[b.x, Y_(0)], [b.x + b.w, Y_(0)]], { color: "axis" });
+    [0, 0.5, 1, 1.5, 2].forEach((l) => g.text(X_(l), b.y + b.h + 11, String(l), { size: 10.5, color: "ink2" }));
+    [0, 1].forEach((v) => g.text(b.x - 6, Y_(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    g.text(b.x + b.w / 2, b.y + b.h + 26, "frequency λ", { size: 11, color: "ink2" }); if (label) g.text(b.x + 4, b.y - 8, label, { size: 11.5, align: "left", color: "ink2" });
+    if (ticks) G0.lam.forEach((l) => g.line([[X_(l), b.y + b.h - 5], [X_(l), b.y + b.h]], { color: "s3", lw: 1.2 }));
+    if (stems) stems.forEach(([l, v, a]) => g.line([[X_(l) - 1.5, Y_(0)], [X_(l) - 1.5, Y_(v)]], { color: "ink2", lw: 2, alpha: 0.5 * (a ?? 1) }));
+    if (stems2) stems2.forEach(([l, v]) => g.line([[X_(l) + 1.5, Y_(0)], [X_(l) + 1.5, Y_(v)]], { color: "s3", lw: 2.4 }));
+    curves.forEach(([fn, o, hiL = 2]) => g.line(L.linspace(0, hiL, 101).map((l) => [X_(l), Y_(L.clamp(fn(l), ylo, yhi))]), o));
+    return { X_, Y_ };
+  }
+  const gb = (g) => { const s = Math.min(g.H - 44, g.W * 0.44); return { x: 14, y: 30, s }; };
+  const rb = (g) => { const b = gb(g), x0 = b.x + b.s + 50; return { x: x0, y: 40, w: g.W - x0 - 16, h: g.H - 96 }; };
+  const hm = Math.max(...hx.map(Math.abs)), EV = [0, 1, 10, n - 1];
+  const steps = [
+    { how: 0, title: "The Laplacian's eigenvectors: the graph's vibration patterns", dur: 4,
+      text: `The lab's sensor graph, ${n} nodes. Each eigenvector of the normalised Laplacian is a pattern over the nodes; its eigenvalue $\\lambda$ says how fast it flips sign across links: smooth at $\\lambda\\approx 0$, jagged near $\\lambda = ${lamMax.toFixed(2)}$.`,
+      draw(g, p) { const gap = 12, s = Math.min((g.W - 3 * gap - 20) / 4, g.H - 70);
+        EV.forEach((k, q) => { const u = g.seg(p, q * 0.2, q * 0.2 + 0.3), b = { x: 10 + q * (s + gap), y: Math.max(36, (g.H - s - 90) / 2), s }, m = Math.max(...G0.U[k].map(Math.abs));
+          graph(g, b, G0.U[k], m, { alpha: u, r: Math.max(2.6, s / 40) });
+          g.text(b.x + s / 2, b.y - 16, `pattern ${k + 1}`, { size: 12, bold: true, alpha: u }); g.text(b.x + s / 2, b.y + s + 18, `λ = ${G0.lam[k].toFixed(3)}`, { size: 12.5, mono: true, bold: true, alpha: u, color: "s1" });
+          const fl = G0.E.filter(([a, c]) => G0.U[k][a] * G0.U[k][c] < 0).length; g.text(b.x + s / 2, b.y + s + 38, `${fl} of ${G0.E.length} links`, { size: 11.5, alpha: u }); g.text(b.x + s / 2, b.y + s + 54, "change sign", { size: 11.5, alpha: u, color: "ink2" }); });
+        g.text(g.W / 2, g.H - 10, "red = positive, blue = negative", { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 1, title: "Graph Fourier transform: how much of each pattern?", dur: 4,
+      text: `The input is the lab's slow trend plus noise. Its overlap with each pattern, $\\hat x_i = \\mathbf u_i^\\top \\mathbf x$, is one bar at that pattern's frequency. The trend gives a few tall bars at low $\\lambda$; the noise spreads small bars everywhere.`,
+      draw(g, p) { const b = gb(g); graph(g, b, x, 2.2); g.text(b.x + b.s / 2, 16, "input signal x", { size: 12.5, bold: true });
+        const k = Math.floor(g.seg(p, 0.05, 0.9) * n); specPlot(g, rb(g), { stems: G0.lam.slice(0, k).map((l, i) => [l, Math.abs(hx[i]) / hm]), ylo: 0, yhi: 1.1, label: "|x̂ᵢ| per pattern" });
+        if (k > 0 && k < n) { const rr = rb(g); g.text(rr.x + rr.w, rr.y - 8, `pattern ${k} of ${n}`, { size: 11.5, align: "right", bold: true }); }
+      } },
+    { how: 2, title: "Multiply each coefficient by g(λ)", dur: 3.5,
+      text: `The wanted low-pass response (dashed) is about 1 below $\\lambda = 0.5$ and about 0 above. Every bar is multiplied by $g(\\lambda_i)$: the trend's bars survive (green), the noise bars at high $\\lambda$ are almost gone.`,
+      draw(g, p) { const b = gb(g); graph(g, b, x, 2.2, { alpha: 0.5 }); g.text(b.x + b.s / 2, 16, "input signal x", { size: 12.5, bold: true, alpha: 0.6 });
+        const u = g.seg(p, 0.25, 0.9); specPlot(g, rb(g), { stems: G0.lam.map((l, i) => [l, Math.abs(hx[i]) / hm, 1]), stems2: G0.lam.map((l, i) => [l, (Math.abs(hx[i]) / hm) * g.lerp(1, f(l), u)]), curves: [[f, { color: "ink", dash: [6, 4], lw: 1.8, alpha: g.seg(p, 0, 0.25) }]], ylo: 0, yhi: 1.1, label: "grey: before, green: after × g(λ)" });
+      } },
+    { how: 2, title: "Mix the patterns back: the filtered signal", dur: 3.5,
+      text: `Adding the patterns back with their new weights, $\\mathbf y = \\mathbf U\\,\\mathrm{diag}(g(\\lambda))\\,\\hat{\\mathbf x}$, gives a smooth signal. Its distance to the true trend falls from ${e0.toFixed(2)} to ${eE.toFixed(2)}. But this needed all ${n} eigenvectors, which is too slow for big graphs.`,
+      draw(g, p) { const s = Math.min((g.W - 40) / 3, g.H - 70), u = g.seg(p, 0.1, 0.7);
+        [[x, "input x", 1], [x.map((q, i) => g.lerp(q, yE[i], u)), "filtered y", 1], [cl, "true trend", g.seg(p, 0.7, 0.9)]].forEach(([v, name, a], q) => { const b = { x: 10 + q * (s + 10), y: Math.max(34, (g.H - s - 30) / 2), s };
+          graph(g, b, v, 2.2, { alpha: a, r: Math.max(3, s / 40) }); g.text(b.x + s / 2, b.y - 16, name, { size: 12.5, bold: true, alpha: a }); });
+        g.text(g.W / 2, Math.min(g.H - 12, Math.max(34, (g.H - s - 30) / 2) + s + 22), `error vs trend: ${e0.toFixed(2)} → ${eE.toFixed(2)}`, { size: 12.5, bold: true, alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 3, title: "ChebNet: K rounds of neighbour mixing, no eigenvectors", dur: 5,
+      text: `Now $g$ is a polynomial of order ${K}. Each round multiplies by the Laplacian once (every node combines its neighbours) and adds $\\theta_k T_k(\\tilde{\\mathbf L})\\mathbf x$. The response (blue) approaches the dashed one at the graph's frequencies (green ticks); after ${K} rounds the error is ${eP.toFixed(2)}.`,
+      draw(g, p) { const b = gb(g), k = Math.min(K, Math.floor(g.seg(p, 0.05, 0.9) * (K + 1)));
+        graph(g, b, YS[k], 2.2); g.text(b.x + b.s / 2, 16, `output after round ${k}`, { size: 12.5, bold: true });
+        const part = (l) => L.sum(cheb(l, K).slice(0, k + 1).map((t, j) => t * th[j]));
+        const rr = rb(g); specPlot(g, rr, { curves: [[f, { color: "ink", dash: [6, 4], lw: 1.6 }], [part, { color: "s1", lw: 2.6 }]], ticks: true, ylo: -0.4, yhi: 1.3, label: `response of θ₀ … θ${"₀₁₂₃₄₅₆₇₈"[k]}` });
+        g.text(rr.x + rr.w, rr.y + 4, `θ${"₀₁₂₃₄₅₆₇₈"[k]} = ${th[k].toFixed(2)}`, { size: 12, mono: true, align: "right", bold: true });
+        g.text(rr.x + rr.w, rr.y + 22, `error ${rms(YS[k], cl).toFixed(2)}`, { size: 12, mono: true, align: "right", color: "ink2" });
+      } },
+    { how: 3, title: "Why it is local: K rounds reach K hops", dur: 4.5,
+      text: `The same ${K} rounds applied to a spike at one node. Each round can only pass values one link further, so after round $k$ nothing beyond $k$ hops has changed (grey nodes are exactly 0). The exact eigenvector filter would touch every node.`,
+      draw(g, p) { const b = gb(g), k = Math.min(K, Math.floor(g.seg(p, 0.05, 0.9) * (K + 1))), y = SY[k], m = Math.max(...y.map(Math.abs)) * 0.25;
+        graph(g, b, y, m, { ring: [SP] }); g.text(b.x + b.s / 2, 16, `spike after round ${k}`, { size: 12.5, bold: true });
+        const rr = rb(g), cnt = L.range(n).filter((i) => Math.abs(y[i]) > 1e-12).length;
+        g.text(rr.x, rr.y + 10, `round ${k}`, { size: 14, align: "left", bold: true });
+        g.text(rr.x, rr.y + 36, `reaches ${reach[k]} hops`, { size: 13, align: "left", color: "s1", bold: true });
+        g.text(rr.x, rr.y + 60, `${cnt} of ${n} nodes non-zero`, { size: 12.5, align: "left" });
+        g.wrap(rr.x, rr.y + 90, "colours are stretched (×4) so that small values show", rr.w, { size: 11.5, color: "ink2" });
+      } },
+    { how: 4, title: "GCN: one round with self-loops, fixed weights", dur: 4.5,
+      text: `GCN keeps only $K = 1$ with one shared coefficient and adds self-loops. Node ${FC} simply takes a weighted average of itself and its ${nbF.length - 1} neighbours, weights $1/\\sqrt{d_i d_j}$, and gets ${gcnY.toFixed(2)}. As a filter this is $1-\\lambda$, a gentle low-pass up to $\\lambda = ${lamMaxL.toFixed(2)}$.`,
+      draw(g, p) { const b = gb(g), hl = new Set(nbF), at = graph(g, b, x, 2.2, { hl, ring: [FC] });
+        nbF.slice(1).forEach((j, q) => { const u = g.seg(p, 0.05 + 0.05 * q, 0.3 + 0.05 * q); const [x1, y1] = at(j), [x2, y2] = at(FC); g.arrow(x1, y1, g.lerp(x1, x2, 0.85), g.lerp(y1, y2, 0.85), { p: u, color: "ink", lw: 1.6, head: 6 }); });
+        g.text(b.x + b.s / 2, 16, `node ${FC} and its neighbours`, { size: 12.5, bold: true });
+        const rr = rb(g), rows = nbF.length, lh = Math.min(19, (rr.h * 0.55) / rows);
+        nbF.forEach((j, q) => g.text(rr.x, rr.y + q * lh, `${j === FC ? "self" : "node " + j}: ${gcnW[q].toFixed(2)} × ${x[j].toFixed(2)}`, { size: 11.5, align: "left", mono: true, alpha: g.seg(p, 0.1 + 0.04 * q, 0.3 + 0.04 * q) }));
+        g.text(rr.x, rr.y + rows * lh + 6, `sum = ${gcnY.toFixed(2)}`, { size: 12.5, align: "left", bold: true, mono: true, alpha: g.seg(p, 0.55, 0.7) });
+        const sb = { x: rr.x, y: rr.y + rows * lh + 34, w: rr.w, h: Math.max(50, rr.h - rows * lh - 40) };
+        if (g.seg(p, 0.7, 0.85) > 0) specPlot(g, sb, { curves: [[(l) => 1 - l, { color: "s1", lw: 2.6, alpha: g.seg(p, 0.7, 0.9) }, lamMaxL]], ylo: -0.5, yhi: 1.1 });
+      } },
+  ];
+  L.flow({ title: "Watch a spectral graph filter run, then its fast approximations", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

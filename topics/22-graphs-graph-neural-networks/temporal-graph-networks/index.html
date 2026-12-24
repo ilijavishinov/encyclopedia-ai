@@ -99,5 +99,95 @@ function draw() {
   const b = ui.v.k ? curve.nb : curve.own; L.readout("#ro", { "own memory": L.pct(at(curve.own), 0), "with partners": ui.v.k ? L.pct(at(curve.nb), 0) : "–", "static graph": L.pct(stat, 0), "best forgetting time": `${L.fmt(10 ** TAUS[L.argmax(b)], 1)} h`, "framed person silent for": (() => { for (let i = now - 1; i >= 0; i--) if (ev[i][1] === who || ev[i][2] === who) return `${L.fmt(t - ev[i][0], 1)} h`; return "–"; })() });
 }
 make(); sweep(); draw();
+
+// ---- mechanism flow: one event through predict, message, memory update; then batches and the running score (lab default: tau 2 h, 3 partners) ----
+(() => {
+  const ev = streams[0].ev, tau = 10 ** 0.3, K3 = 3, nm = (u) => `${"ABCD"[Math.floor(u / U)]}${(u % U) + 1}`;
+  const amax = (e) => { let b = -1, bv = 0; for (let m = 0; m < M; m++) if (e[m] > bv) { bv = e[m]; b = m; } return b; };
+  function run(B, upto, rec = Infinity) {
+    const S = L.range(N).map(() => new Float64Array(M)), last = new Float64Array(N), nb = L.range(N).map(() => []), out = []; let done = 0;
+    const add = (p, q, t, z) => { const f = Math.exp(-(t - last[p]) / tau); for (let m = 0; m < M; m++) S[p][m] *= f; last[p] = t; S[p][z]++; const i = nb[p].indexOf(q); if (i >= 0) nb[p].splice(i, 1); nb[p].push(q); if (nb[p].length > 6) nb[p].shift(); };
+    const look = (u, t, kk) => { const f = Math.exp(-(t - last[u]) / tau), e = Array.from(S[u], (s) => f * s), q = nb[u].slice(-kk); if (kk) for (const j of q) { const w = Math.exp(-(t - last[j]) / tau) / q.length; for (let m = 0; m < M; m++) e[m] += w * S[j][m]; } return e; };
+    for (let i = 0; i < upto; i++) { const [t, u, , z] = ev[i]; if (i >= rec) out.push({ i, own: amax(look(u, t, 0)), nb: amax(look(u, t, K3)), z, quiet: u % U >= 2 });
+      if (i + 1 - done >= B) { for (let j = done; j <= i; j++) { add(ev[j][1], ev[j][2], ev[j][0], ev[j][3]); add(ev[j][2], ev[j][1], ev[j][0], ev[j][3]); } done = i + 1; } }
+    return { S, last, nb, out };
+  }
+  const scan = run(1, 2600, now).out, pick = scan.find((o) => o.quiet && o.own !== o.z && o.nb === o.z) || scan.find((o) => o.quiet) || scan[0], I0 = pick.i;
+  const st = run(1, I0), [t0, u0, v0, z0] = ev[I0], dec = (p) => Math.exp(-(t0 - st.last[p]) / tau);
+  const own = Array.from(st.S[u0], (s) => s * dec(u0)), ownV = Array.from(st.S[v0], (s) => s * dec(v0)), parts = st.nb[u0].slice(-K3);
+  const pv = parts.map((j) => Array.from(st.S[j], (s) => (s * dec(j)) / parts.length)), sum = own.map((s, m) => s + L.sum(pv.map((q) => q[m])));
+  const newU = own.map((s, m) => s + (m === z0 ? 1 : 0)), newV = ownV.map((s, m) => s + (m === z0 ? 1 : 0)), nbAfter = [...st.nb[u0].filter((q) => q !== v0), v0].slice(-6);
+  const recent = L.range(Math.max(0, I0 - 9), I0 + 1);
+  const B0 = I0 + 10 - (I0 % 10), A1 = run(1, B0 + 600, B0).out, A10 = run(10, B0 + 600, B0).out, okc = (o) => o.filter((q) => q.nb === q.z).length;
+  const W0 = L.range(60).map((k) => 10 * k).sort((a, b) => okc(A1.slice(b, b + 10)) - okc(A10.slice(b, b + 10)) - (okc(A1.slice(a, a + 10)) - okc(A10.slice(a, a + 10))))[0];
+  const b1 = A1.slice(W0, W0 + 10), b10 = A10.slice(W0, W0 + 10), BI = B0 + W0;
+  const SPAN = 300, R1 = run(1, I0 + SPAN, I0).out.filter((o) => o.quiet), hrs = (h) => (h < 1 ? `${Math.round(h * 60)} min` : `${L.fmt(h, 1)} h`);
+  const topic = (m) => (m < 0 ? "none" : `topic ${m + 1}`), tcol = (m) => (m < 0 ? "ink2" : COL[m]);
+  function bars(g, x, y, w, h, vec, mx, name, { alpha = 1, add = -1, u = 1 } = {}) {
+    const bw = w / M; g.line([[x, y + h], [x + w, y + h]], { color: "axis", alpha });
+    vec.forEach((v, m) => { const hh = (Math.min(v, mx) / mx) * h * (m === add ? 1 : 1); g.box(x + m * bw + 2, y + h - hh, bw - 4, Math.max(0.5, hh), { tone: COL[m], r: 2, alpha, lw: 1 }); });
+    if (add >= 0) { const base = vec[add] - 1, hb = (base / mx) * h, hn = (1 / mx) * h, yy = g.lerp(y - hn - 10, y + h - hb - hn, u); g.box(x + add * bw + 2, yy, bw - 4, hn, { fill: COL[add], stroke: COL[add], r: 2, alpha }); }
+    g.text(x + w / 2, y + h + 12, name, { size: 11.5, alpha, max: w + 30 });
+  }
+  const steps = [
+    { how: 0, title: "An event arrives", dur: 3.5,
+      text: `The lab's message stream (first of its three runs). At hour ${L.fmt(t0, 1)} the quiet person ${nm(u0)} writes to ${nm(v0)} about topic ${z0 + 1}. Each event is just (sender, receiver, time, content); the network has no fixed links.`,
+      draw(g, p) { const x0 = 30, x1 = g.W - 30, y0 = 50, ta = ev[recent[0]][0], X = (t) => x0 + ((t - ta) / (t0 - ta || 1)) * (x1 - x0 - 60);
+        g.line([[x0, y0 + 40], [x1, y0 + 40]], { color: "axis" }); g.text(x0, y0 + 58, `hour ${L.fmt(ta, 1)}`, { size: 11, color: "ink2", align: "left" }); g.text(x1 - 60, y0 + 58, `hour ${L.fmt(t0, 1)}`, { size: 11, color: "ink2" });
+        recent.forEach((i, k) => { const [t, u, v, z] = ev[i], last = i === I0, x = X(t), u2 = last ? g.seg(p, 0.3, 0.7) : 1;
+          g.line([[x, y0 + 34], [x, y0 + 46]], { color: COL[z], lw: 2, alpha: u2 }); g.text(x, y0 + 24 - (k % 3) * 15, `${nm(u)}→${nm(v)}`, { size: 11, color: last ? "ink" : "ink2", bold: last, alpha: u2 }); });
+        const u3 = g.seg(p, 0.5, 0.9), cx = g.W / 2, cy = y0 + 130;
+        g.box(cx - 150, cy - 40 + 10 * (1 - u3), 300, 92, { tone: COL[z0], alpha: u3 });
+        [["sender", nm(u0) + " (quiet)"], ["receiver", nm(v0)], ["time", `hour ${L.fmt(t0, 2)}`], ["content", `topic ${z0 + 1}`]].forEach(([a, b], k) => { g.text(cx - 130, cy - 24 + k * 20 + 10 * (1 - u3), a, { size: 12, align: "left", color: "ink2", alpha: u3 }); g.text(cx + 130, cy - 24 + k * 20 + 10 * (1 - u3), b, { size: 12.5, align: "right", bold: true, alpha: u3 }); });
+        g.text(cx, g.H - 20, "the last 10 events, coloured by topic", { size: 11, color: "ink2" });
+      } },
+    { how: 1, title: "Predict first: own memory plus the latest partners", dur: 5,
+      text: `Before using the event, the model guesses ${nm(u0)}'s topic. Its own memory, faded by $e^{-\\Delta t/\\tau}$ with $\\tau = 2$ h, says ${topic(pick.own)}. Adding the memories of its ${parts.length} latest partners (${parts.map(nm).join(", ")}, each weighted 1/${parts.length}) gives ${topic(pick.nb)}: right.`,
+      draw(g, p) { const cols = 2 + parts.length, gap = 14, w = Math.min(120, (g.W - 60 - cols * gap) / cols), y = 60, h = g.H - 170, mx = Math.max(...sum, ...own, 0.3);
+        bars(g, 20, y, w, h, own, mx, `${nm(u0)} (own)`);
+        parts.forEach((j, k) => bars(g, 20 + (k + 1) * (w + gap), y, w, h, pv[k], mx, `${nm(j)} × 1/${parts.length}`, { alpha: g.seg(p, 0.2 + 0.1 * k, 0.4 + 0.1 * k) }));
+        const sx = 20 + (parts.length + 1) * (w + gap) + gap, su = g.seg(p, 0.6, 0.8); bars(g, sx, y, w, h, sum, mx, "sum", { alpha: su });
+        g.text(sx - gap, y + h / 2, "=", { size: 18, bold: true, alpha: su }); L.range(parts.length).forEach((k) => g.text(20 + (k + 1) * (w + gap) - gap / 2, y + h / 2, "+", { size: 16, bold: true, alpha: g.seg(p, 0.2 + 0.1 * k, 0.4 + 0.1 * k) }));
+        g.text(20, 22, `own memory alone → ${topic(pick.own)}`, { size: 12.5, align: "left", bold: true, color: tcol(pick.own) });
+        g.text(g.W - 20, 22, `with partners → ${topic(pick.nb)}`, { size: 12.5, align: "right", bold: true, color: tcol(pick.nb), alpha: g.seg(p, 0.8, 1) });
+        g.text(g.W / 2, g.H - 30, `truth: topic ${z0 + 1}`, { size: 12.5, bold: true, alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "Form the message", dur: 4,
+      text: `The message holds both memories, the content and the time since each side was last active: ${hrs(t0 - st.last[u0])} for ${nm(u0)}, ${hrs(t0 - st.last[v0])} for ${nm(v0)}. In this toy the time only sets how much the old memory fades; a real TGN feeds it to a learned time encoding.`,
+      draw(g, p) { const items = [[`memory ${nm(u0)}`, "s8"], [`memory ${nm(v0)}`, "s8"], [`topic ${z0 + 1}`, COL[z0]], [`Δt ${nm(u0)}: ${hrs(t0 - st.last[u0])}`, "ink2"], [`Δt ${nm(v0)}: ${hrs(t0 - st.last[v0])}`, "ink2"]];
+        const bw = Math.min(130, (g.W - 60) / items.length - 10), y0 = 50, mx = g.W / 2;
+        items.forEach(([s, c], k) => { const x = 30 + k * (bw + 10), u = g.seg(p, 0.05 * k, 0.25 + 0.05 * k); g.box(x, y0, bw, 40, { tone: c, text: s, size: 11.5, alpha: u }); g.arrow(x + bw / 2, y0 + 44, mx, y0 + 116, { p: g.seg(p, 0.35, 0.6), color: "ink2", alpha: 0.7 }); });
+        g.box(mx - 110, y0 + 120, 220, 44, { tone: "accent", text: `message (${nm(u0)}, ${nm(v0)}, t)`, size: 12.5, alpha: g.seg(p, 0.55, 0.75), glow: g.seg(p, 0.6, 0.8) });
+        [[u0, own, "fade"], [v0, ownV, "fade"]].forEach(([q], k) => g.text(mx + (k ? 150 : -150), y0 + 200, `${nm(q)}: keep e^(−Δt/τ) = ${dec(q).toFixed(2)}`, { size: 12, mono: true, alpha: g.seg(p, 0.75, 0.95) }));
+      } },
+    { how: 3, title: "Update both memories", dur: 4.5,
+      text: `Both memories are first faded (×${dec(u0).toFixed(2)} and ×${dec(v0).toFixed(2)}), then topic ${z0 + 1} is added. ${nm(v0)} becomes ${nm(u0)}'s newest partner. A TGN does the same with a GRU that learns what to keep and what to forget.`,
+      draw(g, p) { const w = Math.min(150, (g.W - 120) / 4), y = 60, h = g.H - 160, mx = Math.max(...newU, ...newV, ...st.S[u0], ...st.S[v0], 1), u = g.seg(p, 0.45, 0.8), fd = g.seg(p, 0.1, 0.4);
+        [[u0, st.S[u0], newU], [v0, st.S[v0], newV]].forEach(([q, raw, nw], k) => { const x = 30 + k * (2 * w + 60);
+          bars(g, x, y, w, h, Array.from(raw, (s, m) => g.lerp(s, s * dec(q), fd)), mx, `${nm(q)} before (fading)`);
+          g.arrow(x + w + 8, y + h / 2, x + w + 36, y + h / 2, { p: g.seg(p, 0.4, 0.5) });
+          bars(g, x + w + 44, y, w, h, nw, mx, `${nm(q)} after`, { add: z0, u, alpha: g.seg(p, 0.4, 0.5) }); });
+        g.text(30, 24, `partners of ${nm(u0)}: ${(p > 0.85 ? nbAfter : st.nb[u0]).map(nm).join(", ")}`, { size: 12.5, align: "left", bold: p > 0.85, max: g.W - 40 });
+      } },
+    { how: 4, title: "Batches: inside a batch nobody sees the news", dur: 5,
+      text: `Ten events at hour ${L.fmt(ev[BI][0], 1)} (picked to show the effect), predicted with batch size 1 (memory updated after every event) and 10 (all ten see only the memory from before the batch). With 1: ${b1.filter((o) => o.nb === o.z).length} of 10 right, with 10: ${b10.filter((o) => o.nb === o.z).length} of 10.`,
+      draw(g, p) { const cw = Math.min(58, (g.W - 160) / 10), x0 = 140, rows = [[b1, "batch size 1"], [b10, "batch size 10"]];
+        L.range(10).forEach((k) => { const [, u, v] = ev[BI + k]; g.text(x0 + (k + 0.5) * cw, 34, nm(u), { size: 11, color: "ink2" }); });
+        rows.forEach(([o, name], r) => { const y = 60 + r * 90; g.text(x0 - 12, y + 22, name, { size: 12.5, align: "right", bold: true });
+          o.forEach((q, k) => { const u = g.seg(p, 0.05 + 0.08 * k, 0.15 + 0.08 * k), ok = q.nb === q.z; g.box(x0 + k * cw + 2, y, cw - 4, 44, { tone: ok ? "good" : "bad", alpha: u }); g.text(x0 + (k + 0.5) * cw, y + 22, ok ? "✓" : "✗", { size: 15, bold: true, color: ok ? "good" : "bad", alpha: u }); }); });
+        g.text(x0, 250, "✓ = topic guessed right (with 3 partners)", { size: 11.5, align: "left", color: "ink2" });
+      } },
+    { how: 1, title: "Repeat for every event", dur: 5,
+      text: `Predict, update, next event. Over the next ${SPAN} events (a short slice, so the shares differ from the lab's averages over three runs) the quiet people's topic is guessed right ${L.pct(L.mean(R1.map((o) => +(o.own === o.z))), 0)} of the time from own memory and ${L.pct(L.mean(R1.map((o) => +(o.nb === o.z))), 0)} with partners.`,
+      draw(g, p) { const k = Math.max(1, Math.round(g.seg(p, 0.05, 0.9) * R1.length)), sl = R1.slice(0, k), a = L.mean(sl.map((o) => +(o.own === o.z))), b = L.mean(sl.map((o) => +(o.nb === o.z)));
+        const x0 = 40, w = g.W - 80, cw = w / R1.length;
+        [["own memory", "s2", "own"], ["with 3 partners", "s1", "nb"]].forEach(([name, c, key], r) => { const y = 50 + r * 110;
+          g.text(x0, y - 12, `${name}: ${L.pct(r ? b : a, 0)} right after ${k} quiet-person events`, { size: 12.5, align: "left", bold: true, color: c });
+          sl.forEach((o, i) => { g.ctx.fillStyle = o[key] === o.z ? g.c(c) : g.a("grid", 0.8); g.ctx.fillRect(x0 + i * cw, y, Math.max(1, cw - 0.5), 40); }); });
+        g.text(x0, 280, "each stripe = one prediction for a quiet person (coloured = right)", { size: 11.5, align: "left", color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a temporal graph network handle one event, then the stream", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

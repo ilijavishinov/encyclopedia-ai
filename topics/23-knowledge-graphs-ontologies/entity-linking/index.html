@@ -139,5 +139,60 @@ function draw() {
   L.readout("#ro", { "this sentence": `${here} of ${n} right`, "all 16 sentences": `${q.k} of ${q.n} right`, accuracy: L.pct(q.k / q.n, 0), "unknown names recognised": `${q.nilOk} of 2`, "best possible on the map": L.pct(top, 0) });
 }
 draw();
+
+// ---- mechanism flow: mentions, candidates, local scores, coherence, joint choice, NIL (the lab's sentences, scores and relatedness) ----
+(() => {
+  const D0 = DOC[0], DJ = DOC[14], V0 = { pop: true, beta: 0, gamma: 0, nil: 0 }, V1 = { pop: true, beta: 1, gamma: 0, nil: 0 }, V2 = { pop: true, beta: 1, gamma: 1, nil: 0 }, VN = { pop: true, beta: 1, gamma: 1, nil: 0.65 };
+  const r1 = solve(D0, V1), r2 = solve(D0, V2), rN = solve(DJ, VN), n0 = D0.ms.length;
+  const combos = []; { const idx = new Array(n0).fill(0); for (;;) { let s = 0; for (let i = 0; i < n0; i++) { const k = D0.cand[i][idx[i]]; s += k.p + k.fit; for (let j = 0; j < i; j++) s += (2 * D0.R[i][j][idx[i]][idx[j]]) / (n0 - 1); } combos.push({ c: idx.slice(), s }); let k = 0; while (k < n0 && ++idx[k] === D0.cand[k].length) idx[k++] = 0; if (k === n0) break; } }
+  const ranked = combos.slice().sort((a, b) => b.s - a.s);
+  const ACC = [[V0, "popularity only"], [{ ...V0, gamma: 1 }, "+ coherence γ = 1"], [V2, "+ sentence fit β = 1"], [VN, "+ NIL below 0.65"]].map(([v, s]) => [accuracy(v), s]);
+  const nm = (e) => E[e][0];
+  function sentence(g, d, hl = d.ms.length) { g.font(15, true); const parts = d.text.split(new RegExp(`\\b(${d.ms.join("|")})\\b`)), tw = L.sum(parts.map((p) => g.ctx.measureText(p).width)); let x = Math.max(10, (g.W - tw) / 2), mi = 0; const mx = [];
+    parts.forEach((p) => { const w = (g.font(15, true), g.ctx.measureText(p).width); if (d.ms[mi] === p) { if (mi < hl) g.box(x - 3, 12, w + 6, 24, { tone: "s1", r: 5, lw: 1 }); mx.push(x + w / 2); mi++; } g.text(x, 24, p, { size: 15, bold: true, align: "left" }); x += w; }); return mx; }
+  const geo = (g, n) => { const cw = Math.min(210, g.W / n - 16); return { cw, cx: (i) => (i + 0.5) * (g.W / n), cy: (k) => 72 + k * 74, bh: 58 }; };
+  function cand(g, d, G, i, a, { v = null, r = null, alpha = 1, chosen = false, ring = false, showGold = false } = {}) {
+    const k = d.cand[i][a], X = G.cx(i) - G.cw / 2, Y = G.cy(a), gold = d.gold[i] === k.e, tone = chosen ? (gold ? "good" : "bad") : null;
+    g.box(X, Y, G.cw, G.bh, { tone, stroke: ring ? "ink" : tone || "axis", lw: chosen || ring ? 2.6 : 1, alpha, r: 8 });
+    g.text(X + 9, Y + 13, (showGold && gold ? "✓ " : "") + nm(k.e), { size: 12, align: "left", bold: chosen || (showGold && gold), alpha, max: G.cw - 14 });
+    if (v) { const full = 1 + 0.45 * v.beta + 0.8 * v.gamma, W = G.cw - 18; let bx = X + 9; const seg = [[k.p, "s1"], [v.beta * k.fit, "s2"], [r && v.gamma ? v.gamma * r.coh(i, a) : 0, "s3"]], tot = L.sum(seg.map((q) => q[0]));
+      g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = g.c("neutral"); g.ctx.fillRect(bx, Y + 25, W, 10); seg.forEach(([q, c]) => { const w = Math.min((W * q) / full, X + 9 + W - bx); g.ctx.fillStyle = g.c(c); g.ctx.fillRect(bx, Y + 25, w, 10); bx += w; }); g.ctx.restore();
+      g.text(X + 9, Y + 47, `score ${tot.toFixed(2)}`, { size: 10.5, align: "left", color: "ink2", alpha }); return { X, Y, tot, W, full }; }
+    return { X, Y };
+  }
+  const relLines = (g, d, G, pick, alpha = 1) => { for (let i = 0; i + 1 < d.ms.length; i++) for (let a = 0; a < d.cand[i].length; a++) for (let b = 0; b < d.cand[i + 1].length; b++) { if (pick && (pick[i] !== a || pick[i + 1] !== b)) continue; const q = d.R[i][i + 1][a][b]; if (q <= 0) continue; g.line([[G.cx(i) + G.cw / 2, G.cy(a) + G.bh / 2], [G.cx(i + 1) - G.cw / 2, G.cy(b) + G.bh / 2]], { color: "s3", lw: 1 + 7 * q, alpha: 0.75 * alpha }); } };
+  const legend = (g) => [["popularity", "s1"], ["fit × β", "s2"], ["coherence × γ", "s3"]].forEach(([s, c], k) => { g.ctx.fillStyle = g.c(c); g.ctx.fillRect(14 + k * 120, g.H - 16, 12, 10); g.text(30 + k * 120, g.H - 11, s, { size: 11, align: "left", color: "ink2" }); });
+  const steps = [
+    { how: 0, title: "Find the mentions", dur: 3,
+      text: `The lab's first sentence. A named-entity recogniser marks the names that should be linked: ${D0.ms.join(", ")}. (In the lab every capitalised word with an entry in the alias table counts as a mention.)`,
+      draw(g, p) { const k = Math.ceil(g.seg(p, 0.1, 0.8) * n0); sentence(g, D0, k); g.text(g.W / 2, 70, `${k} mention${k === 1 ? "" : "s"} found`, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.1, 0.3) }); } },
+    { how: 1, title: "Generate candidates from the alias table", dur: 3.5,
+      text: `Each name is looked up in a table of aliases. "Paris" can be the city, the prince of Troy or the celebrity; the number is the popularity: how often the name points to that entity in general (the city 88%).`,
+      draw(g, p) { const mx = sentence(g, D0), G = geo(g, n0); D0.cand.forEach((cs, i) => { g.line([[mx[i], 38], [G.cx(i), G.cy(0) - 4]], { color: "axis", alpha: g.seg(p, 0.05, 0.25) }); cs.forEach((k, a) => { const u = g.seg(p, 0.1 + 0.08 * (i * 3 + a), 0.25 + 0.08 * (i * 3 + a)), b = cand(g, D0, G, i, a, { alpha: u }); g.text(b.X + G.cw - 9, b.Y + 13, `${Math.round(100 * k.p)}%`, { size: 12, align: "right", bold: true, color: "s1", alpha: u }); g.ctx.fillStyle = g.a("s1", 0.85 * u); g.ctx.fillRect(b.X + 9, b.Y + 26, (G.cw - 18) * k.p, 10); }); }); } },
+    { how: 2, title: "Score each candidate alone", dur: 4,
+      text: `Local score = popularity + β × fit, the share of the entity's description words that appear in the sentence (here β = 1). "carried … off" matches no description, so popularity decides: Paris, France wins and is wrong (red).`,
+      draw(g, p) { sentence(g, D0); const G = geo(g, n0), u = g.seg(p, 0.5, 0.8); D0.cand.forEach((cs, i) => cs.forEach((_, a) => cand(g, D0, G, i, a, { v: V1, chosen: u > 0.5 && r1.pick[i] === a, showGold: u > 0.5 }))); legend(g); } },
+    { how: 3, title: "Coherence: how related are two candidates?", dur: 4,
+      text: `Relatedness of two entities comes from the knowledge base: how many pages link to both (green, thicker = more related). Paris of Troy, Helen of Troy and ancient Troy share many myth pages; the city of Paris shares none with them.`,
+      draw(g, p) { sentence(g, D0); const G = geo(g, n0); relLines(g, D0, G, null, g.seg(p, 0.1, 0.6)); D0.cand.forEach((cs, i) => cs.forEach((_, a) => cand(g, D0, G, i, a, {}))); } },
+    { how: 3, title: "Decide jointly: try every combination", dur: 5,
+      text: `With β = γ = 1, each of the ${combos.length} combinations gets the sum of its local scores plus its coherence. The best one (${ranked[0].s.toFixed(2)}) picks ${r2.pick.map((a, i) => nm(D0.cand[i][a].e)).join(", ")}: all three right, held together by relatedness, not by any word of the sentence.`,
+      draw(g, p) { sentence(g, D0); const G = geo(g, n0), k = Math.min(combos.length - 1, Math.floor(g.seg(p, 0.03, 0.8) * combos.length)), done = p >= 0.82, cur = done ? ranked[0] : combos[k], best = combos.slice(0, k + 1).reduce((a, b) => (b.s > a.s ? b : a));
+        relLines(g, D0, G, cur.c, 1); D0.cand.forEach((cs, i) => cs.forEach((_, a) => cand(g, D0, G, i, a, { v: V2, r: done ? r2 : null, ring: !done && cur.c[i] === a, chosen: done && r2.pick[i] === a, showGold: done, alpha: done || cur.c[i] === a ? 1 : 0.45 })));
+        g.text(g.W - 12, g.H - 11, done ? `best of ${combos.length}: ${ranked[0].s.toFixed(2)}` : `combination ${k + 1} of ${combos.length}: ${cur.s.toFixed(2)} (best so far ${best.s.toFixed(2)})`, { size: 12, align: "right", bold: true }); legend(g); } },
+    { how: 4, title: "Allow NIL when even the best is weak", dur: 4,
+      text: `"Jordan from the flat upstairs" is none of the three Jordans. Its best candidate scores only ${Math.max(...rN.score).toFixed(2)}: no description word fits and no other name supports it. Below the NIL score of 0.65 (the lab's tip) the answer is "not in the knowledge base": right.`,
+      draw(g, p) { sentence(g, DJ); const G = geo(g, 1), u = g.seg(p, 0.4, 0.7);
+        DJ.cand[0].forEach((_, a) => { const b = cand(g, DJ, G, 0, a, { v: VN, r: rN, alpha: u > 0.5 ? 0.5 : 1 }); const tx = b.X + 9 + (b.W * 0.65) / b.full; g.line([[tx, b.Y + 20], [tx, b.Y + 40]], { color: "ink", lw: 2, alpha: u }); });
+        g.text(G.cx(0) + G.cw / 2 + 12, G.cy(0) + 30, "| = NIL threshold 0.65", { size: 11.5, align: "left", bold: true, alpha: u });
+        g.box(g.W / 2 - 150, 44, 300, 22, { tone: "good", text: "answer: NIL (not in the knowledge base)", size: 12, alpha: g.seg(p, 0.7, 0.9) }); legend(g); } },
+    { title: "Run it over all 16 sentences", dur: 4,
+      text: `The same procedure on all 16 sentences of the lab (30 names). Each part of the method repairs mistakes the earlier ones leave: popularity alone gets ${ACC[0][0].k}, with coherence ${ACC[1][0].k}, with sentence fit ${ACC[2][0].k}, and with NIL ${ACC[3][0].k} of 30.`,
+      draw(g, p) { const x0 = 170, w = g.W - x0 - 60, bh = 34; ACC.forEach(([q, s], k) => { const y = 40 + k * (bh + 22), u = g.seg(p, 0.05 + 0.18 * k, 0.3 + 0.18 * k);
+          g.text(x0 - 10, y + bh / 2, s, { size: 12.5, align: "right", bold: true }); g.box(x0, y, w, bh, { fill: g.a("grid", 0.3), stroke: "grid", r: 4 }); g.box(x0, y, (w * q.k * u) / q.n, bh, { tone: "s1", r: 4 });
+          g.text(x0 + (w * q.k * u) / q.n + 8, y + bh / 2, `${q.k} of ${q.n}`, { size: 12.5, align: "left", bold: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch an entity linker resolve a sentence", steps, height: (w) => Math.max(330, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

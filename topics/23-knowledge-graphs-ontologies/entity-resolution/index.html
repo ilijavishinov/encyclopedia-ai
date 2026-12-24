@@ -124,5 +124,86 @@ function draw() {
   L.readout("#ro", { "pairs compared": `${on.toLocaleString("en")} of ${pairs.length.toLocaleString("en")}`, "true pairs that meet": L.pct(reach / truth, 1), "precision of the links": tp + fp ? L.pct(tp / (tp + fp), 1) : "–", "recall": L.pct(tp / truth, 1), ...(v.band ? { "for review (true ones)": `${rv} (${rvT})` } : {}), "precision / recall after clustering": `${cp ? L.pct(ct / cp, 1) : "–"} / ${L.pct(ct / truth, 1)}`, "entities found (true: 160)": G.length });
 }
 init(); draw();
+
+// ---- mechanism flow: clean, block, compare, score, EM weights, decide, cluster (the lab's simulated records, EM weights) ----
+(() => {
+  const PR = pairs, MM = M, REC = rec, pidx = (i, j) => (i > j ? (i * (i - 1)) / 2 + j : (j * (j - 1)) / 2 + i), pairOf = (i, j) => PR[pidx(i, j)];
+  // a family: one surname shared by two or more people, plus two records with another initial
+  const bySur = {}; REC.forEach((r) => { if (r.f[1]) (bySur[r.f[1]] = bySur[r.f[1]] || []).push(r); });
+  const fam = Object.values(bySur).filter((g) => new Set(g.map((r) => r.id)).size >= 2 && g.length >= 4 && g.length <= 6).sort((a, b) => b.length - a.length)[0] || Object.values(bySur).sort((a, b) => b.length - a.length)[0].slice(0, 5);
+  const others = REC.filter((r) => r.f[1] && fam[0].f[1] && r.f[1][0] !== fam[0].f[1][0]).slice(0, 2), S = [...fam, ...others], ns = S.length;
+  const ids = [...new Set(S.map((r) => r.id))], idTone = (id) => ["s1", "s7", "s5", "s4", "s6", "s8"][ids.indexOf(id) % 6];
+  const SP = []; for (let a = 0; a < ns; a++) for (let b = 0; b < a; b++) SP.push([a, b, pairOf(S[a].i, S[b].i)]);
+  const inBlock = (a, b) => blocked(S[a].f, S[b].f, "init"), nBlk = SP.filter(([a, b]) => inBlock(a, b)).length;
+  const allN = PR.length, blkN = PR.filter((p) => blocked(REC[p.i].f, REC[p.j].f, "init")).length, trueN = PR.filter((p) => p.same).length, blkT = PR.filter((p) => p.same && blocked(REC[p.i].f, REC[p.j].f, "init")).length;
+  const cmp = SP.filter(([, , p]) => p.same && lev(p.key).includes(1)).concat(SP.filter(([, , p]) => p.same))[0] || SP[0], [ca, cb, cp] = cmp, cl = lev(cp.key);
+  const sim = (q) => { const x = S[ca].f[q], y = S[cb].f[q]; return x === null || y === null ? "–" : q < 2 ? jw(String(x), String(y)).toFixed(2) : x === y ? "equal" : `${Math.abs(x - y)} apart`; };
+  const rows = [["prior", MM.prior]].concat(FIELDS.map((f, q) => [`${f}: ${LEVELS[cl[q]]}`, MM.w[q][cl[q]]])), Wc = L.sum(rows.map((r) => r[1]));
+  // EM history (same steps as fit() with "EM, no labels")
+  const all = {}; PR.forEach((p) => { (all[p.key] = all[p.key] || [0, 0])[+p.same]++; });
+  const K = Object.keys(all).map((k) => ({ l: lev(+k), n: all[k][0] + all[k][1] })), rate = (w) => FIELDS.map((_, q) => { const c = [1e-3, 1e-3, 1e-3]; K.forEach((k) => { if (k.l[q] < 3) c[k.l[q]] += w(k); }); const s = L.sum(c); return c.map((v) => v / s); });
+  const u0 = rate((k) => k.n), HIST = []; { let lam = 0.01, m = FIELDS.map(() => [0.8, 0.1, 0.1]); for (let it = 0; it < 100; it++) { HIST.push({ lam, w: Math.log2(m[1][0] / u0[1][0]), wy: Math.log2(m[2][0] / u0[2][0]) }); let s = 0; K.forEach((k) => { let a = lam, b = 1 - lam; k.l.forEach((l, q) => { if (l < 3) { a *= m[q][l]; b *= u0[q][l]; } }); k.g = a / (a + b); s += k.g * k.n; }); m = rate((k) => k.g * k.n); const l2 = s / PR.length; if (Math.abs(l2 - lam) < 1e-9) break; lam = l2; } }
+  const bins = L.range(52).map(() => [0, 0]); let tp = 0, fp = 0; PR.forEach((p) => { bins[L.clamp(Math.floor(p.W + 34), 0, 51)][+p.same]++; if (p.W >= 0) p.same ? tp++ : fp++; });
+  const nLink = tp + fp, nRev = PR.filter((p) => p.W >= -6 && p.W < 0).length;
+  const root = S.map((_, i) => i), find = (i) => { while (root[i] !== i) i = root[i] = root[root[i]]; return i; }; const LK = SP.filter(([, , p]) => p.W >= 0); LK.forEach(([a, b]) => (root[find(a)] = find(b)));
+  const big4 = clusters(-4).sort((a, b) => b.length - a.length)[0], big4p = new Set(big4.map((r) => r.i ? REC[r.i].id : r.id)).size;
+  const recTxt = (r) => r.f.map((x) => (x === null ? "–" : x)).join(" · ");
+  const listGeo = (g) => ({ x: 14, y: 30, w: Math.min(300, g.W * 0.46), rh: Math.min(34, (g.H - 50) / ns) });
+  function list(g, G, { hl = new Set(), tone = (k) => idTone(S[k].id), dim = () => false, truth = true } = {}) {
+    S.forEach((r, k) => { const y = G.y + k * G.rh; g.box(G.x, y, G.w, G.rh - 6, { tone: tone(k), stroke: hl.has(k) ? "ink" : tone(k), lw: hl.has(k) ? 2.4 : 1, r: 6, alpha: dim(k) ? 0.35 : 1 });
+      g.text(G.x + 8, y + (G.rh - 6) / 2, recTxt(r), { size: 11.5, align: "left", alpha: dim(k) ? 0.35 : 1, max: G.w - 80 }); if (truth) g.text(G.x + G.w - 8, y + (G.rh - 6) / 2, `person ${r.id}`, { size: 10.5, align: "right", color: "ink2", alpha: dim(k) ? 0.35 : 1 }); });
+    return (k) => [G.x + G.w, G.y + k * G.rh + (G.rh - 6) / 2]; }
+  function hist(g, b, thr, band, u = 1) { const X = (w) => b.x + ((w + 34) / 52) * b.w, lg = (n) => (n ? Math.log10(n) + 0.25 : 0), Y = (v) => b.y + b.h - (v / 4.6) * b.h;
+    g.box(X(thr), b.y, X(18) - X(thr), b.h, { fill: g.a("s1", 0.08), stroke: g.a("s1", 0.08), r: 0 }); if (band) g.box(X(thr - band), b.y, X(thr) - X(thr - band), b.h, { fill: g.a("s4", 0.2), stroke: g.a("s4", 0.2), r: 0 });
+    bins.forEach(([d, s], i) => { const x = X(i - 34), bw = (b.w / 52) * 0.45; g.ctx.fillStyle = g.c("s2"); g.ctx.fillRect(x, Y(lg(d) * u), bw, b.y + b.h - Y(lg(d) * u)); g.ctx.fillStyle = g.c("s3"); g.ctx.fillRect(x + bw, Y(lg(s) * u), bw, b.y + b.h - Y(lg(s) * u)); });
+    g.line([[b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis" }); [-30, -20, -10, 0, 10].forEach((w) => g.text(X(w), b.y + b.h + 11, String(w), { size: 10.5, color: "ink2" })); g.text(b.x + b.w / 2, b.y + b.h + 26, "match weight W (bits); bar height: pairs, log scale", { size: 11, color: "ink2" });
+    g.line([[X(thr), b.y], [X(thr), b.y + b.h]], { color: "ink", lw: 2 }); return X; }
+  const steps = [
+    { how: 0, title: "Clean the fields", dur: 3.5,
+      text: `Before anything is compared, spellings are made uniform: case, accents, spaces, date formats. (A made-up example: the lab's simulated records are already clean apart from typos.)`,
+      draw(g, p) { const R = [["  MÜLLER, maria ", "Muller Maria"], ["Müller Maria", "Muller Maria"], ["03/07/1981", "1981"], ["1981-07-03", "1981"], ["köln", "Koln"]];
+        R.forEach(([a, b], k) => { const y = 30 + k * 46, u = g.seg(p, 0.1 + 0.12 * k, 0.35 + 0.12 * k); g.box(20, y, g.W * 0.36, 32, { tone: "s2", text: a, size: 12.5, bold: false }); g.arrow(g.W * 0.36 + 28, y + 16, g.W * 0.52, y + 16, { p: u }); g.box(g.W * 0.54, y, g.W * 0.3, 32, { tone: "s3", text: b, size: 12.5, alpha: u }); }); } },
+    { how: 1, title: "Block: only compare records that share something", dur: 4,
+      text: `${ns} of the lab's records: a family with one surname and two records with another initial. Comparing only records whose surnames start with the same letter keeps ${nBlk} of these ${SP.length} pairs. For all ${REC.length} records: ${blkN.toLocaleString("en")} of ${allN.toLocaleString("en")} pairs, still reaching ${L.pct(blkT / trueN, 0)} of the true matches.`,
+      draw(g, p) { const G = listGeo(g), at = list(g, G, { dim: (k) => k >= fam.length && g.seg(p, 0.4, 0.6) > 0.5 }), cs = Math.min(26, (g.H - 80) / ns), x0 = G.x + G.w + 60, y0 = 46;
+        g.text(x0, y0 - 18, "pairs (lower triangle)", { size: 11.5, align: "left", color: "ink2" });
+        SP.forEach(([a, b]) => { const keep = inBlock(a, b), u = g.seg(p, 0.4, 0.7); g.box(x0 + b * cs + 1, y0 + a * cs + 1, cs - 2, cs - 2, { fill: keep || u < 0.5 ? g.a("accent", 0.5) : g.a("grid", 0.5), stroke: keep || u < 0.5 ? "accent" : "grid", r: 3, lw: 1 }); });
+        L.range(ns).forEach((k) => { g.text(x0 - 6, y0 + (k + 0.5) * cs, String(k + 1), { size: 10.5, align: "right", color: "ink2" }); g.text(x0 + (k + 0.5) * cs, y0 + ns * cs + 10, String(k + 1), { size: 10.5, color: "ink2" }); });
+        L.range(ns).forEach((k) => g.text(G.x - 2, G.y + k * G.rh + (G.rh - 6) / 2, String(k + 1), { size: 10.5, align: "right", color: "ink2" }));
+        g.text(x0, y0 + ns * cs + 32, g.seg(p, 0.4, 0.7) > 0.5 ? `kept: ${nBlk} of ${SP.length}` : `all pairs: ${SP.length}`, { size: 12.5, align: "left", bold: true }); } },
+    { how: 2, title: "Compare field by field", dur: 4,
+      text: `Two records of person ${S[ca].id}. Each field gets one of four results: same, similar (names: Jaro–Winkler similarity at least 0.85; years: one digit off), different, or missing.`,
+      draw(g, p) { const x0 = 20, cw = (g.W - 40) / 4; FIELDS.forEach((f, q) => { const x = x0 + q * cw, u = g.seg(p, 0.1 + 0.18 * q, 0.3 + 0.18 * q), l = cl[q];
+          g.text(x + cw / 2, 26, f, { size: 12, bold: true, color: "ink2" }); [S[ca], S[cb]].forEach((r, k) => g.box(x + 6, 44 + k * 40, cw - 12, 32, { fill: "surface", stroke: "axis", text: r.f[q] === null ? "–" : String(r.f[q]), size: 12.5, bold: false }));
+          g.box(x + 6, 140, cw - 12, 40, { tone: l === 0 ? "s3" : l === 1 ? "s4" : l === 2 ? "s2" : "ink2", text: LEVELS[l], sub: q < 2 ? `JW ${sim(q)}` : sim(q), size: 13, alpha: u }); }); } },
+    { how: 3, title: "Score: add one weight per result", dur: 4.5,
+      text: `Each result has a weight $\\log_2(m/u)$: how much more often it happens for a true match ($m$) than for a random pair ($u$). Start from the prior (true matches are rare) and add them up: $W = ${Wc.toFixed(1)}$ bits, so the chance of a match is ${L.pct(1 / (1 + 2 ** -Wc), 1)}.`,
+      draw(g, p) { const x0 = 150, w = g.W - x0 - 30, lo = Math.min(-16, ...rows.map((r) => r[1])), hi = 18, X = (v) => x0 + ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * w, rh = Math.min(40, (g.H - 60) / (rows.length + 1)); let s = 0;
+        g.line([[X(0), 16], [X(0), 20 + (rows.length + 1) * rh]], { color: "ink2", dash: [3, 3] }); g.text(X(0), 10, "0", { size: 10.5, color: "ink2" });
+        rows.forEach(([n, wv], i) => { const u = g.seg(p, 0.05 + 0.15 * i, 0.2 + 0.15 * i), y = 22 + i * rh, s1 = s + wv * u; g.text(x0 - 10, y + rh / 2, n, { size: 11.5, align: "right" });
+          g.box(Math.min(X(s), X(s1)), y + 6, Math.max(1, Math.abs(X(s1) - X(s))), rh - 12, { tone: i === 0 ? "ink2" : wv >= 0 ? "s3" : "s2", r: 3 }); if (u > 0.9) g.text(X(Math.max(s, s1)) + 6, y + rh / 2, (wv > 0 ? "+" : "") + wv.toFixed(1), { size: 11, align: "left" }); s = s1; });
+        const y = 22 + rows.length * rh, u = g.seg(p, 0.85, 1); g.text(x0 - 10, y + rh / 2, "sum W", { size: 12, align: "right", bold: true, alpha: u }); g.dot(X(Wc), y + rh / 2, 6, { tone: "ink", alpha: u }); g.text(X(Wc) + (Wc > 4 ? -12 : 12), y + rh / 2, `${Wc.toFixed(1)} bits → P(match) = ${L.pct(1 / (1 + 2 ** -Wc), 1)}`, { size: 12, bold: true, align: Wc > 4 ? "right" : "left", alpha: u }); } },
+    { how: 3, title: "Where the weights come from: EM without labels", dur: 4.5,
+      text: `Nobody told the lab which pairs match. EM starts from a guess (1% of pairs match, "same" is likely for matches), assigns every pair a match probability, re-estimates $m$ and the share of matches, and repeats. After ${HIST.length} rounds it settles at ${L.pct(HIST[HIST.length - 1].lam, 2)} matches.`,
+      draw(g, p) { const k = Math.max(1, Math.ceil(g.seg(p, 0.05, 0.9) * HIST.length)), H2 = HIST.slice(0, k), half = (g.W - 50) / 2, b1 = { x: 40, y: 30, w: half - 20, h: g.H - 80 }, b2 = { x: 40 + half + 20, y: 30, w: half - 20, h: g.H - 80 };
+        const plot = (b, key, name, tone, lo, hi, fmt) => { const X = (i) => b.x + (i / Math.max(1, HIST.length - 1)) * b.w, Y = (v) => b.y + b.h - ((v - lo) / (hi - lo || 1)) * b.h; g.line([[b.x, b.y], [b.x, b.y + b.h], [b.x + b.w, b.y + b.h]], { color: "axis" });
+          g.text(b.x, b.y - 12, name, { size: 11.5, align: "left", bold: true }); g.line(H2.map((h, i) => [X(i), Y(h[key])]), { color: tone, lw: 2.4 }); H2.forEach((h, i) => g.dot(X(i), Y(h[key]), 3, { tone }));
+          g.text(X(k - 1) + 6, Y(H2[k - 1][key]) - 10, fmt(H2[k - 1][key]), { size: 11.5, bold: true, align: k > HIST.length / 2 ? "right" : "left" }); g.text(b.x + b.w / 2, b.y + b.h + 14, "EM round", { size: 11, color: "ink2" }); };
+        const lams = HIST.map((h) => h.lam), ws = HIST.flatMap((h) => [h.w, h.wy]);
+        plot(b1, "lam", "share of pairs that match (λ)", "s3", 0, Math.max(...lams) * 1.1, (v) => L.pct(v, 2));
+        plot(b2, "w", "weight of “surname: same” (bits)", "s1", Math.min(0, ...ws), Math.max(...ws) * 1.1, (v) => v.toFixed(1)); } },
+    { how: 4, title: "Decide: link, review, or reject", dur: 4,
+      text: `All ${allN.toLocaleString("en")} pairs by their weight: green bars are true matches, orange different people. Above $W = 0$, ${nLink} pairs are linked, ${L.pct(tp / nLink, 0)} of them correctly, finding ${L.pct(tp / trueN, 0)} of the true matches. A review band (here 6 bits below) would send ${nRev} uncertain pairs to a person.`,
+      draw(g, p) { hist(g, { x: 30, y: 30, w: g.W - 60, h: g.H - 90 }, 0, g.seg(p, 0.6, 0.8) > 0.5 ? 6 : 0, g.seg(p, 0, 0.5));
+        g.text(g.W - 30, 18, "link →", { size: 12, bold: true, align: "right", alpha: g.seg(p, 0.4, 0.6) }); } },
+    { how: 5, title: "Cluster the links into entities", dur: 4.5,
+      text: `Links are joined transitively: if A = B and B = C, then A = C. In the family, the links above $W = 0$ form ${new Set(S.map((_, i) => find(i))).size} groups (colour = group). With a loose threshold of −4, chains of weak links glue ${big4.length} records of ${big4p} people into one cluster.`,
+      draw(g, p) { const G = listGeo(g), u = g.seg(p, 0.55, 0.85), gid = [...new Set(S.map((_, i) => find(i)))], gt = (k) => ["s1", "s7", "s5", "s4", "s6", "s8"][gid.indexOf(find(k)) % 6];
+        const at = list(g, G, { tone: (k) => (u > 0.5 ? gt(k) : "ink2"), truth: true });
+        LK.forEach(([a, b, pp], k) => { const [x1, y1] = at(a), [, y2] = at(b), bend = 30 + 18 * ((a - b) % 4); const c = g.ctx, t = g.seg(p, 0.05 + (0.45 * k) / Math.max(1, LK.length), 0.2 + (0.45 * k) / Math.max(1, LK.length)); if (t <= 0) return; c.save(); c.globalAlpha = t; c.strokeStyle = g.c("ink"); c.lineWidth = 1.8; c.beginPath(); c.moveTo(x1 + 2, y1); c.bezierCurveTo(x1 + bend, y1, x1 + bend, y2, x1 + 2, y2); c.stroke(); c.restore(); g.text(x1 + bend * 0.75 + 4, (y1 + y2) / 2, pp.W.toFixed(0), { size: 10.5, align: "left", color: "ink2", alpha: t }); });
+        g.text(G.x + G.w + 110, 40, `${LK.length} links, W ≥ 0`, { size: 12.5, align: "left", bold: true }); g.text(G.x + G.w + 110, 62, `${gid.length} entities found, ${ids.length} true people`, { size: 12, align: "left", alpha: u }); } },
+  ];
+  L.flow({ title: "Watch record linkage find the same person in messy records", steps, height: (w) => Math.max(330, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
