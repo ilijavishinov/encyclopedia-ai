@@ -104,5 +104,102 @@ function draw() {
   L.readout("#ro", { "everything in prompt": f(cur.long[0]), "RAG": f(cur.rag[0]), "route": f(cur.route[0]), "1,000 questions, everything": usd(cur.long[1]), "… with a cache": usd(cur.cag[1]), "… RAG": usd(cur.rag[1]), "… route": usd(cur.route[1]) });
 }
 draw();
+// ---- mechanism flow: one question at the lab's start settings, answered four ways (reuses the lab's read, readAt, recall and models) ----
+(() => {
+  const N = 1000, k = ui.v.k, C = 10 ** ui.v.C, d = ui.v.d, Qn = Math.round(10 ** ui.v.Q), M = models(N);
+  const R = M.R, rk = read(k, C / 5), base = N * TOK * PRICE, rag = k * TOK * PRICE;
+  const pE = readAt(0.005, N, C), pM = readAt(0.5, N, C), curve = XS.map((x) => readAt(x, N, C));
+  const cut = L.normInv(1 - k / (N - 1));                              // score the k-th best of 999 look-alikes needs, roughly
+  const T = 40, NEED = 23, usd = (v) => "USD " + (v < 0.01 ? v.toFixed(4) : v.toFixed(3)), pc = (v) => Math.round(100 * v) + "%";
+  const lib = (g, y, o = {}) => { const w = (g.W - 24) / T; for (let i = 0; i < T; i++) g.box(12 + i * w + 1, y, w - 2, 16, { tone: i === NEED ? "s3" : "ink2", alpha: o.alpha ?? 1, r: 2, lw: 1 }); return w; };
+  const prompt = (g, y, h, tone, lbl) => { g.box(12, y, g.W - 24, h, { fill: "surface", stroke: tone, lw: 2, r: 6 }); g.text(18, y - 9, lbl, { size: 11.5, align: "left", bold: true, color: "ink2" }); };
+  const steps = [
+    { how: 0, title: "Long context: paste the whole collection", dur: 3.5,
+      text: `All $N = 1{,}000$ passages go into the prompt (each tile stands for 25). That is 250,000 tokens, ${usd(base)} for this one question, and the same again for the next.`,
+      draw(g, p) {
+        g.text(12, 14, "collection: 1,000 passages, the right one marked green", { size: 11.5, align: "left", color: "ink2" });
+        const w = lib(g, 26), Y = 110, u = g.seg(p, 0.05, 0.8);
+        prompt(g, Y, 40, "s4", "prompt");
+        for (let i = 0; i < T; i++) { const v = L.clamp(u * 1.6 - i / T * 0.6, 0, 1); const x = 12 + i * w + 1, y = g.lerp(26, Y + 12, g.ease(v));
+          if (v > 0) g.box(x, y, w - 2, 16, { tone: i === NEED ? "s3" : "s4", r: 2, lw: 1, alpha: v }); }
+        const a = g.seg(p, 0.8, 1);
+        g.text(g.W / 2, Y + 70, "250,000 tokens read", { size: 15, bold: true, alpha: a });
+        g.text(g.W / 2, Y + 94, `${usd(base)} per question, every question`, { size: 12.5, color: "ink2", alpha: a });
+      } },
+    { how: 0, title: "Attention has to find one passage among 1,000", dur: 4,
+      text: `The right passage's signal competes with 999 others. With capacity $C \\approx 3{,}200$ it wins ${pc(pE)} of the time at the ends of the prompt and only ${pc(pM)} in the middle; averaged over positions, ${pc(M.long[0])}.`,
+      draw(g, p) {
+        const Y = 34; prompt(g, Y, 22, "s4", "prompt: 1,000 passages, start → end");
+        const x0 = 12, w = g.W - 24, py = Y + 50, ph = g.H - py - 60;
+        g.line([[x0, py + ph], [x0 + w, py + ph]], { color: "axis" });
+        g.text(x0, py + ph + 12, "start", { size: 11, align: "left", color: "ink2" }); g.text(x0 + w, py + ph + 12, "end", { size: 11, align: "right", color: "ink2" });
+        const n = Math.max(2, Math.round(g.seg(p, 0, 0.6) * XS.length));
+        g.line(XS.slice(0, n).map((x, i) => [x0 + x * w, py + ph - curve[i] * ph]), { color: "s4", lw: 2.6 });
+        g.text(x0 + 4, py + ph - 0.5 * ph, "50%", { size: 10.5, align: "left", color: "ink2" });
+        g.line([[x0, py + ph * 0.5], [x0 + w, py + ph * 0.5]], { color: "grid", dash: [3, 3] });
+        const m = g.seg(p, 0.15, 0.95), mx = x0 + m * w, mv = readAt(L.clamp(m, 0.005, 0.995), N, C);
+        g.box(mx - 5, Y + 3, 10, 16, { tone: "s3", r: 2 });
+        g.dot(mx, py + ph - mv * ph, 5, { tone: "s3" }); g.text(L.clamp(mx, x0 + 40, x0 + w - 40), py + ph - mv * ph - 14, `right ${pc(mv)}`, { size: 11.5, bold: true });
+        g.text(g.W / 2, g.H - 18, `average over positions: ${pc(M.long[0])} right`, { size: 13, bold: true, alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "RAG, step 1: the search scores every passage", dur: 4,
+      text: `Look-alike passages score like a bell curve (grey); the right one scores $d = 3.5$ higher on average (green). Only the top $k = ${k}$ pass, so the cut sits near ${cut.toFixed(1)}. The right passage clears it in ${pc(R)} of questions.`,
+      draw(g, p) {
+        const x0 = 30, w = g.W - 60, y0 = g.H - 40, h = g.H - 90, X = (z) => x0 + (z + 3.5) / 10 * w, zs = L.linspace(-3.5, 6.5, 120);
+        g.line([[x0, y0], [x0 + w, y0]], { color: "axis" });
+        [-2, 0, 2, 4, 6].forEach((z) => g.text(X(z), y0 + 12, String(z), { size: 10.5, color: "ink2" }));
+        g.text(x0 + w / 2, y0 + 28, "search score", { size: 11, color: "ink2" });
+        const a = g.seg(p, 0, 0.35), b = g.seg(p, 0.3, 0.6), c = g.seg(p, 0.6, 0.85);
+        g.line(zs.map((z) => [X(z), y0 - L.normPdf(z) * h * 2.2 * a]), { color: "ink2", lw: 2, fill: g.a("ink2", 0.15) });
+        g.text(X(0), y0 - 0.4 * h * 2.2 * a * 0.4 - 12 - 0.27 * h, "999 look-alikes", { size: 11.5, alpha: a });
+        g.line(zs.map((z) => [X(z), y0 - L.normPdf(z - d) * h * 0.9 * b]), { color: "s3", lw: 2, fill: g.a("s3", 0.15), alpha: b });
+        g.text(X(d) + 6, y0 - 0.4 * h * 0.9 - 14, "right passage", { size: 11.5, alpha: b, color: "s3", bold: true });
+        g.line([[X(cut), y0], [X(cut), 22]], { color: "s1", lw: 2, dash: [5, 4], alpha: c });
+        g.text(X(cut) - 6, 20, "top-10 cut", { size: 11.5, align: "right", color: "s1", bold: true, alpha: c });
+        g.text(g.W - 14, 20, `found: ${pc(R)}`, { size: 13, align: "right", bold: true, alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 1, title: "RAG, step 2: the model reads only those 10", dur: 3.5,
+      text: `Ten look-alikes are more confusing than random text ($C' = C/5$), yet ten is few: the reader is right ${pc(rk)} of the time. Both must work: ${pc(R)} × ${pc(rk)} = ${pc(M.rag[0])}, for 2,500 tokens, ${usd(rag)}.`,
+      draw(g, p) {
+        g.text(12, 14, "collection", { size: 11.5, align: "left", color: "ink2" });
+        const w = lib(g, 26, { alpha: 0.4 }), Y = 110, pick = [NEED, 3, 8, 14, 17, 21, 27, 30, 34, 38], u = g.seg(p, 0.05, 0.6), bw = (g.W - 40) / 10;
+        prompt(g, Y, 40, "s1", "prompt: the top 10 only");
+        pick.forEach((i, q) => { const fx = 12 + i * w + 1, tx = 20 + q * bw, x = g.lerp(fx, tx, u), y = g.lerp(26, Y + 10, u), ww = g.lerp(w - 2, bw - 6, u);
+          g.box(x, y, ww, g.lerp(16, 20, u), { tone: i === NEED ? "s3" : "s1", r: 3, lw: 1 }); });
+        const a = g.seg(p, 0.65, 1);
+        g.text(g.W / 2, Y + 72, `found ${pc(R)}  ×  read right ${pc(rk)}  =  ${pc(M.rag[0])} right`, { size: 14, bold: true, alpha: a });
+        g.text(g.W / 2, Y + 96, `2,500 tokens, ${usd(rag)} per question (100× cheaper)`, { size: 12.5, color: "ink2", alpha: a });
+      } },
+    { how: 2, title: "Cache: read the collection once, reuse the state", dur: 4,
+      text: `The first question pays 1.25× to store the model's state after reading the collection; the next ${Qn - 1} pay 0.1× each. On average ${usd(M.cag[1])} per question instead of ${usd(base)}, still far above RAG, and just as often right (${pc(M.long[0])}).`,
+      draw(g, p) {
+        const vals = L.range(Qn).map((q) => (q ? 0.1 : 1.25) * base), x0 = 40, w = g.W - 60, y0 = g.H - 50, h = g.H - 110;
+        const nOn = Math.ceil(g.seg(p, 0, 0.75) * Qn);
+        g.text(12, 16, `${Qn} questions on the same cached prompt: price of each`, { size: 12, align: "left", bold: true });
+        g.line([[x0, y0 - h / 1.25], [x0 + w, y0 - h / 1.25]], { color: "s4", dash: [4, 4] }); g.text(x0 + w, y0 - h / 1.25 - 9, `no cache: ${usd(base)}`, { size: 11, align: "right", color: "s4" });
+        g.bars(x0, y0 - h, w, h, vals.map((v, q) => (q < nOn ? v : 0)), { tone: "s7", max: 1.25 * base, labels: vals.map((_, q) => (q === 0 || q === Qn - 1 ? `#${q + 1}` : "")) });
+        g.text(x0 + w / (2 * Qn), y0 - h - 10, "store", { size: 11, bold: true, alpha: nOn ? 1 : 0 });
+        const a = g.seg(p, 0.8, 1);
+        g.text(g.W / 2, 42, `average ${usd(M.cag[1])} per question`, { size: 13.5, bold: true, alpha: a });
+      } },
+    { how: 3, title: "Route: RAG first, everything only when needed", dur: 4.5,
+      text: `Search and read the top 10 first. If the passages lack the answer (${pc(1 - R)} of questions), read all 1,000. Right: ${pc(M.route[0])}; cost ${usd(M.route[1])} per question, the long price paid only ${pc(1 - R)} of the time. (The lab assumes the model always notices a miss.)`,
+      draw(g, p) {
+        const cx = g.W / 2, a = g.seg(p, 0, 0.25), b = g.seg(p, 0.25, 0.55), c = g.seg(p, 0.55, 0.85), w = Math.min(200, g.W * 0.32);
+        g.box(cx - 70, 12, 140, 34, { tone: "ink2", text: "question" });
+        g.arrow(cx, 46, cx, 70, { p: a }); g.box(cx - 100, 72, 200, 40, { tone: "s1", text: "RAG: top 10", sub: usd(rag), alpha: a });
+        const lx = g.W * 0.24, rx = g.W * 0.76, by = 170;
+        g.arrow(cx - 40, 112, lx, by, { p: b, color: "good" }); g.arrow(cx + 40, 112, rx, by, { p: c, color: "bad" });
+        g.text(g.lerp(cx, lx, 0.5) - 20, 140, `found ${pc(R)}`, { size: 12, bold: true, align: "right", alpha: b });
+        g.text(g.lerp(cx, rx, 0.5) + 20, 140, `missed ${pc(1 - R)}`, { size: 12, bold: true, align: "left", alpha: c });
+        g.box(lx - w / 2, by, w, 46, { tone: "s1", text: "answer from 10", sub: `right ${pc(rk)}`, alpha: b });
+        g.box(rx - w / 2, by, w, 46, { tone: "s4", text: "read all 1,000", sub: `right ${pc(M.long[0])}, ${usd(base)}`, alpha: c });
+        const e = g.seg(p, 0.85, 1);
+        g.text(cx, g.H - 40, `route: ${pc(M.route[0])} right`, { size: 15, bold: true, color: "s3", alpha: e });
+        g.text(cx, g.H - 18, `${pc(R)}×${pc(rk)} + ${pc(1 - R)}×${pc(M.long[0])}; average ${usd(M.route[1])} per question`, { size: 12, color: "ink2", alpha: e });
+      } },
+  ];
+  L.flow({ title: "Watch one question answered four ways: long prompt, RAG, cache, route", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

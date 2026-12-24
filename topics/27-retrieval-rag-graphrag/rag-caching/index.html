@@ -101,5 +101,68 @@ function draw() {
   L.readout("#ro", { "answered from cache": L.pct(r.h), "wrong answers": L.pct(r.w, 2), "precision of cache answers": L.pct(r.h ? 1 - r.w / r.h : 1), "KV cache of the chunks": (ui.v.k * CH * KVB / 2 ** 20).toFixed(0) + " MiB", "CacheBlend speed-up": (B[0][1] / (B[3][1] + B[3][2])).toFixed(1) + "×" });
 }
 simulate(); draw();
+// ---- mechanism flow: a semantic cache with our own four questions (similarities hand-set), then KV reuse for 5 chunks with the lab's timing calculator ----
+(() => {
+  const TAU = 0.88, CACHE = ["How do I cancel an order?", "Where is my parcel?", "How do I reset my password?", "Do you ship to Norway?", "Can I pay by invoice?"];
+  const ANS = ["Orders: open My orders → Cancel (before shipping).", "", "", "", ""];
+  const QS2 = [["How can I cancel my order?", [0.95, 0.66, 0.58, 0.41, 0.52]], ["How do I cancel my subscription?", [0.91, 0.47, 0.62, 0.35, 0.55]], ["What does shipping to Norway cost?", [0.44, 0.71, 0.3, 0.84, 0.47]]];
+  const B = ttft(5, "cpu"), ms = (v) => Math.round(v * 1000) + " ms", T = 5 * CH, cellT = 32, R = L.Random(3);
+  const pick = L.range(T / cellT).map(() => R.u() < RR);                         // which token groups CacheBlend recomputes (about 15%)
+  function simBars(g, qi, p, { verdict = true } = {}) {
+    const [q, s] = QS2[qi], j = L.argmax(s), x0 = 12, w = g.W - 24, bx = x0 + w * 0.48, bw = w * 0.4;
+    g.box(x0, 10, w, 30, { tone: "s1", r: 6 }); g.text(x0 + 10, 25, `new question: \u201c${q}\u201d`, { size: 12.5, bold: true, align: "left", max: w - 20 });
+    g.text(x0, 56, "cached questions", { size: 11.5, color: "ink2", align: "left" }); g.text(bx, 56, "cosine to the new question", { size: 11.5, color: "ink2", align: "left" });
+    const X = (v) => bx + ((v - 0.3) / 0.7) * bw;
+    CACHE.forEach((c, k) => { const y = 70 + k * 30, u = g.seg(p, 0.1 + 0.06 * k, 0.4 + 0.06 * k), top = k === j && g.seg(p, 0.6, 0.7) > 0;
+      g.text(x0, y + 11, c, { size: 12, align: "left", bold: top, max: w * 0.46 });
+      g.box(bx, y + 3, Math.max(2, (X(s[k]) - bx) * u), 16, { tone: top ? (s[k] >= TAU ? "s3" : "s4") : "ink2", r: 3, lw: 1 });
+      g.text(X(s[k]) * u + bx * (1 - u) + 6, y + 11, s[k].toFixed(2), { size: 11.5, align: "left", mono: true, alpha: u }); });
+    const tx = X(TAU); g.line([[tx, 48], [tx, 70 + 5 * 30]], { color: "ink", lw: 1.6, dash: [5, 4] }); g.text(tx + 6, 56, `τ = ${TAU}`, { size: 11.5, bold: true, align: "left" });
+    return { j, s: s[j] };
+  }
+  const steps = [
+    { how: 0, title: "Embed the question, find the nearest cached one", dur: 3.5,
+      text: "The new question is embedded and compared with every question already in the cache. The most similar one wins. (Our own five cached questions; the cosines are illustrative.)",
+      draw(g, p) { simBars(g, 0, p); } },
+    { how: 1, title: "Hit: similarity above τ, return the stored answer", dur: 3.5,
+      text: `The best match has cosine 0.95 ≥ τ = ${TAU}: its stored answer is returned at once, with no retrieval and no LLM call. In the lab's stream of 1,500 questions this happens for 53% of them.`,
+      draw(g, p) { simBars(g, 0, 1); const u = g.seg(p, 0.2, 0.7); g.box(12, g.H - 50, g.W - 24, 38, { tone: "s3", alpha: u, r: 6 });
+        g.text(22, g.H - 31, `served from cache: \u201c${ANS[0]}\u201d`, { size: 12.5, bold: true, align: "left", alpha: u, max: g.W - 44 }); } },
+    { how: 1, title: "The danger: a look-alike clears the threshold too", dur: 4,
+      text: `\u201cCancel my subscription\u201d is close to \u201ccancel an order\u201d (0.91 ≥ ${TAU}) but needs another answer. The cache cannot tell; it serves the order answer. In the lab this happens to 0.53% of all questions, about one cache answer in a hundred.`,
+      draw(g, p) { simBars(g, 1, p); const u = g.seg(p, 0.7, 1); g.box(12, g.H - 50, g.W - 24, 38, { tone: "bad", alpha: u, r: 6 });
+        g.text(22, g.H - 31, `✗ served: \u201c${ANS[0]}\u201d (about orders, not subscriptions)`, { size: 12.5, bold: true, align: "left", alpha: u, max: g.W - 44 }); } },
+    { how: 1, title: "Miss: run the full pipeline and store the new pair", dur: 3.5,
+      text: `The best match is only 0.84, below τ: a miss. The RAG pipeline runs (retrieve, prefill, answer), and the new question with its answer is added to the cache for next time.`,
+      draw(g, p) { simBars(g, 2, p); const u = g.seg(p, 0.65, 1); g.box(12, g.H - 50, (g.W - 24) * 0.55, 38, { tone: "s4", alpha: u, r: 6, text: "miss → full RAG pipeline", size: 12.5 });
+        g.arrow(12 + (g.W - 24) * 0.55 + 6, g.H - 31, g.W - 200, g.H - 31, { p: u }); g.box(g.W - 192, g.H - 50, 180, 38, { tone: "s1", alpha: u, r: 6, text: "store question + answer", size: 12 }); } },
+    { how: 2, title: "For the miss: retrieve chunks, look up their KV caches", dur: 3.5,
+      text: `Five chunks of 512 tokens are retrieved. Each has a stored KV cache: ${(KVB / 1024).toFixed(0)} KiB per token, ${(CH * KVB / 2 ** 20).toFixed(0)} MiB per chunk for an 8-billion-parameter model. Here they sit in CPU memory (25 GB/s).`,
+      draw(g, p) { const w = (g.W - 24 - 4 * 10) / 5;
+        L.range(5).forEach((k) => { const u = g.seg(p, 0.1 * k, 0.1 * k + 0.3), x = 12 + k * (w + 10); g.doc(x, 20, w, 70, `chunk ${k + 1}`, { lines: 4, alpha: u });
+          g.arrow(x + w / 2, 94, x + w / 2, 130, { p: g.seg(p, 0.5, 0.7) }); g.box(x, 134, w, 44, { tone: "s4", text: "KV cache", sub: "64 MiB, CPU", alpha: g.seg(p, 0.6, 0.8), size: 12 }); });
+        g.text(g.W / 2, 206, `${5 * 64} MiB to load: ${ms((T * KVB) / BW.cpu)} at 25 GB/s, versus ${ms(T / V)} to recompute them`, { size: 12.5, bold: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Prefix caching reuses only the identical start", dur: 3.5,
+      text: `The prompt is system prompt + 5 chunks + question. Prefix caching reuses the 300-token system prompt, which is always the same, but the chunks change from question to question and are recomputed: ${ms(B[1][1])} instead of ${ms(B[0][1])}.`,
+      draw(g, p) { const x0 = 12, w = g.W - 24, n = (SYS + T + QT), sx = (t) => x0 + (t / n) * w, y = 40;
+        g.box(sx(0), y, sx(SYS) - sx(0) - 2, 40, { tone: "s3", text: "system", size: 11.5 });
+        L.range(5).forEach((k) => g.box(sx(SYS + k * CH), y, sx(CH) - x0 - 2, 40, { tone: "s1", text: `chunk ${k + 1}`, size: 11.5, alpha: 0.5 + 0.5 * g.seg(p, 0.3, 0.8) }));
+        g.box(sx(SYS + T), y, sx(QT) - x0, 40, { tone: "s1", size: 11 }); g.text(sx(SYS + T) + 4, y + 52, "question", { size: 11, align: "right", color: "ink2" });
+        g.text(sx(SYS / 2), y + 56, "reused", { size: 11.5, bold: true, color: "s3" }); g.text(sx(SYS + T / 2), y + 56, "computed again (prefill)", { size: 11.5, bold: true, color: "s1", alpha: g.seg(p, 0.3, 0.6) });
+        [["full prefill", B[0][1]], ["prefix cache", B[1][1]]].forEach(([s, v], k) => { const yy = 140 + k * 34, bw = (v / B[0][1]) * (w - 160) * g.seg(p, 0.5 + 0.15 * k, 0.8 + 0.15 * k);
+          g.text(x0, yy + 11, s, { size: 12, align: "left" }); g.box(x0 + 100, yy, Math.max(2, bw), 22, { tone: "s1", r: 3 }); g.text(x0 + 106 + bw, yy + 11, ms(v), { size: 12, align: "left", bold: true }); }); } },
+    { how: 4, title: "Chunk reuse and CacheBlend's partial recompute", dur: 5,
+      text: `Loading the five chunk caches as they are takes ${ms(B[2][1] + B[2][2])}, but then no chunk has seen the others. CacheBlend recomputes about 15% of the tokens (the ones that would change most) while later layers load: ${ms(B[3][1] + B[3][2])}, attention between chunks restored.`,
+      draw(g, p) { const x0 = 12, w = g.W - 24, y = 30, nC = T / cellT, cw = w / nC, a = g.seg(p, 0, 0.35), b = g.seg(p, 0.4, 0.75);
+        for (let c = 0; c < nC; c++) { const loaded = c / nC < a * 1.05, re = pick[c] && b > c / nC;
+          g.ctx.fillStyle = re ? g.c("s2") : loaded ? g.a("s4", 0.75) : g.a("ink2", 0.15); g.ctx.fillRect(x0 + c * cw + 0.5, y, cw - 1, 34); }
+        for (let k = 1; k < 5; k++) g.line([[x0 + (k * w) / 5, y - 4], [x0 + (k * w) / 5, y + 38]], { color: "ink", lw: 2 });
+        g.text(x0, y + 50, "yellow: loaded from CPU memory", { size: 11.5, align: "left", color: "ink2" }); g.text(x0 + w, y + 50, "orange: recomputed by CacheBlend", { size: 11.5, align: "right", color: "s2", alpha: b });
+        [["full prefill", B[0]], ["reuse as-is", B[2]], ["CacheBlend 15%", B[3]]].forEach(([s, [, c, l]], k) => { const yy = 120 + k * 32, sc = (w - 190) / B[0][1], u = g.seg(p, 0.7 + 0.08 * k, 0.9 + 0.08 * k);
+          g.text(x0, yy + 11, s, { size: 12, align: "left" }); g.box(x0 + 116, yy, Math.max(2, c * sc * u), 22, { tone: "s1", r: 3 }); if (l > 0) g.box(x0 + 116 + c * sc * u, yy, Math.max(1, l * sc * u), 22, { tone: "s4", r: 3 });
+          g.text(x0 + 122 + (c + l) * sc * u, yy + 11, ms(c + l), { size: 12, align: "left", bold: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch a semantic cache answer, slip and miss, then reuse chunk KV caches", steps, height: (w) => Math.max(260, Math.min(270, w)) });
+})();
 </script>
 </body></html>

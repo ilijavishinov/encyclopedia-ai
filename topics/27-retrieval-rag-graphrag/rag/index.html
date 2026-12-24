@@ -111,5 +111,53 @@ function draw() {
   L.readout("#ro", { "gold chunk retrieved?": hit ? "yes ✓" : "no ✗ (the LLM cannot answer faithfully)", "gold rank": order.indexOf(Q.gold) + 1, "prompt context length": L.sum(order.slice(0, k).map((d) => DOCS[d].split(" ").length)) + " words" });
 }
 draw();
+// ---- mechanism flow: the lab's 12 chunks and its paraphrased question, through index → BM25 → dense → fusion → rerank → prompt ----
+(() => {
+  const QI = 4, Q = QS[QI], G = Q.gold, K = 2, qt = tok(Q.q), qe = embed(qt);
+  const sB = bm25(Q.q), sD = dense(Q.q), rB = rankOf(sB), rD = rankOf(sD), sH = L.range(N).map((d) => 1 / (60 + rB[d]) + 1 / (60 + rD[d])), rH = rankOf(sH);
+  const ordH = L.range(N).sort((a, b) => sH[b] - sH[a]), CAND = ordH.slice(0, 5);
+  const CE = Object.fromEntries(CAND.map((d) => [d, d === G ? 0.92 : d === 10 ? 0.41 : 0.08 + 0.03 * (d % 3)]));   // illustrative cross-encoder scores
+  const ordR = CAND.slice().sort((a, b) => CE[b] - CE[a]);
+  const short = (s, n = 58) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+  const rowH = (g) => (g.H - 44) / N, rowY = (g, r) => 34 + r * rowH(g);
+  function rows(g, sc, rank, p, { from = null, label = "", fmt = (v) => v.toFixed(2), strip = false, topk = 0 } = {}) {
+    const tx = 12, bw = g.W * 0.2, bx = g.W - bw - 60, mx = Math.max(...sc.map(Math.abs)) || 1, u = g.seg(p, 0.3, 0.75), h = rowH(g);
+    g.text(tx, 18, label, { size: 12, bold: true, align: "left" });
+    for (let d = 0; d < N; d++) { const r0 = from ? from[d] - 1 : d, r1 = rank[d] - 1, y = g.lerp(rowY(g, r0), rowY(g, r1), u), gold = d === G, top = topk && r1 < topk && u >= 1;
+      if (top) g.box(8, y - 1, g.W - 16, h - 1, { tone: "s1", r: 4, lw: 1 });
+      g.text(tx, y + h / 2, `${gold ? "★ " : ""}${short(DOCS[d], Math.floor((bx - 30) / 6.1))}`, { size: 10.5, align: "left", bold: gold, color: gold ? "s2" : "ink", max: bx - tx - 34 });
+      if (strip) g.matrix(bx - 6, y + 3, bw + 6, h - 6, [DE[d]], { lo: 0, hi: 1, tone: "s3" });
+      else { const w = (Math.abs(sc[d]) / mx) * bw * g.seg(p, 0, 0.3); g.box(bx, y + 3, Math.max(1.5, w), h - 6, { tone: gold ? "s2" : "s1", r: 2, lw: 1 }); g.text(bx + bw + 6, y + h / 2, fmt(sc[d]), { size: 10.5, align: "left", mono: true }); }
+      g.text(bx - 12, y + h / 2, String(r1 + 1), { size: 10.5, align: "right", color: "ink2", mono: true, alpha: u }); }
+  }
+  const steps = [
+    { how: 0, title: "Index: every chunk gets a keyword entry and a vector", dur: 3.5,
+      text: "The lab's 12 chunks are indexed once. For BM25 each chunk's words are counted; for dense search each chunk becomes a vector (shown as a strip). In this toy the \u201cembedding\u201d is a list of synonyms: words that mean the same light up the same cell.",
+      draw(g, p) { rows(g, sD, L.range(N).map((d) => d + 1), 1, { label: "chunk (stored order)", strip: true }); } },
+    { how: 1, title: "Keyword search: BM25 finds no shared word", dur: 3.5,
+      text: `\u201c${Q.q}\u201d shares no word with any chunk, so every BM25 score is ${Math.max(...sB).toFixed(1)} and the ranking is just the stored order. The answer (★) sits at rank ${rB[G]}.`,
+      draw(g, p) { rows(g, sB, rB, p, { label: `BM25 scores for: ${qt.join(" · ")}` }); } },
+    { how: 1, title: "Dense search: cosine between the question and each chunk", dur: 4,
+      text: `The question's vector lights up the concepts doctor, make, instrument, sailor, navigation. Cosines re-rank the chunks: the answer moves to rank ${rD[G]}, behind a look-alike about \u201cthe physician who created the sailors' brass navigation tool\u201d.`,
+      draw(g, p) { rows(g, sD, rD, p, { from: rB, label: "cosine similarity, chunks moving to their new rank" }); } },
+    { how: 1, title: "Hybrid: reciprocal rank fusion of both lists", dur: 4,
+      text: `Each chunk gets $1/(60 + \\text{rank})$ from each list, and the sums decide. Raw scores are ignored, only positions count. The answer ends at rank ${rH[G]}: ${(1 / (60 + rB[G])).toFixed(4)} + ${(1 / (60 + rD[G])).toFixed(4)} = ${sH[G].toFixed(4)}.`,
+      draw(g, p) { rows(g, sH, rH, p, { from: rD, label: "RRF score = 1/(60 + BM25 rank) + 1/(60 + dense rank)", fmt: (v) => v.toFixed(4) }); } },
+    { how: 2, title: "(Optional) rerank the top candidates with a cross-encoder", dur: 4,
+      text: `Fusion put the glimmerfish chunk first only because BM25's tie kept the stored order. A cross-encoder reads question and candidate <i>together</i>: the answer rises to 1, the look-alike (rank ${rH[10]}) to 2. (No cross-encoder runs here; the scores are illustrative.)`,
+      draw(g, p) { const x = 12, w = g.W - 24, h = 38, u = g.seg(p, 0.45, 0.85);
+        g.text(x, 18, "top 5 after fusion  →  cross-encoder score  →  new order", { size: 12, bold: true, align: "left" });
+        CAND.forEach((d, k) => { const r = ordR.indexOf(d), y = g.lerp(34 + k * (h + 8), 34 + r * (h + 8), u), gold = d === G;
+          g.box(x, y, w, h, { tone: gold ? "s2" : r < K && u >= 1 ? "s1" : null, r: 6 });
+          g.text(x + 10, y + h / 2, `${gold ? "★ " : ""}${short(DOCS[d], 70)}`, { size: 11.5, align: "left", bold: gold, max: w - 120 });
+          g.text(x + w - 10, y + h / 2, `CE ${CE[d].toFixed(2)}`, { size: 12, align: "right", mono: true, bold: true, alpha: g.seg(p, 0.1 + 0.08 * k, 0.3 + 0.08 * k) }); }); } },
+    { how: 3, title: "Generate: the top chunks go into the prompt", dur: 3.5,
+      text: `The top $k = ${K}$ chunks are pasted into the prompt with the question and an instruction to answer only from them and cite. The LLM can now answer \u201cDr. Ilsa Moreno [1]\u201d, a fact no pre-trained model could know.`,
+      draw(g, p) { const x = 12, w = g.W - 24; g.box(x, 10, w, g.H - 20, { fill: "surface", stroke: "accent", lw: 2, r: 8 });
+        const L2 = [["Answer the question using only the context. Cite sources as [n].", "ink2"], ["Context:", "ink"], ...ordR.slice(0, K).map((d, i) => [`[${i + 1}] ${DOCS[d]}`, d === G ? "s2" : "ink"]), [`Question: ${Q.q}`, "ink"], ["Answer: Dr. Ilsa Moreno [1]", "accent-ink"]];
+        let y = 22; L2.forEach(([s, c], k) => { const a = g.seg(p, 0.1 * k, 0.1 * k + 0.25); y += g.wrap(x + 12, y, s, w - 24, { size: 12, mono: true, color: c, alpha: a, bold: k === L2.length - 1, maxLines: 3 }) + 8; }); } },
+  ];
+  L.flow({ title: "Watch one question go through the RAG pipeline", steps, height: (w) => Math.max(300, Math.min(320, w * 0.5)) });
+})();
 </script>
 </body></html>

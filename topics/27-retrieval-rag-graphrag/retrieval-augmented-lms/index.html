@@ -121,5 +121,56 @@ function draw() {
   L.readout("#ro", { "perplexity: network alone": L.fmt(K.ppl[0], 2), [`at λ = ${lam.toFixed(2)}`]: L.fmt(K.ppl[li], 2), "best": `${L.fmt(K.ppl[K.best], 2)} at λ = ${LAMS[K.best].toFixed(2)}`, "neighbours only (λ = 1)": L.fmt(K.ppl[40], 2), "cross: top word": `"${W[L.argmax(pm)]}" ${L.pct(Math.max(...pm), 0)}` });
 }
 draw();
+// ---- mechanism flow: the lab's toy world (2,048 stored contexts, k = 16, λ = 0.5): datastore, query, neighbours, mix, then a new domain added ----
+(() => {
+  const n0 = 2 ** 11, k = 16, lam = 0.5, D0 = POOL.slice(0, n0), DA = D0.concat(POOLN.slice(0, n0 >> 2));
+  const rare = IN.slice().sort((a, b) => a.a - b.a)[0], xq = [rare.m[0] + 0.03, rare.m[1] - 0.02], nb = knn(xq, D0, k), pk = pKNN(nb, D0), pl = pLM(xq), pm = pl.map((v, i) => lam * pk[i] + (1 - lam) * v);
+  const mn = nb[0].d, wts = nb.map(({ d }) => Math.exp(-(d - mn) / TAU)), ws = L.sum(wts);
+  const nt = NEW[0], xn = [nt.m[0] - 0.02, nt.m[1] + 0.03], nbO = knn(xn, D0, k), nbA = knn(xn, DA, k), pkO = pKNN(nbO, D0), pkA = pKNN(nbA, DA), plN = pLM(xn);
+  const pmO = plN.map((v, i) => lam * pkO[i] + (1 - lam) * v), pmA = plN.map((v, i) => 0.8 * pkA[i] + 0.2 * v);
+  const P0 = curve().ppl, best0 = L.argmin(P0);
+  const ppl = (D, T, l) => Math.exp(-L.mean(T.map(({ x, y }) => Math.log(l * pKNN(knn(x, D, k), D)[y] + (1 - l) * pLM(x)[y]))));
+  let NP = null; const newPPL = () => (NP ||= { base: ppl(D0, TEST.new, 0), add: ppl(DA, TEST.new, 0.8) });   // about 400 neighbour searches: run only when that step is first shown
+  const tone = (v) => "s" + (v + 1), sz = (g) => Math.min(g.H - 20, g.W * 0.5), M = (g, p) => { const s = sz(g); return [10 + ((p[0] + 1.15) / 2.3) * s, 10 + ((1.1 - p[1]) / 2.2) * s]; };
+  function map(g, D, { a = 1, frac = 1, q = null, nbs = null, nu = 1, newZone = true } = {}) {
+    const s = sz(g); g.box(10, 10, s, s, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    if (newZone) { const [x1] = M(g, [0.42, 0]); g.ctx.fillStyle = g.a("ink2", 0.1); g.ctx.fillRect(x1, 10, 10 + s - x1, s); g.text((x1 + 10 + s) / 2, 22, "new domain", { size: 11, color: "ink2" }); }
+    const m = Math.floor(D.length * frac); for (let i = 0; i < m; i += 2) { const [x, y] = M(g, D[i].x); g.ctx.fillStyle = g.a(tone(D[i].y), 0.7 * a); g.ctx.fillRect(x - 1.2, y - 1.2, 2.6, 2.6); }
+    if (q) { const [qx, qy] = M(g, q); if (nbs) nbs.forEach(({ i }, j) => { if (j / nbs.length > nu) return; const [x, y] = M(g, D[i].x); g.line([[qx, qy], [x, y]], { color: "ink", lw: 0.8, alpha: 0.5 }); g.dot(x, y, 3.5, { tone: tone(D[i].y), stroke: "ink", lw: 1 }); });
+      g.line([[qx - 7, qy - 7], [qx + 7, qy + 7]], { color: "ink", lw: 2.5 }); g.line([[qx - 7, qy + 7], [qx + 7, qy - 7]], { color: "ink", lw: 2.5 }); }
+  }
+  const panel = (g) => { const x = sz(g) + 26; return [x, g.W - x - 10]; };
+  function dist(g, y, h, sets, labels) { const [x, w] = panel(g), gw = w / NV;
+    W.forEach((wd, v) => { g.text(x + (v + 0.5) * gw, y + h + 10, wd, { size: 11, color: tone(v), bold: true }); });
+    sets.forEach(([p, c, u], j) => { const bw = (gw - 6) / sets.length; p.forEach((pv, v) => { const bh = pv * h * u; g.ctx.fillStyle = g.c(c); g.ctx.fillRect(x + v * gw + 3 + j * bw, y + h - bh, bw - 1, bh); }); });
+    g.line([[x, y + h], [x + w, y + h]], { color: "axis" });
+    labels.forEach(([s, c], j) => g.text(x + j * (w / labels.length), y - 10, s, { size: 11, color: c, bold: true, align: "left" })); }
+  const pc = (v) => Math.round(100 * v) + "%";
+  const steps = [
+    { how: 0, title: "Build the datastore: (context vector, next word)", dur: 3.5,
+      text: `The trained model reads a text collection and stores, for every position, the context vector and the word that came next: here ${n0.toLocaleString("en-US")} positions of the lab's toy world, coloured by their next word.`,
+      draw(g, p) { map(g, D0, { frac: g.seg(p, 0, 0.85) }); const [x, w] = panel(g);
+        g.text(x, 30, "one entry of the store:", { size: 12, bold: true, align: "left" }); g.box(x, 42, w, 30, { tone: "ink2", text: `( f(x) = [${D0[0].x.map((v) => v.toFixed(2)).join(", ")}],  "${W[D0[0].y]}" )`, size: 12, bold: false });
+        W.forEach((wd, v) => { g.dot(x + 8, 96 + v * 22, 5, { tone: tone(v) }); g.text(x + 20, 96 + v * 22, `next word "${wd}"`, { size: 11.5, align: "left" }); }); } },
+    { how: 1, title: "Compute the vector of the current context", dur: 3,
+      text: `While predicting, the model turns the text so far into a vector $f(x)$ (the cross). It lies in a rare topic, which the network has learnt only partly: its own guess gives the topic's word "${W[rare.tok]}" just ${pc(pl[rare.tok])}.`,
+      draw(g, p) { map(g, D0, { a: 0.6, q: g.seg(p, 0.2, 0.5) > 0 ? xq : null }); dist(g, 60, 120, [[pl, "ink2", g.seg(p, 0.5, 0.9)]], [["network p_LM", "ink2"]]); } },
+    { how: 2, title: `Find the ${k} nearest stored contexts and let them vote`, dur: 4.5,
+      text: `The ${k} nearest entries are found; each votes for the word that followed it, with weight $e^{-d^2/\\tau}$, so closer ones count more. The nearest carries ${pc(wts[0] / ws)} of the vote. The neighbours agree: $p_{\\text{kNN}}$("${W[rare.tok]}") = ${pc(pk[rare.tok])}.`,
+      draw(g, p) { map(g, D0, { a: 0.35, q: xq, nbs: nb, nu: g.seg(p, 0, 0.5) }); dist(g, 60, 120, [[pl, "ink2", 1], [pk, "s7", g.seg(p, 0.5, 0.95)]], [["network", "ink2"], ["neighbours", "s7"]]); } },
+    { how: 3, title: "Mix the two experts", dur: 3.5,
+      text: `$p = \\lambda\\,p_{\\text{kNN}} + (1-\\lambda)\\,p_{\\text{LM}}$ with $\\lambda = 0.5$: "${W[rare.tok]}" gets ${pc(pm[rare.tok])}. Over the lab's 400 test positions the network alone has perplexity ${P0[0].toFixed(2)}; the best mix reaches ${P0[best0].toFixed(2)} at $\\lambda \\approx ${LAMS[best0].toFixed(2)}$.`,
+      draw(g, p) { map(g, D0, { a: 0.35, q: xq, nbs: nb }); dist(g, 60, 120, [[pl, "ink2", 1], [pk, "s7", 1], [pm, "s1", g.seg(p, 0.2, 0.7)]], [["network", "ink2"], ["neighbours", "s7"], ["mix", "s1"]]);
+        const [x] = panel(g); g.text(x, 214, `test perplexity: ${P0[0].toFixed(2)} → ${P0[best0].toFixed(2)}`, { size: 13, bold: true, align: "left", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 4, title: "New domain: add its text to the store, no training", dur: 5,
+      text: `A context from a new domain (grey area). With the old store its neighbours come from wrong topics. After adding ${(n0 >> 2).toLocaleString("en-US")} new-domain positions, they agree on "${W[nt.tok]}". Test perplexity on new-domain text: <span class="np">${NP ? `${NP.base.toFixed(2)} → ${NP.add.toFixed(2)} at λ = 0.8` : "computed when shown"}</span>, with the same weights.`,
+      draw(g, p) { const r = newPPL(), u = g.seg(p, 0.35, 0.6), D = u > 0 ? DA : D0, N2 = u > 0 ? nbA : nbO;
+        map(g, D, { a: 0.45, frac: u > 0 ? (n0 + (n0 >> 2) * u) / DA.length : 1, q: xn, nbs: N2 });
+        dist(g, 60, 110, [[plN, "ink2", 1], [u > 0 ? pkA : pkO, "s7", 1], [u > 0 ? pmA : pmO, "s1", 1]], [["network", "ink2"], [u > 0 ? "new store" : "old store", "s7"], ["mix", "s1"]]);
+        const [x] = panel(g); g.text(x, 200, `perplexity, new-domain text:`, { size: 12, align: "left" }); g.text(x, 220, `${r.base.toFixed(2)} → ${r.add.toFixed(2)} (λ = 0.8)`, { size: 13, bold: true, align: "left", alpha: g.seg(p, 0.6, 0.9) });
+        const el = document.querySelector(".flow .np"); if (el && !/→/.test(el.textContent)) el.textContent = `${r.base.toFixed(2)} → ${r.add.toFixed(2)} at λ = 0.8`; } },
+  ];
+  L.flow({ title: "Watch a kNN-LM look up its neighbours and mix their vote", steps, height: (w) => Math.max(250, Math.min(300, w * 0.5)) });
+})();
 </script>
 </body></html>
