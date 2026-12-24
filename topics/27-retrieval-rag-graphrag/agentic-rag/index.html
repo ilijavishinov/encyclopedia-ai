@@ -107,5 +107,80 @@ function draw() {
   L.readout("#ro", { "answers right": L.pct(av(3), 0), "searches per question": L.fmt(av(2), 2), "reward": L.fmt(av(1), 2), "best possible reward": L.fmt(opt[0], 2), "plain RAG: right / reward": `${L.pct(pl[2], 0)} / ${L.fmt(pl[0], 2)}`, "worth searching if λ <": `${L.fmt(r * (A - g), 2)} (one fact), ${L.fmt(r * (A - g) / 2, 2)} (two)` });
 }
 init(); for (let i = 0; i < UPD; i++) update(); draw();
+
+// ---- mechanism flow: three questions through the lab's trained policy (snapshot at page load), then one REINFORCE step ----
+(() => {
+  const P0 = ST.map((_, s) => L.softmax(TH[s])), lam = 0.1, r = 0.7, best = (s) => L.argmax(P0[s]);
+  const NAMES = ["answer now", "documents", "web search", "database"];
+  // two-document question: scripted outcomes of the searches (hit, miss, hit); actions come from the policy
+  const two = []; { let e = 0, n = 0; const hits = [1, 0, 1]; for (let t = 0; t < 8; t++) { const s = sid(4, e), a = best(s); two.push([s, a, e]); if (a === 0) break; const h = a === 1 && e < 2 ? hits[n] ?? 1 : 0; n++; two[two.length - 1].push(h); e += h; } }
+  const nTwo = two.filter((x) => x[1] !== 0).length;
+  // REINFORCE from zero on two episodes of "today's news": web then answer (right), or answer at once (wrong)
+  const s0 = sid(2, 0), s1 = sid(2, 1), G0 = [[0, 2, 1 - lam], [0, 0, 0]], b0 = L.mean(G0.map((x) => x[2])), grad = [0, 0, 0, 0];
+  G0.forEach(([, a, ret]) => { const adv = ret - b0; for (let j = 0; j < 4; j++) grad[j] += adv * ((j === a) - 0.25); });
+  const th1 = grad.map((v) => (12 * v) / 2), pAfter = L.softmax(th1);
+  const pc = (v) => L.pct(v, 0);
+  const G = (g) => ({ bx: 92, bw: g.W * 0.42 - 92, by: 76, rh: 30, tx: g.W * 0.6, tw: g.W * 0.4 - 12, ty: 62, th: 28 });
+  const question = (g, q, kind) => { g.box(12, 8, g.W - 24, 30, { tone: "s7", r: 8 }); g.text(22, 23, q, { size: 13, bold: true, align: "left", max: g.W * 0.62 });
+    g.text(g.W - 22, 23, kind, { size: 11.5, color: "ink2", align: "right", max: g.W * 0.34 }); };
+  const policy = (g, P, title, { u = 1, pick = -1, a = 1 } = {}) => { const q = G(g); g.text(12, q.by - 16, title, { size: 11.5, bold: true, color: "ink2", align: "left", alpha: a, max: q.bx + q.bw });
+    P.forEach((v, j) => { const y = q.by + j * q.rh; g.text(q.bx - 8, y + 10, NAMES[j], { size: 11.5, align: "right", alpha: a, bold: j === pick });
+      g.box(q.bx, y, Math.max(2, q.bw * v * u), 20, { fill: j === pick ? "s1" : "ink2", stroke: j === pick ? "s1" : "ink2", r: 3, lw: 1, alpha: a * (j === pick ? 0.9 : 0.35) });
+      g.text(q.bx + q.bw * v * u + 6, y + 10, pc(v * u), { size: 11, align: "left", alpha: a, bold: j === pick }); }); };
+  const targets = (g, on = -1, res = null, a = 1) => { const q = G(g); NAMES.forEach((nm, j) => { const y = q.ty + j * (q.th + 8);
+    g.box(q.tx, y, q.tw, q.th, { tone: j === on ? (j === 0 ? "s3" : "s1") : null, text: j === 0 ? "write the answer" : "search: " + nm, size: 12, alpha: j === on ? a : 0.5 * a, glow: j === on ? 0.6 : 0 });
+    if (j === on && res != null) g.text(q.tx + q.tw - 8, y + q.th / 2, res ? "✓" : "✗", { size: 15, bold: true, align: "right", color: res ? "good" : "bad" }); }); };
+  const link = (g, j, u) => { const q = G(g); g.arrow(q.bx + q.bw + 34, q.by + j * q.rh + 10, q.tx - 4, q.ty + j * (q.th + 8) + q.th / 2, { p: u, color: "s1", lw: 2 }); };
+  const trace = (g, items, note) => { const y = g.H - 56; if (items.length) g.text(12, y - 14, "this question so far:", { size: 11, color: "ink2", align: "left" }); let x = 12;
+    items.forEach(([s, tone], k) => { g.font(12, true); const w = g.ctx.measureText(s).width + 16; g.box(x, y, w, 24, { tone, text: s, size: 12 }); x += w + 6; if (k < items.length - 1) { g.text(x + 2, y + 12, "→", { size: 12, color: "ink2" }); x += 14; } });
+    if (note) g.text(12, g.H - 16, note, { size: 12.5, bold: true, align: "left", max: g.W - 24 }); };
+  const ev = (g, s) => g.text(12, G(g).by + 4 * G(g).rh + 10, s, { size: 12, bold: true, color: "s1", align: "left", max: G(g).bx + G(g).bw });
+  const sit = (k, e) => `situation: ${KINDS[k][0]}, evidence ${e} of ${KINDS[k][2]}`;
+  const steps = [
+    { how: 0, title: "When: a question the model can answer alone", dur: 3.5,
+      text: `The lab's policy, after its 400 training updates at default settings, sees a general-knowledge question and gives “answer now” ${pc(P0[sid(0, 0)][0])}. No search: memory is right 90% of the time and a search would only cost $\\lambda=0.1$.`,
+      draw(g, p) { question(g, "What is 7 × 8?", "general knowledge"); const u = g.seg(p, 0.05, 0.4), pk = best(sid(0, 0));
+        policy(g, P0[sid(0, 0)], sit(0, 0), { u, pick: u >= 1 ? pk : -1 }); const v = g.seg(p, 0.45, 0.7); link(g, pk, v); targets(g, v > 0 ? pk : -1, p > 0.75 ? 1 : null);
+        if (p > 0.75) trace(g, [["answer ✓", "s3"]], `reward = 1 (right) − 0.10 × 0 searches = 1`); } },
+    { how: 1, title: "Where: pick the source that can know it", dur: 3.5,
+      text: `Today's news is in no archive, so for this kind of question the policy has learnt to pick the web (${pc(P0[s0][2])}). The search succeeds (it does with probability $r=0.7$): 1 of 1 pieces of evidence found.`,
+      draw(g, p) { question(g, "What happened at the stock exchange today?", "today's news"); const u = g.seg(p, 0.05, 0.4), pk = best(s0);
+        policy(g, P0[s0], sit(2, 0), { u, pick: u >= 1 ? pk : -1 }); const v = g.seg(p, 0.45, 0.7); link(g, pk, v); targets(g, v > 0 ? pk : -1, p > 0.75 ? 1 : null);
+        if (p > 0.8) { ev(g, "evidence: 1 of 1"); trace(g, [[NAMES[pk] + " ✓", "s1"]]); } } },
+    { how: 2, title: "How often: read the result and decide again", dur: 3.5,
+      text: `With the evidence in hand the situation has changed, and so has the policy's answer: “answer now” ${pc(P0[s1][0])}. The answer is right 95% of the time with evidence. Reward: 1 − 0.1 × 1 search = 0.9.`,
+      draw(g, p) { question(g, "What happened at the stock exchange today?", "today's news"); const u = g.seg(p, 0.05, 0.4), pk = best(s1);
+        policy(g, P0[s1], sit(2, 1), { u, pick: u >= 1 ? pk : -1 }); const v = g.seg(p, 0.45, 0.7); link(g, pk, v); targets(g, v > 0 ? pk : -1, p > 0.75 ? 1 : null);
+        trace(g, [[NAMES[best(s0)] + " ✓", "s1"], ...(p > 0.75 ? [["answer ✓", "s3"]] : [])], p > 0.75 ? "reward = 1 − 0.10 × 1 search = 0.9" : ""); } },
+    { how: 2, title: "Two documents: search until the evidence is complete", dur: 5.5,
+      text: `This question needs two documents. The policy searches the documents, finds one, searches again (a miss in this run), again (a hit), and only then answers: ${nTwo} searches, reward 1 − 0.1 × ${nTwo} = ${L.fmt(1 - lam * nTwo, 2)} if the answer is right.`,
+      draw(g, p) { question(g, "Compare the 2023 and 2024 travel rules.", "two documents needed"); const n = two.length, k = Math.min(n - 1, Math.floor(p * n * 0.999)), f = p * n - k, [s, a, e, h] = two[k];
+        policy(g, P0[s], sit(4, e), { pick: f > 0.3 ? a : -1 }); link(g, a, g.seg(f, 0.3, 0.6)); targets(g, f > 0.3 ? a : -1, f > 0.65 ? (a === 0 ? 1 : h) : null);
+        ev(g, `evidence: ${e + (f > 0.65 && h ? 1 : 0)} of 2`);
+        const done = two.slice(0, k + (f > 0.65 ? 1 : 0)).map(([, aa, , hh]) => (aa === 0 ? ["answer ✓", "s3"] : [`${NAMES[aa]} ${hh ? "✓" : "✗"}`, hh ? "s1" : "bad"]));
+        trace(g, done, p > 0.97 ? `reward = 1 − 0.10 × ${nTwo} searches = ${L.fmt(1 - lam * nTwo, 2)}` : ""); } },
+    { how: 3, title: "Stop when another search costs more than it brings", dur: 4,
+      text: `Is searching worth it? Each piece of evidence costs $\\lambda/r$ on average. For two pieces at $\\lambda=0.1$: $0.95-2\\cdot0.1/0.7=0.66$, far above 0.15 from memory, so search. At $\\lambda=0.4$ it would be $-0.19$: better answer at once. The lab also stops at 8 searches.`,
+      draw(g, p) { const items = [["λ = 0.1: search", A - 2 * 0.1 / r, "s1"], ["λ = 0.1: answer now", ui.v.g, "ink2"], ["λ = 0.4: search", A - 2 * 0.4 / r, "s1"], ["λ = 0.4: answer now", ui.v.g, "ink2"]];
+        g.text(12, 18, "expected reward for a two-document question", { size: 12.5, bold: true, align: "left" });
+        const x0 = 170, w = g.W - x0 - 70, z = x0 + w * 0.3, sc = (w * 0.7) / 1;
+        g.line([[z, 40], [z, 40 + items.length * 46]], { color: "axis", lw: 1 }); g.text(z, 40 + items.length * 46 + 10, "0", { size: 10.5, color: "ink2" });
+        items.forEach(([lab, v, t], k) => { const y = 46 + k * 46, u = g.seg(p, 0.1 + 0.18 * k, 0.35 + 0.18 * k), win = k % 2 === 0 ? v > items[k + 1][1] : v >= items[k - 1][1];
+          g.text(x0 - 8, y + 13, lab, { size: 12, align: "right", bold: win && u >= 1 });
+          const bw = v * sc * u; g.box(Math.min(z, z + bw), y, Math.max(2, Math.abs(bw)), 26, { fill: t, stroke: win && u >= 1 ? "ink" : t, lw: win && u >= 1 ? 2 : 1, r: 3, alpha: 0.85 });
+          g.text(bw >= 0 ? z + bw + 6 : z + 6, y + 13, u > 0 ? L.fmt(v * u, 2) : "", { size: 12, bold: true, align: "left" }); });
+        g.text(12, g.H - 18, "search  ⇔  0.95 − m·λ / r  >  memory accuracy", { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Where the decisions come from: one REINFORCE step", dur: 5,
+      text: `From an untrained policy (25% each), two news episodes: web then answer, right (return 0.9); answer at once, wrong (0). Against the baseline $b(s)=0.45$, their average (the lab keeps a running one), one step with a batch of just 2 lifts “web” to ${pc(pAfter[2])}.`,
+      draw(g, p) { question(g, "What happened at the stock exchange today?", "today's news · untrained"); const u = g.seg(p, 0.45, 0.85);
+        const P = [0, 1, 2, 3].map((j) => g.lerp(0.25, pAfter[j], u)); policy(g, P, u > 0 ? "after the update" : "before training: all actions equal", { pick: u > 0.5 ? 2 : -1 });
+        const q = G(g), x = q.tx, a1 = g.seg(p, 0, 0.2), a2 = g.seg(p, 0.15, 0.35);
+        g.box(x, 62, q.tw, 52, { tone: "good", alpha: a1, r: 6 }); g.text(x + 8, 76, "episode 1: web ✓ → answer ✓", { size: 11.5, bold: true, align: "left", alpha: a1, max: q.tw - 12 }); g.text(x + 8, 98, "return 0.9 − baseline 0.45 = +0.45", { size: 11.5, align: "left", alpha: a1, max: q.tw - 12 });
+        g.box(x, 124, q.tw, 52, { tone: "bad", alpha: a2, r: 6 }); g.text(x + 8, 138, "episode 2: answer ✗", { size: 11.5, bold: true, align: "left", alpha: a2, max: q.tw - 12 }); g.text(x + 8, 160, "return 0 − baseline 0.45 = −0.45", { size: 11.5, align: "left", alpha: a2, max: q.tw - 12 });
+        g.wrap(x, 192, "better than average → that action becomes more likely; worse → less likely", q.tw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.35, 0.5), maxLines: 3 });
+        trace(g, [], `θ ← θ + step · Σ advantage · ∇ log π(a | s)`); } },
+  ];
+  L.flow({ title: "Watch an agentic RAG policy decide: when, where, how often", steps, height: (w) => Math.max(330, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

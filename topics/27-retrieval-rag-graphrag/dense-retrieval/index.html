@@ -121,5 +121,67 @@ function draw() {
   L.readout("#ro", { step: steps, "trained domain: right passage 1st": L.pct(h[1], 0), "… right topic 1st": L.pct(h[3], 0), "new domain: right passage 1st": L.pct(h[2], 0), "BM25: trained / new": `${L.pct(base[0], 0)} / ${L.pct(base[1], 0)}` });
 }
 init(); run(STEPS); draw();
+
+// ---- mechanism flow: the lab's trained bi-encoder (snapshot at page load) encoding, scoring, training signal, index ----
+(() => {
+  const E0 = E, TAU = 0.1, SHT = [1, 8, 15, 22];
+  const wv = (i) => Array.from(E0.subarray(i * DIM, (i + 1) * DIM));
+  const encF = (w) => { const v = new Array(DIM).fill(0); w.forEach((i) => { for (let k = 0; k < DIM; k++) v[k] += E0[i * DIM + k] / w.length; }); const n = Math.hypot(...v) || 1; return { mean: v, u: v.map((x) => x / n) }; };
+  const dt = (a, b) => L.sum(a.map((x, k) => x * b[k]));
+  const wname = (w) => { if (w >= ideas * 2) return "f" + (w - ideas * 2); const i = w >> 1, t = Math.floor(i / PER), k = i % PER, j = SHT.indexOf(t), T = j >= 0 ? "ABCD"[j] : "t" + t;
+    return T + (k < 3 ? String(k + 1) : "·d" + (k - 2)) + (w & 1 ? "′" : ""); };
+  const Rq = L.Random(11), qw = question(1, 2, ui.v.same, Rq), dw = docOf(1, 2), Q = encF(qw), D = encF(dw);
+  const cands = [[1, 2, "right passage"], [1, 5, "same topic, other detail"], [8, 2, "topic B"], [15, 4, "topic C"]].map(([t, a, lab]) => ({ lab, w: docOf(t, a), e: encF(docOf(t, a)).u }));
+  const batchQ = L.range(4).map((k) => encF(question(SHT[k], k, ui.v.same, Rq)).u), batchD = L.range(4).map((k) => encF(docOf(SHT[k], k)).u), hardD = L.range(4).map((k) => encF(docOf(SHT[k], (k + 3) % DET)).u);
+  const P4 = batchQ.map((q) => L.softmax(batchD.map((d) => dt(q, d) / TAU))), Gr4 = P4.map((r, i) => r.map((p, j) => p - (i === j ? 1 : 0)));
+  const allD = [...batchD, ...hardD], P8 = batchQ.map((q) => L.softmax(allD.map((d) => dt(q, d) / TAU))), Gr8 = P8.map((r, i) => r.map((p, j) => p - (i === j ? 1 : 0)));
+  const easyG = L.mean(Gr8.flatMap((r, i) => r.slice(0, 4).filter((_, j) => j !== i).map(Math.abs))), hardG = L.mean(Gr8.flatMap((r) => r.slice(4).map(Math.abs)));
+  const IDX = HOME.map((d) => encF(d.w).u), sc = IDX.map((d) => dt(Q.u, d)), ord = L.range(HOME.length).sort((a, b) => sc[b] - sc[a]), gold = HOME.findIndex((d) => d.t === 1 && d.a === 2);
+  const vmax = Math.max(...[...qw, ...dw].flatMap(wv).map(Math.abs));
+  const vecCol = (g, x, y, w, words, enc, title, u, sz) => { g.text(x, y, title, { size: 12, bold: true, align: "left" }); const lw = 44, rh = 17;
+    words.forEach((i, k) => { const a = g.seg(u, k / (words.length + 2), (k + 1) / (words.length + 2)); if (a <= 0) return; g.text(x + lw - 6, y + 18 + k * rh + 7, wname(i), { size: 10.5, align: "right", mono: true, alpha: a });
+      g.matrix(x + lw, y + 12 + k * rh, w - lw, rh - 3, [wv(i)], { lo: -vmax, hi: vmax, diverge: true, alpha: a }); });
+    const ym = y + 18 + words.length * rh + 6, a1 = g.seg(u, 0.75, 0.88), a2 = g.seg(u, 0.88, 1), m2 = Math.max(...enc.u.map(Math.abs));
+    if (a1 > 0) { g.text(x + lw - 6, ym + 7, "mean", { size: 10.5, align: "right", bold: true, alpha: a1 }); g.matrix(x + lw, ym, w - lw, rh - 2, [enc.mean], { lo: -vmax, hi: vmax, diverge: true, alpha: a1 }); }
+    if (a2 > 0) { g.text(x + lw - 6, ym + rh + 13, sz, { size: 11, align: "right", bold: true, alpha: a2 }); g.matrix(x + lw, ym + rh + 6, w - lw, rh + 2, [enc.u], { lo: -m2, hi: m2, diverge: true, alpha: a2 });
+      g.line([[x + lw, ym + rh + 4], [x + w, ym + rh + 4]], { color: "ink", lw: 1, alpha: 0.4 * a2 }); } };
+  const mat = (g, x, y, w, h, M, { lab, hl = [], digits = 2, diverge = false, u = 1, cols, rows, lo, hi } = {}) => { if (u <= 0) return; const r = g.matrix(x, y, w, h, M, { lo, hi, tone: "s1", labels: true, digits, diverge, alpha: u, hl });
+    if (lab) g.text(x + w / 2, y - 10, lab, { size: 11.5, bold: true, alpha: u, max: w });
+    (cols || []).forEach((s, j) => g.text(x + (j + 0.5) * (w / M[0].length), y + h + 10, s, { size: 10.5, color: "ink2", alpha: u, max: w / M[0].length }));
+    (rows || []).forEach((s, i) => g.text(x - 5, y + (i + 0.5) * (h / M.length), s, { size: 10.5, color: "ink2", align: "right", alpha: u })); return r; };
+  const steps = [
+    { how: 0, title: "Encode the question and the passage, separately", dur: 4.5,
+      text: "Words of the lab's invented language: A1–A3 name topic A, A·d3 is a detail, ′ marks the synonym questions tend to use, f are fillers. Each word has a learned 24-number vector (blue +, orange −). The encoder averages them and scales the result to length 1.",
+      draw(g, p) { const w = (g.W - 36) / 2; vecCol(g, 12, 12, w, qw, Q, "question", g.seg(p, 0, 0.6), "q"); vecCol(g, 24 + w, 12, w, dw, D, "right passage", g.seg(p, 0.3, 1), "d"); } },
+    { how: 1, title: "Score: one dot product per passage", dur: 4,
+      text: `The score is $s=\\mathbf q\\cdot\\mathbf d$, a cosine since both have length 1. Although the question uses synonyms the right passage scores ${cands[0].e && L.fmt(dt(Q.u, cands[0].e), 2)}; a passage of the same topic with another detail gets ${L.fmt(dt(Q.u, cands[1].e), 2)}, other topics ${L.fmt(dt(Q.u, cands[2].e), 2)} and ${L.fmt(dt(Q.u, cands[3].e), 2)}.`,
+      draw(g, p) { const lw = 150, w = g.W * 0.56 - lw, rh = 34, x = 12 + lw, m2 = Math.max(...Q.u.map(Math.abs));
+        g.text(x - 8, 30, "q", { size: 12, bold: true, align: "right" }); g.matrix(x, 22, w, 18, [Q.u], { lo: -m2, hi: m2, diverge: true });
+        cands.forEach((c, k) => { const y = 64 + k * rh, a = g.seg(p, 0.1 + 0.18 * k, 0.3 + 0.18 * k), s = dt(Q.u, c.e); if (a <= 0) return;
+          g.text(x - 8, y + 9, c.lab, { size: 11.5, align: "right", alpha: a, bold: k === 0, max: lw - 10 }); g.matrix(x, y, w, 18, [c.e], { lo: -m2, hi: m2, diverge: true, alpha: a });
+          const bx = x + w + 16, bw = g.W - bx - 50; g.box(bx, y + 1, Math.max(2, bw * Math.max(0, s)), 16, { fill: k === 0 ? "s3" : "ink2", stroke: k === 0 ? "s3" : "ink2", r: 3, lw: 1, alpha: a * 0.85 });
+          g.text(bx + bw * Math.max(0, s) + 6, y + 9, "s = " + L.fmt(s, 2), { size: 11.5, bold: true, align: "left", alpha: a }); });
+        g.text(12, 64 + 4 * rh + 14, "the passages were encoded beforehand; only q is new", { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Training: each question picks its passage from the batch", dur: 5,
+      text: `A batch of 4 question–passage pairs, one per topic. Each row is a softmax over the batch's passages, $p_{ij}\\propto e^{s_{ij}/\\tau}$ with $\\tau=0.1$; the loss is $-\\log p_{ii}$. The push on each score is $p_{ij}-\\mathbb 1[j=i]$ (right): the trained model already gives the diagonal almost everything, so there is little left to learn.`,
+      draw(g, p) { const w = Math.min(230, (g.W - 120) / 2), h = Math.min(170, g.H - 90), x1 = 40, x2 = x1 + w + 60, rl = ["qA", "qB", "qC", "qD"], cl = ["dA", "dB", "dC", "dD"];
+        mat(g, x1, 40, w, h, P4, { lab: "softmax p over the batch", hl: [[0, 0], [1, 1], [2, 2], [3, 3]], cols: cl, rows: rl, u: g.seg(p, 0, 0.4), lo: 0, hi: 1 });
+        mat(g, x2, 40, w, h, Gr4, { lab: "push p − 1[j = i]", diverge: true, cols: cl, rows: rl, u: g.seg(p, 0.45, 0.8), lo: -1, hi: 1, digits: 3 });
+        g.text(x1, 40 + h + 30, `loss of the batch: ${L.fmt(L.mean(P4.map((r, i) => -Math.log(r[i]))), 3)}`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 3, title: "Hard negatives: wrong passages about the same topic", dur: 5,
+      text: `Now each question also meets a passage of its own topic with another detail (columns h). Easy negatives get $p\\approx0$ and an average push of ${easyG.toFixed(4)}: nothing to learn. The hard ones still get ${L.fmt(hardG, 3)} on average, so they carry the training signal.`,
+      draw(g, p) { const w = g.W - 70, h = Math.min(150, g.H - 110), x = 50, rl = ["qA", "qB", "qC", "qD"], cl = ["dA", "dB", "dC", "dD", "hA", "hB", "hC", "hD"];
+        mat(g, x, 40, w, h, Gr8, { lab: "push p − 1[j = i] with hard negatives", diverge: true, cols: cl, rows: rl, hl: [[0, 4], [1, 5], [2, 6], [3, 7]], u: g.seg(p, 0, 0.5), lo: -1, hi: 1, digits: 3 });
+        const y = 40 + h + 34, a = g.seg(p, 0.55, 0.9); g.text(x, y, `easy negatives (other topics): mean |push| ${easyG.toFixed(4)}`, { size: 12, align: "left", alpha: a });
+        g.text(x, y + 20, `hard negatives (same topic, framed): mean |push| ${L.fmt(hardG, 3)}`, { size: 12, bold: true, align: "left", alpha: a }); } },
+    { how: 4, title: "Index once, then encode only the question", dur: 4.5,
+      text: `All ${HOME.length} passages of the trained domain are encoded once and stored (one cell each: 30 topics × 8 details). A question costs one encoder pass and ${HOME.length} dot products. Here the right passage ranks ${ord.indexOf(gold) + 1}${ord.indexOf(gold) ? "" : "st"}; the runners-up are its topic neighbours.`,
+      draw(g, p) { const x = 60, w = g.W - 80, h = Math.min(170, g.H - 110), M = L.range(DET).map((a) => L.range(TOPICS).map((t) => (g.seg(p, 0, 0.5) * (t + 1) / TOPICS > 0 ? sc[t * DET + a] : 0)));
+        const top = ord.slice(0, 3).map((i) => [HOME[i].a, HOME[i].t]); const r = g.matrix(x, 40, w, h, M, { lo: 0, hi: 1, tone: "s1", hl: p > 0.6 ? top : [] });
+        g.text(x + w / 2, 28, "index: score of every passage for the question", { size: 11.5, bold: true }); g.text(x - 6, 40 + h / 2, "detail", { size: 10.5, color: "ink2", align: "right" }); g.text(x + w / 2, 40 + h + 10, "topic", { size: 10.5, color: "ink2" });
+        if (p > 0.65) ord.slice(0, 3).forEach((i, k) => g.text(x, 40 + h + 32 + k * 18, `${k + 1}. topic ${HOME[i].t === 1 ? "A" : HOME[i].t}, detail ${HOME[i].a + 1}${i === gold ? " (the right one)" : ""}: s = ${L.fmt(sc[i], 2)}`, { size: 12, bold: i === gold, align: "left", alpha: g.seg(p, 0.65 + 0.1 * k, 0.8 + 0.1 * k) })); } },
+  ];
+  L.flow({ title: "Watch a bi-encoder run: encode, score, train, index", steps, height: (w) => Math.max(310, Math.min(345, w * 0.5)) });
+})();
 </script>
 </body></html>

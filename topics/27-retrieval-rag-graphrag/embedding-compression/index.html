@@ -165,5 +165,76 @@ function draw() {
 }
 draw();
 setTimeout(() => basis(false), 400); // prepare the other basis in the background
+
+// ---- mechanism flow: one lab query, Matryoshka basis, 64 dims: truncate, int8, sign bits, Hamming search, rescoring ----
+(() => {
+  const B = basis(true), m = 64, C = candidates(B, m), H = hamming(B, m), RS = 4;
+  let q = 0; for (let k = 0; k < Q; k++) { const nn = B.nn[k]; if (!C[k].slice(0, TOP).includes(nn) && C[k].slice(0, TOP * RS).includes(nn)) { q = k; break; } }
+  const nn = B.nn[q], ex = (d) => { let t = 0; for (let i = 0; i < D; i++) t += B.qs[q * D + i] * B.docs[d * D + i]; return t; };
+  const qv = prefixUnit(B.qs, q, m), dv = prefixUnit(B.docs, nn, m), cos64 = L.sum(Array.from(qv, (v, i) => v * dv[i]));
+  const n64 = L.range(N).map((d) => { let s = 0; for (let i = 0; i < m; i++) s += B.docs[d * D + i] ** 2; return Math.sqrt(s); });
+  const lo = L.range(m).map((i) => Math.min(...L.range(N).map((d) => B.docs[d * D + i] / n64[d]))), hi = L.range(m).map((i) => Math.max(...L.range(N).map((d) => B.docs[d * D + i] / n64[d])));
+  const code = (i) => Math.round(((dv[i] - lo[i]) / (hi[i] - lo[i])) * 255), back = (i) => lo[i] + (code(i) / 255) * (hi[i] - lo[i]);
+  const qb = L.range(m).map((i) => B.qs[q * D + i] > 0), db = L.range(m).map((i) => B.docs[nn * D + i] > 0), ham = H[q * N + nn];
+  const hamRank = 1 + L.range(N).filter((d) => H[q * N + d] < ham).length, tie = L.range(N).filter((d) => d !== nn && H[q * N + d] === ham).length, binTop = C[q].slice(0, TOP), cand = C[q].slice(0, TOP * RS);
+  const r = new Float64Array(N).fill(-Infinity); cand.forEach((d) => { let t = 0; for (let i = 0; i < m; i++) t += B.docs[d * D + i] > 0 ? qv[i] : -qv[i]; r[d] = t / Math.sqrt(m); });
+  const resTop = topk(r, TOP, cand.slice().sort((a, b) => a - b)), EXS = L.range(N).map(ex), EXR = new Int32Array(N); L.range(N).sort((a, b) => EXS[b] - EXS[a]).forEach((d, k) => (EXR[d] = k + 1)); const exRank = (d) => EXR[d];
+  const HIT = METHODS.map((mt) => result(B, mt, m).hit);   // binary+rescore uses the slider's depth; the flow assumes 4
+  const vmax = Math.max(...L.range(D).map((i) => Math.abs(B.qs[q * D + i])));
+  const strip = (g, y, row, lab, { keep = D, a = 1 } = {}) => { const x0 = 60, w = g.W - x0 - 12, cw = w / D; g.text(x0 - 6, y + 9, lab, { size: 11, align: "right", bold: true });
+    for (let i = 0; i < D; i++) { const v = row[i], t = v >= 0 ? "s1" : "s2"; g.ctx.fillStyle = g.a(t, Math.min(1, Math.abs(v) / vmax) * 0.9 * (i < keep ? 1 : 0.2) * a); g.ctx.fillRect(x0 + i * cw, y, Math.max(1, cw - 0.3), 18); } };
+  const bits = (g, y, b, lab, { tone = "s1", n = m, diff } = {}) => { const x0 = 60, cw = Math.min(11, (g.W - x0 - 12) / m); g.text(x0 - 6, y + 6, lab, { size: 11, align: "right", bold: true });
+    for (let i = 0; i < n; i++) { const on = b[i], x = x0 + i * cw; g.ctx.fillStyle = diff ? (on ? g.c("bad") : g.a("ink2", 0.12)) : on ? g.c(tone) : g.a("ink2", 0.12); g.ctx.fillRect(x, y, cw - 1.5, 12); }
+    return x0 + m * cw; };
+  const qRow = L.range(D).map((i) => B.qs[q * D + i]), dRow = L.range(D).map((i) => B.docs[nn * D + i]);
+  const list = (g, x, y, ids, title, sc, fmt, a = 1) => { g.text(x, y, title, { size: 11.5, bold: true, align: "left", alpha: a });
+    ids.forEach((d, k) => { const yy = y + 18 + k * 17, on = d === nn; if (on) g.box(x - 4, yy - 8, 230, 16, { tone: "s2", r: 3, alpha: a });
+      g.text(x, yy, `${k + 1}. doc ${d}`, { size: 11, mono: true, align: "left", alpha: a, bold: on }); g.text(x + 100, yy, fmt(sc(d)), { size: 11, mono: true, align: "left", alpha: a, bold: on });
+      g.text(x + 160, yy, "exact #" + exRank(d), { size: 10.5, color: on ? "ink" : "ink2", align: "left", alpha: a, bold: on }); }); };
+  const steps = [
+    { how: 0, title: "Truncate: keep the first 64 of 256 numbers", dur: 4,
+      text: `Query ${q + 1} of the lab (Matryoshka basis: leading dimensions are the reliable ones) and its exact nearest passage, doc ${nn}. Keep 64 dimensions and rescale to length 1: their cosine goes from ${L.fmt(ex(nn), 3)} (all 256) to ${L.fmt(cos64, 3)}. Bytes: 1,024 → 256.`,
+      draw(g, p) { const k = Math.round(g.lerp(D, m, g.seg(p, 0.3, 0.7)));
+        strip(g, 30, qRow, "query", { keep: k }); strip(g, 56, dRow, "doc " + nn, { keep: k });
+        const x0 = 60, w = g.W - 72; g.line([[x0, 84], [x0, 90], [x0 + (w * m) / D, 90], [x0 + (w * m) / D, 84]], { color: "ink", lw: 1.5, alpha: g.seg(p, 0.6, 0.8) });
+        g.text(x0 + (w * m) / D / 2, 102, "kept: first 64", { size: 11.5, bold: true, alpha: g.seg(p, 0.6, 0.8) });
+        g.text(12, 14, "blue = positive, orange = negative coordinate", { size: 11, color: "ink2", align: "left" });
+        g.text(12, 134, `cosine with all 256 dims: ${L.fmt(ex(nn), 3)}   →   first 64, rescaled: ${L.fmt(cos64, 3)}`, { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 1, title: "int8: one byte per number", dur: 4,
+      text: "Each dimension's range over the 2,000 passages is cut into 256 steps, and a value is stored as its step number (0–255). The rounding error is at most half a step, about 0.0016 here: far smaller than the gaps between scores that decide a ranking. 64 bytes per vector.",
+      draw(g, p) { const rows = 6, x0 = 12, y0 = 34, rh = Math.min(34, (g.H - 70) / rows), bx = 230, bw = g.W - bx - 150;
+        g.text(12, 14, `doc ${nn}, first ${rows} of 64 dimensions`, { size: 12, bold: true, align: "left" });
+        L.range(rows).forEach((i) => { const y = y0 + i * rh, a = g.seg(p, 0.05 + 0.12 * i, 0.3 + 0.12 * i); if (a <= 0) return; const X = (v) => bx + ((v - lo[i]) / (hi[i] - lo[i])) * bw;
+          g.text(x0, y + 8, `dim ${i + 1}: x = ${dv[i].toFixed(4)}`, { size: 11.5, mono: true, align: "left", alpha: a });
+          g.line([[bx, y + 8], [bx + bw, y + 8]], { color: "axis", lw: 2, alpha: a }); g.text(bx, y + 20, lo[i].toFixed(2), { size: 10, color: "ink2", alpha: a }); g.text(bx + bw, y + 20, hi[i].toFixed(2), { size: 10, color: "ink2", alpha: a });
+          g.dot(X(dv[i]), y + 8, 5, { tone: "s3", alpha: a }); g.text(bx + bw + 12, y + 8, `code ${code(i)} → ${back(i).toFixed(4)}`, { size: 11.5, mono: true, align: "left", alpha: g.seg(p, 0.3 + 0.1 * i, 0.5 + 0.1 * i), max: 140 }); });
+        g.text(12, g.H - 14, `largest error over all 64 dims: ${Math.max(...L.range(m).map((i) => Math.abs(back(i) - dv[i]))).toFixed(4)}`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Binary: keep only the sign, compare by Hamming distance", dur: 4.5,
+      text: `Each of the 64 numbers becomes one bit, 1 if positive: 8 bytes per vector. Query and passage disagree in ${ham} of 64 bits (XOR, then count). That estimates the angle: $\\cos(\\pi\\cdot${ham}/64)=${L.fmt(Math.cos((Math.PI * ham) / m), 3)}$, against ${L.fmt(cos64, 3)} for the float vectors.`,
+      draw(g, p) { g.text(12, 14, "sign bits of the first 64 dimensions (filled = 1)", { size: 12, bold: true, align: "left" });
+        const n = Math.round(m * g.seg(p, 0, 0.4)); bits(g, 34, qb, "query", { n }); bits(g, 56, db, "doc " + nn, { n, tone: "s3" });
+        const a = g.seg(p, 0.45, 0.7); if (a > 0) bits(g, 84, qb.map((b, i) => b !== db[i]), "XOR", { n: Math.round(m * a), diff: true });
+        g.text(60, 118, `Hamming distance = ${ham} of 64 bits`, { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.85) });
+        g.text(60, 140, `estimated cosine cos(π · ${ham}/64) = ${L.fmt(Math.cos((Math.PI * ham) / m), 3)}   (float, 64 dims: ${L.fmt(cos64, 3)})`, { size: 12, align: "left", alpha: g.seg(p, 0.8, 1), max: g.W - 72 }); } },
+    { how: 2, title: "Search all 2,000 passages by Hamming distance", dur: 4,
+      text: `Counting bits is one instruction per 64 dimensions, so all 2,000 passages are scored at once. The crude scores tie: the exact neighbour, doc ${nn}, shares ${ham} bits with ${tie} other passages, and the ties push it out of the binary top 10.`,
+      draw(g, p) { list(g, 12, 18, binTop.slice(0, Math.ceil(TOP * g.seg(p, 0, 0.7))), "binary top 10 (Hamming distance)", (d) => H[q * N + d], (v) => v + " bits");
+        const a = g.seg(p, 0.75, 0.95), x = Math.min(270, g.W * 0.5), y = 60; if (a > 0) { g.box(x, y, Math.min(260, g.W - x - 12), 48, { tone: "s2", alpha: a, r: 6 });
+          g.text(x + 10, y + 14, `exact neighbour: doc ${nn}`, { size: 12, bold: true, align: "left", alpha: a }); g.text(x + 10, y + 34, `${ham} bits: ${hamRank - 1} closer, ${tie} tied`, { size: 12, align: "left", alpha: a }); } } },
+    { how: 3, title: "Rescore the 40 best binary hits with the float query", dur: 4.5,
+      text: `Take the ${TOP * RS} best binary candidates and score them again, now with the float query against the passages' signs: $\\mathbf q\\cdot\\text{sign}(\\mathbf d)/\\sqrt{64}$. That only reads 40 short vectors. Doc ${nn} moves up to place ${resTop.indexOf(nn) + 1}, back in the top 10.`,
+      draw(g, p) { const a = g.seg(p, 0, 0.3), b = g.seg(p, 0.35, 0.9); list(g, 12, 18, binTop, "before: binary top 10", (d) => H[q * N + d], (v) => v + " bits", 1 - 0.6 * b);
+        const x = Math.max(12, g.W - 250); if (b > 0) list(g, x, 18, resTop.slice(0, Math.ceil(TOP * b)), `after: rescored from top ${TOP * RS}`, (d) => r[d], (v) => v.toFixed(3));
+        g.text(12, g.H - 14, `doc ${nn}: outside the binary top 10 → place ${resTop.indexOf(nn) + 1}`, { size: 12.5, bold: true, align: "left", alpha: g.seg(p, 0.85, 1), color: "s2" }); } },
+    { how: 4, title: "Measure: how many exact neighbours survive", dur: 4,
+      text: `Over the lab's 100 queries at 64 dimensions: the share whose exact nearest passage is in the top 10. Pick the smallest format that is still good enough for your own queries. Rescoring here uses the top ${10 * ui.v.rescore} binary candidates.`,
+      draw(g, p) { const x0 = 150, w = g.W - x0 - 90, rh = Math.min(44, (g.H - 50) / 4);
+        METHODS.forEach((mt, j) => { const y = 30 + j * rh, a = g.seg(p, j * 0.15, j * 0.15 + 0.35), v = HIT[j] * a;
+          g.text(x0 - 8, y + 11, mt, { size: 12, align: "right", bold: true }); g.text(x0 - 8, y + 26, `${L.fmt(bytes(mt, m), 0)} bytes`, { size: 10.5, align: "right", color: "ink2" });
+          g.box(x0, y + 2, Math.max(2, w * v), 22, { fill: MCOL[j], stroke: MCOL[j], r: 3, lw: 1, alpha: 0.85 }); g.text(x0 + w * v + 6, y + 13, L.pct(v, 0), { size: 12, bold: true, align: "left" }); });
+        g.text(12, 12, "exact neighbour in the top 10, 64 dims, 100 queries", { size: 12, bold: true, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch an embedding shrink: truncate, quantize, binarize, rescore", steps, height: (w) => Math.max(280, Math.min(320, w * 0.45)) });
+})();
 </script>
 </body></html>

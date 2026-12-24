@@ -107,5 +107,64 @@ function draw() {
   if (!counts) document.getElementById("out").textContent = d.c.prompt + " …";
 }
 draw();
+
+// ---- mechanism flow: one decoding step on the lab's "Once upon a time" logits, with T = 0.7, top-k 8, top-p 0.8 ----
+(() => {
+  const C = CTX.story, n = C.toks.length, TT = 0.7, K = 8, PP = 0.8;
+  const p1 = L.softmax(C.z, 1), pT = L.softmax(C.z, TT), ord = L.range(n).sort((a, b) => pT[b] - pT[a]);
+  const kK = ord.slice(0, K), massK = L.sum(kK.map((i) => pT[i])), cumK = []; let s = 0; kK.forEach((i) => { s += pT[i]; cumK.push(s / massK); });
+  const kP = []; s = 0; for (const i of kK) { if (s >= PP * massK - 1e-12) break; kP.push(i); s += pT[i]; }   // same rule as the lab's dists()
+  const keep = new Set(kP), Z = L.sum(kP.map((i) => pT[i])), q = L.range(n).map((i) => (keep.has(i) ? pT[i] / Z : 0));
+  const R = L.Random(7), U = [0.62, R.u(), R.u(), R.u()], pick = (u) => { let c = 0; for (const i of kP) { c += q[i]; if (u < c) return i; } return kP[kP.length - 1]; }, picks = U.map(pick);
+  const pc = (v) => L.pct(v, 0), rank = (i) => ord.indexOf(i), tok = (i) => `“${C.toks[i]}”`;
+  const G = (g) => { const top = 48, rh = Math.min(19, (g.H - top - 74) / n), bw = g.W * 0.46; return { top, rh, lx: 96, bx: 104, bw, cx: 104 + bw + 62, Y: (r) => top + (r + 0.5) * rh, yb: top + n * rh + 18 }; };
+  const head = (g, extra, a = 1) => { g.text(12, 14, `“${C.prompt}`, { size: 13, align: "left", bold: true }); g.font(13, true);
+    const w = g.ctx.measureText(`“${C.prompt}`).width; g.text(16 + w, 14, extra ? extra + "”" : "…”", { size: 13, align: "left", bold: true, color: extra ? "s7" : "ink2", alpha: extra ? a : 1 });
+    g.text(g.W - 12, 14, `T = ${TT} · top-k ${K} · top-p ${PP}`, { size: 11.5, align: "right", color: "ink2" }); };
+  const rows = (g, vals, max, { toneOf = () => "s1", dim = () => false, num, u = 1, hl = -1 } = {}) => { const Q = G(g);
+    ord.forEach((i, r) => { const y = Q.Y(r), d = dim(i), w = Math.max(1, (vals[i] / max) * Q.bw * u);
+      g.text(Q.lx, y, C.toks[i], { size: 11.5, align: "right", bold: i === hl, alpha: d ? 0.45 : 1 });
+      g.box(Q.bx, y - Q.rh * 0.36, w, Q.rh * 0.72, { fill: toneOf(i), stroke: toneOf(i), r: 2, lw: 1, alpha: d ? 0.5 : 0.9, glow: i === hl ? 1 : 0 });
+      if (num) g.text(Q.bx + w + 5, y, num(i), { size: 10.5, align: "left", color: "ink2", mono: true, alpha: d ? 0.5 : 1 }); }); };
+  const cut = (g, r, lab, a = 1) => { const Q = G(g), y = Q.top + r * Q.rh; g.line([[Q.bx - 90, y], [g.W - 12, y]], { color: "bad", lw: 1.5, dash: [5, 4], alpha: a }); g.text(g.W - 12, y - 7, lab, { size: 11, align: "right", color: "bad", bold: true, alpha: a }); };
+  const band = (g, us, a = 1) => { const Q = G(g), x0 = Q.bx, w = g.W - 12 - x0, y = Q.yb, h = 18; let c = 0;
+    g.text(Q.lx, y + h / 2, "draw u:", { size: 11, align: "right", color: "ink2", alpha: a });
+    kP.forEach((i, k) => { const x = x0 + c * w, ww = q[i] * w; g.box(x, y, ww, h, { fill: k % 2 ? "s7" : g.a("s7", 0.55), stroke: "surface", r: 2, lw: 1, alpha: a });
+      if (ww > 40) g.text(x + ww / 2, y + h / 2, C.toks[i], { size: 10.5, color: "ink", alpha: a, max: ww - 4 }); c += q[i]; });
+    us.forEach(([u, al, lab]) => { if (al <= 0) return; const x = x0 + u * w; g.arrow(x, y - 20, x, y - 1, { color: "ink", alpha: al, head: 6 }); g.text(x, y + h + 10, lab, { size: 10.5, bold: true, alpha: al }); }); };
+  const steps = [
+    { how: 0, title: "The model's logits for the next token", dur: 3,
+      text: "The lab's hand-made logits for “Once upon a time, there was a …”: 16 candidates, from 5.0 for “little” down to 2.7. Logits are scores, not probabilities: any real numbers, they need not add up to anything.",
+      draw(g, p) { head(g); rows(g, C.z, 5.2, { toneOf: () => "ink2", num: (i) => L.fmt(C.z[i], 1), u: g.seg(p, 0, 0.7) }); } },
+    { how: 0, title: "Divide by T = 0.7, then softmax", dur: 4,
+      text: `Each logit is divided by $T=0.7$ and turned into a probability, $p_i=e^{z_i/T}/\\sum_j e^{z_j/T}$. A temperature below 1 stretches the gaps: “little” rises from ${pc(p1[0])} (at $T=1$) to ${pc(pT[0])}, and the tail shrinks.`,
+      draw(g, p) { head(g); const u = g.seg(p, 0.2, 0.75), v = L.range(n).map((i) => g.lerp(p1[i], pT[i], u));
+        rows(g, v, pT[ord[0]] * 1.05, { num: (i) => L.pct(v[i], 1) }); } },
+    { how: 1, title: "Top-k: keep the 8 most likely", dur: 3.5,
+      text: `Top-k keeps the ${K} most likely tokens and drops the other ${n - K}, which together held ${pc(1 - massK)} of the probability.`,
+      draw(g, p) { head(g); const u = g.seg(p, 0.2, 0.6);
+        rows(g, pT, pT[ord[0]] * 1.05, { toneOf: (i) => (rank(i) >= K && u > 0.5 ? "grid" : "s1"), dim: (i) => rank(i) >= K && u > 0.5, num: (i) => L.pct(pT[i], 1) });
+        cut(g, K, `k = ${K}`, u); g.text(G(g).cx + 40, G(g).Y(K + 3), `${pc(1 - massK)} dropped`, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.6, 0.85) }); } },
+    { how: 1, title: "Top-p: add up until 80% is reached", dur: 4.5,
+      text: `Top-p works on the 8 that are left, rescaled to 100%: their shares are added from the top until the running total reaches 80%. That happens after ${kP.length} tokens (${pc(cumK[kP.length - 1])}), so the last ${K - kP.length} of the 8 are cut too.`,
+      draw(g, p) { head(g); const Q = G(g), m = Math.floor(g.seg(p, 0.05, 0.65) * (K + 0.99)), u = g.seg(p, 0.65, 0.85);
+        rows(g, pT, pT[ord[0]] * 1.05, { toneOf: (i) => (rank(i) >= K || (u > 0.5 && !keep.has(i)) ? "grid" : "s1"), dim: (i) => rank(i) >= K || (u > 0.5 && !keep.has(i)), num: (i) => L.pct(pT[i], 1) });
+        cut(g, K, "", 0.35);
+        g.text(Q.cx + 22, Q.top - 8, "running total", { size: 10.5, color: "ink2" });
+        kK.slice(0, m).forEach((i, r) => g.text(Q.cx + 22, Q.Y(r), pc(cumK[r]), { size: 11.5, mono: true, bold: r === kP.length - 1, color: r < kP.length ? "ink" : "ink2" }));
+        cut(g, kP.length, `p = ${PP}`, u); } },
+    { how: 2, title: "Renormalize and draw at random", dur: 4.5,
+      text: `The ${kP.length} survivors held ${pc(Z)}; dividing by that makes them add up to 1 again (purple bars). A random number $u=0.62$ falls into the band of ${tok(picks[0])}: that is the next token.`,
+      draw(g, p) { head(g); const u = g.seg(p, 0, 0.4), a = g.seg(p, 0.4, 0.6), b = g.seg(p, 0.6, 0.85);
+        rows(g, L.range(n).map((i) => g.lerp(pT[i], q[i], u)), q[ord[0]] * 1.05, { toneOf: (i) => (keep.has(i) ? (u > 0.5 ? "s7" : "s1") : "grid"), dim: (i) => !keep.has(i), num: (i) => (keep.has(i) ? L.pct(g.lerp(pT[i], q[i], u), 1) : ""), hl: b >= 1 ? picks[0] : -1 });
+        band(g, [[U[0], b, "u = 0.62"]], a); } },
+    { how: 3, title: "Append it and repeat", dur: 4,
+      text: `${tok(picks[0])} is appended and the model runs again on the longer text, giving new logits (the lab has hand-made logits for this one step only). Drawing again here with other random numbers gives ${tok(picks[1])}, ${tok(picks[2])}, ${tok(picks[3])}: the variety of sampled text.`,
+      draw(g, p) { head(g, C.toks[picks[0]], g.seg(p, 0, 0.3));
+        rows(g, q, q[ord[0]] * 1.05, { toneOf: (i) => (keep.has(i) ? "s7" : "grid"), dim: (i) => !keep.has(i), num: (i) => (keep.has(i) ? L.pct(q[i], 1) : ""), hl: picks[0] });
+        band(g, [[U[0], 1, "1"], ...[1, 2, 3].map((k) => [U[k], g.seg(p, 0.25 + 0.2 * k, 0.4 + 0.2 * k), String(k + 1)])]); } },
+  ];
+  L.flow({ title: "Watch sampling run: temperature, top-k, top-p, draw", steps, height: (w) => Math.max(370, Math.min(430, w * 0.62)) });
+})();
 </script>
 </body></html>

@@ -113,5 +113,63 @@ function draw() {
   L.readout("#ro", { "tokens in prompt": `${m} of ${NT}`, "correct: no compression": L.pct(C.trunc[0], 0), [`at ${RATIOS[i]}×: truncate`]: L.pct(C.trunc[i], 0), "surprisal": L.pct(C.ling[i], 0), "question-aware": L.pct(C.qa[i], 0), "extract": L.pct(C.ext[i], 0) });
 }
 draw();
+
+// ---- mechanism flow: four retrieved passages of our own, compressed 2× in three ways, then reordered ----
+(() => {
+  const QS_ = "How long is the ferry crossing to Saro?";
+  const PS = [["The ferry to Saro leaves from the north pier every hour.", 0.71, 0.55], ["The island of Saro is known for its salt festival and its tram.", 0.64, 0.15],
+    ["In calm weather the crossing takes twenty minutes, in a storm much longer.", 0.58, 0.9], ["Tickets for the ferry are sold on board by the steward.", 0.4, 0.35]];   // text, retriever score, reranker relevance (hand-set)
+  const KEYW = new Set(["crossing", "takes", "twenty", "minutes"]), PRIOR = { the: 6, a: 4, of: 3, to: 3, in: 3, is: 2, and: 2, for: 2, its: 2, on: 2, are: 2, by: 2, from: 2, every: 1, much: 1 };
+  const T = []; PS.forEach(([s], p) => s.split(" ").forEach((w) => T.push({ w, p, k: w.toLowerCase().replace(/[^a-z]/g, "") })));
+  const cnt = {}; T.forEach((t) => (cnt[t.k] = (cnt[t.k] || 0) + 1)); const tot = T.length + L.sum(Object.values(PRIOR));
+  T.forEach((t) => (t.s = -Math.log2((cnt[t.k] + (PRIOR[t.k] || 0)) / tot) + 0.01 * t.k.length));   // unigram surprisal, longer word wins a tie
+  const N = T.length, M = Math.round(N / 2), smax = Math.max(...T.map((t) => t.s));
+  const keepTop = (sc) => { const o = L.range(N).sort((a, b) => sc(T[b]) - sc(T[a])), k = new Set(o.slice(0, M)); return T.map((_, i) => k.has(i)); };
+  const kLing = keepTop((t) => t.s), kQa = keepTop((t) => t.s / smax + 1.2 * PS[t.p][2]);
+  const byRel = L.range(4).sort((a, b) => PS[b][2] - PS[a][2]), extP = new Set(); let used = 0;
+  for (const p of byRel) { const n = T.filter((t) => t.p === p).length; if (used + n <= M) { extP.add(p); used += n; } }
+  const kExt = T.map((t) => extP.has(t.p)), nk = (k) => k.filter(Boolean).length, keyK = (k) => T.filter((t, i) => k[i] && KEYW.has(t.k)).length;
+  const ends = (() => { const a = [], b = []; byRel.forEach((p, i) => (i % 2 ? b : a).push(p)); return a.concat(b.reverse()); })();
+  const len = (p) => T.filter((t) => t.p === p).length, uOf = (ord) => { let b = 0; for (const p of ord) { if (p === 2) break; b += len(p); } return b / (N - 1); };
+  const att = (u) => 1 - 0.4 * 4 * u * (1 - u), u0 = uOf([0, 1, 2, 3]), u1 = uOf(ends);
+  const G = (g) => ({ x0: 70, y0: 38, rh: 42, fs: g.W < 640 ? 10.5 : 12, pad: g.W < 640 ? 6 : 8, gap: g.W < 640 ? 3 : 4 });
+  const rows = (g, keep, { order = [0, 1, 2, 3], from, u = 1, tone = "s1", bars = 0, rel = 0 } = {}) => { const q = G(g);
+    order.forEach((p, r) => { const r0 = from ? from.indexOf(p) : r, y = q.y0 + g.lerp(r0, r, from ? u : 1) * q.rh;
+      g.text(8, y + 10, `#${p + 1}`, { size: 11.5, bold: true, align: "left", color: p === 2 ? "s2" : "ink" }); g.text(30, y + 10, PS[p][1].toFixed(2), { size: 10.5, align: "left", color: "ink2", mono: true });
+      if (rel > 0) g.text(8, y + 30, `r = ${PS[p][2].toFixed(2)}`, { size: 10.5, align: "left", color: "s1", bold: true, alpha: rel });
+      let x = q.x0; T.forEach((t, i) => { if (t.p !== p) return; g.font(q.fs, true); const w = g.ctx.measureText(t.w).width + q.pad, kp = keep ? keep[i] : true, cut = keep && !kp ? u : 0, key = KEYW.has(t.k);
+        g.box(x, y, w, 20, { tone: cut > 0.5 ? null : tone, text: t.w, size: q.fs, alpha: 1 - 0.65 * cut, stroke: key ? "ink" : cut > 0.5 ? "axis" : tone, lw: key ? 2 : 1.2 });
+        if (cut > 0) g.line([[x + 3, y + 10], [x + 3 + (w - 6) * cut, y + 10]], { color: "ink", lw: 1.4, alpha: 0.7 });
+        if (bars > 0) { const bh = 12 * (t.s / smax) * bars; g.box(x + w / 2 - 4, y + 36 - bh, 8, Math.max(1, bh), { fill: "s2", stroke: "s2", r: 1, lw: 1, alpha: 0.8 }); }
+        x += w + q.gap; }); }); };
+  const summary = (g, keep, a = 1) => { const y = G(g).y0 + 4 * G(g).rh + 8;
+    g.text(12, y, keep ? `kept ${nk(keep)} of ${N} words (ratio ${L.fmt(N / nk(keep), 1)}×) · answer words kept: ${keyK(keep)} of 4` : `${N} words · budget at ratio 2×: ${M} words`, { size: 12.5, bold: true, align: "left", alpha: a, max: g.W - 24 });
+    if (keep) { g.text(12, y + 22, "what the LLM reads:", { size: 11, color: "ink2", align: "left", alpha: a }); g.wrap(12, y + 32, T.filter((_, i) => keep[i]).map((t) => t.w).join(" "), g.W - 24, { size: 12, maxLines: 3, alpha: a }); } };
+  const head = (g, s) => { g.text(12, 12, `“${QS_}”`, { size: 12.5, bold: true, align: "left" }); g.text(g.W - 12, 12, s, { size: 11.5, color: "ink2", align: "right" }); };
+  const steps = [
+    { how: 0, title: "Four retrieved passages and a budget", dur: 3.5,
+      text: `Our own example (the lab uses abstract tokens). The retriever returns four passages with its scores; the answer is in passage #3, ranked third. Framed words carry the answer. Budget: ratio 2×, so ${M} of the ${N} words may stay.`,
+      draw(g, p) { head(g, "retriever order"); rows(g, null, { order: [0, 1, 2, 3].filter((_, k) => g.seg(p, k * 0.15, k * 0.15 + 0.2) > 0), tone: "ink2" }); summary(g, null, g.seg(p, 0.7, 0.9)); } },
+    { how: 1, title: "Surprisal pruning: drop the predictable words", dur: 4.5,
+      text: `A small model scores every word by its surprisal $-\\log p$ (here a unigram model of these passages stands in for it; bars). The ${M} most surprising stay. Function words and the repeated “Saro” go first, while “festival”, “tram” and “steward” stay: the pruner never saw the question.`,
+      draw(g, p) { head(g, "LLMLingua-style"); rows(g, kLing, { tone: "s2", bars: g.seg(p, 0, 0.35), u: g.seg(p, 0.4, 0.75) }); summary(g, kLing, g.seg(p, 0.75, 0.95)); } },
+    { how: 2, title: "Question-aware: rank passages first, then prune", dur: 4.5,
+      text: `A reranker scores each passage against the question ($r$, set by hand here). The word score becomes surprisal plus $\\beta\\cdot r$, so the tram and salt festival of passage #2 drop out and all answer words survive.`,
+      draw(g, p) { head(g, "LongLLMLingua-style"); rows(g, kQa, { tone: "s1", rel: g.seg(p, 0, 0.3), u: g.seg(p, 0.35, 0.75) }); summary(g, kQa, g.seg(p, 0.75, 0.95)); } },
+    { how: 3, title: "Extractive: keep whole sentences that help", dur: 4,
+      text: `A trained compressor judges whole sentences instead of words and keeps the most useful ones that fit: #3 and #1, ${nk(kExt)} words. No sentence is torn apart, so the result reads well; a passage that does not help disappears completely.`,
+      draw(g, p) { head(g, "RECOMP-style"); rows(g, kExt, { tone: "s3", rel: 1, u: g.seg(p, 0.15, 0.6) }); summary(g, kExt, g.seg(p, 0.65, 0.9)); } },
+    { how: 4, title: "Reorder: best passages to the start and the end", dur: 4.5,
+      text: `Models read the middle worst. In the retriever's order the answer starts at ${L.pct(u0, 0)} of the prompt, where the lab's reader (dip $m=0.4$) keeps ${L.pct(att(u0), 0)} of its attention. Alternating by relevance puts #3 first and #1 last: ${L.pct(att(u1), 0)}.`,
+      draw(g, p) { head(g, "best at both ends"); const u = g.seg(p, 0.1, 0.55); rows(g, null, { order: ends, from: [0, 1, 2, 3], u, tone: "ink2", rel: 1 });
+        const q = G(g), y = q.y0 + 4 * q.rh + 10, h = g.H - y - 30, x0 = 60, w = Math.min(320, g.W - 80);
+        if (h > 30) { const pts = L.range(41).map((k) => [x0 + (k / 40) * w, y + h - (att(k / 40) - 0.5) / 0.5 * h]); g.line(pts, { color: "ink2", lw: 2 });
+          g.text(x0 - 6, y, "100%", { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 6, y + h, "50%", { size: 10.5, color: "ink2", align: "right" });
+          g.text(x0, y + h + 12, "start", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w, y + h + 12, "end of prompt", { size: 10.5, color: "ink2", align: "right" });
+          const uu = g.lerp(u0, u1, u), P = [x0 + uu * w, y + h - (att(uu) - 0.5) / 0.5 * h]; g.dot(P[0], P[1], 7, { tone: "s2" }); g.text(P[0] + 12, P[1] + (u > 0.5 ? 10 : -2), `answer #3: ${L.pct(att(uu), 0)}`, { size: 11.5, bold: true, align: "left" });
+          g.text(x0 + w + 20, y + h / 2, "attention by position", { size: 11, color: "ink2", align: "left", max: g.W - x0 - w - 30 }); } } },
+  ];
+  L.flow({ title: "Watch context compression run: prune, extract, reorder", steps, height: (w) => Math.max(360, Math.min(420, w * 0.6)) });
+})();
 </script>
 </body></html>
