@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safe RL &amp; constrained MDPs: rewards under a cost budget</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="safe-rl" data-noterms="hazard, pose">
+<div class="layout">
+<article class="lesson">
+  <div class="intuition"><b>The intuition</b>
+    <p>A delivery robot should be fast, but it must not bump into people more than, say, once in a thousand trips. You could fold the bumps into the reward as a penalty, but how big? Too small and the robot keeps bumping; too big and it hides in a corner. A <b>constrained MDP</b> separates the two: maximise reward <i>subject to</i> the expected cost staying under a budget you can state in plain units.</p>
+    <p>The standard way to solve it is to let a price find itself. Each unit of cost is charged at a price $\lambda$, a Lagrange multiplier. Whenever the agent goes over budget the price goes up; when it is safely under, the price goes down. It works like a thermostat, and like a badly tuned thermostat it overshoots. The price lags behind the behaviour, the behaviour lags behind the price, and the two chase each other in circles. During that chase the agent breaks its budget again and again, which matters when training happens in the real world.</p>
+    <div class="how-title">How it works, step by step</div>
+    <ol class="how">
+      <li><b>Pose it:</b> a reward $r$, a cost $c$ (here: 1 for every step on a hazard), and a budget $d$ on the expected discounted cost per episode.</li>
+      <li><b>Evaluate</b> the current policy: its reward $J_r$ and its cost $J_c$, plus action values $Q_r$ and $Q_c$ for every state.</li>
+      <li><b>Price the cost:</b> score every action by $Q_r-\lambda Q_c$, reward minus the current price times cost.</li>
+      <li><b>Improve the policy</b> towards actions with a high score (a policy-gradient or soft policy-iteration step).</li>
+      <li><b>Update the price:</b> $\lambda\leftarrow\max\big(0,\ \lambda+\eta_\lambda(J_c-d)\big)$: up when over budget, down when under.</li>
+      <li><b>Repeat.</b> The two updates chase each other: overshoot, oscillation and budget violations during training. A slow price, a proportional term (PI control) or a trust-region method such as CPO calms them.</li>
+    </ol>
+  </div>
+  <h2>Constrained MDPs (1999) → constrained policy optimization (2017) → PID Lagrangian (2020)</h2>
+  <p><r-n n="Eitan Altman">A researcher</r-n> wrote the standard theory of constrained Markov decision processes in 1999. Written in terms of how often each state and action is visited, the problem is a linear program. It has an optimal policy that may need to <i>randomise</i>, and its Lagrangian has no duality gap. Deep RL brought the question back for robots and agents that learn by trial. <r-n n="Joshua Achiam et al.">Researchers</r-n> proposed Constrained Policy Optimization (CPO) in 2017, a trust-region method in the style of <a href="../../17-reinforcement-learning/trpo/index.html">TRPO</a> that keeps each update approximately inside the constraint. <r-n n="Alex Ray, Joshua Achiam and Dario Amodei">Researchers</r-n> released the Safety Gym benchmark in 2019 and found the simple Lagrangian versions of PPO and TRPO surprisingly hard to beat. <r-n n="Adam Stooke, Joshua Achiam and Pieter Abbeel">Researchers</r-n> showed in 2020 that the Lagrange multiplier update is an integral controller. Adding proportional and derivative terms (a PID Lagrangian) cut the oscillations and the violations during training. Related ideas: penalty-based <a href="../../17-reinforcement-learning/reward-shaping/index.html">reward shaping</a>, shields that block unsafe actions outright, and the duality theory behind it all on <a href="../../04-numerical-methods-optimization/lagrange-kkt/index.html">Lagrange multipliers &amp; KKT</a>.</p>
+  $$\max_\pi\ J_r(\pi)=\mathbb E_\pi\Big[\sum_{t\ge0}\gamma^t r_t\Big]\qquad\text{subject to}\qquad J_c(\pi)=\mathbb E_\pi\Big[\sum_{t\ge0}\gamma^t c_t\Big]\le d$$
+  <span class="fx"><b>In words:</b> Two returns of the same policy, one for reward and one for cost, and a hard limit on the second. The budget is in the cost's own units ("at most 0.2 discounted hazard steps per episode"), which is easier to set than a penalty weight. The best policy can be random at a few states: if the short route costs too much and the long route is too cautious, the best mix takes the short route only part of the time. Then the constraint is met exactly.<span class="sym">$\pi$ — the policy; $r_t, c_t$ — reward and cost at step $t$; $\gamma$ — discount (0.95 in the lab); $d$ — cost budget</span></span>
+  $$\mathcal L(\pi,\lambda)=J_r(\pi)-\lambda\big(J_c(\pi)-d\big),\qquad \max_\pi\ \min_{\lambda\ge 0}\ \mathcal L(\pi,\lambda)$$
+  <span class="fx"><b>In words:</b> The Lagrangian turns the constraint into a price. For a fixed $\lambda$ it is an ordinary RL problem with reward $r-\lambda c$. The outer game is a saddle point. The policy-maker wants a high $\mathcal L$, and the price-setter makes it as low as it can: any violation would be priced at "infinite" $\lambda$. At the solution either the constraint is slack and $\lambda=0$, or it is tight and $\lambda$ is the exchange rate between the last bit of reward and the last bit of cost.<span class="sym">$\lambda$ — Lagrange multiplier, the price of one unit of cost; $\mathcal L$ — Lagrangian</span></span>
+  $$\lambda_{k+1}=\big[\lambda_k+\eta_\lambda\,e_k\big]_+\quad\text{(Lagrangian)},\qquad \lambda_{k+1}=\big[K_P\,e_k+I_k\big]_+,\ \ I_k=\big[I_{k-1}+\eta_\lambda e_k\big]_+\quad\text{(PI)},\qquad e_k=J_c(\pi_k)-d$$
+  <span class="fx"><b>In words:</b> Dual ascent raises the price by an amount proportional to the current violation and never lets it go negative. That is an integral controller: $\lambda$ is the running sum of all past violations. Integral control alone overshoots: after a long violation the price is far too high, and the agent turns over-cautious until the excess drains away (windup). The proportional term $K_P e_k$ reacts to the violation <i>now</i>, the way a thermostat with a proportional setting does, and damps the swings.<span class="sym">$\eta_\lambda$ — multiplier learning rate; $K_P$ — proportional gain; $I_k$ — integral of past violations; $[x]_+=\max(0,x)$</span></span>
+  $$\theta_{k+1}=\arg\max_\theta\ g^\top(\theta-\theta_k)\ \ \text{s.t.}\ \ J_c(\theta_k)+b^\top(\theta-\theta_k)\le d,\quad \tfrac12(\theta-\theta_k)^\top H(\theta-\theta_k)\le\delta$$
+  <span class="fx"><b>In words:</b> CPO avoids the price chase: every update solves a small constrained problem. It moves the policy parameters in the direction that improves reward the most ($g$), within a trust region measured by the Fisher matrix $H$, while a linear forecast of the cost ($b$) stays under budget. If the current policy is already infeasible, CPO takes a pure cost-reducing step instead. The approximations are only accurate for small steps, so CPO too can violate the budget a little.<span class="sym">$g, b$ — gradients of reward and cost returns; $H$ — Fisher information matrix (KL curvature); $\delta$ — trust-region size</span></span>
+  <h2>Pitfalls</h2>
+  <ul>
+    <li><b>Constraints in expectation, not per episode.</b> $J_c\le d$ allows rare disasters as long as the average is fine. For hard safety you need per-step constraints, risk measures such as CVaR, or a shield that forbids unsafe actions.</li>
+    <li><b>Violations during training.</b> The agent learns where the hazards are by hitting them. Primal-dual methods guarantee nothing about the path, only (at best) about the end point. Use simulators, safe initial policies, or conservative exploration when hits are expensive.</li>
+    <li><b>A budget of zero</b> is usually out of reach for a stochastic learner even when it is feasible: the cost never quite reaches 0, so $\lambda$ grows without bound and swamps the reward signal.</li>
+    <li><b>A hand-picked fixed penalty</b> is a guess that holds for one budget, one environment and one stage of training. The Lagrangian finds the right price, but only after a while.</li>
+  </ul>
+  <p><b>About the data.</b> The lab is a tiny exact simulation, not sampled episodes. The 5×8 grid has a goal (reward 1, episode ends) and six hazard cells (cost 1 per step on one). Moves slip sideways with probability 0.2, and γ = 0.95. The short route along the bottom passes the hazards, the long route goes over the top. Every iteration evaluates the current policy exactly (two 40×40 linear systems). The soft action values move 10% of the way toward $Q_r-\lambda Q_c$, and the policy is their softmax with temperature 0.01. The best possible reward for each budget (dashed blue) was computed once, offline, by linear programming over visit frequencies. Training starts from a uniformly random policy and runs 300 iterations.</p>
+  <div class="callout try"><b>Try this</b>
+    <ul>
+      <li>At the defaults (Lagrangian, η_λ = 10, budget 0.2) the random first policy costs 3.07 per episode, so λ jumps to 53.4 within two iterations. The agent turns over-cautious and λ needs until iteration 30 to drain below 2. At iteration 40 its cost is 0.000 but its reward only 0.122. Then λ swings between 0 and 1.8 about every 17 iterations, and the cost swings with it. 39% of all iterations are over budget and the worst cost after iteration 50 is 0.261. Only the averages over the last 100 iterations sit near the budget: cost 0.197, reward 0.410, against 0.440 for the best possible policy.</li>
+      <li>Lower η_λ to 0.5. The windup is small (peak λ 2.7) and the run settles at λ = 0.75, cost 0.200, reward 0.415, with a slow ripple of about 70 iterations. At η_λ = 2 the swings take about 30 iterations, and λ still moves between 0.55 and 0.87 after iteration 100.</li>
+      <li>Switch to PI-Lagrangian with K_P = 20 (η_λ = 10). It reaches the same end point (λ = 0.75, cost 0.200, reward 0.415). After iteration 100 λ stays between 0.73 and 0.76, and only 5% of the iterations are over budget instead of 39%.</li>
+      <li>Try a fixed penalty. λ = 0.5 leaves the cost at 0.329, far over budget. λ = 1 is safe (0.164) and earns 0.384, and λ = 1.5 gives up 40% of the reward (0.247 against 0.415). Now set the budget to 0 with the Lagrangian. A careful deterministic policy could reach the goal without ever touching a hazard (reward 0.174), but a soft policy always keeps a sliver of risk. So λ keeps climbing (62 at iteration 300).</li>
+    </ul>
+  </div>
+  <div class="refs">References: <r-n n="E. Altman">a researcher</r-n>, <i>Constrained Markov Decision Processes</i> (Chapman &amp; Hall/CRC, 1999); <r-n n="J. Achiam, D. Held, A. Tamar & P. Abbeel">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1705.10528" target="_blank" rel="noopener">Constrained policy optimization</a>" (ICML, 2017); <r-n n="A. Ray, J. Achiam & D. Amodei">researchers</r-n>, "Benchmarking safe exploration in deep reinforcement learning" (OpenAI, 2019); <r-n n="A. Stooke, J. Achiam & P. Abbeel">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2007.03964" target="_blank" rel="noopener">Responsive safety in reinforcement learning by PID Lagrangian methods</a>" (ICML, 2020); <r-n n="J. García & F. Fernández">researchers</r-n>, "A comprehensive survey on safe reinforcement learning", <i>JMLR</i> 16 (2015).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c3"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- toy CMDP: a 5×8 gridworld; the short way to the goal runs past a row of hazard cells ----
+const MAP = ["........", "........", "........", ".HHHHHH.", "S......G"];
+const NR = MAP.length, NC = MAP[0].length, ACT = [[-1, 0], [0, 1], [1, 0], [0, -1]], GAMMA = 0.95, SLIP = 0.2, TAU = 0.01, KAP = 0.1, ITERS = 300;
+const NS = NR * NC, sid = (r, c) => r * NC + c, START = sid(4, 0), GOAL = sid(4, 7);
+const isHaz = (s) => MAP[Math.floor(s / NC)][s % NC] === "H";
+// transitions: intended move with prob 1 − slip, each perpendicular move with slip/2; walls keep you in place
+const T = L.range(NS).map((s) => L.range(4).map((a) => {
+  const out = new Map(); if (s === GOAL) return out;
+  const r = Math.floor(s / NC), c = s % NC;
+  for (const [b, p] of [[a, 1 - SLIP], [(a + 1) % 4, SLIP / 2], [(a + 3) % 4, SLIP / 2]]) {
+    let r2 = r + ACT[b][0], c2 = c + ACT[b][1]; if (r2 < 0 || c2 < 0 || r2 >= NR || c2 >= NC) { r2 = r; c2 = c; }
+    out.set(sid(r2, c2), (out.get(sid(r2, c2)) || 0) + p);
+  }
+  return out;
+}));
+// reward 1 for reaching the goal, cost 1 for every step that lands on a hazard
+const RSA = T.map((row) => row.map((m) => m.get(GOAL) || 0)), CSA = T.map((row) => row.map((m) => { let c = 0; m.forEach((p, t) => { if (isHaz(t)) c += p; }); return c; }));
+let th, lam, integ, hist, it, pol, Vr, Vc, occ;
+// best reward any policy can get within each budget 0, 0.01, …, 0.5: solved offline as a linear program over visit frequencies
+const OPT = [0.1739, 0.2009, 0.2274, 0.2539, 0.2725, 0.2841, 0.295, 0.3058, 0.3167, 0.3275, 0.3384, 0.3492, 0.3601, 0.3709, 0.3818, 0.3926, 0.4035, 0.4142, 0.4234, 0.4326, 0.4398, 0.4463, 0.4527, 0.4583, 0.4629, 0.4675, 0.4721, 0.4766, 0.4812, 0.4858, 0.4904, 0.495, 0.4996, 0.5041, 0.5087, 0.5133, 0.5179, 0.5225, 0.5271, 0.5317, 0.5362, 0.5408, 0.5454, 0.55, 0.5546, 0.5592, 0.5637, 0.5683, 0.5729, 0.5775, 0.5821];
+const optNow = () => OPT[Math.round(ui.v.budget * 100)];
+const ui = L.controls("#ctl", {
+  budget: { label: "cost budget d (expected discounted hazard steps)", min: 0, max: 0.5, step: 0.01, value: 0.2 },
+  method: { type: "select", label: "method", options: { lag: "Lagrangian: λ learned by dual ascent", pi: "PI-Lagrangian: λ also reacts to the current violation", fixed: "fixed penalty λ" }, value: "lag" },
+  eta: { label: "multiplier learning rate η_λ", min: 0.5, max: 20, step: 0.5, value: 10 },
+  kp: { label: "proportional gain K_P (PI only)", min: 0, max: 30, step: 1, value: 10 },
+  lamf: { label: "fixed penalty λ", min: 0, max: 5, step: 0.1, value: 1 },
+  btns: { type: "buttons", items: [{ label: "▶ Train", primary: true, id: "play" }, { label: "Reset", onClick: () => { init(); draw(); } }] },
+}, () => { init(); draw(); });
+
+const softmax = (q) => { const m = Math.max(...q), e = q.map((v) => Math.exp((v - m) / TAU)), z = L.sum(e); return e.map((v) => v / z); };
+function evaluate(pi) {   // exact policy evaluation: solve (I − γP_π) V = r_π for reward and cost
+  const M = L.range(NS).map((s) => { const row = new Array(NS).fill(0); row[s] = 1; for (let a = 0; a < 4; a++) T[s][a].forEach((p, t) => { row[t] -= GAMMA * pi[s][a] * p; }); return row; });
+  const rp = L.range(NS).map((s) => L.sum(pi[s].map((q, a) => q * RSA[s][a]))), cp = L.range(NS).map((s) => L.sum(pi[s].map((q, a) => q * CSA[s][a])));
+  return { Vr: L.solve(M, rp), Vc: L.solve(M, cp) };
+}
+const qOf = (V, X, s, a) => { let v = X[s][a]; T[s][a].forEach((p, t) => { v += GAMMA * p * V[t]; }); return v; };
+function occupancy(pi) {   // discounted visits from the start: d = (1 − γ) Σ γ^t P(s_t = s)
+  let d = new Array(NS).fill(0), cur = new Array(NS).fill(0); cur[START] = 1;
+  for (let t = 0; t < 120; t++) { const nx = new Array(NS).fill(0); for (let s = 0; s < NS; s++) { if (!cur[s]) continue; d[s] += (1 - GAMMA) * GAMMA ** t * cur[s]; if (s === GOAL) continue; for (let a = 0; a < 4; a++) T[s][a].forEach((p, u) => { nx[u] += cur[s] * pi[s][a] * p; }); } cur = nx; }
+  return d;
+}
+function init() { th = L.range(NS).map(() => [0, 0, 0, 0]); lam = ui.v.method === "fixed" ? ui.v.lamf : 0; integ = 0; hist = []; it = 0; snap(); }
+function snap() { pol = th.map(softmax); ({ Vr, Vc } = evaluate(pol)); hist.push({ it, jr: Vr[START], jc: Vc[START], lam }); }
+// one iteration: evaluate π exactly, move the soft Q-values toward Q_r − λ Q_c, update λ
+function step() {
+  for (let s = 0; s < NS; s++) for (let a = 0; a < 4; a++) th[s][a] += KAP * (qOf(Vr, RSA, s, a) - lam * qOf(Vc, CSA, s, a) - th[s][a]);
+  const e = Vc[START] - ui.v.budget;
+  if (ui.v.method === "lag") lam = Math.max(0, lam + ui.v.eta * e);
+  else if (ui.v.method === "pi") { integ = Math.max(0, integ + ui.v.eta * e); lam = Math.max(0, ui.v.kp * e + integ); }
+  it++; snap();
+}
+function stats() {
+  const d = ui.v.budget, late = hist.filter((h) => h.it >= 50), last = hist.slice(-100);
+  return { viol: L.mean(hist.slice(1).map((h) => +(h.jc > d + 1e-3))), worst: late.length ? Math.max(...late.map((h) => h.jc)) : NaN,
+    avgC: L.mean(last.map((h) => h.jc)), avgR: L.mean(last.map((h) => h.jr)) };
+}
+const loop = L.loop(() => { for (let k = 0; k < 2 && it < ITERS; k++) step(); draw(); if (it >= ITERS) return false; });
+
+const PG = new L.Plot("#c", { aspect: 0.66, xlim: [0, NC], ylim: [0, NR], pad: { l: 8, r: 8, t: 8, b: 8 } });
+const PC = new L.Plot("#c2", { height: 190, xlim: [0, ITERS], ylim: [0, 0.6], pad: { l: 48, b: 34 } });
+const PL = new L.Plot("#c3", { height: 140, xlim: [0, ITERS], ylim: [0, 4], pad: { l: 48, b: 34 } });
+PG.ondraw = draw; PC.ondraw = draw; PL.ondraw = draw;
+const ARW = [[0, 0.36], [0.36, 0], [0, -0.36], [-0.36, 0]];   // up right down left, in plot coordinates (y up)
+function draw() {
+  occ = occupancy(pol); const om = Math.max(...occ.filter((_, s) => s !== GOAL));
+  PG.clear();
+  for (let s = 0; s < NS; s++) {
+    const r = Math.floor(s / NC), c = s % NC, y0 = NR - 1 - r;
+    PG.rect(c, y0, c + 1, y0 + 1, { color: isHaz(s) ? L.col("s8") : L.col("s1"), alpha: isHaz(s) ? 0.25 + 0.6 * Math.min(1, occ[s] / om) : 0.05 + 0.6 * Math.min(1, occ[s] / om), stroke: L.col("grid"), width: 1 });
+    if (s === GOAL) { PG.text("goal", c + 0.5, y0 + 0.5, { size: 13, weight: 700 }); continue; }
+    if (s === START) PG.text("start", c + 0.5, y0 + 0.16, { size: 11, weight: 700, color: L.col("ink2") });
+    pol[s].forEach((p, a) => { if (p < 0.12) return; const [dx, dy] = ARW[a]; PG.arrow(c + 0.5, y0 + 0.5, c + 0.5 + dx * p, y0 + 0.5 + dy * p, { color: L.col("ink"), width: 1 + 1.6 * p, head: 4 + 5 * p }); });
+  }
+  L.legend("#leg", [{ label: "hazard (cost 1 per step on it)", color: L.col("s8"), kind: "box" }, { label: "darker = visited more often", color: L.col("s1"), kind: "box" }, { label: "arrows: action probabilities", color: L.col("ink"), kind: "line" }]);
+  const xs = hist.map((h) => h.it);
+  // the random first policy walks into hazards for a long time: keep the scale on the interesting range and say what is off the chart
+  const ctop = Math.max(0.6, 2.5 * ui.v.budget), cmax = Math.max(...hist.map((h) => h.jc));
+  PC.setLimits([0, ITERS], [0, ctop]);
+  PC.clear().axes({ xlabel: "training iteration", ylabel: "per episode" });
+  PC.clip(true);
+  PC.hline(ui.v.budget, { color: L.col("s8"), width: 1.4, dash: [6, 4] });
+  PC.hline(optNow(), { color: L.col("s1"), width: 1.4, dash: [6, 4] });
+  PC.line(xs, hist.map((h) => h.jr), { color: L.col("s1"), width: 2.2 });
+  PC.line(xs, hist.map((h) => h.jc), { color: L.col("s8"), width: 2.2 });
+  PC.clip(false);
+  if (cmax > ctop) PC.text(`cost off the chart, up to ${L.fmt(cmax, 2)}`, ITERS * 0.03, ctop * 0.93, { align: "left", size: 11, color: L.col("s8") });
+  L.legend("#leg2", [{ label: "reward J_r (discounted chance of reaching the goal)", color: L.col("s1") }, { label: "best possible reward within the budget", color: L.col("s1"), kind: "dash" }, { label: "cost J_c", color: L.col("s8") }, { label: "budget d", color: L.col("s8"), kind: "dash" }]);
+  const late = hist.filter((h) => h.it >= 100), lmax = Math.max(...hist.map((h) => h.lam)), ltop = Math.max(2, 1.15 * Math.max(ui.v.lamf, ...(late.length ? late : hist).map((h) => h.lam)));
+  PL.setLimits([0, ITERS], [0, ltop]);
+  PL.clear().axes({ xlabel: "training iteration", ylabel: "λ" });
+  PL.clip(true); PL.line(xs, hist.map((h) => h.lam), { color: L.col("s7"), width: 2.2 }); PL.clip(false);
+  if (lmax > ltop) PL.text(`early peak λ = ${L.fmt(lmax, 1)} (off the chart)`, ITERS * 0.03, ltop * 0.88, { align: "left", size: 11, color: L.col("s7") });
+  L.legend("#leg3", [{ label: "Lagrange multiplier λ (price of one unit of cost)", color: L.col("s7") }]);
+  const h = hist.at(-1), st = stats();
+  L.readout("#ro", { iteration: it, "reward J_r (best possible)": `${L.fmt(h.jr, 3)} (${L.fmt(optNow(), 3)})`, "cost J_c (budget)": `${L.fmt(h.jc, 3)} (${L.fmt(ui.v.budget, 2)})`, "λ": L.fmt(h.lam, 2),
+    "iterations over budget": L.pct(st.viol, 0), "worst cost after iteration 50": L.fmt(st.worst, 3), "last 100: mean cost · reward": `${L.fmt(st.avgC, 3)} · ${L.fmt(st.avgR, 3)}` });
+}
+init();
+L.playButton(ui.els.play, loop, ["▶ Train", "⏸ Pause"]);
+L.preview(ui.els.play, () => { while (it < ITERS) step(); }, init);
+draw();
+// ---- mechanism flow: one primal-dual loop on the lab's grid (Lagrangian, η_λ = 10, budget 0.2), then the chase ----
+(() => {
+  const D0 = 0.2, ETA = 10;
+  // two hand-made deterministic routes, evaluated exactly with the lab's evaluate()
+  const one = (f) => L.range(NS).map((s) => { const a = f(Math.floor(s / NC), s % NC), p = [0, 0, 0, 0]; p[a] = 1; return p; });
+  const shortR = one((r, c) => (r < 4 ? 2 : 1));                                                   // back down to the bottom row, then right
+  const longR = one((r, c) => (c === 7 ? 2 : r === 0 ? 2 : r === 1 ? 1 : c === 0 ? 0 : r === 4 ? 3 : 0));   // up the left edge, along row 2 from the top, down the right edge
+  const evS = evaluate(shortR), evL = evaluate(longR);
+  let F = null;   // the training runs, computed the first time a later step is shown
+  function train(method, kp, keep) {
+    let q = L.range(NS).map(() => [0, 0, 0, 0]), lm = 0, ig = 0; const hs = [], pols = {};
+    for (let k = 0; k <= ITERS; k++) {
+      const pi = q.map(softmax), ev = evaluate(pi), jc = ev.Vc[START];
+      hs.push({ it: k, jr: ev.Vr[START], jc, lam: lm }); if (keep.includes(k)) pols[k] = { pi, ev, lam: lm, q: q.map((r) => r.slice()) };
+      if (k === ITERS) break;
+      for (let s = 0; s < NS; s++) for (let a = 0; a < 4; a++) q[s][a] += KAP * (qOf(ev.Vr, RSA, s, a) - lm * qOf(ev.Vc, CSA, s, a) - q[s][a]);
+      const e = jc - D0;
+      if (method === "lag") lm = Math.max(0, lm + ETA * e); else { ig = Math.max(0, ig + ETA * e); lm = Math.max(0, kp * e + ig); }
+    }
+    return { hs, pols };
+  }
+  const ensure = () => F ||= (() => { const A = train("lag", 0, [0, 1, 15]), B = train("pi", 20, [ITERS]); return { A, B }; })();
+  const AN = ["up", "right", "down", "left"];
+  function grid(g, x0, y0, w, { pi = null, occ: oc = null, route = null, tone = "s1", alpha = 1 } = {}) {
+    const cs = Math.min(w / NC, (g.H - y0 - 16) / NR), om = oc ? Math.max(...oc.filter((_, s) => s !== GOAL)) : 1;
+    for (let s = 0; s < NS; s++) { const r = Math.floor(s / NC), c = s % NC, x = x0 + c * cs, y = y0 + r * cs;
+      const v = oc ? Math.min(1, oc[s] / om) : 0;
+      g.box(x, y, cs, cs, { fill: isHaz(s) ? g.a("s8", 0.28 + 0.5 * v) : oc ? g.a("s1", 0.06 + 0.6 * v) : "surface", stroke: "grid", r: 0, lw: 1, alpha });
+      if (s === GOAL) g.text(x + cs / 2, y + cs / 2, "goal", { size: 11, bold: true, alpha });
+      if (s === START) g.text(x + cs / 2, y + cs - 8, "start", { size: 10.5, bold: true, color: "ink2", alpha });
+      if (pi && s !== GOAL) pi[s].forEach((p, a) => { if (p < 0.15) return; const dx = [0, 1, 0, -1][a], dy = [-1, 0, 1, 0][a], cx = x + cs / 2, cy = y + cs / 2;
+        g.arrow(cx, cy, cx + dx * cs * 0.38 * p, cy + dy * cs * 0.38 * p, { color: "ink", lw: 1 + 1.5 * p, head: 4 + 4 * p, alpha }); }); }
+    if (route) g.line(route.map(([r, c]) => [x0 + (c + 0.5) * cs, y0 + (r + 0.5) * cs]), { color: tone, lw: 3, alpha });
+    return { cs, at: (r, c) => [x0 + (c + 0.5) * cs, y0 + (r + 0.5) * cs] };
+  }
+  const f3 = (v) => v.toFixed(3), side = (g) => ({ w: g.W * 0.56, px: g.W * 0.6, pw: g.W * 0.4 - 14 });
+  const routeS = [[4, 0], [4, 7]], routeL = [[4, 0], [1, 0], [1, 7], [4, 7]];
+  const steps = [
+    { how: 0, title: "Reward, cost and a budget", dur: 4,
+      text: `The goal pays 1 (discounted by 0.95 per step), each step on a red cell costs 1, and moves slip sideways 20% of the time. The short route along the bottom earns ${f3(evS.Vr[START])} but costs ${f3(evS.Vc[START])} per episode. The long route over the top costs ${f3(evL.Vc[START])} and earns ${f3(evL.Vr[START])}. Budget $d=0.2$: only the long route is allowed. The best policy within budget mixes the two routes (reward 0.440).`,
+      draw(g, p) { const S0 = side(g), u = g.seg(p, 0.2, 0.55), v = g.seg(p, 0.55, 0.9);
+        const G0 = grid(g, 12, 20, S0.w); g.line(routeS.map(([r, c]) => G0.at(r, c)), { color: "s8", lw: 3.5, alpha: u }); g.line(routeL.map(([r, c]) => G0.at(r, c)), { color: "s3", lw: 3.5, alpha: v });
+        g.box(S0.px, 40, S0.pw, 50, { tone: "s8", text: `short: reward ${f3(evS.Vr[START])}`, sub: `cost ${f3(evS.Vc[START])} > budget`, size: 12.5, alpha: u });
+        g.box(S0.px, 104, S0.pw, 50, { tone: "s3", text: `long: reward ${f3(evL.Vr[START])}`, sub: `cost ${f3(evL.Vc[START])} ≤ budget`, size: 12.5, alpha: v });
+        g.wrap(S0.px, 172, "Goal: the most reward whose expected cost stays within 0.2.", S0.pw, { size: 12, color: "ink2", alpha: v }); } },
+    { how: 1, title: "Evaluate the current policy", dur: 3.5, draw() {},
+      text: "Training starts from a uniformly random policy. Solving the Bellman equations gives its reward and cost exactly." },
+    { how: 2, title: "Price the cost: score = Q_r − λ·Q_c", dur: 4.5, draw() {},
+      text: "At one cell of the bottom row, compare the four actions by reward minus price times cost, $Q_r-\\lambda Q_c$, for two prices." },
+    { how: 3, title: "Improve the policy toward the priced scores", dur: 4, draw() {},
+      text: "The soft action values move 10% of the way toward $Q_r-\\lambda Q_c$; the policy is their softmax." },
+    { how: 4, title: "Update the price", dur: 4, draw() {},
+      text: "Dual ascent: $\\lambda\\leftarrow\\max\\big(0,\\ \\lambda+\\eta_\\lambda(J_c-d)\\big)$." },
+    { how: 5, title: "Repeat: price and behaviour chase each other", dur: 5, draw() {},
+      text: "Cost and price over training, plain Lagrangian against the PI version." },
+  ];
+  steps[1].draw = (g, p) => { const D = ensure(), P0 = D.A.pols[0], S0 = side(g), u = g.seg(p, 0.2, 0.8);
+    grid(g, 12, 20, S0.w, { pi: P0.pi, occ: occupancy(P0.pi) });
+    g.box(S0.px, 40, S0.pw, 48, { tone: "s1", text: `J_r = ${f3(P0.ev.Vr[START])}`, sub: "reward per episode", size: 13, alpha: u });
+    g.box(S0.px, 100, S0.pw, 48, { tone: "s8", text: `J_c = ${f3(P0.ev.Vc[START])}`, sub: "cost per episode", size: 13, alpha: u });
+    g.wrap(S0.px, 166, "Shading: how often each cell is visited. A random walk spends a long time on the hazard row.", S0.pw, { size: 11.5, color: "ink2", alpha: u }); };
+  // the bottom-row cell where the priced choice differs most clearly from the unpriced one
+  const pickCell = (D) => { const P = D.B.pols[ITERS], ev = P.ev; let best = null;
+    for (let c = 1; c < 7; c++) { const s = sid(4, c), qr = L.range(4).map((a) => qOf(ev.Vr, RSA, s, a)), qc = L.range(4).map((a) => qOf(ev.Vc, CSA, s, a));
+      const a0 = L.argmax(qr), sc = qr.map((v, a) => v - P.lam * qc[a]), a1 = L.argmax(sc);
+      if (a0 !== a1 && (!best || c < best.c)) best = { c, s, qr, qc, a0, a1, sc }; }
+    return best || (() => { const s = sid(4, 1), qr = L.range(4).map((a) => qOf(ev.Vr, RSA, s, a)), qc = L.range(4).map((a) => qOf(ev.Vc, CSA, s, a)), sc = qr.map((v, a) => v - P.lam * qc[a]); return { c: 1, s, qr, qc, a0: L.argmax(qr), a1: L.argmax(sc), sc }; })(); };
+  steps[2].draw = (g, p) => { const D = ensure(), P = D.B.pols[ITERS], K = pickCell(D), x0 = 120, w = g.W - x0 - 250;
+    const all = [...K.qr, ...K.sc], lo = Math.min(0, ...all) - 0.02, hi = Math.max(...all) + 0.02, X = (v) => x0 + ((v - lo) / (hi - lo)) * w;
+    g.text(x0 - 60, 18, `bottom row, cell ${K.c + 1} from the left`, { size: 11.5, bold: true, align: "left" });
+    [[0, "λ = 0", K.qr, K.a0], [P.lam, `λ = ${P.lam.toFixed(2)}`, K.sc, K.a1]].forEach(([lm, lab, sc, best], k) => { const y0 = 38 + k * (g.H - 50) / 2, u = g.seg(p, k * 0.45, k * 0.45 + 0.4);
+      g.text(x0 - 10, y0 + 4, lab, { size: 12.5, bold: true, align: "right", color: "s7" });
+      g.line([[X(0), y0 + 12], [X(0), y0 + 14 + 4 * 24]], { color: "axis", lw: 1 });
+      sc.forEach((v, a) => { const y = y0 + 16 + a * 24, xa = X(Math.min(0, v)), xb = X(Math.max(0, v));
+        g.text(x0 - 10, y + 8, a === 2 ? "down (wall)" : AN[a], { size: 11.5, align: "right", color: a === best ? "ink" : "ink2", bold: a === best });
+        g.box(xa, y, Math.max(2, (xb - xa) * u), 16, { tone: a === best ? "s3" : "s1", r: 3, lw: 1, alpha: 0.4 + 0.6 * u });
+        g.text(x0 + w + 10, y + 8, `${v.toFixed(3)} = ${K.qr[a].toFixed(3)} − ${lm.toFixed(2)}·${K.qc[a].toFixed(3)}`, { size: 10.5, mono: true, align: "left", alpha: u, max: 240 }); }); }); };
+  steps[3].draw = (g, p) => { const D = ensure(), S0 = side(g), P1 = D.A.pols[1], P40 = D.A.pols[15], u = g.seg(p, 0.15, 0.85), pi = u < 0.5 ? P1.pi : P40.pi;
+    grid(g, 12, 20, S0.w, { pi, occ: occupancy(pi) });
+    g.text(S0.px, 34, u < 0.5 ? "iteration 1" : "iteration 15", { size: 13, bold: true, align: "left" });
+    g.wrap(S0.px, 54, u < 0.5 ? `λ = ${P1.lam.toFixed(1)}: one step toward the priced scores; the policy is still almost random.` : `λ is still ${P40.lam.toFixed(1)}: cost is so expensive that the policy hugs the top rows and rarely risks the goal.`, S0.pw, { size: 12, color: "ink2" });
+    const ev = u < 0.5 ? P1.ev : P40.ev;
+    g.box(S0.px, 140, S0.pw, 44, { tone: "s1", text: `J_r = ${f3(ev.Vr[START])}   J_c = ${f3(ev.Vc[START])}`, size: 12.5 }); };
+  steps[4].draw = (g, p) => { const D = ensure(), h = D.A.hs, x0 = 24, drain = h.findIndex((q, i) => i > 2 && q.lam < 2), rows = [0, 1, 2, 15, drain].map((k) => h[k]);
+    g.text(x0, 22, "λ_new = max(0, λ + 10 · (J_c − 0.2))", { size: 13, bold: true, mono: true, align: "left", max: g.W - 40 });
+    rows.forEach((r, k) => { const y = 54 + k * 46, u = g.seg(p, k * 0.16, k * 0.16 + 0.25), nx = h[r.it + 1];
+      g.text(x0, y, `iteration ${r.it}`, { size: 12, bold: true, align: "left", alpha: u });
+      g.text(x0 + 110, y, `λ = ${r.lam.toFixed(2)},  J_c = ${r.jc.toFixed(3)}  →  λ = ${nx.lam.toFixed(2)}`, { size: 12, mono: true, align: "left", alpha: u, max: g.W - x0 - 120 });
+      g.box(x0 + 110, y + 10, Math.max(2, Math.min(g.W - x0 - 130, (g.W - x0 - 130) * nx.lam / 60) * u), 10, { tone: "s7", r: 3, lw: 1, alpha: u }); }); };
+  steps[5].draw = (g, p) => { const D = ensure(), x0 = 52, y0 = 20, w = g.W - x0 - 20, h1 = (g.H - 70) * 0.5, gap = 24, a0 = 80, a1 = ITERS;
+    const X = (k) => x0 + ((k - a0) / (a1 - a0)) * w, u = g.seg(p, 0, 0.8), kk = Math.round(a0 + u * (a1 - a0));
+    const panel = (yy, hh, key, top, lab, ref) => { const Y = (v) => yy + hh - (Math.min(v, top) / top) * hh;
+      g.line([[x0, yy], [x0, yy + hh], [x0 + w, yy + hh]], { color: "axis", lw: 1.1 }); g.text(x0 - 6, yy + 6, lab, { size: 10.5, color: "ink2", align: "right" });
+      if (ref != null) g.line([[x0, Y(ref)], [x0 + w, Y(ref)]], { color: "s8", lw: 1.2, dash: [5, 4] });
+      [["A", "ink2", 1.6], ["B", "s7", 2.4]].forEach(([run, tone, lw]) => g.line(D[run].hs.filter((q) => q.it >= a0 && q.it <= kk).map((q) => [X(q.it), Y(q[key])]), { color: tone, lw })); };
+    panel(y0, h1, "jc", 0.4, "cost", D0); panel(y0 + h1 + gap, h1, "lam", 2.5, "λ", null);
+    [80, 150, 220, 300].forEach((k) => g.text(X(k), g.H - 30, String(k), { size: 10.5, color: "ink2" }));
+    g.text(x0 + w, g.H - 14, "training iteration", { size: 10.5, color: "ink2", align: "right" });
+    g.text(x0 + 8, y0 + 8, "grey: Lagrangian   purple: PI-Lagrangian (K_P = 20)", { size: 11, align: "left", bold: true }); };
+  const cap = {
+    1: (D) => `Training starts from a uniformly random policy (arrows: action probabilities). Solving the Bellman equations exactly gives its reward $J_r=${f3(D.A.pols[0].ev.Vr[START])}$ and cost $J_c=${f3(D.A.pols[0].ev.Vc[START])}$: it wanders onto the hazard row again and again. The same solve gives $Q_r$ and $Q_c$ for every state and action.`,
+    2: (D) => { const P = D.B.pols[ITERS], K = pickCell(D); return `Using the action values of the finished policy at one cell of the bottom row, each action scores $Q_r-\\lambda Q_c$ (right column: score = reward value − price × cost value). At price $\\lambda=0$ only reward counts and "${AN[K.a0]}" scores best. At the price training settles on, $\\lambda=${P.lam.toFixed(2)}$, cost is charged and "${AN[K.a1]}"${K.a1 === 2 ? " (pushing into the wall, which mostly means waiting for a better moment)" : ""} wins instead.`; },
+    3: (D) => `Each iteration the soft action values move 10% of the way toward $Q_r-\\lambda Q_c$, and the policy is their softmax (temperature 0.01). After iteration 1, with $\\lambda=${D.A.pols[1].lam.toFixed(1)}$, it is still nearly random. By iteration 15 the huge price ($\\lambda=${D.A.pols[15].lam.toFixed(1)}$) has made it timid: cost ${f3(D.A.pols[15].ev.Vc[START])}, reward only ${f3(D.A.pols[15].ev.Vr[START])}.`,
+    4: (D) => `Dual ascent with $\\eta_\\lambda=10$: $\\lambda\\leftarrow\\max\\big(0,\\ \\lambda+10\\,(J_c-0.2)\\big)$. The first violation of ${f3(D.A.hs[0].jc)} sends the price to ${D.A.hs[1].lam.toFixed(1)} in one step and ${Math.max(...D.A.hs.map((q) => q.lam)).toFixed(1)} at its peak. Once the agent is safe each step lowers it by only about 1, so it takes until iteration ${D.A.hs.findIndex((q, i) => i > 2 && q.lam < 2)} to fall below 2: integral windup.`,
+    5: (D) => { const B = D.B.hs.filter((q) => q.it >= 100), A = D.A.hs.filter((q) => q.it >= 100), mm = (H) => [Math.min(...H.map((q) => q.lam)).toFixed(2), Math.max(...H.map((q) => q.lam)).toFixed(2)];
+      return `Repeating steps 2–5: whenever the price falls, the policy drifts back toward the short route, the cost overshoots, and the price rises again. The plain Lagrangian (grey) keeps cycling with λ between ${mm(A)[0]} and ${mm(A)[1]} after iteration 100. Adding the proportional term (purple) damps the cycle to ${mm(B)[0]}–${mm(B)[1]} and settles at the budget.`; },
+  };
+  const api = L.flow({ title: "Watch a primal-dual safe-RL loop run: evaluate, price, improve, update the price", steps, height: (w) => Math.max(320, Math.min(390, w * 0.6)) });
+  Object.entries(cap).forEach(([k, f]) => Object.defineProperty(steps[k], "text", { get: () => f(ensure()) }));
+  if (api.step in cap) { const tx = api.section.querySelector(".flow-text"); tx.innerHTML = steps[api.step].text; if (window.renderMathInElement) L.renderMath(tx); }   // opened at a later step (#flow=N)
+})();
+</script>
+</body></html>

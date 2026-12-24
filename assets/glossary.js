@@ -1450,7 +1450,7 @@
   G("REML|restricted maximum likelihood", "A variant of maximum likelihood for variance components that accounts for the estimated regression coefficients and so avoids variances that are too small.", "mixed-effects-models");
   G("proportional odds|proportional odds model|cumulative logit", "Ordinal regression in which a predictor multiplies the odds of exceeding every category threshold by the same factor.", "ordinal-multinomial-regression");
   G("ordinal regression", "Regression for ordered categories: a hidden score is compared with estimated cut-points.", "ordinal-multinomial-regression");
-  G("independence of irrelevant alternatives", "Property of the multinomial logit: the odds between two options do not depend on which other options are available.", "ordinal-multinomial-regression");
+  G("independence of irrelevant alternatives", "Property of the multinomial logit: the odds between two options do not depend on which other options are available.", "discrete-choice");
 
   G("profile likelihood|profile interval", "The best achievable likelihood for each value of one parameter after re-fitting all the others; used to build honest intervals.", "profile-likelihood");
   G("nuisance parameter", "A parameter the model needs but you do not care about, such as the noise level when you want the mean.", "profile-likelihood");
@@ -2474,8 +2474,8 @@
 
   G("prompt engineering|prompt programming", "Writing and testing the text given to a language model so that only the intended reading of the task remains: instruction, format, examples, delimiters.", "prompt-engineering");
   G("system prompt", "Instructions placed before the conversation that set the rules for a language model application; users usually do not see them.", "prompt-engineering");
-  G("APE|Automatic Prompt Engineer|automatic prompt optimization", "Letting a language model write candidate instructions, scoring each on example cases and keeping the best (<r-n n='Zhou et al.'>researchers</r-n>, 2022).", "prompt-engineering");
-  G("DSPy", "A framework in which you write a language model pipeline as a program and a compiler searches for the instructions and examples that score best on your metric (<r-n n='Khattab et al.'>researchers</r-n>, 2023).", "prompt-engineering");
+  G("APE|Automatic Prompt Engineer|automatic prompt optimization", "Letting a language model write candidate instructions, scoring each on example cases and keeping the best (<r-n n='Zhou et al.'>researchers</r-n>, 2022).", "prompt-optimization");
+  G("DSPy", "A framework in which you write a language model pipeline as a program and a compiler searches for the instructions and examples that score best on your metric (<r-n n='Khattab et al.'>researchers</r-n>, 2023).", "prompt-optimization");
   G("delimiter|delimiters", "Marks such as tags or quotes that show where the data in a prompt begins and ends, so that it is not read as an instruction.", "prompt-engineering");
   G("chain-of-thought prompting|zero-shot chain of thought", "Asking a language model to write intermediate steps before the answer, through solved examples or a sentence like \"Let's think step by step\".", "chain-of-thought");
   G("scratchpad|scratchpads", "Text in which a model writes intermediate results, so that later steps can read them instead of recomputing everything at once (<r-n n='Nye et al.'>researchers</r-n>, 2021).", "chain-of-thought");
@@ -4059,6 +4059,11 @@
   G("conflict-driven clause learning|CDCL", "The method of modern SAT solvers: on a contradiction, derive a new clause that explains it, add it to the formula and jump back to the decision that caused it.", "sat-csp");
   G("random 3-SAT|3-SAT", "SAT with exactly three literals per clause; random 3-SAT formulas switch from almost always to almost never satisfiable near 4.27 clauses per variable.", "sat-csp");
   G("WalkSAT", "A local-search SAT method: start from a random assignment and repeatedly flip a variable of an unsatisfied clause, sometimes at random. It finds solutions fast but cannot prove that none exists.", "sat-csp");
+  G("weak-to-strong generalization|weak-to-strong", "A strong model trained only on the labels of a weaker supervisor ends up more accurate than that supervisor; studied as an analogy for supervising models smarter than their human overseers.", "weak-to-strong");
+  G("strong ceiling", "The accuracy a strong model reaches when trained on true labels; the upper reference point for weak-to-strong training.", "weak-to-strong");
+  G("weak supervisor|weak teacher", "A less capable model (or person) whose imperfect labels are used to train a stronger model.", "weak-to-strong");
+  G("auxiliary confidence loss|confidence loss", "A training loss whose target mixes the weak label with the student's own hardened prediction, so a strong student can confidently disagree with a weak supervisor.", "weak-to-strong");
+  G("self-training", "Semi-supervised learning in which a model labels unlabelled data with its own confident predictions and is retrained on them.", "weak-to-strong");
   G("test-time adaptation|TTA", "Adapting a trained model to a shifted stream of unlabelled test data while it is in use, for example by re-estimating normalisation statistics or minimising prediction entropy.", "test-time-adaptation");
   G("TENT", "Test-time adaptation (2021) that updates only the batch-norm scale and shift of a network, by gradient steps that lower the entropy of its predictions on each unlabelled test batch.", "test-time-adaptation");
   G("test-time batch normalization|test-time BN|prediction-time batch normalization|AdaBN", "Normalising a network's channels with the mean and SD of the current test batch (or target domain) instead of those stored during training.", "test-time-adaptation");
@@ -4066,10 +4071,32 @@
   G("ImageNet-C|common corruptions", "A benchmark of ImageNet images with 15 kinds of synthetic corruption (noise, blur, weather, digital) at 5 severities, for measuring robustness to covariate shift.", "test-time-adaptation");
   G("EATA", "Test-time adaptation (2022) that skips high-entropy (unreliable) and redundant samples and adds a penalty against forgetting the source model.", "test-time-adaptation");
   G("continual test-time adaptation|CoTTA", "Test-time adaptation on a stream whose shift keeps changing; errors accumulate over time, so methods use averaged teacher models or regular resets.", "test-time-adaptation");
+  G("PAC-Bayes|PAC-Bayes bound|PAC-Bayesian bound", "A generalisation guarantee for a randomised predictor: its true risk is bounded by its training risk plus a term set by the KL divergence between the learned distribution over weights (posterior) and a prior fixed before the data.", "pac-bayes");
+  G("Gibbs classifier|stochastic classifier", "A randomised predictor that draws a fresh set of weights from a distribution Q for every prediction; PAC-Bayes bounds are stated for it.", "pac-bayes");
+  G("non-vacuous bound|non-vacuous", "A generalisation bound that is below the trivial value (an error bound below 1, or below the error of guessing), so it says something real about the model.", "pac-bayes");
+  G("data-dependent prior", "A PAC-Bayes prior fitted on part of the data that the bound then does not use; legal because the prior never sees the examples the bound is computed on.", "pac-bayes");
+  G("Pinsker's inequality", "KL divergence is at least twice the squared difference of probabilities, kl(q‖p) ≥ 2(p − q)²; it turns kl-form bounds into square-root bounds.", "pac-bayes");
   G("dynamic mode decomposition", "Fitting the best linear map from each snapshot of a system to the next and reading off its eigenvalues: each one is a pattern that oscillates at one frequency and grows or decays at one rate.", "sindy-dmd");
   G("Koopman operator", "The operator that advances every function of a system's state by one time step; it is linear even when the system is not, at the price of acting on an infinite-dimensional space.", "sindy-dmd");
   G("sequentially thresholded least squares|STLSQ", "The fit behind SINDy: least squares on all candidate terms, set the small coefficients to zero, refit the rest, repeat until nothing changes.", "sindy-dmd");
   G("weak-form SINDy|weak SINDy", "SINDy without derivatives: the equation is multiplied by smooth bump functions and integrated by parts, so the noisy data are integrated instead of differentiated.", "sindy-dmd");
   G("time-delay embedding|delay embedding|delay coordinates", "Stacking a measurement with its own earlier values into one long vector, so that a few measured variables reveal the hidden state of the system.", "sindy-dmd");
+  G("constrained MDP|constrained Markov decision process|CMDP", "A Markov decision process with a second signal, a cost, whose expected total must stay under a budget while the reward is maximised.", "safe-rl");
+  G("PID Lagrangian|PI-Lagrangian", "A safe-RL method that sets the Lagrange multiplier like a PID controller: proportional and derivative terms on the constraint violation damp the oscillations of plain dual ascent.", "safe-rl");
+  G("constrained policy optimization|CPO", "A trust-region policy update that also keeps a linear forecast of the cost return under the budget at every step.", "safe-rl");
+  G("integral windup|windup", "In integral control (and plain Lagrange-multiplier updates), the build-up of a large correction during a long error, which then overshoots in the other direction while it drains away.", "safe-rl");
+  G("OPRO|optimization by prompting", "Prompt optimisation in which an LLM is shown earlier prompts with their scores and asked to write a better one (Yang et al., 2023).", "prompt-optimization");
+  G("GEPA|reflective prompt evolution", "Prompt optimiser that reads failed traces, lets an LLM reflect on what went wrong and edit the prompt, and keeps a Pareto pool of candidates that each win on some examples (Agrawal et al., 2025).", "prompt-optimization");
+  G("MIPRO|MIPROv2", "DSPy optimiser that proposes instructions and bootstrapped demonstrations and searches their combinations with a Bayesian surrogate model (Opsahl-Ong et al., 2024).", "prompt-optimization");
+  G("bootstrapped demonstrations|bootstrapped demos", "Few-shot examples made by running the program on training inputs and keeping the traces whose output passes the metric, so no one has to label intermediate steps.", "prompt-optimization");
+  G("discrete choice model|discrete choice models|random utility model|random utility", "Model of which option a person picks from a set: each option gets a utility (attributes times part-worths plus a random part) and the highest one is chosen.", "discrete-choice");
+  G("conditional logit", "Logit choice model whose utilities depend on the attributes of each alternative, such as price and range; the choice probabilities are a softmax of the utilities (McFadden, 1974).", "discrete-choice");
+  G("conjoint analysis|conjoint survey|choice-based conjoint", "Survey method that shows people made-up products with systematically varied attributes and records their choices, then fits a choice model to estimate what each attribute is worth.", "discrete-choice");
+  G("part-worth|part-worths", "The utility weight of one attribute or attribute level in a choice model, estimated from choices; ratios of part-worths are trade-offs.", "discrete-choice");
+  G("willingness to pay|WTP", "Money a person would give up for one more unit of an attribute: its part-worth divided by the price part-worth.", "discrete-choice");
+  G("IIA|red bus problem", "Independence of irrelevant alternatives: in plain logit the odds between two options ignore all others, so a near-copy of one option wrongly takes share from every option in proportion.", "discrete-choice");
+  G("nested logit", "Choice model that groups close substitutes into nests with correlated random parts; a nest parameter λ between 0 and 1 controls how much its members compete with each other (λ = 1 is plain logit).", "discrete-choice");
+  G("mixed logit|random-coefficients logit", "Logit in which part-worths vary across people according to a distribution; choice probabilities average the logit over that distribution, computed by simulation, and need not satisfy IIA.", "discrete-choice");
+  G("inclusive value|log-sum", "The log of the summed exponentiated utilities of a nest's members, scaled by λ; it is how attractive the nest as a whole is in a nested logit.", "discrete-choice");
   window.GLOSSARY = out;
 })();
