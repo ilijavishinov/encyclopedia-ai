@@ -144,5 +144,93 @@ function draw() {
   drawMap();
 }
 draw();
+// ---- mechanism flow: hashing index on the lab's map, one query, candidates, exact rerank (reuses docs, planes2, code2, SIM) ----
+(() => {
+  const B = 6, TT = 4, q = query.slice(), bits = (c) => L.range(B).map((j) => (c >> j) & 1).join("");
+  const qc = L.range(TT).map((t) => code2(q[0], q[1], t, B)), inT = docs.map((d) => L.range(TT).map((t) => code2(d[0], d[1], t, B) === qc[t]));
+  const candUpTo = (n) => docs.map((_, i) => inT[i].slice(0, n).some(Boolean));
+  const cs = docs.map((d) => SIM.cos(q, d)), truth = L.range(docs.length).sort((i, j) => cs[j] - cs[i]).slice(0, K), TS = new Set(truth);
+  const cand = candUpTo(TT), cidx = L.range(docs.length).filter((i) => cand[i]), ranked = cidx.slice().sort((i, j) => cs[j] - cs[i]), got = ranked.slice(0, K), found = got.filter((i) => TS.has(i)).length;
+  const C6 = curve("real", B), ex = docs.findIndex((d) => d[2] === 2);                              // an example document (law) for the bit-by-bit code
+  const map = (g) => { const R = Math.min(g.H / 2 - 22, g.W * 0.27), cx = 18 + R + 12, cy = g.H / 2 + 4; return { R, cx, cy, P: (x, y) => [cx + x * R, cy - y * R] }; };
+  function base(g, { dots = 1, cand = null, wedge = null, planes = 0, table = 0, qv = 0, rings = null, dim = false } = {}) {
+    const { R, cx, cy, P } = map(g), ctx = g.ctx;
+    g.ring(cx, cy, R, { tone: "grid", lw: 1 });
+    if (wedge) { ctx.save(); ctx.fillStyle = g.a("s4", 0.22); for (let k = 0; k < 360; k++) { const a = (k + 0.5) * Math.PI / 180; if (!wedge(Math.cos(a), Math.sin(a))) continue; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, -(k + 1.02) * Math.PI / 180, -k * Math.PI / 180); ctx.closePath(); ctx.fill(); } ctx.restore(); }
+    planes2[table].slice(0, Math.ceil(planes)).forEach((a, j) => { const u = Math.min(1, planes - j), [x1, y1] = P(-Math.sin(a), Math.cos(a)), [x2, y2] = P(Math.sin(a), -Math.cos(a));
+      g.line([[g.lerp(cx, x1, u), g.lerp(cy, y1, u)], [g.lerp(cx, x2, u), g.lerp(cy, y2, u)]], { color: "ink2", lw: 1, dash: [3, 4], alpha: 0.7 }); });
+    const n = Math.floor(dots * docs.length);
+    docs.slice(0, n).forEach((d, i) => { const [x, y] = P(d[0], d[1]), c = cand && cand[i]; g.dot(x, y, c ? 3.4 : 3, { tone: c ? "s1" : "ink2", alpha: c ? 1 : dim ? 0.25 : 0.45 }); });
+    (rings || []).forEach((i) => { const [x, y] = P(docs[i][0], docs[i][1]); g.ring(x, y, 6.5, { tone: "s2", lw: 2 }); });
+    TOPICS.forEach(([nm, a]) => { const t = a * Math.PI / 180, [x, y] = P(1.13 * Math.cos(t), 1.1 * Math.sin(t)); g.text(x, y, nm, { size: 11, bold: true, color: "ink2", align: Math.cos(t) > 0.3 ? "left" : Math.cos(t) < -0.3 ? "right" : "center", alpha: dots }); });
+    if (qv > 0) { const [x, y] = P(q[0] * qv, q[1] * qv); g.arrow(cx, cy, x, y, { color: "ink", lw: 2.2, p: 1 }); g.text(x + 8, y + 12, "query", { size: 12, bold: true, align: "left" }); }
+    return { R, cx, cy, P };
+  }
+  const RX = (g) => map(g).cx + map(g).R + 40, RW = (g) => g.W - RX(g) - 12;
+  const steps = [
+    { how: 0, title: "Embed every document once", dur: 3.5,
+      text: `In this toy the embedding is a point on a 2-D map: the direction is the topic, the length varies. ${docs.length} documents in 5 topics (the lab's map). Real embeddings have hundreds of dimensions, but the geometry works the same way.`,
+      draw(g, p) {
+        base(g, { dots: g.ease(Math.min(1, p * 1.3)) });
+        const x = RX(g), w = RW(g); g.text(x, 34, "document → vector", { size: 13, bold: true, align: "left" });
+        const d = docs[ex]; g.text(x, 62, `e.g. a law document:`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.5, 0.7) });
+        g.text(x, 84, `e = (${d[0].toFixed(2)}, ${d[1].toFixed(2)})`, { size: 12.5, mono: true, align: "left", alpha: g.seg(p, 0.5, 0.7), max: w });
+        g.wrap(x, 116, "Similar meaning → similar direction. Search becomes geometry.", w, { size: 12, color: "ink2", alpha: g.seg(p, 0.7, 0.9) });
+      } },
+    { how: 1, title: "Build the index: random planes give each vector a code", dur: 5,
+      text: `Table 1 draws ${B} random planes through the origin (dashed). For each plane a vector gets bit 1 on one side, 0 on the other, so every document gets a ${B}-bit code. Documents with the same code share a bucket, here a slice of the circle.`,
+      draw(g, p) {
+        const pl = g.seg(p, 0, 0.5) * B, { P } = base(g, { planes: pl, dim: true });
+        const d = docs[ex], [x0, y0] = P(d[0], d[1]); g.ring(x0, y0, 7, { tone: "ink", lw: 2 });
+        const x = RX(g), w = RW(g); g.text(x, 28, "code of the law document, table 1", { size: 12, bold: true, align: "left", max: w });
+        const th = Math.atan2(d[1], d[0]);
+        planes2[0].slice(0, B).forEach((a, j) => { const u = g.seg(p, 0.1 + 0.08 * j, 0.18 + 0.08 * j), v = Math.cos(th - a), b = v > 0 ? 1 : 0;
+          g.text(x, 54 + j * 21, `plane ${j + 1}: cos(θ − a${j + 1}) = ${v >= 0 ? " " : ""}${v.toFixed(2)} → ${b}`, { size: 11.5, mono: true, align: "left", alpha: u, max: w }); });
+        const u = g.seg(p, 0.75, 0.9); g.text(x, 54 + B * 21 + 10, `code = ${bits(code2(d[0], d[1], 0, B))}`, { size: 13.5, mono: true, bold: true, align: "left", alpha: u });
+        g.wrap(x, 54 + B * 21 + 34, `${TT} tables = ${TT} independent sets of planes, ${TT} codes per document`, w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "Embed the query with the same model", dur: 3.5,
+      text: `The question lands on the same map (the lab's start query, between sport and cooking). It gets a code in each of the ${TT} tables by the same planes. Table 1: ${bits(qc[0])}.`,
+      draw(g, p) {
+        base(g, { planes: B, qv: g.seg(p, 0, 0.5), dim: true });
+        const x = RX(g), w = RW(g); g.text(x, 34, "query codes", { size: 13, bold: true, align: "left" });
+        qc.forEach((c, t) => g.text(x, 64 + t * 24, `table ${t + 1}: ${bits(c)}`, { size: 12.5, mono: true, align: "left", alpha: g.seg(p, 0.4 + 0.12 * t, 0.55 + 0.12 * t), max: w }));
+      } },
+    { how: 3, title: "Pick candidates: the query's buckets, table by table", dur: 5,
+      text: `Only documents that share the query's code in at least one table become candidates (blue). Table 1 alone gives ${candUpTo(1).filter(Boolean).length} documents; the union over ${TT} tables gives ${cidx.length} of ${docs.length}. All other documents are never looked at.`,
+      draw(g, p) {
+        const n = Math.min(TT, 1 + Math.floor(g.seg(p, 0.05, 0.9) * TT)), qcn = qc.slice(0, n);
+        const wedge = (x, y) => { for (let t = 0; t < n; t++) if (code2(x, y, t, B) === qcn[t]) return true; return false; };
+        base(g, { planes: B, table: n - 1, qv: 1, cand: candUpTo(n), wedge, dim: true });
+        const x = RX(g), w = RW(g); g.text(x, 34, "candidates so far", { size: 13, bold: true, align: "left" });
+        L.range(TT).forEach((t) => { const c = candUpTo(t + 1).filter(Boolean).length, on = t < n;
+          g.text(x, 64 + t * 24, `+ table ${t + 1}: ${c} documents`, { size: 12.5, align: "left", alpha: on ? 1 : 0.25, bold: t === n - 1 }); });
+        g.text(x, 64 + TT * 24 + 14, `compared: ${L.pct(candUpTo(n).filter(Boolean).length / docs.length, 0)} of the collection`, { size: 12, align: "left", color: "ink2", max: w });
+      } },
+    { how: 3, title: "Exact similarity, but only for the candidates", dur: 4,
+      text: `Now the real cosine is computed for the ${cidx.length} candidates and they are sorted. The best ten are listed; a ✓ marks the ones that also belong to the true top 10 of the whole collection.`,
+      draw(g, p) {
+        base(g, { qv: 1, cand, dim: true });
+        const x = RX(g), w = RW(g), rh = Math.min(22, (g.H - 50) / K);
+        g.text(x, 22, "candidates by cosine", { size: 12.5, bold: true, align: "left" });
+        got.forEach((i, k) => { const u = g.seg(p, 0.05 + 0.07 * k, 0.2 + 0.07 * k), y = 44 + k * rh;
+          g.text(x, y, `${k + 1}. ${TOPICS[docs[i][2]][0]}`, { size: 11.5, align: "left", alpha: u });
+          g.box(x + 82, y - 6, (w - 180) * Math.max(0, cs[i]) * u, 12, { tone: "s1", r: 3 });
+          g.text(x + w - 40, y, cs[i].toFixed(3), { size: 11.5, mono: true, align: "right", alpha: u });
+          g.text(x + w - 30, y, TS.has(i) ? "✓" : "–", { size: 12, bold: true, color: TS.has(i) ? "good" : "ink2", align: "left", alpha: u }); });
+      } },
+    { how: 4, title: "Return the top k and measure recall", dur: 4,
+      text: `The true top 10 (orange rings) come from a full scan. The index found ${found} of them while comparing ${L.pct(cidx.length / docs.length, 0)} of the map. On the lab's 4000 vectors in 32-D the same setting (${B} bits, ${TT} tables) keeps ${L.pct(C6.rec[TT - 1], 0)} while comparing ${L.pct(C6.frac[TT - 1], 1)}.`,
+      draw(g, p) {
+        base(g, { qv: 1, cand, rings: truth.slice(0, Math.ceil(g.seg(p, 0.1, 0.6) * K)), dim: true });
+        const x = RX(g), w = RW(g), u = g.seg(p, 0.6, 0.85);
+        g.text(x, 34, "recall@10", { size: 13, bold: true, align: "left" });
+        g.text(x, 66, `${found} of 10 = ${L.pct(found / K, 0)}`, { size: 18, bold: true, align: "left", alpha: u, color: "s1" });
+        g.text(x, 98, `work: ${cidx.length} of ${docs.length} documents`, { size: 12.5, align: "left", alpha: u });
+        g.wrap(x, 126, "A neighbour is missed only if, in every table, some plane separates it from the query.", w, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+  ];
+  L.flow({ title: "Watch approximate nearest-neighbour search run: hash, bucket, rerank", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

@@ -111,5 +111,114 @@ function draw() {
 const loop = L.loop((dt) => { const n = simulate(ui.v.way, ui.v).rows.length; if (!isFinite(clock)) clock = 1; clock += dt * 25; if (clock >= n) clock = Infinity; draw(); if (!isFinite(clock)) return false; });
 L.playButton(ui.els.play, loop, ["▶ Run the agent", "⏸ Pause"]);
 draw();
+// ---- mechanism flow: what lies in the context window, step by step, and how each tidy-up changes it (replays the lab's simulate() block by block) ----
+(() => {
+  const O = Object.assign({}, ui.v), W = 2 ** O.win, LIM = O.thr * W, K1 = (v) => (v / 1024).toFixed(v < 10240 ? 1 : 0) + "k";                 // k = 1024 tokens, as in the lab's "128k"
+  function evolve(way, until = O.N) {                        // the lab's block logic (no cost bookkeeping); snapshots of the context
+    let blocks = [{ k: "instr", n: INSTR + TASK }]; const snap = {}, ev = [], len = () => L.sum(blocks.map((b) => b.n)), cp = () => blocks.map((b) => ({ ...b }));
+    for (let t = 0; t < until; t++) {
+      const before = cp(), L0 = len();
+      if (way === "clear" && L0 > LIM) { const res = blocks.filter((b) => b.k === "result"), old = res.slice(0, Math.max(0, res.length - KEEP)); if (old.length) { old.forEach((b) => { b.k = "stub"; b.n = STUB; }); ev.push({ t, before, after: cp() }); } }
+      if (way === "compact" && L0 > LIM && blocks.length > 12) { const tail = blocks.slice(-6); blocks = [blocks[0], { k: "summary", n: SUMMARY }, ...tail]; ev.push({ t, before, after: cp() }); }
+      if (len() + WRITE > W) return { snap, ev, died: t };
+      snap[t] = cp();
+      const size = Math.round(RESULT * SIZES[t]); blocks.push({ k: "text", n: WRITE });
+      if (way === "files") { blocks.push({ k: "result", n: Math.round(40 + 0.12 * size), full: size }); if (EXTRA[t] < 0.25 && t > 3) blocks.push({ k: "result", n: Math.round(0.5 * RESULT), reread: 1 }); }
+      else blocks.push({ k: "result", n: size });
+    }
+    return { snap, ev, died: null };
+  }
+  const KP = evolve("keep"), CL = evolve("clear"), CO = evolve("compact"), FI = evolve("files", 12), S = {}; for (const w in WAYS) S[w] = simulate(w, O);
+  const e1 = CL.ev[0], c1 = CO.ev[0], tot = (bs) => L.sum(bs.map((b) => b.n));
+  const COLK = { instr: "s7", summary: "s4", text: "s3", stub: "s3", result: "s1" };
+  function bar(g, x, y, w, h, bs, { alpha = 1, label = true, lim = true, scale = W } = {}) {      // the context window as one bar
+    g.box(x, y, w, h, { fill: "surface", stroke: "axis", r: 3, alpha });
+    let cx = x; bs.forEach((b) => { const bw = (b.n / scale) * w; g.ctx.save(); g.ctx.globalAlpha = alpha * (b.k === "stub" ? 0.45 : 0.85); g.ctx.fillStyle = g.c(COLK[b.k]); g.ctx.fillRect(cx, y + 1, Math.max(0.6, bw - 0.4), h - 2); g.ctx.restore(); cx += bw; });
+    if (lim) { const lx = x + (LIM / scale) * w; g.line([[lx, y - 4], [lx, y + h + 4]], { color: "ink", lw: 1.3, dash: [4, 3], alpha }); }
+    if (label) g.text(Math.min(cx + 6, x + w - 50), y + h / 2, K1(tot(bs)), { size: 11.5, bold: true, align: "left", alpha });
+    return cx;
+  }
+  const legend = (g, y) => { let x = 14; [["instructions + task", "s7"], ["own text", "s3"], ["tool results", "s1"], ["summary", "s4"]].forEach(([s, c]) => { g.box(x, y - 6, 12, 12, { fill: c, stroke: c, r: 2 }); g.text(x + 16, y, s, { size: 11, align: "left" }); g.font(11); x += g.ctx.measureText(s).width + 34; }); };
+  const BX = 14, BW = (g) => g.W - 28;
+  const steps = [
+    { how: 0, title: "Start small: instructions, tools, task", dur: 3.5,
+      text: `The run starts with ${K1(INSTR + TASK)} tokens: instructions, tool descriptions and the task. Documents are referred to by name (a few tokens) instead of being pasted in. The window holds ${K1(W)}; the dashed line marks the lab's clean-up point at ${L.pct(O.thr, 0)}.`,
+      draw(g, p) {
+        g.text(BX, 24, `context window: ${K1(W)} tokens`, { size: 12.5, bold: true, align: "left" });
+        bar(g, BX, 40, BW(g), 34, KP.snap[0]); legend(g, g.H - 16);
+        const u = g.seg(p, 0.3, 0.7);
+        g.box(BX, 100, BW(g) * 0.46, 60, { tone: "s8", alpha: u, dash: [4, 3], text: "paste the whole API guide", sub: "≈ 40k tokens, read again at every step", size: 12 });
+        g.box(BX + BW(g) * 0.54, 100, BW(g) * 0.46, 60, { tone: "good", alpha: u, text: 'reference "docs/api.md"', sub: "≈ 10 tokens; open it when needed", size: 12 });
+      } },
+    { how: 1, title: "Fetch when needed: every step adds text and a tool result", dur: 4.5,
+      text: `Each step the agent writes about ${WRITE} tokens and gets a tool result (search hits, a file, an error), on average about ${K1(RESULT)}. The whole window is read again before every step: after 12 steps ${K1(tot(KP.snap[12]))} lie in it.`,
+      draw(g, p) {
+        const t = Math.max(1, Math.round(g.seg(p, 0, 0.9) * 12)), bs = KP.snap[t];
+        g.text(BX, 24, `after step ${t}`, { size: 12.5, bold: true, align: "left" });
+        bar(g, BX, 40, BW(g), 34, bs);
+        const big = W / 4; g.text(BX, 104, `zoom: first ${K1(big)} of the window`, { size: 11.5, color: "ink2", align: "left" });
+        bar(g, BX, 116, BW(g), 34, bs, { scale: big, lim: false, label: false });
+        const read = L.sum(L.range(t + 1).map((k) => tot(KP.snap[k]))); g.text(BX, 180, `tokens read so far (all steps together): ${K1(read)}`, { size: 12.5, align: "left" });
+        legend(g, g.H - 16);
+      } },
+    { how: 2, title: "Clear: old tool results become stubs", dur: 4.5,
+      text: `With "clear old tool results", at step ${e1.t + 1} the window passes ${L.pct(O.thr, 0)} (${K1(tot(e1.before))}). All tool results except the newest ${KEEP} are replaced by a ${STUB}-token stub ("result of step 7, cleared"): ${K1(tot(e1.after))} remain.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.3, 0.7);
+        g.text(BX, 24, `step ${e1.t + 1}, before`, { size: 12.5, bold: true, align: "left" }); bar(g, BX, 40, BW(g), 34, e1.before);
+        g.arrow(g.W / 2, 82, g.W / 2, 106, { p: u });
+        g.text(BX, 122, "after clearing", { size: 12.5, bold: true, align: "left", alpha: u }); bar(g, BX, 138, BW(g), 34, e1.after, { alpha: Math.max(0.15, u) });
+        g.text(BX, 198, `${e1.after.filter((b) => b.k === "stub").length} stubs, ${KEEP} recent results kept`, { size: 12, align: "left", color: "ink2", alpha: u });
+        legend(g, g.H - 16);
+      } },
+    { how: 3, title: "Compact: summarise at the limit", dur: 4.5,
+      text: `The other way to tidy: at step ${c1.t + 1} the model reads everything once more and writes a ${K1(SUMMARY)}-token summary of goal, decisions and open points. Only the instructions, the summary and the last 6 pieces stay: ${K1(tot(c1.before))} → ${K1(tot(c1.after))}.`,
+      draw(g, p) {
+        const u = g.seg(p, 0.3, 0.7);
+        g.text(BX, 24, `step ${c1.t + 1}, before`, { size: 12.5, bold: true, align: "left" }); bar(g, BX, 40, BW(g), 34, c1.before);
+        g.arrow(g.W / 2, 82, g.W / 2, 106, { p: u });
+        g.text(BX, 122, "after the summary", { size: 12.5, bold: true, align: "left", alpha: u }); bar(g, BX, 138, BW(g), 34, c1.after, { alpha: Math.max(0.15, u) });
+        g.box(BX, 190, BW(g) * 0.6, 44, { tone: "s4", alpha: g.seg(p, 0.6, 0.9), r: 6 });
+        g.wrap(BX + 8, 196, "summary: goal … decided … still open … (details of old results are now second-hand)", BW(g) * 0.6 - 16, { size: 11, maxLines: 2, alpha: g.seg(p, 0.6, 0.9) });
+        legend(g, g.H - 16);
+      } },
+    { how: 4, title: "Write down: results go to files", dur: 4.5,
+      text: `With "results go to files" each tool result is saved to a file, and only a short extract (about 12%) stays in the window. When a detail is needed again, a piece of the file is read back (a quarter of the steps). After 12 steps: ${K1(tot(FI.snap[11]))} instead of ${K1(tot(KP.snap[11]))}.`,
+      draw(g, p) {
+        const b = FI.snap[11].filter((x) => x.full).slice(-1)[0], u = g.seg(p, 0.1, 0.5);
+        g.box(BX, 24, BW(g) * 0.3, 54, { tone: "s1", text: `tool result`, sub: `${b.full} tokens`, size: 12.5 });
+        g.arrow(BX + BW(g) * 0.3 + 4, 51, BX + BW(g) * 0.44, 51, { p: u });
+        g.doc(BX + BW(g) * 0.46, 22, 70, 60, "notes.md", { lines: 4, alpha: u });
+        g.arrow(BX + BW(g) * 0.3 + 4, 70, BX + BW(g) * 0.66, 96, { p: g.seg(p, 0.3, 0.6), bend: -0.15 });
+        g.box(BX + BW(g) * 0.66, 84, BW(g) * 0.34, 34, { tone: "s1", text: `extract: ${b.n} tokens`, size: 12, alpha: g.seg(p, 0.4, 0.6) });
+        g.text(BX, 150, "keep everything, step 12", { size: 11.5, align: "left", color: "ink2" }); bar(g, BX, 160, BW(g), 24, KP.snap[11]);
+        g.text(BX, 204, "results go to files, step 12", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.6, 0.8) }); bar(g, BX, 214, BW(g), 24, FI.snap[11], { alpha: Math.max(0.15, g.seg(p, 0.6, 0.8)) });
+        legend(g, g.H - 12);
+      } },
+    { how: 5, title: "Split off: a helper with its own window", dur: 4,
+      text: "A noisy search, say twelve pages of hits, goes to a helper agent. It fills its own window, reads everything and hands back only the answer. The main window grows by a few hundred tokens instead of many thousands. (Illustrative sizes; the lab does not simulate helpers.)",
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.55, 0.9), hw = BW(g) * 0.42, hx = g.W - 14 - hw;
+        g.text(BX, 24, "main agent", { size: 12.5, bold: true, align: "left" }); bar(g, BX, 40, BW(g) * 0.5, 26, CL.snap[20], { lim: false, scale: W });
+        g.arrow(BX + BW(g) * 0.25, 70, hx + hw / 2, 104, { p: u, bend: 0.12 }); g.text(BX + BW(g) * 0.38, 96, "task: find X", { size: 11.5, color: "ink2", alpha: u });
+        g.box(hx, 108, hw, 96, { fill: "surface", stroke: "s7", lw: 2, alpha: u, r: 8 }); g.text(hx + hw / 2, 122, "helper (own context)", { size: 12, bold: true, alpha: u });
+        L.range(12).forEach((k) => g.doc(hx + 10 + (k % 6) * ((hw - 20) / 6), 134 + Math.floor(k / 6) * 34, (hw - 20) / 6 - 6, 30, "", { lines: 2, alpha: u * g.seg(p, 0.2 + 0.02 * k, 0.3 + 0.02 * k) }));
+        g.arrow(hx, 180, BX + BW(g) * 0.3, 230, { p: v, color: "good", bend: -0.15 });
+        g.box(BX, 226, BW(g) * 0.3, 30, { tone: "good", text: "answer: 400 tokens", size: 12, alpha: v });
+        g.text(hx + hw / 2, 220, "≈ 18k tokens stay here", { size: 11.5, color: "ink2", alpha: u });
+      } },
+    { title: "Over the whole run", dur: 3.5,
+      text: `The lab's start settings, 100 steps: keeping everything fills the window at step ${S.keep.died ?? "–"} and the run is over. Clearing finishes with ${S.clear.cleanups} clean-ups; files and summaries finish too. Each bar is the context length at every step.`,
+      draw(g, p) {
+        const ws = ["keep", "clear", "compact", "files"], rh = Math.min(52, (g.H - 40) / 4 - 8), x0 = 150, w = g.W - x0 - 14;
+        ws.forEach((wk, k) => { const R = S[wk].rows, y = 20 + k * (rh + 8), m = Math.ceil(g.seg(p, 0.05, 0.9) * O.N);
+          g.text(x0 - 10, y + rh / 2, WAYS[wk][0], { size: 11.5, bold: true, align: "right", max: x0 - 16 });
+          g.box(x0, y, w, rh, { fill: "surface", stroke: "grid", r: 3 }); g.line([[x0, y + rh - (LIM / W) * rh], [x0 + w, y + rh - (LIM / W) * rh]], { color: "ink", dash: [3, 3], lw: 1, alpha: 0.6 });
+          R.slice(0, m).forEach((r) => { const bh = (r.L / W) * rh; g.ctx.save(); g.ctx.fillStyle = g.c(WAYS[wk][1]); g.ctx.globalAlpha = 0.8; g.ctx.fillRect(x0 + ((r.t - 1) / O.N) * w, y + rh - bh, w / O.N - 0.5, bh); g.ctx.restore(); });
+          if (S[wk].died !== null && m >= S[wk].died) g.text(x0 + (S[wk].died / O.N) * w + 6, y + 10, `✗ full at step ${S[wk].died}`, { size: 11, bold: true, color: "bad", align: "left" }); });
+      } },
+  ];
+  L.flow({ title: "Watch the context window fill and get tidied, step by step", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

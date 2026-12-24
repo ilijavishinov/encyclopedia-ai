@@ -127,5 +127,108 @@ while (step < STEPS) trainStep();
 restart(); ui.set("hard", 1, false); prevCfg = { ...ui.v };
 init(); draw();
 L.preview(ui.els.play, () => { trainStep(); return step < STEPS; }, init, { draw });
+// ---- mechanism flow: one contrastive line-up of 4 questions, its softmax loss, and how training changes it (lab data; the lab's default run replayed, lazily) ----
+(() => {
+  const NB = 4, TONE = ["s1", "s3", "s4", "s7"], rb = L.Random(7), bt = makeBatch(rb, NB, 1, 0), Rq = L.Random(8), XQ = bt.items.map((i) => query(i, Rq)), XD = bt.cand.map((d) => docs[d]);
+  const topic = (i) => Math.floor(i / M), SN = [0, 40, STEPS];
+  let snaps = null;
+  function replay() {                                  // the lab's default run (batch 16, 1 hard negative, seed 1), replayed on copies; about 400 small steps
+    if (snaps) return snaps; snaps = {};
+    const r = L.Random(1), g = () => L.range(D).map(() => L.range(K).map(() => r.n(0, 0.01))), E = [g(), g()], zz = () => L.range(D).map(() => new Float64Array(K)), m = [[zz(), zz()], [zz(), zz()]];
+    const keep = (t) => { snaps[t] = E.map((x) => x.map((row) => row.slice())); };
+    keep(0);
+    for (let t = 1; t <= STEPS; t++) {
+      const B = 16, { items, cand } = makeBatch(r, B, 1, 0), Xq = items.map((i) => query(i, r)), Xd = cand.map((d) => docs[d]);
+      const eq = Xq.map((x) => unitN(enc(x, E[0]))), ed = Xd.map((x) => unitN(enc(x, E[1]))), Uq = eq.map((e) => e[0]), Ud = ed.map((e) => e[0]);
+      const G = softmaxRows(Uq, Ud).map((row, i) => row.map((p, j) => (p - (i === j ? 1 : 0)) / (B * TAU)));
+      const gq = Uq.map((u, i) => { const gg = L.range(K).map((k) => L.sum(Ud.map((v, j) => G[i][j] * v[k]))), a = L.dot(gg, u); return gg.map((x, k) => (x - a * u[k]) / eq[i][1]); });
+      const gd = Ud.map((v, j) => { const gg = L.range(K).map((k) => L.sum(Uq.map((u, i) => G[i][j] * u[k]))), a = L.dot(gg, v); return gg.map((x, k) => (x - a * v[k]) / ed[j][1]); });
+      [[E[0], Xq, gq], [E[1], Xd, gd]].forEach(([W2, X, gg], w) => { for (let a = 0; a < D; a++) for (let k = 0; k < K; k++) { let s = 0; for (let n = 0; n < X.length; n++) s += X[n][a] * gg[n][k];
+        m[0][w][a][k] = 0.9 * m[0][w][a][k] + 0.1 * s; m[1][w][a][k] = 0.999 * m[1][w][a][k] + 0.001 * s * s; W2[a][k] -= (LR * (m[0][w][a][k] / (1 - 0.9 ** t))) / (Math.sqrt(m[1][w][a][k] / (1 - 0.999 ** t)) + 1e-8); } });
+      if (SN.includes(t)) keep(t);
+    }
+    SN.forEach((t) => { const [A, Bm] = snaps[t], Uq = XQ.map((x) => unitN(enc(x, A))[0]), Ud = XD.map((x) => unitN(enc(x, Bm))[0]), S = Uq.map((u) => Ud.map((v) => L.dot(u, v))), P = softmaxRows(Uq, Ud);
+      snaps[t] = { Uq, Ud, S, P, loss: L.mean(P.map((row, i) => -Math.log(row[i]))), pos: L.mean(P.map((row, i) => row[i])) }; });
+    return snaps;
+  }
+  const glyph = (g, x, y, v, tone, { n = 8, h = 16, alpha = 1 } = {}) => { const mx = Math.max(...v.slice(0, n).map(Math.abs)) || 1; for (let k = 0; k < n; k++) { const b = (v[k] / mx) * h; g.box(x + k * 5, b > 0 ? y - b : y, 3.6, Math.max(0.8, Math.abs(b)), { fill: tone, stroke: tone, r: 0, lw: 0.4, alpha }); } };
+  const colName = (j) => (j < NB ? `p${j + 1}+` : `h${j - NB + 1}`);
+  function lineup(g, x0, y0, w, { show = 2 * NB, alpha = 1 } = {}) {
+    const cw = w / (2 * NB);
+    for (let j = 0; j < Math.min(show, 2 * NB); j++) { const t = TONE[j % NB], hard = j >= NB;
+      g.box(x0 + j * cw + 3, y0, cw - 6, 34, { tone: t, dash: hard ? [4, 3] : null, alpha, r: 5 }); g.text(x0 + (j + 0.5) * cw, y0 + 12, colName(j), { size: 12, bold: true, alpha });
+      g.text(x0 + (j + 0.5) * cw, y0 + 26, `topic ${topic(bt.cand[j] % NI) + 1}`, { size: 10.5, color: "ink2", alpha, max: cw - 8 }); }
+    return cw;
+  }
+  const steps = [
+    { how: 0, title: "Take a batch of question–passage pairs", dur: 3.5,
+      text: `The lab's toy collection has ${T} topics of ${M} items; each item has a noisy question vector and two passage vectors (synthetic, no words). A batch here holds ${NB} pairs; the lab's default uses 16.`,
+      draw(g, p) {
+        const rh = Math.min(56, (g.H - 40) / NB - 8);
+        bt.items.forEach((it, i) => { const y = 24 + i * (rh + 8), u = g.seg(p, 0.1 + 0.18 * i, 0.35 + 0.18 * i), t = TONE[i];
+          g.box(20, y, g.W * 0.3, rh, { tone: t, text: `question q${i + 1}`, sub: `item ${it}, topic ${topic(it) + 1}`, size: 12.5, alpha: u });
+          g.arrow(24 + g.W * 0.3, y + rh / 2, g.W * 0.58 - 4, y + rh / 2, { p: u, color: t });
+          g.text(g.W * 0.44, y + rh / 2 - 10, "answered by", { size: 10.5, color: "ink2", alpha: u });
+          g.box(g.W * 0.58, y, g.W * 0.3, rh, { tone: t, text: `passage p${i + 1}+`, sub: "labelled relevant", size: 12.5, alpha: u }); });
+      } },
+    { how: 1, title: "Encode both sides into unit vectors", dur: 3.5,
+      text: "Questions go through the question encoder $E_q$, passages through the passage encoder $E_d$: each becomes a 16-number vector scaled to length 1, so a dot product is a cosine. (First 8 numbers drawn; encoders of the lab's run after 40 steps.)",
+      draw(g, p) {
+        const S = replay()[40], rh = Math.min(56, (g.H - 50) / NB - 8), half = g.W / 2;
+        [[0, "E_q", "q", S.Uq, "", "question encoder"], [1, "E_d", "p", S.Ud, "+", "passage encoder"]].forEach(([s, en, nm, U, sf, lbl]) => { const x0 = 10 + s * half, bw = half * 0.28, ex = x0 + bw + 26;
+          g.box(ex, 20, 44, NB * (rh + 8) - 8, { tone: "accent", text: en, size: 13 }); g.text(ex + 22, NB * (rh + 8) + 26, lbl, { size: 11, color: "ink2" });
+          bt.items.forEach((it, i) => { const y = 20 + i * (rh + 8), t = TONE[i], u = g.seg(p, 0.1 + 0.15 * i + 0.1 * s, 0.4 + 0.15 * i + 0.1 * s);
+            g.box(x0, y + 6, bw, rh - 12, { tone: t, text: nm + (i + 1) + sf, size: 12 });
+            g.arrow(x0 + bw + 2, y + rh / 2, ex - 2, y + rh / 2, { p: u });
+            g.arrow(ex + 46, y + rh / 2, ex + 62, y + rh / 2, { p: u });
+            glyph(g, ex + 68, y + rh / 2 + 8, U[i], t, { alpha: u }); }); });
+      } },
+    { how: 2, title: "Add a mined hard negative per question", dur: 3.5,
+      text: `Besides the ${NB} positives, which serve as easy in-batch negatives for the other questions, each question gets one hard negative: a passage on its own topic that does not answer it (dashed). The line-up is now ${2 * NB} passages.`,
+      draw(g, p) {
+        const k = NB + Math.floor(g.seg(p, 0.15, 0.85) * (NB + 0.99));
+        g.text(g.W / 2, 22, `line-up shared by all ${NB} questions`, { size: 12.5, bold: true });
+        const cw = lineup(g, 20, 44, g.W - 40, { show: k });
+        for (let j = NB; j < Math.min(k, 2 * NB); j++) g.arrow(20 + (j - NB + 0.5) * cw, 112, 20 + (j + 0.5) * cw, 82, { color: TONE[j - NB], bend: 0.25, alpha: 0.7 });
+        g.text(20, 158, "same topic as its question, different item: looks close, but is not the answer", { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.6, 0.9), max: g.W - 40 });
+        bt.items.forEach((it, i) => { const y = 184 + i * 30; g.box(20, y, 110, 24, { tone: TONE[i], text: `q${i + 1}`, size: 11.5 }); g.text(140, y + 12, `positive p${i + 1}+, hard negative h${i + 1}, ${2 * NB - 2} other passages`, { size: 11.5, align: "left", max: g.W - 160, alpha: g.seg(p, 0.7, 1) }); });
+      } },
+    { how: 3, title: "All question–passage cosines", dur: 4,
+      text: "One matrix product gives every cosine: rows are questions, columns the line-up. After 40 training steps the right passage (outlined) scores highest in each row, but the hard negative of the same topic is often close behind.",
+      draw(g, p) {
+        const S = replay()[40], x0 = 60, w = g.W - 90, y0 = 70, h = Math.min(g.H - 100, 4 * 46), cw = w / (2 * NB);
+        lineup(g, x0, 26, w);
+        const R = Math.ceil(g.seg(p, 0.1, 0.9) * NB), M2 = S.S.map((row, i) => row.map((v) => (i < R ? v : 0)));
+        g.matrix(x0, y0, w, h, M2, { lo: -0.2, hi: 1, tone: "s2", labels: true, digits: 2, hl: L.range(R).map((i) => [i, i]) });
+        bt.items.forEach((it, i) => g.text(x0 - 10, y0 + (i + 0.5) * (h / NB), `q${i + 1}`, { size: 12, bold: true, color: TONE[i], align: "right" }));
+        g.text(x0 + w / 2, y0 + h + 16, "cos(u_q, u_d)", { size: 11.5, color: "ink2" });
+      } },
+    { how: 3, title: "Softmax with temperature, then the loss", dur: 4.5,
+      text: `Each row is divided by $\\tau=${TAU}$ and pushed through a softmax: a probability for every passage. The loss is $-\\log p(\\text{positive})$. Small $\\tau$ makes the softmax sharp, so even a hard negative that is 0.1 behind takes a real share.`,
+      draw(g, p) {
+        const S = replay()[40], x0 = 60, w = g.W - 90, y0 = 70, h = Math.min(g.H - 120, 4 * 46), rh = h / NB, cw = w / (2 * NB);
+        lineup(g, x0, 26, w);
+        S.P.forEach((row, i) => { const y = y0 + i * rh, u = g.seg(p, 0.1 + 0.18 * i, 0.4 + 0.18 * i);
+          g.text(x0 - 10, y + rh / 2, `q${i + 1}`, { size: 12, bold: true, color: TONE[i], align: "right" });
+          row.forEach((v, j) => { const bh = (rh - 18) * v * u; g.box(x0 + j * cw + cw * 0.2, y + rh - 4 - bh, cw * 0.6, Math.max(0.5, bh), { tone: TONE[j % NB], stroke: j === i ? "ink" : TONE[j % NB], lw: j === i ? 2 : 1, r: 2 });
+            if (u > 0.9 && v > 0.04) g.text(x0 + (j + 0.5) * cw, y + rh - 10 - bh, L.pct(v, 0), { size: 10.5, mono: true }); });
+          g.text(g.W - 8, y + rh / 2, "", {}); });
+        g.text(x0 + w / 2, y0 + h + 18, `loss = mean of −log p(positive) = ${S.loss.toFixed(2)}   (positive gets ${L.pct(S.pos, 0)} on average)`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1), max: g.W - 20 });
+      } },
+    { how: 4, title: "Update and repeat: the line-up sharpens", dur: 4.5,
+      text: `The gradient pulls each question towards its positive and away from the rest, and both encoders move. Same line-up at three moments of the lab's default run (random encoders at step 0). The lab mines same-topic passages at random and never re-mines.`,
+      draw(g, p) {
+        const SS = replay(), w = (g.W - 50) / 3, h = Math.min(g.H - 110, 150);
+        SN.forEach((t, k) => { const x = 14 + k * (w + 11), u = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k), S = SS[t];
+          g.text(x + w / 2, 22, `step ${t}`, { size: 12.5, bold: true, alpha: Math.max(0.3, u) });
+          g.matrix(x, 40, w, h, S.P.map((r) => r.map((v) => Math.sqrt(v))), { lo: 0, hi: 1, tone: "s2", alpha: Math.max(0.3, u), hl: L.range(NB).map((i) => [i, i]) });
+          g.text(x + w / 2, 40 + h + 18, `positive: ${L.pct(S.pos, 0)}`, { size: 12, bold: true, alpha: u });
+          g.text(x + w / 2, 40 + h + 36, `loss ${S.loss.toFixed(2)}`, { size: 11.5, color: "ink2", alpha: u, mono: true });
+          if (k) g.arrow(x - 10, 40 + h / 2, x - 1, 40 + h / 2, { p: u }); });
+        g.text(g.W / 2, g.H - 12, "cell shade: probability (square root); outlined: the positive", { size: 11, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a retriever train: one line-up, one softmax, many steps", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -105,5 +105,123 @@ function draw() {
   L.readout("#ro", { "answers right": L.pct(P.acc), "plain RAG": L.pct(plain), "always web": L.pct(web), "best thresholds": L.pct(B.acc), "questions sent to the web": L.pct(P.web, 0), "bad passages believed": L.pct((1 - pi) * P.u[2]), "best of 5 answers": L.pct(kc[4]) });
 }
 draw();
+// ---- mechanism flow: one round of corrective RAG on three questions, then Self-RAG's answer check (uses the lab's grader model) ----
+(() => {
+  const tag = (g, x, y, s, tone, { size = 12, alpha = 1, align = "left" } = {}) => { g.font(size, true); const w = g.ctx.measureText(s).width + 14, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x; g.box(x0, y - size / 2 - 4, w, size + 8, { tone, alpha, r: (size + 8) / 2 }); g.text(x0 + 7, y + 0.5, s, { size, bold: true, align: "left", alpha }); return w; };
+  const PI = 0.6, D = 1.8, WEB = 0.65, TL = -0.7, TH = 0.8;                 // the lab's start settings
+  const Q = [
+    { q: "When did the Merrow bridge open?", doc: "The Merrow bridge opened in 1931 after four years of work.", rel: true, s: 1.6 },
+    { q: "Who designed the Merrow bridge?", doc: "The Merrow bridge is a steel arch. It was designed by the city works office. Its paint was renewed in 2019.", rel: true, s: 0.2 },
+    { q: "How long is the Merrow bridge?", doc: "The Merrow ferry crossed the river until the bridge was built.", rel: false, s: -1.4 },
+  ];
+  Q.forEach((x) => { x.p = L.sigmoid(Math.log(PI / (1 - PI)) + D * x.s);
+    x.acc = [x.p * GOOD + (1 - x.p) * BAD, x.p * BOTH + (1 - x.p) * MIX * WEB, WEB];          // use passage, use both, web only
+    x.act = x.s > TH ? 0 : x.s >= TL ? 1 : 2; });
+  const ACT = [["use passage", "s1"], ["use both", "s7"], ["search the web", "s4"]];
+  const dens = (s, sg) => L.normPdf(s, sg * D / 2, 1);
+  function axis(g, x0, y0, w, h, { th = 0, dots = 3, pr = false } = {}) {     // the two bell curves of the lab, grades as dots
+    const X = (s) => x0 + ((s + 4) / 8) * w, Y = (v) => y0 + h - (v / 0.26) * h, xs = L.linspace(-4, 4, 90);
+    if (th > 0) [[-4, TL, "s4"], [TL, TH, "s7"], [TH, 4, "s1"]].forEach(([a, b, c]) => { g.ctx.save(); g.ctx.globalAlpha = 0.13 * th; g.ctx.fillStyle = g.c(c); g.ctx.fillRect(X(a), y0, X(b) - X(a), h); g.ctx.restore(); });
+    g.line(xs.map((s) => [X(s), Y((1 - PI) * dens(s, -1))]), { color: "s8", lw: 2 }); g.line(xs.map((s) => [X(s), Y(PI * dens(s, 1))]), { color: "s3", lw: 2 });
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+    [-4, -2, 0, 2, 4].forEach((s) => g.text(X(s), y0 + h + 10, String(s), { size: 10.5, color: "ink2" }));
+    g.text(x0 + w / 2, y0 + h + 25, "grade s", { size: 11, color: "ink2" });
+    g.text(X(-2.6), Y(0.2), "misleading", { size: 11, color: "s8", bold: true }); g.text(X(2.6), Y(0.25), "relevant", { size: 11, color: "s3", bold: true });
+    if (th > 0) [TL, TH].forEach((t) => { g.line([[X(t), y0], [X(t), y0 + h]], { color: "ink", lw: 2, alpha: th }); g.text(X(t), y0 - 8, t === TL ? "t_lo = −0.7" : "t_hi = 0.8", { size: 10.5, bold: true, alpha: th }); });
+    Q.slice(0, dots).forEach((x, k) => { g.dot(X(x.s), y0 + h, 6, { tone: x.rel ? "s3" : "s8", stroke: "ink", lw: 1.2 }); g.text(X(x.s), y0 + h - 14, "Q" + (k + 1), { size: 11, bold: true }); });
+    return X;
+  }
+  const rowY = (g, k) => 26 + k * ((g.H - 40) / 3), rowH = (g) => (g.H - 40) / 3 - 10;
+  const steps = [
+    { how: 0, title: "Retrieve a passage for each question", dur: 3.5,
+      text: "Three questions about a toy town. The retriever returns its best passage for each. Two passages really answer the question (green); the third is about the ferry, not the bridge, and would mislead the model (red).",
+      draw(g, p) {
+        const h = rowH(g), qw = g.W * 0.34, dx = g.W * 0.5, dw = g.W - dx - 10;
+        g.box(qw + 22, g.H / 2 - 22, dx - qw - 44, 44, { tone: "accent", text: "retriever", size: 12 });
+        Q.forEach((x, k) => { const y = rowY(g, k), u = g.seg(p, 0.15 + 0.22 * k, 0.4 + 0.22 * k);
+          g.box(10, y, qw, h, { fill: "surface", stroke: "axis", r: 6 }); g.text(18, y + 12, "Q" + (k + 1), { size: 11, bold: true, align: "left", color: "ink2" }); g.wrap(18, y + 22, x.q, qw - 16, { size: 12, maxLines: 3 });
+          g.arrow(10 + qw, y + h / 2, qw + 22, g.H / 2, { p: u, alpha: 0.6 }); g.arrow(dx - 22, g.H / 2, dx, y + h / 2, { p: g.seg(u, 0.5, 1), alpha: 0.6 });
+          g.box(dx, y, dw, h, { tone: x.rel ? "s3" : "s8", alpha: g.seg(u, 0.6, 1), r: 6 });
+          g.wrap(dx + 8, y + 7, x.doc, dw - 16, { size: 11.5, maxLines: Math.max(2, Math.floor((h - 8) / 15)), alpha: g.seg(u, 0.6, 1) }); });
+      } },
+    { how: 1, title: "Grade each passage", dur: 4,
+      text: "A grader gives each passage a score $s$. Relevant passages tend to score higher, but the two bell curves overlap. The lab's model turns a score into a belief: $P(\\text{relevant}\\mid s)=\\sigma(\\log\\frac{0.6}{0.4}+1.8\\,s)$, with the start settings $\\pi=0.6$, $d=1.8$.",
+      draw(g, p) {
+        const k = Math.min(3, Math.floor(p * 3.6)), w = g.W * 0.56;
+        axis(g, 14, 40, w, g.H - 90, { dots: k });
+        g.text(g.W * 0.6 + 14, 30, "grade → belief it is relevant", { size: 12.5, bold: true, align: "left" });
+        Q.forEach((x, i) => { const y = 66 + i * 52, a = i < k ? 1 : 0.2;
+          g.text(g.W * 0.6 + 14, y, `Q${i + 1}:  s = ${x.s.toFixed(1)}`, { size: 12.5, align: "left", mono: true, alpha: a });
+          g.text(g.W * 0.6 + 14, y + 20, `P(relevant) = ${L.pct(x.p, 0)}`, { size: 12.5, align: "left", mono: true, bold: true, color: x.rel ? "s3" : "s8", alpha: a }); });
+      } },
+    { how: 2, title: "Act on the grade with two thresholds", dur: 4.5,
+      text: "With the lab's start thresholds $t_{\\text{lo}}=-0.7$ and $t_{\\text{hi}}=0.8$: Q1 is above both, so its passage is used. Q2 lies in between, so the passage and a web search are used together. Q3 is below, so its passage is thrown away and the web is searched.",
+      draw(g, p) {
+        const w = g.W * 0.56, X = axis(g, 14, 40, w, g.H - 90, { th: g.seg(p, 0, 0.3) });
+        const x0 = g.W * 0.6 + 10, bw = g.W - x0 - 10;
+        Q.forEach((x, i) => { const u = g.seg(p, 0.3 + 0.2 * i, 0.55 + 0.2 * i), y = 40 + i * 62, [nm, c] = ACT[x.act];
+          g.text(x0, y, "Q" + (i + 1), { size: 12, bold: true, align: "left", alpha: u });
+          g.box(x0 + 30, y - 14, bw - 30, 28, { tone: c, text: nm, size: 12.5, alpha: u });
+          const [px, py] = g.along([[X(x.s), g.H - 50], [X(x.s), y + 30], [x0 + 30, y]], g.seg(p, 0.3 + 0.2 * i, 0.5 + 0.2 * i));
+          if (u < 1) g.dot(px, py, 5, { tone: x.rel ? "s3" : "s8" }); });
+        g.wrap(x0, 40 + 3 * 62 - 10, "Thresholds are where two actions have equal expected accuracy.", bw, { size: 11, color: "ink2", alpha: g.seg(p, 0.85, 1), maxLines: 3 });
+      } },
+    { how: 2, title: "Why these actions: expected accuracy", dur: 4,
+      text: "The lab assumes an answer is right in 92% of cases with a good passage, 15% with a misleading one and 65% with the web. Weighting by the belief gives each action's expected accuracy; the chosen action (outlined) is the best one for each question.",
+      draw(g, p) {
+        const x0 = 14, cw = (g.W - 28) / 5, hy = 40, rh = Math.min(58, (g.H - 90) / 3);
+        ["", "P(relevant)", ...ACT.map((a) => a[0])].forEach((s, j) => g.text(x0 + (j + 0.5) * cw, hy, s, { size: 11.5, bold: true, color: j > 1 ? ACT[j - 2][1] : "ink", max: cw - 4 }));
+        Q.forEach((x, i) => { const y = hy + 18 + i * (rh + 6);
+          g.text(x0 + 0.5 * cw, y + rh / 2, "Q" + (i + 1), { size: 13, bold: true });
+          g.text(x0 + 1.5 * cw, y + rh / 2, L.pct(x.p, 0), { size: 13, mono: true, color: x.rel ? "s3" : "s8", bold: true });
+          x.acc.forEach((a, j) => { const u = g.seg(p, 0.1 + 0.2 * i + 0.05 * j, 0.3 + 0.2 * i + 0.05 * j), on = j === x.act;
+            const bx = x0 + (j + 2) * cw + 6, bwid = cw - 12;
+            g.box(bx, y + 4, bwid, rh - 8, { fill: "surface", stroke: on && u > 0.9 ? "ink" : "grid", lw: on && u > 0.9 ? 2.4 : 1, r: 5 });
+            g.box(bx + 3, y + rh - 16, (bwid - 6) * a * u, 8, { tone: ACT[j][1], r: 3 });
+            g.text(bx + bwid / 2, y + rh / 2 - 6, L.pct(a * u, 0), { size: 13, mono: true, bold: on, alpha: u }); }); });
+        g.text(g.W / 2, g.H - 16, "use = P·92% + (1−P)·15%     both = P·88% + (1−P)·70%·65%     web = 65%", { size: 11, color: "ink2", mono: true, max: g.W - 20, alpha: g.seg(p, 0.7, 0.9) });
+      } },
+    { how: 3, title: "Refine: keep only the strips that matter", dur: 4,
+      text: "For Q2 the passage is cut into sentence strips, and the web result is added. Each strip is graded again against the question; strips under 0.5 are dropped. Only two short strips reach the generator. (Strip grades are illustrative.)",
+      draw(g, p) {
+        const S = [["The Merrow bridge is a steel arch.", 0.31, "passage"], ["It was designed by the city works office.", 0.88, "passage"], ["Its paint was renewed in 2019.", 0.12, "passage"], ["City archive: the bridge design came from the works office.", 0.81, "web"]];
+        g.text(14, 22, "Q2: Who designed the Merrow bridge?", { size: 12.5, bold: true, align: "left" });
+        const rh = Math.min(50, (g.H - 60) / 4 - 6), sw = g.W * 0.56, kx = g.W * 0.72;
+        g.box(kx, 40, g.W - kx - 10, g.H - 60, { fill: "surface", stroke: "accent", lw: 2, r: 8 }); g.text(kx + (g.W - kx - 10) / 2, 54, "kept for the answer", { size: 11.5, bold: true, color: "accent-ink", max: g.W - kx - 20 });
+        let kept = 0;
+        S.forEach(([t, sc, src], i) => { const y0 = 40 + i * (rh + 6), u = g.seg(p, 0.1 + 0.15 * i, 0.3 + 0.15 * i), mv = sc >= 0.5 ? g.seg(p, 0.7, 0.95) : 0;
+          const x = g.lerp(14, kx + 8, mv), y = g.lerp(y0, 68 + kept * (rh + 6), mv), w = g.lerp(sw, g.W - kx - 26, mv); if (sc >= 0.5) kept++;
+          g.box(x, y, w, rh, { tone: src === "web" ? "s4" : "s7", alpha: sc < 0.5 ? 1 - 0.65 * g.seg(p, 0.7, 0.9) : 1, r: 5 });
+          g.wrap(x + 7, y + 6, t, w - 14, { size: 11, maxLines: Math.max(2, Math.floor((rh - 6) / 14)), alpha: sc < 0.5 ? 1 - 0.65 * g.seg(p, 0.7, 0.9) : 1 });
+          if (mv === 0) { g.text(sw + 24, y0 + rh / 2, sc.toFixed(2), { size: 13, mono: true, bold: true, alpha: u, color: sc >= 0.5 ? "good" : "bad", align: "left" });
+            g.text(sw + 66, y0 + rh / 2, sc >= 0.5 ? "keep" : "drop", { size: 11, alpha: u, color: "ink2", align: "left" }); } });
+      } },
+    { how: 4, title: "Check the answer: score candidates, keep the best", dur: 4.5,
+      text: "Self-RAG writes several candidate answers and adds bonuses for its reflection tokens: $f=p(y)+1\\cdot\\text{relevant}+1\\cdot\\text{supported}+0.5\\cdot\\text{useful}$. Candidate A is fluent and fully supported by the kept strips, so it wins. (Token probabilities are illustrative.)",
+      draw(g, p) {
+        const C = [["A", "The city works office designed it.", [0.42, 0.9, 0.86, 0.8]], ["B", "A team of engineers designed it.", [0.31, 0.88, 0.55, 0.7]], ["C", "It was designed in 2019.", [0.27, 0.35, 0.12, 0.3]]];
+        const parts = [["p(y)", "ink2", 1], ["relevant", "s3", 1], ["supported", "s1", 1], ["useful", "s7", 0.5]];
+        const lx = g.W * 0.36, bw = g.W - lx - 70, rh = Math.min(64, (g.H - 80) / 3 - 8), sc = bw / 3.2;
+        C.forEach(([id, t, v], i) => { const y = 34 + i * (rh + 10), tot = L.sum(v.map((a, j) => a * parts[j][2]));
+          g.box(10, y, lx - 20, rh, { fill: "surface", stroke: i === 0 && p > 0.85 ? "ink" : "axis", lw: i === 0 && p > 0.85 ? 2.4 : 1, r: 6 });
+          g.text(18, y + 12, id, { size: 12, bold: true, align: "left" }); g.wrap(34, y + 6, t, lx - 52, { size: 11.5, maxLines: 3 });
+          let x = lx; v.forEach((a, j) => { const u = g.seg(p, 0.1 + 0.15 * j, 0.3 + 0.15 * j), w = a * parts[j][2] * sc * u;
+            g.box(x, y + rh * 0.25, Math.max(0.1, w), rh * 0.5, { tone: parts[j][1], r: 3 }); x += w; });
+          g.text(x + 8, y + rh / 2, `f = ${tot.toFixed(2)}`, { size: 12.5, mono: true, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.85) }); });
+        let x = lx; parts.forEach(([nm, c, wt]) => { x += tag(g, x, g.H - 22, wt === 1 ? nm : nm + " ×0.5", c, { size: 11 }) + 6; });
+      } },
+    { title: "Over many questions", dur: 3.5,
+      text: `Repeated over all questions of the lab's model, these start thresholds get ${L.pct(policy(TL, TH).acc)} right, against ${L.pct(policy(-4.5, -4.5).acc)} for plain RAG and 65% for always searching the web. The lab's "Best thresholds" button reaches ${L.pct(policy(...best()).acc)}.`,
+      draw(g, p) {
+        const V = [["plain RAG", policy(-4.5, -4.5).acc, "ink2"], ["always web", WEB, "s4"], ["start thresholds", policy(TL, TH).acc, "s7"], ["best thresholds", policy(...best()).acc, "s1"]];
+        const x0 = g.W * 0.25, w = g.W - x0 - 70, rh = Math.min(48, (g.H - 60) / 4 - 10);
+        V.forEach(([nm, a, c], i) => { const y = 30 + i * (rh + 14), u = g.seg(p, 0.1 + 0.15 * i, 0.4 + 0.15 * i);
+          g.text(x0 - 10, y + rh / 2, nm, { size: 12.5, bold: true, align: "right" });
+          g.box(x0, y, w * a * u, rh, { tone: c, r: 5 }); g.text(x0 + w * a * u + 8, y + rh / 2, L.pct(a * u), { size: 13, mono: true, bold: true, align: "left" }); });
+        g.text(x0 + w / 2, g.H - 14, "answers right (lab's probability model, exact)", { size: 11, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch corrective RAG run: retrieve, grade, act, refine, check", steps, height: (w) => Math.max(320, Math.min(390, w * 0.58)) });
+})();
 </script>
 </body></html>

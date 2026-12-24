@@ -116,5 +116,101 @@ function draw() {
   L.readout("#ro", { "answered: sentences alone": L.pct(r.small, 0), "big chunks": L.pct(r.big[ci], 0), "window ±w": L.pct(r.win, 0), "parent chunk": L.pct(r.par[ci], 0), "first hit right: sentence / chunk": `${L.pct(top1s, 0)} / ${L.pct(top1c, 0)}`, "vectors in index: sentences / chunks": `${ND * NS} / ${CHUNKS[C].length}` });
 }
 draw();
+// ---- mechanism flow: sentence -> parent chunk retrieval for the lab's start question (reuses the lab's vectors, ranking and read()) ----
+(() => {
+  const QI = 2, q = QS[QI], C = 6, Wn = 2, B = 16, d = doc(q.a), sim = (i) => dot(q.v, SEN[i]);
+  const top = SRANK[QI].slice(0, 6);
+  const ev = [], set = new Set();                       // replay read(QI, "par") one hit at a time
+  for (const s of SRANK[QI]) { if (set.size >= B) break; if (set.has(s)) { ev.push({ s, kind: "dup" }); continue; }
+    const ids = chunkOf(s, C), fresh = ids.filter((i) => !set.has(i)); if (set.size && set.size + fresh.length > B) { ev.push({ s, ids, kind: "full" }); break; }
+    ids.forEach((i) => set.add(i)); ev.push({ s, ids, kind: "add", size: set.size }); }
+  const R = Object.keys(M).map((m) => ({ m, res: read(QI, m, C, Wn, B) })), RT = rates();
+  const lab = (i) => `doc ${doc(i) + 1} · s${(i % NS) + 1}`;
+  const strip = (g, x, y, w, h, dd, { fillOf = () => null, alpha = 1, chunks = true, marks = true } = {}) => {   // one document as 24 cells
+    const cw = w / NS;
+    for (let j = 0; j < NS; j++) { const i = dd * NS + j, f = fillOf(i), gx = chunks ? Math.floor(j / C) * 3 : 0;
+      g.box(x + j * cw + gx + 1, y, cw - 2 - (chunks ? 0.5 : 0), h, { fill: f ? f[0] : "neutral", stroke: f ? f[0] : "grid", alpha: alpha * (f ? f[1] : 0.45), r: 2, lw: 1 }); }
+    if (marks && dd === d) [[q.a, "s8"], [q.need, "ink"]].forEach(([i, c]) => { const j = i % NS, gx = chunks ? Math.floor(j / C) * 3 : 0; g.ctx.save(); g.ctx.strokeStyle = g.c(c); g.ctx.lineWidth = 2; g.ctx.globalAlpha = alpha; g.ctx.strokeRect(x + j * cw + gx + 0.5, y - 2, cw - 1.5, h + 4); g.ctx.restore(); });
+    return (j) => x + (j + 0.5) * cw + (chunks ? Math.floor(j / C) * 3 : 0);
+  };
+  const SW = (g) => g.W - 40;
+  const steps = [
+    { how: 0, title: "Split into sentences, embed each one", dur: 4,
+      text: `The lab's archive has 30 documents of 24 sentences. Every sentence gets its own vector: ${ND * NS} small units in the search index. Below, document ${d + 1} is drawn large; the grid shows all 30 documents.`,
+      draw(g, p) {
+        g.text(20, 22, `document ${d + 1}: 24 sentences`, { size: 12.5, bold: true, align: "left" });
+        const k = Math.floor(p * 1.2 * NS), X = strip(g, 20, 36, SW(g), 26, d, { fillOf: (i) => (i % NS) < k ? ["s4", 0.9] : null, marks: false, chunks: false });
+        for (let j = 0; j < Math.min(k, NS); j++) for (let b = 0; b < 4; b++) { const v = SEN[d * NS + j][b]; g.box(X(j) - 6 + b * 3.2, 82 - Math.max(1, Math.abs(v) * 50), 2.4, Math.max(1, Math.abs(v) * 50), { fill: v > 0 ? "s1" : "s2", stroke: v > 0 ? "s1" : "s2", r: 0, lw: 0.5 }); }
+        g.text(20, 96, "each sentence → a 48-number vector (first 4 numbers drawn)", { size: 11, color: "ink2", align: "left" });
+        const gy = 118, gh = g.H - gy - 14, rh = gh / ND, gw = g.W * 0.5, u = g.seg(p, 0.4, 1);
+        for (let dd = 0; dd < ND; dd++) strip(g, 20, gy + dd * rh, gw, Math.max(2, rh - 2), dd, { fillOf: (i) => (doc(i) === d || dd / ND < u ? ["s4", doc(i) === d ? 0.9 : 0.55] : null), chunks: false, marks: false });
+        g.wrap(gw + 40, gy + 10, `${ND} documents × ${NS} sentences = ${ND * NS} sentence vectors`, g.W - gw - 56, { size: 13, bold: true, alpha: u });
+        g.wrap(gw + 40, gy + 60, "The search will only ever compare the question with these small units.", g.W - gw - 56, { size: 12, color: "ink2", alpha: u });
+      } },
+    { how: 1, title: "Link each sentence to its context", dur: 4,
+      text: `Each sentence keeps two pointers: a window of $\\pm${Wn}$ neighbours and the parent chunk of $C=${C}$ sentences it belongs to. Shown for sentence ${(q.a % NS) + 1} of document ${d + 1}, which answers the question (red). The sentence naming the subject (black) is ${q.off} back.`,
+      draw(g, p) {
+        g.text(20, 22, `document ${d + 1}, cut into parent chunks of ${C}`, { size: 12.5, bold: true, align: "left" });
+        const j = q.a % NS, w0 = Math.max(0, j - Wn), w1 = Math.min(NS - 1, j + Wn), c0 = Math.floor(j / C) * C, uw = g.seg(p, 0.15, 0.45), uc = g.seg(p, 0.55, 0.85);
+        const y = g.H * 0.42, X = strip(g, 20, y, SW(g), 30, d, { fillOf: (i) => { const jj = i % NS; return jj === j ? ["s4", 1] : null; } });
+        const cw = SW(g) / NS;
+        g.line([[X(w0) - cw / 2, y - 12], [X(w0) - cw / 2, y - 20], [X(w1) + cw / 2, y - 20], [X(w1) + cw / 2, y - 12]], { color: "s3", lw: 2.5, alpha: uw });
+        g.text((X(w0) + X(w1)) / 2, y - 34, `window: s${w0 + 1}–s${w1 + 1}`, { size: 12, bold: true, color: "s3", alpha: uw });
+        g.arrow(X(j), y - 2, (X(w0) + X(w1)) / 2, y - 20, { p: uw, color: "s3", bend: 0.3, alpha: 0.8 });
+        g.line([[X(c0) - cw / 2, y + 42], [X(c0) - cw / 2, y + 50], [X(c0 + C - 1) + cw / 2, y + 50], [X(c0 + C - 1) + cw / 2, y + 42]], { color: "s1", lw: 2.5, alpha: uc });
+        g.text((X(c0) + X(c0 + C - 1)) / 2, y + 64, `parent chunk: s${c0 + 1}–s${c0 + C}`, { size: 12, bold: true, color: "s1", alpha: uc });
+        g.arrow(X(j), y + 32, (X(c0) + X(c0 + C - 1)) / 2, y + 50, { p: uc, color: "s1", bend: -0.3, alpha: 0.8 });
+        g.text(20, g.H - 22, `stored: ${ND * NS} sentence vectors + pointers; chunks are not embedded for this method`, { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.85, 1), max: g.W - 30 });
+      } },
+    { how: 2, title: "Rank the small units against the question", dur: 4,
+      text: `The question vector is compared with all ${ND * NS} sentence vectors (cosine). The six best are listed. The best match is the answer sentence itself, as for 97% of the lab's questions; but it does not name its subject.`,
+      draw(g, p) {
+        g.box(14, g.H / 2 - 26, g.W * 0.2, 52, { tone: "accent", text: `question ${QI + 1}`, sub: "48-d vector", size: 12.5 });
+        const x0 = g.W * 0.3, bw = g.W * 0.42, rh = Math.min(40, (g.H - 40) / 6 - 6), mx = sim(top[0]);
+        top.forEach((i, k) => { const y = 24 + k * (rh + 6), u = g.seg(p, 0.15 + 0.1 * k, 0.4 + 0.1 * k), ans = i === q.a;
+          g.arrow(14 + g.W * 0.2, g.H / 2, x0 - 4, y + rh / 2, { p: g.seg(p, 0, 0.2), alpha: 0.35 });
+          g.text(x0 + 4, y + rh / 2, `#${k + 1}  ${lab(i)}`, { size: 12, align: "left", bold: ans, alpha: u, mono: true });
+          g.box(x0 + 128, y + rh * 0.2, (bw - 120) * (sim(i) / mx) * u, rh * 0.6, { tone: "s4", r: 3, stroke: ans ? "s8" : "s4", lw: ans ? 2.5 : 1 });
+          g.text(x0 + bw + 16, y + rh / 2, sim(i).toFixed(3), { size: 12, mono: true, align: "left", alpha: u });
+          if (ans) g.text(x0 + bw + 66, y + rh / 2, "answer", { size: 11, color: "s8", bold: true, align: "left", alpha: u }); });
+      } },
+    { how: 3, title: "Swap each hit for its parent chunk", dur: 5,
+      text: `Going down the ranking, every hit is replaced by its whole parent chunk of ${C}. A hit whose chunk is already in the context adds nothing and is skipped, so no sentence is read twice.`,
+      draw(g, p) {
+        const rows = ev.slice(0, 5), rh = Math.min(56, (g.H - 30) / rows.length - 8), sx = g.W * 0.3, sw = g.W - sx - 16;
+        rows.forEach((e, k) => { const y = 16 + k * (rh + 8), u = g.seg(p, 0.05 + 0.17 * k, 0.25 + 0.17 * k);
+          g.text(14, y + rh * 0.3, `hit #${SRANK[QI].indexOf(e.s) + 1}: ${lab(e.s)}`, { size: 12, mono: true, align: "left", bold: true, alpha: Math.max(0.25, u) });
+          const msg = e.kind === "add" ? `+${C} sentences → ${e.size}` : e.kind === "dup" ? "already inside: skip" : `+${C} would exceed ${B}`;
+          g.text(14, y + rh * 0.72, msg, { size: 11.5, align: "left", color: e.kind === "add" ? "s1" : "ink2", alpha: u });
+          strip(g, sx, y + rh * 0.18, sw, rh * 0.64, doc(e.s), { alpha: Math.max(0.25, u), fillOf: (i) => (i === e.s ? ["s1", 1] : e.ids && e.ids.includes(i) ? [e.kind === "full" ? "axis" : "s1", 0.45] : null) }); });
+      } },
+    { how: 4, title: "Fill the budget in ranking order", dur: 4,
+      text: `The language model may read ${B} sentences. ${ev.filter((e) => e.kind === "add").length} parent chunks fit (${set.size} sentences); the next one would overflow, so filling stops. ${set.has(q.a) && set.has(q.need) ? "The answer sentence and the sentence naming its subject are both inside: answered." : "Here the context sentence is missing: not answered."}`,
+      draw(g, p) {
+        const cw = (g.W - 40) / B, y = 46, add = ev.filter((e) => e.kind === "add"), ids = add.flatMap((e) => e.ids);
+        g.text(20, 22, `LLM budget: ${B} sentences`, { size: 12.5, bold: true, align: "left" });
+        for (let k = 0; k < B; k++) { const i = ids[k], u = i == null ? 0 : g.seg(p, 0.05 + 0.04 * k, 0.15 + 0.04 * k);
+          g.box(20 + k * cw + 1, y, cw - 2, 34, { fill: "neutral", stroke: "grid", alpha: 0.45, r: 3 });
+          if (i != null) { g.box(20 + k * cw + 1, y, cw - 2, 34, { fill: "s1", stroke: i === q.a ? "s8" : i === q.need ? "ink" : "s1", lw: i === q.a || i === q.need ? 2.5 : 1, alpha: u * (add.some((e) => e.s === i) ? 1 : 0.5), r: 3 }); } }
+        const full = ev.find((e) => e.kind === "full"), uf = g.seg(p, 0.75, 0.95);
+        if (full) { const bw = Math.max(C * cw, 250), x = Math.min(20 + ids.length * cw, g.W - 20 - bw); g.box(x + 1, y + 50, bw - 2, 30, { fill: "surface", stroke: "bad", dash: [4, 3], alpha: uf, text: `next chunk (${lab(full.s)}) does not fit`, size: 11 }); }
+        g.text(20, y + 108, `read from document ${d + 1}:`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.5, 0.7) });
+        strip(g, 20, y + 122, g.W - 40, 26, d, { alpha: g.seg(p, 0.5, 0.7), fillOf: (i) => (set.has(i) ? ["s1", ev.some((e) => e.s === i) ? 1 : 0.5] : null) });
+        const okk = set.has(q.a) && set.has(q.need);
+        g.text(g.W / 2, Math.min(g.H - 28, y + 190), okk ? "answer sentence ✓   subject sentence ✓   → answered" : "subject sentence missing → not answered", { size: 13, bold: true, color: okk ? "good" : "bad", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { title: "Same question, the other ways to cut", dur: 4,
+      text: `For comparison, the lab's four methods on this question with the same budget. Over all 200 questions: sentences alone ${L.pct(RT.small, 0)}, big chunks ${L.pct(RT.big[C - 2], 0)}, windows ±${Wn} ${L.pct(RT.win, 0)}, sentence → parent ${L.pct(RT.par[C - 2], 0)}.`,
+      draw(g, p) {
+        const lx = g.W * 0.27, rh = Math.min(48, (g.H - 50) / 4 - 10);
+        g.text(lx + (g.W - lx - 40) / 2, 18, `document ${d + 1}: what each method reads`, { size: 12, bold: true, color: "ink2" });
+        R.forEach(({ m, res }, k) => { const y = 36 + k * (rh + 10), u = g.seg(p, 0.1 + 0.18 * k, 0.35 + 0.18 * k), [nm, col] = M[m], okk = ok(QI, res);
+          g.text(lx - 10, y + rh / 2, nm, { size: 12, align: "right", bold: true, max: lx - 16 });
+          strip(g, lx, y + 4, g.W - lx - 40, rh - 8, d, { alpha: Math.max(0.3, u), chunks: m === "big" || m === "par", fillOf: (i) => (res.set.has(i) ? [col, res.hits.has(i) ? 1 : 0.45] : null) });
+          g.text(g.W - 22, y + rh / 2, okk ? "✓" : "✗", { size: 16, bold: true, color: okk ? "good" : "bad", alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch small-to-big retrieval run: find a sentence, read its parent chunk", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>
