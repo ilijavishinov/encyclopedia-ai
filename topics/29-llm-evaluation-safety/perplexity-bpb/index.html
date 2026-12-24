@@ -138,5 +138,84 @@ function draw() {
   L.readout("#ro", { "tokens / bytes": `${E.te.length} / ${E.teB}`, "bytes per token": L.fmt(E.teB / E.te.length, 2), "cross-entropy (bits/token)": L.fmt(H, 2), "perplexity per token": L.fmt(2 ** H, 3), "bits per byte": L.fmt(tot / E.teB, 3), "per-byte perplexity 2^BPB": L.fmt(2 ** (tot / E.teB), 3) });
 }
 draw();
+
+// ---- mechanism flow: the lab's n = 3 model (β = 1) scoring held-out text token by token, then H, perplexity and bits per byte ----
+(() => {
+  const NN = 3, BETA = 1;
+  const build = (K) => { const tr = encode(TRAIN, K), C = L.range(NN + 1).map(() => new Map());
+    for (let t = 0; t < tr.length; t++) for (let k = 0; k <= Math.min(NN, t); k++) { const h = tr.slice(t - k, t).join(SEP); let e = C[k].get(h); if (!e) C[k].set(h, (e = { tot: 0, m: new Map() })); e.tot++; e.m.set(tr[t], (e.m.get(tr[t]) || 0) + 1); }
+    return { K, C, V: 128 + K, voc: [...new Set(tr)] }; };
+  const prob = (M, seq, t, x) => { let p = 1 / M.V, alive = true; for (let k = 0; k <= NN; k++) if (alive && k <= t) { const e = M.C[k].get(seq.slice(t - k, t).join(SEP)); if (e) p = ((e.m.get(x) || 0) + BETA * p) / (e.tot + BETA); else alive = false; } return p; };
+  const score = (M, key) => { const s = TESTS[key], seq = encode(s, M.K), b = seq.map((x, t) => -Math.log2(prob(M, seq, t, x))), tot = L.sum(b); return { seq, b, tot, n: seq.length, bytes: s.length, H: tot / seq.length, bpb: tot / s.length }; };
+  const M0 = build(0), M3 = build(300), S0 = score(M0, "en"), S3 = score(M3, "en"), SC = score(M0, "code"), SM = score(M0, "mem");
+  const te = S0.seq, at1 = TESTS.en.indexOf("keeper") + 3, at2 = TESTS.en.indexOf("niece");
+  const dist = (t) => M0.voc.map((x) => [x, prob(M0, te, t, x)]).sort((a, b) => b[1] - a[1]);
+  const D1 = dist(at1), D2 = dist(at2), f2 = (v) => v.toFixed(2), show = (c) => (c === " " ? "␣" : c);
+  const PER = 38, NSH = PER * 2;
+  const cells = (g, x0, y0, k, { hl = -1, bits = 0, alpha = 1 } = {}) => { const s = Math.min(24, (g.W - 24) / PER);
+    for (let t = 0; t < Math.min(k, NSH); t++) { const x = x0 + (t % PER) * s, y = y0 + Math.floor(t / PER) * (s + 26), b = S0.b[t], on = t < bits;
+      g.box(x + 0.5, y, s - 1, s, { fill: on ? g.a("s2", Math.min(0.85, 0.06 + b / 10)) : "surface", stroke: t === hl ? "ink" : "axis", lw: t === hl ? 2.4 : 0.6, r: 2, alpha });
+      g.text(x + s / 2, y + s / 2, show(te[t]), { size: 12, mono: true, alpha, color: on || t === hl ? "ink" : "ink2" });
+      if (on) g.text(x + s / 2, y + s + 9, b < 9.5 ? b.toFixed(0) : "9+", { size: 10.5, color: "ink2", alpha }); }
+    return s; };
+  const distView = (g, p, D, t, y0, title) => { const ctx = te.slice(t - NN, t).join(""), act = te[t], w = g.W * 0.36, x0 = 150, k = D.findIndex((d) => d[0] === act), pa = prob(M0, te, t, act);
+    g.text(12, y0 + 10, title, { size: 12, align: "left", bold: true }); g.box(12, y0 + 22, 120, 28, { tone: "ink2", text: `“${ctx.replace(/ /g, "␣")}” → ?`, size: 12.5 });
+    D.slice(0, 5).forEach(([x, q], r) => { const y = y0 + 22 + r * 21, u = g.seg(p, 0.1 + r * 0.06, 0.3 + r * 0.06);
+      g.text(x0 + 16, y + 9, show(x), { size: 12.5, mono: true, bold: x === act, align: "right" }); g.box(x0 + 24, y + 2, Math.max(2, q * w * u), 15, { tone: x === act ? "s2" : "s1", r: 3, lw: 1 });
+      g.text(x0 + 30 + q * w * u, y + 9, L.pct(q, 0), { size: 11, align: "left", color: "ink2", alpha: u }); });
+    const v = g.seg(p, 0.55, 0.8), xr = x0 + w + 80;
+    g.wrap(xr, y0 + 22, `actual next: “${show(act)}”${k >= 5 ? ` (rank ${k + 1})` : ""}`, g.W - xr - 12, { size: 12.5, alpha: v, bold: true });
+    g.text(xr, y0 + 66, `p = ${pa < 0.01 ? pa.toFixed(4) : f2(pa)}`, { size: 12.5, align: "left", alpha: v });
+    g.text(xr, y0 + 88, `−log₂ p = ${(-Math.log2(pa)).toFixed(2)} bits`, { size: 13, align: "left", bold: true, alpha: v, color: "s2" }); };
+  const steps = [
+    { how: 0, title: "Take held-out text and tokenize it", dur: 3.5,
+      text: `The lab's held-out English passage (${S0.bytes} bytes), never seen in training. With the character tokenizer every character is one token and one byte. The model is the lab's 3-character context counter, built from the 3 KB lighthouse story.`,
+      draw(g, p) { g.text(12, 16, "held-out text, first 76 characters (␣ = space)", { size: 12, align: "left", color: "ink2" }); cells(g, 12, 34, Math.round(g.seg(p, 0.05, 0.8) * NSH));
+        const v = g.seg(p, 0.75, 0.95); g.box(12, g.H - 110, g.W - 24, 90, { fill: "surface", stroke: "axis", alpha: v });
+        g.text(24, g.H - 90, "the model: for every 3-character context in the training text, count what came next", { size: 12, align: "left", alpha: v, max: g.W - 48 });
+        g.text(24, g.H - 66, `e.g. after “kee” the training text had: ${D1.slice(0, 3).map(([x]) => `“${show(x)}”`).join(", ")} …; unseen contexts back off to shorter ones`, { size: 11.5, align: "left", color: "ink2", alpha: v, max: g.W - 48 });
+        g.text(24, g.H - 42, `held-out: ${S0.n} tokens = ${S0.bytes} bytes`, { size: 12, align: "left", bold: true, alpha: v }); } },
+    { how: 1, title: "At each position: the probability of the actual next token", dur: 5,
+      text: `The model turns the three previous characters into a distribution over the next one. After “kee” it is confident and right; after “'s ” it expected another word (“keeper's sister” is in the training text) and the actual “n” costs many bits.`,
+      draw(g, p) { distView(g, g.seg(p, 0, 0.5), D1, at1, 8, "a confident, correct prediction"); distView(g, g.seg(p, 0.5, 1), D2, at2, g.H / 2 + 4, "a surprise"); } },
+    { how: 1, title: "Slide along the text: one surprisal per token", dur: 5,
+      text: `Repeating this at every position gives each token its surprisal $-\\log_2 p$ in bits (darker = more surprised; small numbers under the cells). Inside familiar words the cost is near 0, at the start of a word it is high.`,
+      draw(g, p) { const k = Math.round(g.seg(p, 0.03, 0.92) * NSH), hl = Math.min(NSH - 1, k);
+        g.text(12, 16, `position ${hl + 1}: context “${te.slice(Math.max(0, hl - NN), hl).join("").replace(/ /g, "␣")}” → “${show(te[hl])}”: ${S0.b[hl].toFixed(2)} bits`, { size: 12.5, align: "left", bold: true, max: g.W - 24 });
+        const s = cells(g, 12, 34, NSH, { hl, bits: k });
+        if (hl >= 1) { const x = 12 + (hl % PER) * s, y = 34 + Math.floor(hl / PER) * (s + 26); g.box(x - NN * s + 0.5, y - 3, NN * s - 1, s + 6, { fill: "rgba(0,0,0,0)", stroke: "s1", lw: 2, r: 3, dash: [3, 2] }); }
+        g.text(12, g.H - 24, `running total: ${L.sum(S0.b.slice(0, k)).toFixed(1)} bits over ${k} tokens`, { size: 12.5, align: "left" }); } },
+    { how: 2, title: "Average: cross-entropy and perplexity", dur: 4,
+      text: `Over all ${S0.n} tokens the surprisals add up to ${S0.tot.toFixed(0)} bits, so $H = ${S0.tot.toFixed(0)}/${S0.n} = ${f2(S0.H)}$ bits per token and perplexity $2^{H} = ${(2 ** S0.H).toFixed(1)}$: as unsure as a uniform choice among about ${Math.round(2 ** S0.H)} characters.`,
+      draw(g, p) { const x0 = 40, w = g.W - 80, h = g.H - 150, mx = 12, nb = 24, hist = L.histogram(Array.from(S0.b), 0, mx, nb).counts, hm = Math.max(...hist), u = g.seg(p, 0.05, 0.5);
+        g.text(12, 16, `surprisal of all ${S0.n} held-out tokens`, { size: 12, align: "left", color: "ink2" });
+        g.bars(x0, 30, w, h, hist.map((c) => c * u), { max: hm, tone: "s2", gap: 1 }); g.line([[x0, 30 + h], [x0 + w, 30 + h]], { color: "axis" });
+        [0, 3, 6, 9, 12].forEach((v) => g.text(x0 + (v / mx) * w, 30 + h + 12, `${v} bits`, { size: 10.5, color: "ink2" }));
+        const v = g.seg(p, 0.5, 0.75), xh = x0 + (S0.H / mx) * w; g.line([[xh, 30], [xh, 30 + h]], { color: "ink", lw: 2, dash: [5, 3], alpha: v }); g.text(xh + 6, 40, `mean H = ${f2(S0.H)}`, { size: 12.5, align: "left", bold: true, alpha: v });
+        const y = g.H - 76, a = g.seg(p, 0.7, 0.95);
+        g.box(12, y, (g.W - 36) / 2, 56, { tone: "s2", alpha: a, text: `H = ${S0.tot.toFixed(0)} bits / ${S0.n} tokens = ${f2(S0.H)}`, sub: "cross-entropy, bits per token", size: 13 });
+        g.box(24 + (g.W - 36) / 2, y, (g.W - 36) / 2, 56, { tone: "s1", alpha: a, text: `perplexity = 2^${f2(S0.H)} = ${(2 ** S0.H).toFixed(1)}`, sub: "effective number of equally likely choices", size: 13 }); } },
+    { how: 3, title: "Divide by bytes instead: bits per byte", dur: 4.5,
+      text: `With BPE (300 merges) the same text becomes ${S3.n} tokens instead of ${S3.bytes}. Each token carries more surprise, so the per-token perplexity jumps from ${(2 ** S0.H).toFixed(1)} to ${(2 ** S3.H).toFixed(0)}. Divided by the ${S0.bytes} bytes, both totals give almost the same bits per byte: ${f2(S0.bpb)} vs ${f2(S3.bpb)}.`,
+      draw(g, p) { const cols = [["characters", S0, "s2"], ["BPE, 300 merges", S3, "s7"]], cw = (g.W - 36) / 2;
+        cols.forEach(([lab, S, tone], c) => { const x = 12 + c * (cw + 12), u = g.seg(p, 0.05 + c * 0.25, 0.35 + c * 0.25);
+          g.text(x, 16, lab, { size: 13, align: "left", bold: true });
+          let xx = x, yy = 30; const toks = S.seq.slice(0, c ? 14 : 30);
+          toks.forEach((t, i) => { g.font(11.5, false, true); const tw = g.ctx.measureText(t.replace(/ /g, "␣")).width + 8; if (xx + tw > x + cw) { xx = x; yy += 24; } if (yy > 80) return;
+            g.box(xx, yy, tw - 2, 20, { tone, r: 3, lw: 1, alpha: u }); g.text(xx + tw / 2 - 1, yy + 10, t.replace(/ /g, "␣"), { size: 11.5, mono: true, alpha: u }); xx += tw; });
+          const rows = [["tokens", `${S.n}`], ["total surprise", `${S.tot.toFixed(0)} bits`], ["bits per token H", f2(S.H)], ["perplexity per token", (2 ** S.H).toFixed(1)], ["bits per byte", `${S.tot.toFixed(0)} / ${S.bytes} = ${f2(S.bpb)}`]];
+          rows.forEach(([a, b], r) => { const y = 120 + r * 26, v = g.seg(p, 0.4 + r * 0.1, 0.55 + r * 0.1), last = r === rows.length - 1;
+            g.text(x, y, a, { size: 12, align: "left", color: "ink2", alpha: v }); g.text(x + cw - 8, y, b, { size: last ? 13.5 : 12.5, align: "right", bold: last || r === 3, alpha: v, color: last ? "s3" : "ink" }); }); });
+        g.text(g.W / 2, g.H - 16, "per-token numbers depend on the tokenizer; bits per byte do not", { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 4, title: "Compare only on the same text", dur: 4,
+      text: `The same model on three texts: held-out English ${f2(S0.bpb)}, Python code ${f2(SC.bpb)} (another distribution), and a leaked training passage ${f2(SM.bpb)} at this context length. The leaked score looks great and means nothing, so compare models only on one clean held-out text.`,
+      draw(g, p) { const B = [["held-out English", S0.bpb, "s2"], ["Python code", SC.bpb, "s8"], ["leaked training text", SM.bpb, "s3"]], x0 = 170, w = g.W - x0 - 130, mx = Math.max(8, ...B.map((b) => b[1]));
+        B.forEach(([lab, v, tone], r) => { const y = 40 + r * ((g.H - 80) / 3), u = g.seg(p, 0.1 + r * 0.2, 0.4 + r * 0.2);
+          g.text(x0 - 10, y + 16, lab, { size: 12.5, align: "right", bold: true }); g.box(x0, y, Math.max(2, (v / mx) * w * u), 32, { tone, r: 4 });
+          g.text(x0 + (v / mx) * w * u + 8, y + 16, `${f2(v * u)} bits/byte`, { size: 12.5, align: "left", bold: true }); });
+        const xu = x0 + (7 / mx) * w; g.line([[xu, 26], [xu, g.H - 34]], { color: "ink2", dash: [3, 4] }); g.text(xu, g.H - 22, "uniform over 128 characters: 7", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch perplexity and bits per byte being computed", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

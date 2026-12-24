@@ -112,5 +112,97 @@ function draw() {
   L.readout("#ro", { day: nd, "regenerate rate reduction": pct(r.rg), "thumbs-up share change": pct(r.th), "p95 latency change": pct(r.lt), decision: dec[0].split(":")[0].toUpperCase() });
 }
 compute(); draw();
+
+// ---- mechanism flow: one A/B test at the lab defaults (seed 9): plan, randomise, log, intervals per day, decision ----
+(() => {
+  const LIFT = 2, LAT = 15, F = 0.02, U = 3000, qB = QA + LIFT / 100;
+  // the lab's simulation with its default settings, keeping the running counts
+  const R = L.Random(9), c = { A: { n: 0, sat: 0, rated: 0, up: 0, regen: 0 }, B: { n: 0, sat: 0, rated: 0, up: 0, regen: 0 } }, zl = [0, 0], D = [];
+  const p95 = (m) => m * Math.exp(1.645 * SIG), dens = (x, m) => L.lognormPdf(x, Math.log(m), SIG);
+  for (let d = 1; d <= DAYS; d++) {
+    for (const [k, q] of [["A", QA], ["B", qB]]) { const s = R.binom(U, q), u = U - s, rs = R.binom(s, F), ru = R.binom(u, Math.min(1, 3 * F)); c[k].n += U; c[k].sat += s; c[k].rated += rs + ru; c[k].up += rs; c[k].regen += R.binom(s, 0.04) + R.binom(u, 0.5); }
+    zl[0] += R.n(); zl[1] += R.n(); const row = { d, A: { ...c.A }, B: { ...c.B } };
+    { const a = c.A.up / c.A.rated, b = c.B.up / c.B.rated, se = Math.sqrt((a * (1 - a)) / c.A.rated + (b * (1 - b)) / c.B.rated); row.th = [b / a - 1, se / a]; }
+    { const a = c.A.regen / c.A.n, b = c.B.regen / c.B.n, se = Math.sqrt((a * (1 - a)) / c.A.n + (b * (1 - b)) / c.B.n); row.rg = [1 - b / a, se / a]; }
+    { const mB = MED * (1 + LAT / 100), qa = p95(MED), qb = p95(mB), sa = Math.sqrt((0.95 * 0.05) / c.A.n) / dens(qa, MED), sb = Math.sqrt((0.95 * 0.05) / c.B.n) / dens(qb, mB);
+      const ea = qa + (sa * zl[0]) / Math.sqrt(d), eb = qb + (sb * zl[1]) / Math.sqrt(d); row.lt = [eb / ea - 1, Math.sqrt((sa / qa) ** 2 + (sb / qb) ** 2) * (qb / qa)]; row.pA = ea; row.pB = eb; }
+    D.push(row); }
+  const last = D[DAYS - 1], dec = decide(last);
+  // planning: users per arm to detect the true regenerate change with 80% power
+  const rA = QA * 0.04 + (1 - QA) * 0.5, rB = qB * 0.04 + (1 - qB) * 0.5, nNeed = Math.ceil((2.8 ** 2 * (rA * (1 - rA) + rB * (1 - rB))) / (rA - rB) ** 2);
+  // a few logged sessions (own seeded sample) and a sample-ratio check on a coin-flip split of the 84,000 users
+  const R2 = L.Random(4), SES = L.range(8).map((i) => { const arm = i % 2 ? "B" : "A", sat = R2.u() < (arm === "A" ? QA : qB), th = R2.u() < (sat ? F : 3 * F), rg = R2.u() < (sat ? 0.04 : 0.5);
+    return { id: 1000 + Math.floor(R2.u() * 9000), arm, sat, th: th ? (sat ? "up" : "down") : "", rg, lat: MED * (arm === "B" ? 1 + LAT / 100 : 1) * Math.exp(SIG * R2.n()) }; });
+  const NU = 2 * U * DAYS, nA = R2.binom(NU, 0.5), zS = (nA - NU / 2) / Math.sqrt(NU / 4);
+  const sg = (v, d = 1) => (v > 0 ? "+" : "") + L.pct(v, d), ci = (m) => `${sg(m[0])} [${sg(lo(m))}, ${sg(hi(m))}]`, en = (v) => Math.round(v).toLocaleString("en");
+  const MT = [["rg", "regenerations ↓ (primary)", "s3"], ["th", "thumbs-up share", "s1"], ["lt", "p95 latency (guardrail)", "s2"]];
+  const steps = [
+    { how: 0, title: "Pre-register the decision", dur: 3.5,
+      text: "Before any user sees B, the team writes down what decides: one primary metric, the guardrails that can veto, and how long the test runs. Here the lab's set-up: the primary metric is the regenerate rate, the guardrail is p95 latency at most +10%.",
+      draw(g, p) { const rows = [["primary metric", "regenerate rate (lower = better)", "s3"], ["also watched", "thumbs-up share among rated sessions", "s1"], ["guardrail", "p95 latency of B at most +10% vs A", "s2"], ["duration", `${DAYS} days, ${en(U)} users per arm per day`, "ink2"], ["decision rule", "ship only if primary up and no guardrail breached", "ink2"]];
+        g.text(12, 18, "test plan, fixed before day 1", { size: 13, align: "left", bold: true });
+        rows.forEach(([a, b, tone], k) => { const u = g.seg(p, 0.1 + k * 0.14, 0.25 + k * 0.14), y = 38 + k * ((g.H - 50) / 5);
+          g.box(12, y, 150, 40, { tone, text: a, size: 12.5, alpha: u }); g.box(172, y, g.W - 184, 40, { fill: "surface", stroke: "axis", alpha: u }); g.text(184, y + 20, b, { size: 12.5, align: "left", alpha: u, max: g.W - 210 }); }); } },
+    { how: 1, title: "Size the test and randomise by user", dur: 4.5,
+      text: `B's true effect lowers the regenerate rate from ${L.pct(rA, 1)} to ${L.pct(rB, 1)}. Detecting that with 95% confidence and 80% power needs about ${en(nNeed)} users per arm, about ${Math.ceil(nNeed / U)} days at ${en(U)} a day, so 14 days suffice. Each user is assigned once by a hash of the user id, so all their chats see one version.`,
+      draw(g, p) { const n = 36, cols = 6, s = Math.min(34, (g.H - 90) / 6), x0 = 12, Ax = g.W * 0.45, Bx = g.W * 0.72;
+        g.text(x0, 16, "users arriving", { size: 12, align: "left", color: "ink2" }); g.text(Ax + 60, 16, "A: current", { size: 12.5, bold: true, color: "ink" }); g.text(Bx + 60, 16, "B: new prompt", { size: 12.5, bold: true });
+        g.box(Ax, 28, 120, g.H - 90, { tone: "ink2", alpha: 0.5 }); g.box(Bx, 28, 120, g.H - 90, { tone: "s1", alpha: 0.5 });
+        let na = 0, nb = 0; const R3 = L.Random(5);
+        L.range(n).forEach((i) => { const toB = R3.u() < 0.5, k = toB ? nb++ : na++, u = g.seg(p, 0.05 + (i / n) * 0.6, 0.2 + (i / n) * 0.6);
+          const sx = x0 + 14 + (i % cols) * s, sy = 40 + Math.floor(i / cols) * s, tx = (toB ? Bx : Ax) + 16 + (k % 4) * 28, ty = 44 + Math.floor(k / 4) * 28;
+          g.dot(g.lerp(sx, tx, u), g.lerp(sy, ty, u), 8, { tone: toB ? "s1" : "ink2", alpha: 0.85 }); });
+        g.text(12, g.H - 40, `needed: ≈ ${en(nNeed)} users per arm  →  ${Math.ceil(nNeed / U)} days at ${en(U)}/day (plan: ${DAYS})`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.7, 0.9), max: g.W - 24 });
+        g.text(12, g.H - 18, "arm = hash(user id) mod 2: random, but stable for each user", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.7, 0.9), max: g.W - 24 }); } },
+    { how: 2, title: "Log every session and check the split", dur: 4.5,
+      text: `Each session logs implicit signals (did the user regenerate?), rare explicit feedback and latency; *satisfaction itself is hidden (8 sessions of an own seeded sample). The sample-ratio check: a coin-flip split of ${en(NU)} users gave ${en(nA)} vs ${en(NU - nA)}, z = ${zS.toFixed(2)}: no sign of a bug.`,
+      draw(g, p) { const cols = [["user", 60], ["arm", 44], ["satisfied*", 84], ["regenerated", 92], ["thumbs", 66], ["latency", 70]], x0 = 12, rh = Math.min(30, (g.H - 120) / 8);
+        let x = x0; cols.forEach(([h, w]) => { g.text(x + 4, 18, h, { size: 11.5, align: "left", color: "ink2", bold: true }); x += w; });
+        SES.forEach((s, i) => { const u = g.seg(p, i * 0.07, i * 0.07 + 0.15), y = 32 + i * rh; let x = x0;
+          const cells = [`#${s.id}`, s.arm, s.sat ? "yes" : "no", s.rg ? "yes" : "no", s.th ? (s.th === "up" ? "up" : "down") : "–", `${s.lat.toFixed(1)} s`];
+          cells.forEach((t, k) => { const w = cols[k][1]; if (k === 1) g.box(x + 2, y + 2, w - 8, rh - 6, { tone: s.arm === "B" ? "s1" : "ink2", text: t, size: 11.5, alpha: u });
+            else if (k === 3 && s.rg) g.box(x + 2, y + 2, w - 8, rh - 6, { tone: "s8", text: t, size: 11.5, alpha: u });
+            else g.text(x + 4, y + rh / 2, t, { size: 12, align: "left", alpha: u }); x += w; }); });
+        const bx = x0 + 440, bw = g.W - bx - 12, v = g.seg(p, 0.65, 0.9);
+        if (bw > 120) { g.box(bx, 32, bw, 150, { fill: "surface", stroke: "s3", alpha: v }); g.text(bx + bw / 2, 50, "sample-ratio check", { size: 12.5, bold: true, alpha: v });
+          g.text(bx + 12, 80, `A: ${en(nA)} users`, { size: 12, align: "left", alpha: v }); g.text(bx + 12, 102, `B: ${en(NU - nA)} users`, { size: 12, align: "left", alpha: v });
+          g.text(bx + 12, 128, `z = ${zS.toFixed(2)}  (|z| < 3: OK)`, { size: 12, align: "left", bold: true, alpha: v, max: bw - 20 }); g.wrap(bx + 12, 144, "a clear imbalance would mean broken assignment or logging", bw - 24, { size: 11, color: "ink2", alpha: v }); }
+        g.text(12, g.H - 18, `after 14 days: A ${en(last.A.n)} sessions, ${en(last.A.regen)} regenerations, ${en(last.A.rated)} rated;  B ${en(last.B.n)}, ${en(last.B.regen)}, ${en(last.B.rated)}`, { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.8, 1), max: g.W - 24 }); } },
+    { how: 3, title: "Every day: difference and 95% interval", dur: 5,
+      text: `Each day the counts grow and every interval narrows like $1/\\sqrt{n}$. Regenerations: A ${L.pct(last.A.regen / last.A.n, 1)} vs B ${L.pct(last.B.regen / last.B.n, 1)} after 14 days. The thumbs interval stays wide: only about ${en(last.A.rated)} of A's ${en(last.A.n)} sessions were rated. Decide only on the planned day.`,
+      draw(g, p) { const x0 = 64, y0 = 20, w = g.W - x0 - 20, h = g.H - 70, ym = 0.25, X = (d) => x0 + ((d - 0.5) / DAYS) * w, Y = (v) => y0 + h / 2 - (v / ym) * (h / 2), nd = Math.max(1, Math.min(DAYS, Math.ceil(g.seg(p, 0.02, 0.85) * DAYS)));
+        g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" }); g.line([[x0, Y(GUARD)], [x0 + w, Y(GUARD)]], { color: "s2", dash: [5, 4] }); g.text(x0 + w, Y(GUARD) - 9, "latency tolerance +10%", { size: 11, align: "right", color: "ink2" });
+        [-0.2, -0.1, 0, 0.1, 0.2].forEach((v) => g.text(x0 - 6, Y(v), sg(v, 0), { size: 10.5, align: "right", color: "ink2" }));
+        [1, 7, 14].forEach((d) => g.text(X(d), y0 + h + 12, `day ${d}`, { size: 10.5, color: "ink2" }));
+        MT.forEach(([k, lab, tone], r) => { const vis = D.slice(0, nd), up = vis.map((v) => [X(v.d), Y(Math.min(ym, hi(v[k])))]), dn = vis.map((v) => [X(v.d), Y(Math.max(-ym, lo(v[k])))]).reverse();
+          if (vis.length > 1) g.line([...up, ...dn], { color: g.a(tone, 0.2), fill: g.a(tone, 0.16), close: true, lw: 0.5 });
+          g.line(vis.map((v) => [X(v.d), Y(v[k][0])]), { color: tone, lw: 2.2 }); const e = vis[vis.length - 1]; g.dot(X(e.d), Y(e[k][0]), 4, { tone });
+          g.line([[x0 + r * 190, y0 + h + 32], [x0 + r * 190 + 16, y0 + h + 32]], { color: tone, lw: 3 }); g.text(x0 + r * 190 + 22, y0 + h + 32, lab, { size: 11.5, align: "left", max: 164 }); });
+        g.text(x0 + w, y0 + 8, `day ${nd} of ${DAYS}`, { size: 12, align: "right", bold: true }); } },
+    { how: 3, title: "Day 14: compute each difference with its interval", dur: 4.5,
+      text: `Relative change of B vs A with $\\pm 1.96$ standard errors. Regenerations ${ci(last.rg)}: the interval excludes 0. Thumbs-up ${ci(last.th)}: inconclusive. p95 latency ${ci(last.lt)}: entirely above the +10% tolerance.`,
+      draw(g, p) { const x0 = 200, w = g.W - x0 - 24, lo0 = -0.15, hi0 = 0.35, X = (v) => x0 + ((v - lo0) / (hi0 - lo0)) * w, rh = (g.H - 70) / 3;
+        g.box(X(GUARD), 16, X(hi0) - X(GUARD), 3 * rh, { fill: g.a("s8", 0.1), stroke: g.a("s8", 0.1), r: 0 }); g.line([[X(0), 16], [X(0), 16 + 3 * rh]], { color: "axis" });
+        [-0.1, 0, 0.1, 0.2, 0.3].forEach((v) => g.text(X(v), 16 + 3 * rh + 12, sg(v, 0), { size: 10.5, color: "ink2" }));
+        MT.forEach(([k, lab, tone], r) => { const m = last[k], y = 16 + (r + 0.5) * rh, u = g.seg(p, 0.1 + r * 0.25, 0.35 + r * 0.25);
+          g.text(x0 - 10, y - 8, lab, { size: 12, align: "right", bold: true, max: x0 - 16 }); g.text(x0 - 10, y + 10, ci(m), { size: 11, align: "right", color: "ink2", alpha: u, max: x0 - 16 });
+          g.line([[X(g.lerp(m[0], lo(m), u)), y], [X(g.lerp(m[0], hi(m), u)), y]], { color: tone, lw: 6 }); g.dot(X(m[0]), y, 6, { tone }); });
+        g.text(X(GUARD) + 6, 28, "guardrail breach zone", { size: 11, align: "left", color: "ink2" });
+        g.text(x0, g.H - 18, "right of 0 = B better for regenerations and thumbs, slower for latency", { size: 11.5, align: "left", color: "ink2", max: g.W - x0 - 12 }); } },
+    { how: 4, title: "Apply the decision rule", dur: 4,
+      text: `First the guardrail: the latency interval lies entirely above +10%, so it is breached and vetoes the launch, even though the primary metric improved significantly. The lab's verdict: “${dec[0]}”. Making B faster (try +5% in the lab) would turn it into a ship.`,
+      draw(g, p) { const bw = Math.min(230, g.W * 0.34), cx = g.W * 0.3, ys = [30, 120, 210], lbreach = lo(last.lt) >= GUARD, hbreach = hi(last.lt) >= GUARD, prim = lo(last.rg) > 0;
+        const Q = [["latency CI reaches +10%?", hbreach], ["whole CI above +10%?", lbreach], ["primary CI above 0?", prim]];
+        g.box(cx - bw / 2, ys[0], bw, 46, { tone: "s2", text: Q[0][0], sub: `upper end ${sg(hi(last.lt))}`, size: 12.5, alpha: g.seg(p, 0, 0.15) });
+        g.arrow(cx, ys[0] + 46, cx, ys[1], { p: g.seg(p, 0.15, 0.3), color: "ink" }); g.text(cx + 8, (ys[0] + 46 + ys[1]) / 2, hbreach ? "yes" : "no", { size: 11.5, align: "left", bold: true, alpha: g.seg(p, 0.15, 0.3) });
+        g.box(cx - bw / 2, ys[1], bw, 46, { tone: "s2", text: Q[1][0], sub: `lower end ${sg(lo(last.lt))}`, size: 12.5, alpha: g.seg(p, 0.3, 0.45) });
+        g.box(cx - bw / 2, ys[2], bw, 46, { tone: "s3", text: Q[2][0], sub: `regenerations ${ci(last.rg)}`, size: 12.5, alpha: 0.35 });
+        const vx = g.W * 0.62, vw = g.W - vx - 12, v = g.seg(p, 0.55, 0.8);
+        g.arrow(cx + bw / 2, ys[1] + 23, vx, ys[1] + 23, { p: v, color: "s8", lw: 2.2 }); g.text((cx + bw / 2 + vx) / 2, ys[1] + 12, lbreach ? "yes" : "unclear", { size: 11.5, bold: true, alpha: v });
+        g.box(vx, ys[1], vw, 46, { tone: dec[1], text: dec[0].split(":")[0], sub: dec[0].split(":")[1], size: 14, alpha: v, glow: v > 0.9 ? 0.6 : 0 });
+        g.wrap(vx, ys[2], "the primary test is never reached: a guardrail veto overrides a quality win", vw, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+  ];
+  L.flow({ title: "Watch an online A/B test run: plan, split, log, measure, decide", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

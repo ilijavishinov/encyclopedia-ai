@@ -116,5 +116,75 @@ function draw() {
   L.readout("#ro", { "context precision": L.pct(cur.prec, 1), "context recall": L.pct(cur.rec, 1), faithfulness: L.pct(cur.faith, 1), "answer correctness": L.pct(cur.corr, 1), diagnosis: dx });
 }
 draw();
+
+// ---- mechanism flow: one of the lab's questions through retrieval, labelling and the five metrics, then all 40 (defaults, k = 4) ----
+(() => {
+  const K = 4, Qs = build(), S4 = summary(Qs, K), S10 = summary(Qs, 10);
+  const okQ = (q, i) => q.g >= 2 && S4.E[i].rec > 0 && S4.E[i].rec < 1 && S4.E[i].claims.some((c) => !c.sup) && S4.E[i].S.some((c) => c.kind !== "gold");
+  let qi = Qs.findIndex((q, i) => okQ(q, i) && S4.E[i].S.findIndex((c) => c.kind === "gold") > 0); // a relevant chunk below rank 1 shows the rank-aware precision
+  if (qi < 0) qi = Qs.findIndex(okQ);
+  if (qi < 0) qi = Math.max(0, Qs.findIndex((q) => q.g >= 2));
+  const q = Qs[qi], e = S4.E[qi], top = q.pool.slice(0, 8), pc = (v, d = 0) => L.pct(v, d);
+  const KN = { gold: "needed fact", stale: "outdated fact", near: "on-topic distractor", far: "off-topic" }, lab = (c) => (c.kind === "gold" || c.kind === "stale" ? `${KN[c.kind]} ${c.fact + 1}` : KN[c.kind]);
+  let hit = 0; const apT = e.S.map((c, r) => (c.kind === "gold" ? (++hit, `${hit}/${r + 1}`) : null));
+  const tp = e.claims.filter((c) => c.ok).length, fp = e.claims.length - tp, fn = q.g - tp, sup = e.claims.filter((c) => c.sup).length;
+  const claimTxt = (c) => (c.ok && c.sup ? "right, supported" : c.ok ? "right, from memory" : c.sup ? "wrong, copied outdated chunk" : "wrong, unsupported");
+  const claimTone = (c) => (c.ok && c.sup ? "s3" : c.ok ? "s1" : c.sup ? "s4" : "s8");
+  const chunk = (g, x, y, w, h, c, { alpha = 1, lbl = true } = {}) => { g.box(x, y, w, h, { tone: CH[c.kind] === "neutral" ? "ink2" : CH[c.kind], alpha: alpha * (c.kind === "far" ? 0.5 : 1), r: 5, lw: 1 }); if (lbl) g.text(x + w / 2, y + h / 2, lab(c), { size: 11.5, alpha, max: w - 8 }); };
+  const steps = [
+    { how: 0, title: "A test set: questions and the facts they need", dur: 3.5,
+      text: `The lab's 40 questions each need 1 to 3 facts (dots). Question ${qi + 1}, followed below, needs ${q.g}. The reference answer lists exactly these facts, so every metric can be checked against it.`,
+      draw(g, p) { const cols = 10, cw = (g.W - 24) / cols, ch = Math.min(52, (g.H - 30) / 4 - 6);
+        Qs.forEach((Q0, i) => { const x = 12 + (i % cols) * cw, y = 14 + Math.floor(i / cols) * (ch + 6), u = g.seg(p, (i / NQ) * 0.7, (i / NQ) * 0.7 + 0.15);
+          g.box(x + 2, y, cw - 4, ch, { tone: i === qi ? "s1" : null, alpha: u, r: 6, lw: i === qi ? 2.2 : 1, glow: i === qi && p > 0.8 ? 0.8 : 0 }); g.text(x + cw / 2, y + 14, `Q${i + 1}`, { size: 11.5, bold: i === qi, alpha: u });
+          for (let f = 0; f < Q0.g; f++) g.dot(x + cw / 2 + (f - (Q0.g - 1) / 2) * 12, y + ch - 14, 4, { tone: "s3", alpha: u }); }); } },
+    { how: 1, title: "Run the pipeline and log the ranked chunks and the answer", dur: 4.5,
+      text: `The retriever scores 30 chunks and ranks them; the top $k = ${K}$ go to the generator (the lab's retriever quality 1.5). The generator writes ${e.claims.length} claim${e.claims.length === 1 ? "" : "s"}. Everything is logged in rank order.`,
+      draw(g, p) { const w = Math.min(200, g.W * 0.3), h = Math.min(30, (g.H - 50) / 8 - 6), x0 = 40;
+        g.text(12, 14, `Q${qi + 1}: ranked chunks`, { size: 12, align: "left", bold: true });
+        top.forEach((c, r) => { const y = 28 + r * (h + 6), u = g.seg(p, r * 0.05, r * 0.05 + 0.2); g.text(x0 - 8, y + h / 2, `#${r + 1}`, { size: 11, align: "right", color: "ink2", alpha: u }); chunk(g, x0, y, w, h, c, { alpha: (r < K ? 1 : 0.4) * u }); });
+        g.line([[x0 - 30, 28 + K * (h + 6) - 3], [x0 + w + 20, 28 + K * (h + 6) - 3]], { color: "ink", dash: [5, 3], lw: 1.6 }); g.text(x0 + w + 24, 28 + K * (h + 6) - 3, `k = ${K}`, { size: 12, align: "left", bold: true });
+        const gx = x0 + w + 90, gw = 120, gy = 28 + (K * (h + 6)) / 2 - 24, v = g.seg(p, 0.45, 0.7);
+        g.arrow(x0 + w + 4, 28 + (K * (h + 6)) / 2, gx - 4, gy + 24, { p: v, color: "ink2" }); g.box(gx, gy, gw, 48, { tone: "s7", text: "generator (LLM)", size: 12.5, alpha: v });
+        const ax = gx + gw + 30, aw = g.W - ax - 12, a = g.seg(p, 0.7, 0.95); g.arrow(gx + gw + 2, gy + 24, ax - 4, gy + 24, { p: a, color: "ink2" });
+        if (aw > 80) { g.text(ax, gy - 10, "answer", { size: 12, align: "left", bold: true, alpha: a }); e.claims.forEach((c, k) => g.box(ax, gy + 4 + k * 34, aw, 28, { fill: "surface", stroke: "axis", alpha: a, text: `claim about fact ${c.f + 1}`, size: 11.5, bold: false })); } } },
+    { how: 2, title: "Label the chunks and split the answer into claims", dur: 4.5,
+      text: `A judge (human or LLM) marks which retrieved chunks hold a needed fact and checks each claim: is it supported by the context, and does it match the reference? Fact ${L.range(q.g).filter((f) => !e.S.some((c) => c.kind === "gold" && c.fact === f)).map((f) => f + 1).join(", ") || "–"} never reached the generator.`,
+      draw(g, p) { const w = Math.min(200, g.W * 0.3), h = Math.min(30, (g.H - 50) / 8 - 6), x0 = 40;
+        g.text(12, 14, "top-k chunks", { size: 12, align: "left", bold: true });
+        e.S.forEach((c, r) => { const y = 28 + r * (h + 6), u = g.seg(p, 0.05 + r * 0.1, 0.2 + r * 0.1); chunk(g, x0, y, w, h, c);
+          g.text(x0 + w + 10, y + h / 2, c.kind === "gold" ? "relevant" : "not relevant", { size: 12, align: "left", bold: c.kind === "gold", color: c.kind === "gold" ? "s3" : "ink2", alpha: u }); });
+        const ax = x0 + w + 110, aw = g.W - ax - 12;
+        g.text(ax, 14, "claims vs context and reference", { size: 12, align: "left", bold: true, max: aw });
+        L.range(q.g).forEach((f, k) => { const c = e.claims.find((z) => z.f === f), y = 28 + k * 50, u = g.seg(p, 0.5 + k * 0.12, 0.65 + k * 0.12);
+          if (c) g.box(ax, y, aw, 40, { tone: claimTone(c), text: `fact ${f + 1}: ${claimTxt(c)}`, sub: c.sup ? "found in a retrieved chunk" : "not in the context", size: 12, alpha: u });
+          else g.box(ax, y, aw, 40, { fill: "surface", stroke: "ink2", dash: [4, 3], text: `fact ${f + 1}: left out`, sub: "no claim (generator abstained)", size: 12, alpha: u }); }); } },
+    { how: 3, title: "Retriever metrics: context precision and recall", dur: 4.5,
+      text: `Context precision is rank-aware: at each relevant chunk take the share of relevant chunks so far, then average (${apT.filter(Boolean).join(", ") || "none"} → ${pc(e.prec)}). Context recall is the share of needed facts that appear in the top $k$: ${Math.round(e.rec * q.g)} of ${q.g} = ${pc(e.rec)}.`,
+      draw(g, p) { const w = Math.min(190, g.W * 0.3), h = 36, x0 = 40;
+        e.S.forEach((c, r) => { const y = 24 + r * (h + 8), u = g.seg(p, 0.05 + r * 0.12, 0.2 + r * 0.12); g.text(x0 - 8, y + h / 2, `#${r + 1}`, { size: 11, align: "right", color: "ink2" }); chunk(g, x0, y, w, h, c);
+          if (apT[r]) g.text(x0 + w + 12, y + h / 2, `precision@${r + 1} = ${apT[r]}`, { size: 12.5, align: "left", bold: true, alpha: u }); });
+        const bx = x0 + w + 170, bw = g.W - bx - 12, v = g.seg(p, 0.6, 0.8), vv = g.seg(p, 0.8, 1);
+        g.box(bx, 30, bw, 60, { tone: "s7", alpha: v, text: `context precision ${pc(e.prec)}`, sub: "average of the precisions at relevant ranks", size: 13 });
+        g.box(bx, 110, bw, 60, { tone: "s3", alpha: vv, text: `context recall ${pc(e.rec)}`, sub: `${Math.round(e.rec * q.g)} of ${q.g} needed facts retrieved`, size: 13 }); } },
+    { how: 3, title: "Generator and end-to-end metrics", dur: 4.5,
+      text: `Faithfulness = supported claims / all claims = ${sup}/${e.claims.length} = ${e.claims.length ? pc(sup / e.claims.length) : "–"}. Correctness compares with the reference facts: F1 = $2\\,TP/(2\\,TP+FP+FN)$ = ${2 * tp}/${2 * tp + fp + fn} = ${pc(e.corr)}. A right claim from memory is correct but not faithful.`,
+      draw(g, p) { const ax = 12, aw = g.W * 0.48;
+        e.claims.forEach((c, k) => g.box(ax, 20 + k * 48, aw, 40, { tone: claimTone(c), text: `fact ${c.f + 1}: ${claimTxt(c)}`, size: 12 }));
+        const bx = aw + 30, bw = g.W - bx - 12, u = g.seg(p, 0.1, 0.4), v = g.seg(p, 0.45, 0.75);
+        g.box(bx, 20, bw, 64, { tone: "s1", alpha: u, text: `faithfulness ${e.claims.length ? pc(sup / e.claims.length) : "–"}`, sub: `${sup} of ${e.claims.length} claims supported by the context`, size: 13 });
+        g.box(bx, 100, bw, 64, { tone: "s2", alpha: v, text: `correctness ${pc(e.corr)}`, sub: `TP ${tp}, FP ${fp}, FN ${fn} against ${q.g} reference facts`, size: 13 });
+        g.wrap(12, 40 + Math.max(3, e.claims.length) * 48, "answer relevance (does it address the question?) is judged the same way per claim; in the lab every claim is on topic", g.W - 24, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Average over 40 questions and read them together", dur: 5,
+      text: `At $k = 4$: recall ${pc(S4.rec)} and faithfulness ${pc(S4.faith)}, so facts are missing and the generator fills them in from memory. Raising $k$ to 10 lifts recall to ${pc(S10.rec)}, faithfulness to ${pc(S10.faith)} and correctness from ${pc(S4.corr)} to ${pc(S10.corr)}, while precision barely moves.`,
+      draw(g, p) { const M = [["context precision", "prec", "s7"], ["context recall", "rec", "s3"], ["faithfulness", "faith", "s1"], ["correctness", "corr", "s2"]], x0 = 150, w = g.W - x0 - 70, rh = (g.H - 60) / 4;
+        M.forEach(([lab, key, tone], r) => { const y = 24 + r * rh, u = g.seg(p, 0.05 + r * 0.08, 0.35 + r * 0.08), v = g.seg(p, 0.5 + r * 0.08, 0.75 + r * 0.08);
+          g.text(x0 - 10, y + rh / 2 - 4, lab, { size: 12.5, align: "right", bold: true });
+          g.box(x0, y + 4, Math.max(2, S4[key] * w * u), rh / 2 - 8, { tone, r: 3 }); g.text(x0 + S4[key] * w * u + 6, y + rh / 4, `k = 4: ${pc(S4[key])}`, { size: 11.5, align: "left", alpha: u });
+          g.box(x0, y + rh / 2, Math.max(2, S10[key] * w * v), rh / 2 - 8, { tone, r: 3, alpha: v, dash: [4, 3] }); g.text(x0 + S10[key] * w * v + 6, y + rh * 0.75 - 4, `k = 10: ${pc(S10[key])}`, { size: 11.5, align: "left", alpha: v, bold: true }); });
+        g.text(12, g.H - 14, "low recall → fix retrieval (k, retriever, reranker); low faithfulness with good recall → fix the generator", { size: 11.5, align: "left", color: "ink2", max: g.W - 24 }); } },
+  ];
+  L.flow({ title: "Watch a RAG evaluation run: test set, retrieval, labels, metrics, diagnosis", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

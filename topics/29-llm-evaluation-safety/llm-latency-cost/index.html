@@ -98,5 +98,167 @@ function draw() {
   L.readout("#ro", { TTFT: L.fmt(cur.ttft * 1000, 3) + " ms", TPOT: L.fmt(cur.tpot * 1000, 3) + " ms", "speed per user": L.fmt(1 / cur.tpot, 3) + " tok/s", "end-to-end latency": L.fmt(cur.e2e, 3) + " s", throughput: Math.round(cur.thr).toLocaleString("en") + " tok/s", "max batch (KV memory)": bmax, "cost per 1M output tokens": cur.fits ? "USD " + L.fmt(cur.cpm, 3) : "does not fit", "cost per 1,000 requests": cur.fits ? "USD " + L.fmt(cur.creq * 1000, 3) : "–" });
 }
 draw();
+
+// ---- mechanism flow: 32 requests through prefill, decode steps, KV memory, cost and the SLO sweep (lab defaults, fixed) ----
+(() => {
+  const M = MODELS.m8, P = 2000, O = 500, B = 32, SLO = 20;
+  const pd = (b) => { const W = 2 * M.N, BW = GPU.bw * M.g, F = GPU.flops * M.g, c = P + O / 2;
+    const wr = W / BW, kvr = (b * c * M.kv) / BW, comp = (2 * M.N * b) / F, step = Math.max(wr + kvr, comp) + OVH, pre = Math.max((2 * M.N * P) / F, W / BW) + OVH;
+    const tpot = step + (b * pre) / O, ttft = pre + step, e2e = ttft + (O - 1) * tpot, thr = b / tpot, bmax = Math.floor((0.9 * (GPU.mem * M.g - W)) / ((P + O) * M.kv));
+    return { b, wr, kvr, comp, step, pre, tpot, ttft, e2e, thr, bmax, cpm: ((GPU.price * M.g) / 3600 / thr) * 1e6 }; };
+  const one = pd(1), cur = pd(B), ALL = L.range(256).map((i) => pd(i + 1)), BMAX = cur.bmax;
+  const best = ALL.filter((q) => q.b <= BMAX && 1 / q.tpot >= SLO).reduce((a, q) => (q.thr > a.thr ? q : a));
+  const ms = (s, d = 1) => (s * 1000).toFixed(d), en = (v) => Math.round(v).toLocaleString("en");
+  const kvGB = ((P + O) * M.kv) / 1e9, free = 0.9 * (GPU.mem - 2 * M.N) / 1e9;
+  const T = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 12, align: "left", ...o });
+  // horizontal time bar made of [length, tone, label] segments, scaled to `span`
+  const tbar = (g, x, y, w, h, span, segs, u = 1) => { const lim = u * L.sum(segs.map((q) => q[0])); let t = 0;
+    segs.forEach(([d, tone, lab]) => { const dd = L.clamp(lim - t, 0, d), x0 = x + (t / span) * w, ww = Math.max(2, (dd / span) * w);
+      if (dd > 0) g.box(x0, y, ww, h, { tone, r: 3, lw: 1 }); if (dd >= d * 0.999 && ww > 40) g.text(x0 + ww / 2, y + h / 2, lab, { size: 11, max: ww - 6 }); t += d; }); };
+  const steps = [
+    { how: 0, title: "Fix the workload", dur: 3.5,
+      text: "The lab's default setting: an 8B model on one GPU, 32 users decoding at the same time, each sending a 2,000-token prompt and getting a 500-token answer. All numbers in this flow come from the lab's roofline model with these fixed settings.",
+      draw(g, p) {
+        const lw = g.W * 0.34;
+        g.box(12, 14, lw, 222, { fill: "surface", stroke: "axis", r: 8 });
+        g.text(12 + lw / 2, 34, "1 GPU (H100-class)", { size: 13, bold: true });
+        ["80 GB memory", "3.35 TB/s memory bandwidth", "≈495 TFLOP/s arithmetic", "USD 2.50 per hour"].forEach((s, k) => T(g, 26, 64 + k * 24, s, { color: "ink2", max: lw - 26 }));
+        g.box(24, 172, lw - 24, 50, { tone: "s1", text: "8B-parameter model", sub: "2 bytes × 8B = 16 GB of weights", size: 12.5 });
+        const x0 = lw + 36, w = g.W - x0 - 12, cw = w / 8, ch = Math.min(40, (g.H - 190) / 4);
+        T(g, x0, 30, `workload: ${B} requests in flight`, { size: 13, bold: true });
+        for (let k = 0; k < B; k++) { const u = g.seg(p, (k / B) * 0.6, (k / B) * 0.6 + 0.12), x = x0 + (k % 8) * cw, y = 50 + Math.floor(k / 8) * (ch + 6);
+          g.box(x + 2, y - 16 * (1 - u), cw - 4, ch, { tone: "s2", alpha: u, text: `#${k + 1}`, size: 11.5 }); }
+        const y1 = 50 + 4 * (ch + 6) + 18, u = g.seg(p, 0.65, 0.9), pw = (w - 10) * 0.8;
+        T(g, x0, y1, "each request:", { alpha: u, bold: true });
+        g.box(x0, y1 + 14, pw, 26, { tone: "s2", alpha: u, r: 4, text: "prompt: 2,000 tokens (read in one pass)", size: 11.5 });
+        g.box(x0 + pw, y1 + 14, (w - 10) * 0.2, 26, { tone: "s1", alpha: u, r: 4, text: "500 out", size: 11.5 });
+        T(g, x0, y1 + 60, "answer: written one token at a time", { color: "ink2", alpha: u, size: 11.5 });
+      } },
+    { how: 1, title: "Prefill: the whole prompt in one pass", dur: 4,
+      text: `All 2,000 prompt tokens go through the model together. That is $2\\times 8\\text{B}\\times 2{,}000 = 32$ TFLOP of arithmetic, so prefill is compute-bound: ${ms(cur.pre)} ms. One decode step later the first token appears: TTFT ${ms(cur.ttft)} ms.`,
+      draw(g, p) {
+        const n = 40, s = Math.min(12, (g.W - 40) / n - 2), x0 = (g.W - n * (s + 2)) / 2, mx = g.W / 2, my = 120, u = g.seg(p, 0.1, 0.45);
+        T(g, x0, 22, "prompt of request #1 (each square = 50 tokens)", { color: "ink2", size: 11.5 });
+        g.box(mx - 95, my - 28, 190, 56, { tone: "s1", text: "8B model", sub: "one forward pass", glow: u > 0 && u < 1 ? 1 : 0 });
+        for (let k = 0; k < n; k++) { const sx = x0 + k * (s + 2), sy = 38, tx = mx - 80 + (k / n) * 160;
+          g.box(sx, sy, s, s, { tone: "s2", r: 2, lw: 1, alpha: 0.3 }); }
+        for (let k = 0; k < n; k++) { const sx = x0 + k * (s + 2), sy = 38, tx = mx - 80 + (k / n) * 160;
+          g.box(g.lerp(sx, tx, u), g.lerp(sy, my - 6, u), s, s, { tone: "s2", r: 2, lw: 1, alpha: 1 - 0.85 * g.seg(p, 0.4, 0.5) }); }
+        const v = g.seg(p, 0.5, 0.65); g.arrow(mx + 95, my, mx + 175, my, { p: v, color: "s1" });
+        if (v > 0.95) { g.dot(mx + 190, my, 8, { tone: "s1" }); T(g, mx + 204, my, "first token", { bold: true }); }
+        const lines = [`arithmetic: 2 × 8B × 2,000 = 32 TFLOP; 32 ÷ 495 TFLOP/s = ${ms((2 * M.N * P) / (GPU.flops))} ms`,
+          `memory: read 16 GB once; 16 GB ÷ 3.35 TB/s = ${ms(cur.wr)} ms (smaller, so compute decides)`,
+          `prefill = ${ms((2 * M.N * P) / GPU.flops)} + 2.0 ms overhead = ${ms(cur.pre)} ms`,
+          `TTFT = prefill + one decode step = ${ms(cur.pre)} + ${ms(cur.step)} = ${ms(cur.ttft)} ms`];
+        lines.forEach((l, k) => T(g, 20, 186 + k * 22, l, { alpha: g.seg(p, 0.55 + 0.1 * k, 0.65 + 0.1 * k), max: g.W - 36, bold: k === 3 }));
+        const by = g.H - 48, bw = g.W - 40; g.text(20, by - 10, "time of request #1 (ms)", { size: 11, align: "left", color: "ink2" });
+        tbar(g, 20, by, bw, 24, 90e-3, [[cur.pre, "s2", "prefill"], [cur.step, "s1", "step"]], g.seg(p, 0.6, 1));
+        [0, 30, 60, 90].forEach((t) => g.text(20 + (t / 90) * bw, by + 36, String(t), { size: 10.5, color: "ink2" }));
+      } },
+    { how: 1, title: "One decode step: stream every weight, one token per user", dur: 4.5,
+      text: `To write the next token, the GPU reads all 16 GB of weights plus the 32 KV caches from memory. The arithmetic (${ms(cur.comp)} ms) hides under these reads. One step emits 32 tokens, one per user. With the other users' prefills slotted in, TPOT = ${ms(cur.tpot)} ms, so each user gets ${(1 / cur.tpot).toFixed(0)} tokens/s.`,
+      draw(g, p) {
+        const mw = g.W * 0.26, top = 16, hh = g.H * 0.52;
+        g.box(12, top, mw, hh, { fill: "surface", stroke: "axis", r: 6 }); T(g, 20, top + 14, "GPU memory", { bold: true, size: 11.5 });
+        const wh = hh * 0.5; g.box(20, top + 28, mw - 16, wh, { tone: "s1", r: 4, text: "weights 16 GB", size: 12 });
+        const ky = top + 34 + wh, kh = hh - (ky - top) - 8, sw = (mw - 16) / B;
+        for (let k = 0; k < B; k++) g.box(20 + k * sw, ky, sw - 1, kh, { tone: "s7", r: 1, lw: 0.6 });
+        T(g, 20, ky + kh / 2, "32 KV caches", { size: 11.5, bold: true, max: mw - 20 });
+        const cx = g.W * 0.48, cy = top + hh / 2, u = g.seg(p, 0.05, 0.45);
+        g.arrow(12 + mw + 4, cy, cx - 60, cy, { p: u, color: "s1", lw: 2.5 });
+        g.text((12 + mw + cx - 60) / 2, cy - 14, "stream all bytes", { size: 11, color: "ink2" });
+        g.box(cx - 58, cy - 28, 116, 56, { tone: "ink2", text: "compute", sub: `${ms(cur.comp)} ms of math`, glow: u > 0 && u < 1 ? 0.6 : 0 });
+        const ox = g.W * 0.66, ow = g.W - ox - 12, cw = ow / 8, v = g.seg(p, 0.45, 0.7);
+        g.arrow(cx + 60, cy, ox - 6, cy, { p: v, color: "s1" });
+        for (let k = 0; k < B; k++) { const x = ox + (k % 8) * cw + cw / 2, y = top + 18 + Math.floor(k / 8) * (hh - 20) / 4 + 12;
+          g.text(x, y - 13, `#${k + 1}`, { size: 10.5, color: "ink2" }); g.dot(x, y + 4, 5, { tone: "s1", alpha: g.seg(p, 0.5 + (k / B) * 0.2, 0.55 + (k / B) * 0.2) }); }
+        const by = top + hh + 34, bw = g.W - 40, span = 15e-3;
+        T(g, 20, by - 12, "time of one decode step (ms)", { size: 11, color: "ink2" });
+        tbar(g, 20, by, bw, 26, span, [[cur.wr, "s1", `weights ${ms(cur.wr)}`], [cur.kvr, "s7", `KV ${ms(cur.kvr)}`], [OVH, "axis", "overhead 2.0"], [(B * cur.pre) / O, "s2", `prefills ${ms((B * cur.pre) / O)}`]], g.seg(p, 0.55, 1));
+        g.box(20, by + 32, Math.max(2, (cur.comp / span) * bw), 10, { tone: "ink2", r: 2, lw: 1, alpha: g.seg(p, 0.6, 0.8) });
+        T(g, 26 + (cur.comp / span) * bw, by + 37, "arithmetic overlaps the reads", { size: 11, color: "ink2", alpha: g.seg(p, 0.6, 0.8) });
+        T(g, 20 + (cur.tpot / span) * bw + 6, by + 13, `= ${ms(cur.tpot)}`, { bold: true, alpha: g.seg(p, 0.9, 1) });
+        [0, 5, 10, 15].forEach((t) => g.text(20 + (t / 15) * bw, by + 56, String(t), { size: 10.5, color: "ink2" }));
+      } },
+    { how: 1, title: "Repeat 499 more steps: end-to-end latency", dur: 4.5,
+      text: `$T_{\\text{e2e}} = \\text{TTFT} + 499\\times\\text{TPOT}$. Alone the request takes ${one.e2e.toFixed(2)} s; in the batch of 32 it takes ${cur.e2e.toFixed(2)} s, because each step is longer. In this toy every request is the same, so median and p99 coincide; a real server reports both.`,
+      draw(g, p) {
+        const x0 = 128, w = g.W - x0 - 70, span = 7.6, now = g.seg(p, 0.05, 0.95) * span;
+        [[one, 70, "alone (b = 1)"], [cur, 160, `batch of ${B}`]].forEach(([q, y, lab]) => {
+          g.text(x0 - 10, y + 15, lab, { size: 12, align: "right", bold: true });
+          const t1 = Math.min(now, q.ttft), t2 = L.clamp(now - q.ttft, 0, q.e2e - q.ttft);
+          g.box(x0, y, Math.max(3, (t1 / span) * w), 30, { tone: "s2", r: 2, lw: 1 });
+          if (t2 > 0) g.box(x0 + (q.ttft / span) * w, y, (t2 / span) * w, 30, { tone: "s1", r: 2, lw: 1 });
+          for (let k = 1; k < 10; k++) { const tt = q.ttft + (k / 10) * (q.e2e - q.ttft); if (tt < now) g.line([[x0 + (tt / span) * w, y + 2], [x0 + (tt / span) * w, y + 28]], { color: "surface", lw: 1 }); }
+          const tok = now < q.ttft ? 0 : Math.min(O, 1 + Math.floor((now - q.ttft) / q.tpot));
+          T(g, x0, y + 46, `tokens written: ${tok} of 500   ·   TPOT ${ms(q.tpot)} ms`, { size: 11.5, color: "ink2" });
+          if (tok === O) T(g, x0 + (q.e2e / span) * w + 6, y + 15, `${q.e2e.toFixed(2)} s`, { bold: true });
+        });
+        g.line([[x0, 225], [x0 + w, 225]], { color: "axis" }); [0, 2, 4, 6].forEach((t) => g.text(x0 + (t / span) * w, 238, `${t} s`, { size: 10.5, color: "ink2" }));
+        g.line([[x0 + (now / span) * w, 56], [x0 + (now / span) * w, 225]], { color: "ink2", dash: [3, 3] });
+        T(g, 20, 272, `batch of ${B}: ${ms(cur.ttft)} ms + 499 × ${ms(cur.tpot)} ms = ${cur.e2e.toFixed(2)} s`, { alpha: g.seg(p, 0.85, 1), bold: true, max: g.W - 36 });
+        T(g, 20, 296, "orange = waiting for the first token, blue = streaming (white ticks: every 10% of tokens)", { size: 11, color: "ink2", max: g.W - 36 });
+      } },
+    { how: 2, title: "Per system: throughput and KV memory", dur: 4.5,
+      text: `Each step emits 32 tokens, so the GPU produces $32 / ${ms(cur.tpot, 2)}\\text{ ms} \\approx$ ${en(cur.thr)} tokens/s, against ${en(one.thr)} alone. Each request keeps a KV cache of 2,500 tokens × 128 KiB = ${kvGB.toFixed(2)} GB; 90% of the memory left after the weights holds ${BMAX} of them.`,
+      draw(g, p) {
+        const lw = g.W * 0.5, u = g.seg(p, 0.05, 0.5);
+        T(g, 20, 26, "output tokens per second", { bold: true, size: 13 });
+        const bx = 40, bw = lw - 70, bh = 34;
+        [[one, "alone (b = 1)"], [cur, `batch of ${B}`]].forEach(([q, lab], k) => { const y = 60 + k * 74;
+          T(g, bx, y - 10, lab, { size: 11.5, color: "ink2" });
+          g.box(bx, y, Math.max(3, (q.thr / 2500) * bw * u), bh, { tone: "s1", r: 3 });
+          T(g, bx + Math.max(3, (q.thr / 2500) * bw * u) + 6, y + bh / 2, en(q.thr * u), { bold: true }); });
+        T(g, 20, 230, `${B} tokens every ${ms(cur.tpot)} ms`, { alpha: g.seg(p, 0.4, 0.6), max: lw - 30 });
+        T(g, 20, 252, `→ ${en(cur.thr)} tokens/s, ${(cur.thr / one.thr).toFixed(0)}× more`, { alpha: g.seg(p, 0.4, 0.6), bold: true, max: lw - 30 });
+        const mx = lw + 40, mw = 70, my = 40, mh = g.H - 90, gb = (v) => (v / 80) * mh;
+        T(g, mx - 10, 26, "GPU memory (80 GB)", { bold: true, size: 13 });
+        g.box(mx, my, mw, mh, { fill: "surface", stroke: "axis", r: 4 });
+        g.box(mx, my + mh - gb(16), mw, gb(16), { tone: "s1", r: 2, text: "weights", size: 11.5 });
+        const k = Math.round(g.seg(p, 0.2, 0.7) * B), kh = gb(kvGB);
+        for (let j = 0; j < k; j++) g.box(mx + 2, my + mh - gb(16) - (j + 1) * kh, mw - 4, kh, { tone: "s7", r: 0, lw: 0.4 });
+        const lim = my + mh - gb(16) - gb(free), v = g.seg(p, 0.7, 0.95);
+        g.line([[mx - 6, lim], [mx + mw + 6, lim]], { color: "s8", dash: [4, 3], lw: 2, alpha: v });
+        T(g, mx + mw + 12, my + mh - gb(8), "16 GB", { size: 11.5 });
+        T(g, mx + mw + 12, my + mh - gb(16) - (k * kh) / 2, `${k} KV caches`, { size: 11.5 }); T(g, mx + mw + 12, my + mh - gb(16) - (k * kh) / 2 + 16, `${(k * kvGB).toFixed(1)} GB`, { size: 11.5, color: "ink2" });
+        T(g, mx + mw + 12, lim, `full at b = ${BMAX}`, { size: 11.5, bold: true, alpha: v, max: g.W - mx - mw - 16 });
+      } },
+    { how: 3, title: "Convert to money", dur: 4,
+      text: `The GPU costs USD 2.50 an hour whatever it does, so the cost per token is the hourly price divided by the tokens it produces: batching makes tokens ${(one.cpm / cur.cpm).toFixed(0)}× cheaper. A task's cost adds up all its tokens, including retries and reasoning tokens.`,
+      draw(g, p) {
+        const lines = ["USD 2.50 per hour ÷ 3,600 s = USD 0.000694 per second",
+          `÷ ${en(cur.thr)} tokens/s = USD ${cur.cpm.toFixed(2)} per million tokens (b = ${B})`,
+          `one answer of 500 tokens = USD ${((cur.cpm * O) / 1e6).toFixed(5)}, i.e. USD ${((cur.cpm * O) / 1e3).toFixed(2)} per 1,000 requests`,
+          "an agent task with 2 retries and 1,500 reasoning tokens pays for all of them"];
+        lines.forEach((l, k) => T(g, 20, 26 + k * 24, l, { alpha: g.seg(p, 0.05 + 0.15 * k, 0.15 + 0.15 * k), bold: k === 1, max: g.W - 36 }));
+        const bs = [1, 8, 32, 128], vals = bs.map((b) => ALL[b - 1].cpm), x0 = 60, w = g.W - 120, y0 = 140, h = g.H - y0 - 40, u = g.seg(p, 0.5, 0.9);
+        g.text(x0 - 40, y0 - 8, "USD per million output tokens", { size: 11.5, align: "left", color: "ink2" });
+        g.bars(x0, y0 + 10, w, h - 10, vals.map((v) => v * u), { max: 5, hl: [2], labels: bs.map((b) => `b = ${b}`), gap: w / 4 * 0.45 });
+        vals.forEach((v, k) => { const bh = (v * u / 5) * (h - 10); g.text(x0 + (k + 0.5) * (w / 4), y0 + h - bh - 2, u > 0.9 ? v.toFixed(2) : "", { size: 12, bold: true, base: "bottom" }); });
+      } },
+    { how: 4, title: "Find the operating point under the SLO", dur: 5,
+      text: `Sweeping $b$ from 1 to 256 traces the lab's curve. The SLO asks for at least ${SLO} tokens/s per user (green zone). The best batch that meets it and fits in memory is b = ${best.b}: ${(1 / best.tpot).toFixed(0)} tokens/s per user, ${en(best.thr)} tokens/s in total, USD ${best.cpm.toFixed(2)} per million. Here memory, not the SLO, sets the limit.`,
+      draw(g, p) {
+        const x0 = 64, y0 = 30, w = g.W - x0 - 20, h = g.H - 80, xm = (1 / one.tpot) * 1.08, ym = 4300;
+        const X = (v) => x0 + (v / xm) * w, Y = (v) => y0 + h - (v / ym) * h;
+        g.box(X(SLO), y0, x0 + w - X(SLO), h, { fill: g.a("s3", 0.1), stroke: g.a("s3", 0.1), r: 0 });
+        g.line([[X(SLO), y0], [X(SLO), y0 + h]], { color: "s3", dash: [5, 4] }); T(g, X(SLO) + 6, y0 + h - 12, `SLO: ≥ ${SLO} tok/s per user`, { size: 11.5, color: "ink2" });
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+        [0, 1000, 2000, 3000, 4000].forEach((v) => g.text(x0 - 6, Y(v), en(v), { size: 10.5, align: "right", color: "ink2" }));
+        [0, 50, 100, 150].forEach((v) => g.text(X(v), y0 + h + 12, String(v), { size: 10.5, color: "ink2" }));
+        g.text(x0 + w / 2, y0 + h + 30, "speed per user (tokens/s)", { size: 11.5, color: "ink2" }); T(g, 12, y0 - 16, "throughput (tok/s)", { size: 11, color: "ink2" });
+        const k = Math.max(1, Math.round(g.seg(p, 0.05, 0.75) * 256)), pts = ALL.slice(0, Math.min(k, BMAX)).map((q) => [X(1 / q.tpot), Y(q.thr)]);
+        g.line(pts, { color: "s1", lw: 2.6 });
+        if (k > BMAX) g.line(ALL.slice(BMAX - 1, k).map((q) => [X(1 / q.tpot), Y(q.thr)]), { color: "axis", lw: 2, dash: [5, 4] });
+        const q = ALL[k - 1], ok = q.b <= BMAX && 1 / q.tpot >= SLO;
+        const v = g.seg(p, 0.8, 1);
+        if (v === 0) { g.dot(X(1 / q.tpot), Y(q.thr), 6, { tone: q.b > BMAX ? "s8" : "s2" });
+        T(g, X(1 / q.tpot) + 10, Y(q.thr) + 16, `b = ${q.b}${q.b > BMAX ? " (does not fit)" : ok ? "" : " (too slow)"}`, { size: 11.5, bold: true }); }
+        if (v > 0) { g.ring(X(1 / best.tpot), Y(best.thr), 10, { tone: "s3", lw: 2.5, alpha: v });
+          g.box(X(60), Y(1600), w * 0.5, 50, { fill: "surface", stroke: "s3", alpha: v, text: `best: b = ${best.b}, ${en(best.thr)} tok/s`, sub: `USD ${best.cpm.toFixed(2)} per million tokens`, size: 12.5 }); }
+      } },
+  ];
+  L.flow({ title: "Watch an LLM server run: prefill, decode steps, memory, cost", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

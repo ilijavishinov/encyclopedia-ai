@@ -109,5 +109,80 @@ function draw() {
   L.readout("#ro", ro);
 }
 compute(); draw();
+
+// ---- mechanism flow: build the haystack, score the chunks (toy model), fill the heatmap, harder chain, effective length (fixed settings) ----
+(() => {
+  const LIM = 0.8, CTX = 17, TH = 0.856;
+  const bF = (d, l2) => -LIM * Math.sin(Math.PI * d) * Math.max(0, (l2 - 10) / 7) - 1.5 * Math.max(0, l2 - CTX);
+  const aF = (task, l2, d, ov) => { const M = 2 ** l2 / CHUNK, mu = 2.8 + 2.7 * ov, dj = (j) => (j ? (d + j / 4) % 1 : d);
+    if (task === "niah") return p1(mu + bF(d, l2), M, 0, 0);
+    return L.range(4).reduce((a, j) => a * p1(mu - 0.8 + bF(dj(j), l2), M, 0, 0), 1); };
+  const G0 = LENS.map((l2) => DEP.map((d) => aF("niah", l2, d, 0)));
+  const CV = [["niah", 1, "single needle, literal", "s1"], ["vt", 1, "4-hop chain, literal", "s7"], ["niah", 0, "single needle, paraphrased", "s2"]].map(([t, ov, lab, tone]) => { const c = LENS.map((l2) => L.mean(DEP.map((d) => aF(t, l2, d, ov)))); return { c, lab, tone, e: effLen(c) }; });
+  const S1 = 2.8 + bF(0.5, 10), S2 = 2.8 + bF(0.5, 17); let H1, H2;
+  for (let sd = 11; sd < 80; sd++) { const R = L.Random(sd); H1 = L.range(16).map(() => R.n(0, 1)); H2 = L.range(2048).map(() => R.n(0, 1)); if (Math.max(...H1) < S1 - 0.3 && Math.max(...H2) > S2) break; } // a typical draw: found at 1k, missed at 128k
+  const hop = L.range(4).map((j) => p1(2.8 + 2.7 - 0.8 + bF(j ? (0 + j / 4) % 1 : 0, 17), 2 ** 17 / CHUNK, 0, 0));
+  const pc = (v, d = 0) => L.pct(v, d), NEED = "The special magic number is 7481.", QQ = "What is the special magic number?";
+  const steps = [
+    { how: 0, title: "Pick a filler text and a needle", dur: 3.5,
+      text: "The haystack is long, irrelevant text (essays, repeated sentences). The needle is one fact that appears nowhere else; the question asks for it. The lab cuts the haystack into chunks of 64 tokens.",
+      draw(g, p) { const n = 12, cw = (g.W * 0.55 - 24) / 4, ch = (g.H - 60) / 3;
+        g.text(12, 16, "filler text, in 64-token chunks", { size: 12, align: "left", color: "ink2" });
+        for (let k = 0; k < n; k++) g.doc(12 + (k % 4) * cw + 3, 30 + Math.floor(k / 4) * ch + 3, cw - 6, ch - 8, `chunk ${k + 1}`, { lines: 4, alpha: g.seg(p, k * 0.03, k * 0.03 + 0.2) });
+        const x = g.W * 0.58, w = g.W - x - 12, u = g.seg(p, 0.45, 0.7), v = g.seg(p, 0.7, 0.95);
+        g.text(x, 46, "needle", { size: 12, align: "left", bold: true, alpha: u }); g.box(x, 58, w, 50, { tone: "s1", alpha: u }); g.wrap(x + 10, 68, NEED, w - 20, { size: 12.5, alpha: u, bold: true });
+        g.text(x, 140, "question (asked after the text)", { size: 12, align: "left", bold: true, alpha: v }); g.box(x, 152, w, 50, { tone: "ink2", alpha: v }); g.wrap(x + 10, 162, QQ, w - 20, { size: 12.5, alpha: v });
+        g.wrap(x, 222, "literal: the question repeats the needle's words. Paraphrased: same meaning, other words.", w, { size: 11.5, color: "ink2", alpha: v }); } },
+    { how: 1, title: "Insert the needle at every length and depth", dur: 4.5,
+      text: "For each context length (1k to 128k tokens, 15 values) and each depth (0% = start, 100% = end, 11 values) the needle goes into the haystack and the question is asked: 165 prompts per needle. Here a 16k haystack (256 chunks) with the needle moving through the depths.",
+      draw(g, p) { const n = 256, cols = 32, s = Math.min((g.W - 24) / cols, (g.H - 80) / 8), k = Math.min(10, Math.floor(g.seg(p, 0.05, 0.95) * 10.99)), d = DEP[k], at = Math.round(d * (n - 1));
+        g.text(12, 16, `16k tokens = 256 chunks;  needle depth ${pc(d)}`, { size: 12.5, align: "left", bold: true });
+        for (let c = 0; c < n; c++) { const x = 12 + (c % cols) * s, y = 34 + Math.floor(c / cols) * s; g.box(x + 1, y + 1, s - 2, s - 2, { tone: c === at ? "s1" : null, r: 2, lw: c === at ? 2 : 0.6, glow: c === at ? 1 : 0 }); }
+        const y = 34 + 8 * s + 22; g.text(12, y, "start", { size: 11, align: "left", color: "ink2" }); g.text(g.W - 12, y, "end, just before the question", { size: 11, align: "right", color: "ink2" });
+        g.text(12, y + 24, `prompt ${15 * k + 13} of 165: length 16k, depth ${pc(d)}`, { size: 12, align: "left" }); } },
+    { how: 2, title: "Toy model: does the needle outscore every chunk?", dur: 5,
+      text: `In the lab's toy each chunk gets a match score: filler at random around 0, the needle higher; the answer is right if the needle wins. Paraphrased, the needle at 50% depth averages ${S1.toFixed(1)} at 1k but ${S2.toFixed(1)} at 128k, and 2,048 filler chunks get many more chances to beat it (own seeded draw).`,
+      draw(g, p) { const pan = [[H1, S1, "1k tokens = 16 chunks", p1(S1, 16, 0, 0)], [H2, S2, "128k tokens = 2,048 chunks", p1(S2, 2048, 0, 0)]], hh = (g.H - 50) / 2 - 16;
+        pan.forEach(([H, S, lab, acc], r) => { const y0 = 28 + r * (hh + 34), x0 = 40, w = g.W - x0 - 170, Y = (v) => y0 + hh - ((v + 3.5) / 8) * hh, u = g.seg(p, r * 0.45, r * 0.45 + 0.4);
+          g.text(12, y0 - 12, lab, { size: 12.5, align: "left", bold: true }); g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "grid" });
+          const k = Math.floor(u * H.length); for (let i = 0; i < k; i++) g.dot(x0 + ((i + 0.5) / H.length) * w, Y(H[i]), H.length > 100 ? 1.6 : 4, { tone: "ink2", alpha: 0.7 });
+          if (u > 0.5) { const m = Math.max(...H.slice(0, k)); g.line([[x0, Y(m)], [x0 + w, Y(m)]], { color: "ink2", dash: [3, 3] }); g.text(x0 + w + 6, Y(m), `best filler ${m.toFixed(1)}`, { size: 11, align: "left", color: "ink2" }); }
+          g.dot(x0 + w / 2, Y(S), 6, { tone: "s1" }); g.text(x0 + w + 6, Y(S) + (Y(S) < Y(Math.max(...H)) + 14 && Y(S) > Y(Math.max(...H)) - 14 ? 14 : 0), `needle ${S.toFixed(1)}`, { size: 11, align: "left", bold: true, color: "s1" });
+          if (u > 0.95) g.box(g.W - 104, y0 + hh / 2 - 16, 92, 32, { tone: Math.max(...H) < S ? "s3" : "s8", text: Math.max(...H) < S ? "found" : "missed", sub: `P = ${pc(acc)}`, size: 12 }); }); } },
+    { how: 2, title: "Score and average: fill the length × depth heatmap", dur: 5,
+      text: `Each cell is the share of right answers over needles and seeds (the lab uses the exact probability). With the paraphrased question the map fades from left to right; with the literal one it is almost 100% everywhere, which is why the vanilla test saturated.`,
+      draw(g, p) { const x0 = 70, y0 = 24, w = g.W - x0 - 20, h = g.H - 80, cw = w / LENS.length, ch = h / DEP.length, k = g.seg(p, 0.05, 0.9) * LENS.length;
+        g.text(x0, 12, "paraphrased question (word overlap 0%), lost-in-the-middle 0.8", { size: 11.5, align: "left", color: "ink2" });
+        G0.forEach((col, i) => { if (i > k) return; const a = L.clamp(k - i, 0, 1); col.forEach((v, j) => { g.ctx.globalAlpha = a; g.ctx.fillStyle = heat(v); g.ctx.fillRect(x0 + i * cw + 0.5, y0 + j * ch + 0.5, cw - 1, ch - 1); g.ctx.globalAlpha = 1; });
+          if (i % 2 === 0) g.text(x0 + (i + 0.5) * cw, y0 + h + 12, kfmt(LENS[i]), { size: 10.5, color: "ink2", alpha: a });
+          if (i % 2 === 0 && cw > 26) g.text(x0 + (i + 0.5) * cw, y0 + h + 28, pc(L.mean(col)), { size: 10.5, bold: true, alpha: a }); });
+        [[0, "start"], [5, "middle"], [10, "end"]].forEach(([j, s]) => g.text(x0 - 8, y0 + (j + 0.5) * ch, s, { size: 11, align: "right", color: "ink2" }));
+        g.text(x0 - 8, y0 + h + 28, "average", { size: 10.5, align: "right", color: "ink2" }); } },
+    { how: 3, title: "Harder variant: follow a 4-hop chain", dur: 4.5,
+      text: `Variable tracking hides "X1 = 7481, X2 = X1, X3 = X2, X4 = X3" at four depths and asks for X4. All four retrievals must succeed, and each hop matches more weakly than the literal needle. At 128k with literal wording: ${hop.map((v) => pc(v)).join(" × ")} = ${pc(hop.reduce((a, b) => a * b), 0)} for this depth.`,
+      draw(g, p) { const labs = ["X1 = 7481", "X2 = X1", "X3 = X2", "X4 = X3"], n = 4, w = (g.W - 24 - 3 * 30) / n, y = 70;
+        g.text(12, 20, "128k-token haystack, links at depths 0%, 25%, 50% and 75%", { size: 12, align: "left", color: "ink2" });
+        g.line([[12, y + 60], [g.W - 12, y + 60]], { color: "axis", lw: 6, alpha: 0.4 });
+        L.range(n).forEach((j) => { const x = 12 + j * (w + 30), u = g.seg(p, 0.1 + j * 0.15, 0.25 + j * 0.15);
+          g.box(x, y, w, 40, { tone: "s7", text: labs[j], size: 12.5, alpha: 0.35 + 0.65 * u });
+          g.text(x + w / 2, y + 60, "▲", { size: 12, color: "s7", alpha: u }); g.text(x + w / 2, y + 80, `depth ${j * 25}%`, { size: 11, color: "ink2" });
+          g.text(x + w / 2, y + 110, `hop found: ${pc(hop[j])}`, { size: 12, bold: true, alpha: u });
+          if (j < n - 1) g.arrow(x + w + 28, y + 20, x + w + 2, y + 20, { p: u, color: "s7" }); });
+        const v = g.seg(p, 0.75, 0.95), all = hop.reduce((a, b) => a * b);
+        g.box(g.W / 2 - 150, y + 140, 300, 44, { tone: all > TH ? "s3" : "s8", alpha: v, text: `whole chain right: ${pc(all)}`, sub: "product of the four hops", size: 13 });
+        g.text(g.W / 2, y + 205, "question: what is X4?  → read X4 = X3 → X3 = X2 → X2 = X1 → X1 = 7481", { size: 11.5, color: "ink2", alpha: v, max: g.W - 24 }); } },
+    { how: 4, title: "Report the effective length", dur: 4.5,
+      text: `Average each column and find the longest length whose score stays above the 85.6% threshold (the RULER rule). Literal single needle: ${CV[0].e < 0 ? "< 1k" : kfmt(LENS[CV[0].e])}; 4-hop chain: ${CV[1].e < 0 ? "< 1k" : kfmt(LENS[CV[1].e])}; paraphrased needle: ${CV[2].e < 0 ? "< 1k" : kfmt(LENS[CV[2].e])}, for a model trained on 128k.`,
+      draw(g, p) { const x0 = 60, y0 = 20, w = g.W - x0 - 190, h = g.H - 70, X = (l2) => x0 + ((l2 - 10) / 7) * w, Y = (v) => y0 + h - v * h, u = g.seg(p, 0.05, 0.7);
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 0.5, 1].forEach((v) => g.text(x0 - 6, Y(v), pc(v), { size: 10.5, align: "right", color: "ink2" }));
+        [10, 12, 14, 16, 17].forEach((l2) => g.text(X(l2), y0 + h + 12, kfmt(l2), { size: 10.5, color: "ink2" })); g.text(x0 + w / 2, y0 + h + 30, "context length (tokens)", { size: 11, color: "ink2" });
+        g.line([[x0, Y(TH)], [x0 + w, Y(TH)]], { color: "ink2", dash: [5, 4] }); g.text(x0 + 4, Y(TH) + 12, "threshold 85.6%", { size: 11, align: "left", color: "ink2" });
+        CV.forEach((c, r) => { const k = Math.max(1, Math.ceil(u * LENS.length)); g.line(LENS.slice(0, k).map((l2, i) => [X(l2), Y(c.c[i])]), { color: c.tone, lw: 2.6 });
+          const v = g.seg(p, 0.7 + r * 0.08, 0.85 + r * 0.08);
+          if (c.e >= 0) { g.ring(X(LENS[c.e]), Y(c.c[c.e]), 7, { tone: c.tone, alpha: v, lw: 2.5 }); }
+          g.box(x0 + w + 16, y0 + 10 + r * 54, 170, 44, { tone: c.tone, text: c.lab, sub: `effective: ${c.e < 0 ? "< 1k" : kfmt(LENS[c.e])}`, size: 11.5, alpha: 0.3 + 0.7 * v }); }); } },
+  ];
+  L.flow({ title: "Watch a needle-in-a-haystack test run: build, probe, score, report", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
