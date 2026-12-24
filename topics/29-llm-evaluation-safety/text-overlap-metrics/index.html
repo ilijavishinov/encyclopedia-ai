@@ -132,5 +132,109 @@ function draw() {
   L.readout("#ro", { [`BLEU-${ui.v.N}`]: L.fmt(b.b, 3), "ROUGE-L F1": L.fmt(S.rl, 3), chrF: L.fmt(S.cf, 3), METEOR: L.fmt(S.mt, 3), "words: candidate / reference 1": `${S.c.length} / ${S.r.length}` });
 }
 draw();
+// ---- mechanism flow: BLEU, ROUGE-L and chrF computed step by step on the lab's negation example ----
+(() => {
+  const C = tok(PRESETS.neg), R = tok(REF1), B = bleu(C, [R], 4), LC = lcs(C, R);
+  // clipped matches per n, in reading order (a gram counts while the reference still has a copy left)
+  const M = [1, 2, 3, 4].map((n) => { const rg = grams(R, n), used = new Map(), out = [];
+    for (let i = 0; i + n <= C.length; i++) { const k = C.slice(i, i + n).join(" "), u = used.get(k) || 0, ok = u < (rg.get(k) || 0); if (ok) used.set(k, u + 1); out.push(ok); }
+    return { n, ok: out, m: out.filter(Boolean).length, t: out.length }; });
+  const theC = C.filter((w) => w === "the").length, theR = R.filter((w) => w === "the").length;
+  const lg = B.ps.map(Math.log), geo = Math.exp(L.mean(lg));
+  // chrF: character n-grams with spaces removed (same rule as the lab's chrF)
+  const cs = PRESETS.neg.replace(/\s+/g, ""), rs = REF1.replace(/\s+/g, "");
+  const CH = L.range(6).map((q) => { const n = q + 1, cg = (s) => { const m = new Map(); for (let i = 0; i + n <= s.length; i++) m.set(s.substr(i, n), (m.get(s.substr(i, n)) || 0) + 1); return m; };
+    const A = cg(cs), Bm = cg(rs); let o = 0, ta = 0, tb = 0; A.forEach((v, k) => { ta += v; o += Math.min(v, Bm.get(k) || 0); }); Bm.forEach((v) => (tb += v)); return { P: o / ta, R: o / tb }; });
+  const chP = L.mean(CH.map((x) => x.P)), chR = L.mean(CH.map((x) => x.R)), CF = chrF(PRESETS.neg, REF1);
+  // corpus BLEU: pool the clipped counts of three candidates, then one geometric mean and one brevity penalty
+  const SET = [["negation", PRESETS.neg], ["near-copy", PRESETS.close], ["too short", PRESETS.short]].map(([lab, s]) => { const c = tok(s);
+    const mt = [1, 2, 3, 4].map((n) => { const cg = grams(c, n), rg = grams(R, n); let m = 0, t = 0; cg.forEach((k, gk) => { t += k; m += Math.min(k, rg.get(gk) || 0); }); return [m, t]; });
+    return { lab, c, mt, sb: bleu(c, [R], 4).b }; });
+  const PM = [0, 1, 2, 3].map((q) => [L.sum(SET.map((s) => s.mt[q][0])), L.sum(SET.map((s) => s.mt[q][1]))]);
+  const cl = L.sum(SET.map((s) => s.c.length)), rl = R.length * SET.length, cbp = cl >= rl ? 1 : Math.exp(1 - rl / cl);
+  const CB = cbp * Math.exp(L.mean(PM.map(([m, t]) => Math.log(m / t)))), SB = L.mean(SET.map((s) => s.sb));
+  const f2 = (v) => v.toFixed(2), f3 = (v) => v.toFixed(3);
+
+  // token rows that wrap at the canvas width
+  const lay = (g, ws, y0) => { g.font(12.5); let x = 12, y = y0; return ws.map((w) => { const ww = g.ctx.measureText(w).width + 12; if (x + ww > g.W - 12 && x > 12) { x = 12; y += 27; } const o = { x, y, w: ww, cx: x + ww / 2 }; x += ww + 5; return o; }); };
+  const geo2 = (g) => { const lc = lay(g, C, 28), yr = lc[lc.length - 1].y + 66, lr = lay(g, R, yr); return { lc, lr, low: lr[lr.length - 1].y + 34 }; };
+  const toks = (g, ws, lo, { tone = () => null, alpha = () => 1, ring = () => false } = {}) => ws.forEach((w, i) => { const o = lo[i], t = tone(i);
+    g.box(o.x, o.y, o.w, 21, { tone: t || undefined, fill: t ? undefined : "surface", stroke: t || "axis", r: 4, lw: ring(i) ? 2.6 : 1.2, alpha: alpha(i), text: w, size: 12.5, bold: false }); });
+  const heads = (g, G) => { g.text(12, 14, "candidate (negation)", { size: 11.5, align: "left", color: "ink2", bold: true }); g.text(12, G.lr[0].y - 12, "reference 1", { size: 11.5, align: "left", color: "ink2", bold: true }); };
+
+  const steps = [
+    { how: 0, title: "Tokenize both texts the same way", dur: 3,
+      text: "The lab's negation example: lowercase, then split into words and punctuation. Candidate and reference must use the same rule, or the counts shift. Both have 12 tokens.",
+      draw(g, p) { const G = geo2(g); heads(g, G);
+        toks(g, C, G.lc, { alpha: (i) => g.seg(p, i / 14, i / 14 + 0.2) }); toks(g, R, G.lr, { alpha: (i) => g.seg(p, i / 14, i / 14 + 0.2) });
+        g.text(g.W / 2, G.low + 20, `${C.length} candidate tokens · ${R.length} reference tokens`, { size: 12.5, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 1, title: "Count matching words (1-grams), with clipping", dur: 4.5,
+      text: `Each candidate word looks for an unused copy in the reference. "the" occurs ${theC}× in the candidate and ${theR}× in the reference, so both count; a third "the" would earn nothing. Only "rejected" finds no partner: $p_1 = ${M[0].m}/${M[0].t}$.`,
+      draw(g, p) { const G = geo2(g); heads(g, G); const k = Math.floor(g.seg(p, 0, 0.8) * C.length + 0.001), used = new Set(), pair = [];
+        C.forEach((w, i) => { const j = R.findIndex((x, jj) => x === w && !used.has(jj)); if (j >= 0) used.add(j); pair.push(j); });
+        toks(g, R, G.lr, { tone: (j) => (pair.slice(0, k).includes(j) ? "s1" : null) });
+        toks(g, C, G.lc, { tone: (i) => (i < k ? (pair[i] >= 0 ? "s1" : "bad") : null), ring: (i) => i === k });
+        for (let i = 0; i < k; i++) if (pair[i] >= 0) g.line([[G.lc[i].cx, G.lc[i].y + 21], [G.lr[pair[i]].cx, G.lr[pair[i]].y]], { color: "s1", lw: 1.2, alpha: i === k - 1 ? 0.9 : 0.35 });
+        const m = pair.slice(0, k).filter((j) => j >= 0).length;
+        g.text(g.W / 2, G.low + 20, `matched ${m} of ${k}`, { size: 13, bold: true });
+        g.text(g.W / 2, G.low + 44, `1-gram precision p₁ = ${M[0].m}/${M[0].t} = ${f3(B.ps[0])}`, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: "Slide windows of 2, 3 and 4 words", dur: 5,
+      text: `The same count for every run of $n$ words. Each window that contains "rejected" fails, so longer n-grams lose more. Sentence BLEU adds one to both counts for $n \\ge 2$ (smoothing): $p_4 = (${M[3].m}+1)/(${M[3].t}+1) = ${f2(B.ps[3])}$.`,
+      draw(g, p) { const G = geo2(g); heads(g, G); const ph = Math.min(2, Math.floor(p * 3)), n = ph + 2, u = L.clamp(p * 3 - ph, 0, 1), T = C.length - n + 1, at = Math.min(T - 1, Math.floor(u * T));
+        toks(g, R, G.lr, { alpha: () => 0.75 }); toks(g, C, G.lc, { tone: (i) => (i >= at && i < at + n ? (M[n - 1].ok[at] ? "s1" : "bad") : null) });
+        const a = G.lc[at], b = G.lc[at + n - 1]; if (a.y === b.y) { g.ctx.save(); g.ctx.lineWidth = 2; g.ctx.strokeStyle = g.c("ink"); g.rrect(a.x - 3, a.y - 3, b.x + b.w - a.x + 6, 27, 6); g.ctx.stroke(); g.ctx.restore(); }
+        const y0 = G.low + 4, rh = Math.min(30, (g.H - y0 - 6) / 4), cw = Math.min(26, (g.W - 330) / 12);
+        M.forEach((x, q) => { const y = y0 + q * rh, done = x.n < n ? x.t : x.n === n ? at + 1 : 0;
+          g.text(12, y + rh / 2, `${x.n}-grams`, { size: 12, align: "left", bold: x.n === n });
+          for (let s = 0; s < x.t; s++) g.box(80 + s * cw, y + 3, cw - 3, rh - 7, { tone: s < done ? (x.ok[s] ? "s1" : "bad") : null, fill: s < done ? undefined : "surface", stroke: s < done ? undefined : "grid", r: 3, lw: 1 });
+          const sm = x.n === 1 ? `${x.m}/${x.t}` : `(${x.m}+1)/(${x.t}+1)`;
+          if (done === x.t) g.text(80 + 12 * cw + 10, y + rh / 2, `p${"₁₂₃₄"[q]} = ${sm} = ${f3(B.ps[q])}`, { size: 12, align: "left", max: g.W - (80 + 12 * cw + 16) }); }); } },
+    { how: 2, title: "BLEU: geometric mean times the brevity penalty", dur: 4,
+      text: `Average the logs of the four precisions, exponentiate, then multiply by $\\mathrm{BP}=\\min(1, e^{1-r/c})$. Both texts have 12 tokens, so BP = 1 and BLEU-4 = ${f2(B.b)}, high for a reply that says the opposite.`,
+      draw(g, p) { const bx = 40, bw = Math.min(70, (g.W * 0.5 - 60) / 4), by = 40, bh = g.H - 110;
+        g.line([[bx - 6, by + bh], [bx + 4 * bw + 6, by + bh]], { color: "axis" });
+        B.ps.forEach((v, q) => { g.box(bx + q * bw + 7, by + bh - v * bh, bw - 14, v * bh, { tone: "s1", r: 4 });
+          g.text(bx + (q + 0.5) * bw, by + bh + 28, f3(v), { size: 11.5, mono: true }); g.text(bx + (q + 0.5) * bw, by + bh + 12, `p${"₁₂₃₄"[q]}`, { size: 12, color: "ink2" }); });
+        const gy = by + bh - geo * bh * g.seg(p, 0.2, 0.5); g.line([[bx - 6, gy], [bx + 4 * bw + 6, gy]], { color: "ink", dash: [5, 4], alpha: g.seg(p, 0.15, 0.3) });
+        const x = bx + 4 * bw + 40, rows = [[`mean of log p = (${lg.map((v) => v.toFixed(2)).join(" ")})/4 = ${L.mean(lg).toFixed(3)}`, 0.25], [`geometric mean = e^${L.mean(lg).toFixed(3)} = ${f3(geo)}`, 0.45], [`BP: c = ${C.length}, r = ${R.length} → BP = ${f2(B.bp)}`, 0.65], [`BLEU-4 = ${f2(B.bp)} × ${f3(geo)} = ${f3(B.b)}`, 0.85]];
+        rows.forEach(([s, a], k) => g.wrap(x, 50 + k * 50, s, g.W - x - 12, { size: k === 3 ? 14 : 12.5, bold: k === 3, alpha: g.seg(p, a, a + 0.12), maxLines: 2 })); } },
+    { how: 2, title: "ROUGE-L: the longest common subsequence", dur: 4,
+      text: `ROUGE-L does not need neighbouring words: it finds the most words matched in the same order, gaps allowed. Here LCS = ${LC.pairs.length}, so $P = R = ${LC.pairs.length}/12$ and $F_1 = ${f2(LC.f)}$, even higher than BLEU.`,
+      draw(g, p) { const G = geo2(g); heads(g, G); const inC = new Set(LC.pairs.map((q) => q[0])), inR = new Set(LC.pairs.map((q) => q[1])), pr = LC.pairs.slice().reverse(), k = Math.floor(g.seg(p, 0, 0.8) * pr.length + 0.001);
+        const sc = new Set(pr.slice(0, k).map((q) => q[0])), sr = new Set(pr.slice(0, k).map((q) => q[1]));
+        toks(g, C, G.lc, { tone: (i) => (sc.has(i) ? "s3" : !inC.has(i) && p > 0.8 ? "bad" : null) }); toks(g, R, G.lr, { tone: (j) => (sr.has(j) ? "s3" : !inR.has(j) && p > 0.8 ? "bad" : null) });
+        pr.slice(0, k).forEach(([i, j]) => g.line([[G.lc[i].cx, G.lc[i].y + 21], [G.lr[j].cx, G.lr[j].y]], { color: "s3", lw: 1.6 }));
+        g.text(g.W / 2, G.low + 20, `LCS length ${k}`, { size: 13, bold: true });
+        g.text(g.W / 2, G.low + 44, `P = ${LC.pairs.length}/${C.length}, R = ${LC.pairs.length}/${R.length}, F₁ = 2PR/(P+R) = ${f3(LC.f)}`, { size: 12.5, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "chrF: character n-grams, recall weighted twice", dur: 4.5,
+      text: `chrF deletes the spaces and counts runs of 1 to 6 characters. Precision and recall are averaged over $n$ and combined with $\\beta = 2$: chrP = ${f2(chP)}, chrR = ${f2(chR)}, chrF = ${f2(CF)}.`,
+      draw(g, p) { g.text(12, 16, "spaces removed, then compared as characters:", { size: 11.5, align: "left", color: "ink2", bold: true });
+        g.text(12, 36, cs, { size: 11.5, align: "left", mono: true, max: g.W - 24 }); g.text(12, 54, rs, { size: 11.5, align: "left", mono: true, max: g.W - 24, color: "ink2" });
+        const bx = 40, bw = Math.min(64, (g.W * 0.58 - 50) / 6), by = 84, bh = g.H - 140;
+        g.line([[bx - 6, by + bh], [bx + 6 * bw + 6, by + bh]], { color: "axis" });
+        CH.forEach((x, q) => { const u = g.seg(p, q * 0.1, q * 0.1 + 0.2), x0 = bx + q * bw;
+          g.box(x0 + 4, by + bh - x.P * bh * u, bw / 2 - 5, x.P * bh * u, { tone: "s3", r: 3 }); g.box(x0 + bw / 2 + 1, by + bh - x.R * bh * u, bw / 2 - 5, x.R * bh * u, { fill: "s3", stroke: "s3", r: 3 });
+          g.text(x0 + bw / 2, by + bh + 12, `n=${q + 1}`, { size: 11, color: "ink2" }); });
+        g.text(bx, by - 10, "pale = precision, solid = recall", { size: 11, align: "left", color: "ink2" });
+        const x = bx + 6 * bw + 30, rows = [`chrP = mean of 6 precisions = ${f3(chP)}`, `chrR = mean of 6 recalls = ${f3(chR)}`, `chrF = 5·P·R / (4·P + R) = ${f3(CF)}`];
+        rows.forEach((s, k) => g.wrap(x, by + 10 + k * 52, s, g.W - x - 12, { size: k === 2 ? 13.5 : 12.5, bold: k === 2, alpha: g.seg(p, 0.6 + 0.12 * k, 0.72 + 0.12 * k), maxLines: 2 })); } },
+    { how: 4, title: "Over a test set: pool the counts first", dur: 4.5,
+      text: `Corpus BLEU adds the clipped counts of all sentences before dividing (no smoothing needed) and uses one brevity penalty for the total length. For three lab candidates: corpus BLEU = ${f2(CB)}, while the mean of their sentence BLEUs is ${f2(SB)}.`,
+      draw(g, p) { const x0 = 12, cw = Math.min(92, (g.W - 130) / 5), y0 = 34, rh = 34, hd = ["1-gram", "2-gram", "3-gram", "4-gram", "sent. BLEU"];
+        hd.forEach((h, q) => g.text(x0 + 110 + (q + 0.5) * cw, y0 - 14, h, { size: 11.5, bold: true, color: "ink2" }));
+        SET.forEach((s, r) => { const y = y0 + r * rh, u = g.seg(p, r * 0.12, r * 0.12 + 0.2);
+          g.text(x0, y + rh / 2, s.lab, { size: 12, align: "left", alpha: u });
+          s.mt.forEach(([m, t], q) => g.box(x0 + 110 + q * cw + 3, y + 4, cw - 6, rh - 8, { tone: "s1", text: `${m}/${t}`, size: 12, bold: false, alpha: u }));
+          g.box(x0 + 110 + 4 * cw + 3, y + 4, cw - 6, rh - 8, { fill: "surface", text: f3(s.sb), size: 12, bold: false, alpha: u }); });
+        const y = y0 + 3 * rh + 10, u = g.seg(p, 0.4, 0.6);
+        g.line([[x0, y - 4], [x0 + 110 + 5 * cw, y - 4]], { color: "ink", alpha: u });
+        g.text(x0, y + rh / 2, "pooled", { size: 12, align: "left", bold: true, alpha: u });
+        PM.forEach(([m, t], q) => g.box(x0 + 110 + q * cw + 3, y + 4, cw - 6, rh - 8, { tone: "s1", stroke: "ink", text: `${m}/${t}`, size: 12, alpha: u }));
+        const v = g.seg(p, 0.65, 0.85);
+        g.wrap(x0, y + rh + 22, `length: c = ${cl}, r = ${rl} → BP = ${f3(cbp)};  corpus BLEU = ${f3(CB)}  vs  mean sentence BLEU = ${f3(SB)}`, g.W - 24, { size: 12.5, bold: true, alpha: v, maxLines: 2 });
+        g.wrap(x0, y + rh + 62, "Report the exact settings (tokenizer, casing, number of references) with every score.", g.W - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1), maxLines: 2 }); } },
+  ];
+  L.flow({ title: "Watch the metrics run: one candidate, one reference, counted step by step", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

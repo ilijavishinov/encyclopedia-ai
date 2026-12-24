@@ -112,5 +112,107 @@ function draw() {
   const J = cur >= LEN ? judge(src) : null; L.readout("#ro", { "bits per second": (ui.v.q * 500).toLocaleString("en"), "compression": Math.round(128000 / (ui.v.q * 500)) + "×", "signal to error": L.fmt(SNR[ui.v.q - 1], 1) + " dB", "codes of the first frame": gen.codes[0].join(" "), "this tune: right note lengths": J ? L.pct(J.len, 0) : "…", "this tune: form A A B A": J ? (J.form ? "yes" : "no") + (J.copy ? ", a copy" : "") : "…" });
 }
 make(); draw();
+// ---- mechanism flow: codec (frames, residual codebooks), code language model, generation, decoding ----
+(() => {
+  const F0 = 20, NF = 24, F = 31, MI = 2, M = MEM[MI];                     // frames 20..43 of the lab's test tune; frame 31 is the one in the lab's waveform view
+  const z = ZT[0][F], lev = [];                                            // residual vector quantisation of one frame, level by level
+  { const r = Float64Array.from(z); for (let l = 0; l < NQ; l++) { const k = near(BOOK[l], r), c = BOOK[l][k], before = Float64Array.from(r); for (let d = 0; d < D; d++) r[d] -= c[d]; lev.push({ k, c, before, after: Float64Array.from(r), n: Math.hypot(...r) }); } }
+  const zn = Math.hypot(...z), GRID = L.range(NF).map((i) => quantise(ZT[0][F0 + i], NQ).codes);
+  const frameOf = (zz, q) => { const qq = quantise(zz, q).q; return L.range(FL).map((i) => L.sum(L.range(D).map((d) => qq[d] * PC[d][i]))); };
+  const orig = Array.from(ORIG.subarray(F * FL, (F + 1) * FL)), rec1 = frameOf(z, 1), rec6 = frameOf(z, NQ);
+  const fsnr = (y) => snr(orig, y);
+  // the code table of the language model, shown on training tune 1
+  const h0 = HS[0], TT = L.range(NF).map((t) => { const a = table(M).get(key(h0, t, M)) || [], c = {}; a.forEach((j) => (c[TOK[j]] = (c[TOK[j]] || 0) + 1)); return { n: a.length, top: Object.entries(c).sort((x, y) => y[1] - x[1]).slice(0, 3) }; });
+  // generation with the lab's own first tune (same seed, memory 100 ms), traced frame by frame
+  const R = L.Random(201), hh = new Float64Array(LEN + 1), GEN = [];
+  for (let t = 0; t < LEN; t++) { let a, i = MI; while (!(a = table(MEM[i]).get(key(hh, t, MEM[i]))) && i > 0) i--; const j = a ? R.choice(a) : R.int(TOK.length); const c = {}; (a || []).forEach((q) => (c[TOK[q]] = (c[TOK[q]] || 0) + 1)); GEN.push({ j, tok: TOK[j], n: a ? a.length : 0, m: MEM[i], top: Object.entries(c).sort((x, y) => y[1] - x[1]).slice(0, 3) }); hh[t + 1] = (hh[t] * BASE + TOK[j] + 1) % P; }
+  const T5 = L.range(M, NF).sort((a, b) => TT[b].top.length - TT[a].top.length || b - a)[0], G6 = L.range(NF).filter((t) => GEN[t].top.length > 1).pop() ?? NF - 1;
+  const GW = decode(GEN.slice(0, NF).map((x) => ZALL[x.j]), 3).x;
+  const zmax = Math.max(...z.map(Math.abs));
+  const sbars = (g, x, y, w, h, v, { tone = "s1", alpha = 1, max = zmax, outline = false } = {}) => { const bw = w / v.length; g.line([[x, y + h / 2], [x + w, y + h / 2]], { color: "axis", lw: 1, alpha });
+    v.forEach((a, d) => { const bh = (a / max) * (h / 2); if (outline) { g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.strokeStyle = g.c(tone); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + d * bw + 3, y + h / 2 - Math.max(0, bh), bw - 6, Math.abs(bh)); g.ctx.restore(); }
+      else g.box(x + d * bw + 2, y + h / 2 - Math.max(0, bh), bw - 4, Math.abs(bh), { tone, r: 2, alpha, lw: 1 }); }); };
+  const wav = (g, x, y, w, h, s, { color = "s3", lw = 1.4, alpha = 1, amp = 0.9 } = {}) => g.line(Array.from(s, (v, i) => [x + (i / (s.length - 1)) * w, y + h / 2 - (v / amp) * (h / 2)]), { color, lw, alpha });
+  const strip = (g, y, h, p) => { const x = 12, w = g.W - 24, fw = w / NF; wav(g, x, y, w, h, ORIG.subarray(F0 * FL, (F0 + NF) * FL), { lw: 1 });
+    for (let i = 0; i <= NF; i++) g.line([[x + i * fw, y], [x + i * fw, y + h]], { color: "grid", lw: 1 }); return { x, w, fw }; };
+  const cells = (g, x, y, cw, ch, vals, { on = () => true, hl = () => false, tone = "s1" } = {}) => vals.forEach((v, i) => { if (v == null) return; const sel = hl(i);
+    g.box(x + i * cw + 1, y, cw - 2, ch, { tone: on(i) ? tone : null, fill: on(i) ? undefined : "surface", stroke: sel ? "ink" : on(i) ? tone : "grid", lw: sel ? 2.2 : 1, r: 3, text: on(i) ? String(v) : "", size: Math.min(11.5, cw * 0.5), bold: false }); });
+
+  const outline = (g, x, y, w, h, { color = "ink", lw = 2, r = 4, alpha = 1 } = {}) => { if (alpha <= 0) return; g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.lineWidth = lw; g.ctx.strokeStyle = g.c(color); g.rrect(x, y, w, h, r); g.ctx.stroke(); g.ctx.restore(); };
+  const tag = (g, x, y, s, { tone = "s2", align = "center", alpha = 1, size = 11.5 } = {}) => { g.font(size, true); const w = g.ctx.measureText(s).width + 14, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x; g.box(x0, y - size / 2 - 4, w, size + 8, { tone, r: (size + 8) / 2, alpha, text: s, size }); };
+  const steps = [
+    { how: 0, title: "Cut the sound into 10 ms frames and encode each", dur: 4,
+      text: `The lab's sound has 8,000 samples per second. Each frame of 80 samples (10 ms) goes through the encoder, here a fixed linear one (12 principal components), and becomes ${D} numbers $z$. Shown: frame ${F} of the lab's test tune.`,
+      draw(g, p) { const S = strip(g, 22, 80), k = Math.min(F, F0 + Math.floor(g.seg(p, 0, 0.45) * (F - F0 + 0.99)));
+        g.text(12, 12, "waveform, 24 frames of 80 samples", { size: 11.5, align: "left", color: "ink2" });
+        outline(g, S.x + (k - F0) * S.fw, 20, S.fw, 84, { lw: 2.2, r: 2 });
+        const u = g.seg(p, 0.45, 0.65), ey = 130, bx = g.W * 0.38, bw = g.W * 0.58, by = 150, bh = g.H - 190;
+        g.arrow(S.x + (k - F0 + 0.5) * S.fw, 106, 80, ey + 10, { p: u, color: "ink2" });
+        g.box(16, ey + 14, g.W * 0.3 - 16, 52, { tone: "s7", text: "encoder", sub: "80 samples → 12 numbers", alpha: u, size: 13 });
+        g.arrow(g.W * 0.3 + 4, ey + 40, bx - 6, by + bh / 2, { p: g.seg(p, 0.6, 0.75) });
+        sbars(g, bx, by, bw, bh, z, { alpha: g.seg(p, 0.7, 0.9) }); g.text(bx + bw / 2, by - 8, `z = encoder(frame ${F}), length ${zn.toFixed(2)}`, { size: 12, alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "Codebook 1: replace z by its nearest entry", dur: 4.5,
+      text: `Codebook 1 holds ${K} vectors learned by k-means on training frames. The nearest one, #${lev[0].k}, is the first code. What it misses, the residual $z - c_1$, is much shorter: ${zn.toFixed(2)} → ${lev[0].n.toFixed(2)}.`,
+      draw(g, p) { const cw = (g.W - 24) / K; g.text(12, 12, `codebook 1: ${K} entries`, { size: 11.5, align: "left", color: "ink2" });
+        const sc = Math.floor(g.seg(p, 0, 0.45) * K); for (let j = 0; j < K; j++) { const sel = j === lev[0].k && p > 0.45; g.box(12 + j * cw + 1, 22, cw - 2, 22, { tone: sel ? "s2" : j <= sc ? "s1" : null, fill: sel || j <= sc ? undefined : "surface", stroke: sel ? "ink" : "grid", lw: sel ? 2.2 : 1, r: 3, text: cw > 15 ? String(j) : "", size: 10.5, bold: false }); }
+        const bw = (g.W - 60) / 2, by = 80, bh = g.H - 120;
+        g.text(12 + bw / 2, by - 12, "z (filled) and entry c₁ (outline)", { size: 12 });
+        sbars(g, 12, by, bw, bh, z); sbars(g, 12, by, bw, bh, lev[0].c, { tone: "s2", outline: true, alpha: g.seg(p, 0.45, 0.65) });
+        g.arrow(18 + bw, by + bh / 2, 42 + bw, by + bh / 2, { p: g.seg(p, 0.65, 0.8) });
+        sbars(g, 48 + bw, by, bw, bh, lev[0].after, { tone: "s4", alpha: g.seg(p, 0.7, 0.9) });
+        g.text(48 + bw * 1.5, by - 12, `residual z − c₁, length ${lev[0].n.toFixed(2)}`, { size: 12, alpha: g.seg(p, 0.7, 0.9) });
+        tag(g, 12 + bw / 2, g.H - 16, `code 1 = ${lev[0].k}`, { tone: "s2", alpha: g.seg(p, 0.5, 0.7) }); } },
+    { how: 1, title: "Codebooks 2 to 6 encode what is left", dur: 4.5,
+      text: `Each next codebook is fitted to the residuals of the previous ones, so every code describes a finer detail. Frame ${F} becomes six numbers, ${lev.map((x) => x.k).join(", ")}, and the leftover shrinks from ${zn.toFixed(2)} to ${lev[NQ - 1].n.toFixed(2)}.`,
+      draw(g, p) { const rh = (g.H - 50) / NQ, bw = g.W * 0.3, nx = g.W * 0.56, nw = g.W * 0.4;
+        g.text(12, 14, "level: residual going in (zoomed 3×), code chosen", { size: 11.5, align: "left", color: "ink2" }); g.text(nx, 14, "length of the residual afterwards", { size: 11.5, align: "left", color: "ink2" });
+        lev.forEach((x, l) => { const y = 28 + l * rh, u = g.seg(p, l / NQ * 0.85, (l + 1) / NQ * 0.85);
+          g.text(12, y + rh / 2, `${l + 1}`, { size: 12.5, bold: true, alpha: Math.max(0.3, u), align: "left" });
+          g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(30, y, bw + 8, rh); g.ctx.clip(); sbars(g, 34, y + 2, bw, rh - 4, x.before, { alpha: Math.max(0.15, u), max: zmax * 0.3 }); g.ctx.restore();
+          tag(g, 34 + bw + 40, y + rh / 2, `#${x.k}`, { tone: "s2", alpha: u, size: 11 });
+          g.box(nx, y + rh * 0.2, nw * 0.85 * (x.n / lev[0].n), rh * 0.6, { tone: "s4", r: 3, alpha: u }); g.text(nx + nw * 0.85 * (x.n / lev[0].n) + 6, y + rh / 2, x.n.toFixed(2), { size: 11.5, align: "left", alpha: u }); }); } },
+    { how: 1, title: "The tune becomes a grid of tokens", dur: 3.5,
+      text: `Every frame is now a column of 6 codes. These 24 frames (0.24 s) are 144 small integers instead of 1,920 samples. The first codebook carries the most; the language model of the lab writes only that row.`,
+      draw(g, p) { const x = 70, cw = (g.W - x - 12) / NF, ch = Math.min(28, (g.H - 130) / NQ), S = strip(g, 16, 60), k = Math.floor(g.seg(p, 0, 0.8) * NF + 0.001);
+        if (k < NF) outline(g, S.x + k * S.fw - 1, 14, S.fw + 2, 64, { r: 2 });
+        for (let l = 0; l < NQ; l++) { const y = 96 + l * (ch + 3); g.text(12, y + ch / 2, `book ${l + 1}`, { size: 11, align: "left", color: "ink2" });
+          cells(g, x, y, cw, ch, GRID.map((c) => c[l]), { on: (i) => i < k, tone: l ? "s7" : "s2", hl: (i) => i + F0 === F }); }
+        g.text(g.W / 2, g.H - 12, `frame ${F}: ${lev.map((q) => q.k).join(" · ")}`, { size: 12, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 2, title: "Learn which code follows a context", dur: 4.5,
+      text: `A real system trains a transformer on these tokens. The lab uses a table instead: for every run of ${M} codes (${M * 10} ms) in the 240 training tunes it stores which code came next. Shown: training tune 1.`,
+      draw(g, p) { const x = 12, cw = (g.W - 24) / NF, ch = 28, y = 40, t = 1 + Math.floor(g.seg(p, 0, 0.85) * (T5 - 0.01)), row = L.range(NF).map((i) => TOK[i]), a = Math.max(0, t - M);
+        g.text(12, 16, "first-codebook tokens of training tune 1", { size: 11.5, align: "left", color: "ink2" });
+        cells(g, x, y, cw, ch, row, { on: () => true, tone: "s2", hl: (i) => i === t });
+        outline(g, x + a * cw - 2, y - 5, (t - a) * cw + 2, ch + 10, { color: "s1", lw: 2.4, r: 5 });
+        g.text(x + (a + t) * cw / 2, y + ch + 18, t < M ? "context: everything so far" : `context: last ${M} codes`, { size: 11.5, color: "s1" });
+        const T = TT[t], by = y + ch + 50;
+        g.box(12, by, g.W - 24, 76 + 28 * T.top.length, { fill: "surface", stroke: "axis", r: 8 });
+        g.text(26, by + 22, `this context occurs ${T.n} times in the training tunes`, { size: 13, align: "left", bold: true });
+        g.text(26, by + 46, "codes that followed it:", { size: 12, align: "left", color: "ink2" });
+        T.top.forEach(([c, n], q) => { const w = (g.W - 220) * (n / T.n); g.box(170, by + 62 + q * 28, Math.max(4, w), 20, { tone: "s2", r: 3 }); g.text(160, by + 72 + q * 28, `#${c}`, { size: 12, align: "right" }); g.text(176 + Math.max(4, w), by + 72 + q * 28, `${n}×`, { size: 12, align: "left" }); }); } },
+    { how: 3, title: "Generate: one code per frame, drawn from the table", dur: 5,
+      text: `Start empty. At every frame, look up the last ${M} codes and draw one of the codes that followed them in training; if the context never occurred, fall back to a shorter memory. This is the lab's first generated tune (memory 100 ms).`,
+      draw(g, p) { const x = 12, cw = (g.W - 24) / NF, ch = 28, y = 40, t = Math.min(G6, Math.floor(g.seg(p, 0, 0.9) * (G6 + 1))), a = Math.max(0, t - GEN[t].m);
+        g.text(12, 16, "generated first-codebook tokens", { size: 11.5, align: "left", color: "ink2" });
+        cells(g, x, y, cw, ch, GEN.slice(0, NF).map((q) => q.tok), { on: (i) => i <= t, tone: "s2", hl: (i) => i === t });
+        if (t > 0) outline(g, x + a * cw - 2, y - 5, (t - a) * cw + 2, ch + 10, { color: "s1", lw: 2.4, r: 5 });
+        const G = GEN[t], by = y + ch + 30;
+        g.box(12, by, g.W - 24, 96 + 28 * G.top.length, { fill: "surface", stroke: "axis", r: 8 });
+        G.top.forEach(([c, n], q) => { const w = (g.W - 220) * (n / G.n); g.box(170, by + 86 + q * 28, Math.max(4, w), 20, { tone: +c === G.tok ? "s1" : "s2", r: 3 }); g.text(160, by + 96 + q * 28, `#${c}`, { size: 12, align: "right", bold: +c === G.tok }); g.text(176 + Math.max(4, w), by + 96 + q * 28, `${n}×`, { size: 12, align: "left" }); });
+        g.text(26, by + 22, `frame ${t}: context of ${Math.min(t, G.m)} code${Math.min(t, G.m) === 1 ? "" : "s"}${G.m < M ? ` (fell back to ${G.m})` : ""}`, { size: 13, align: "left", bold: true });
+        g.text(26, by + 46, `${G.n} matching places in training → drew one at random → code #${G.tok}`, { size: 12, align: "left", max: g.W - 52 });
+        g.text(26, by + 70, `${t + 1} of ${LEN} frames written`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 4, title: "Decode the codes back into sound", dur: 4,
+      text: `The decoder adds up the chosen codebook vectors and maps the 12 numbers back to 80 samples per frame. For frame ${F}: 1 code gives ${fsnr(rec1).toFixed(1)} dB signal to error, 6 codes ${fsnr(rec6).toFixed(1)} dB. Below, the generated codes decoded with 3 codebooks.`,
+      draw(g, p) { const h = (g.H - 84) / 2, w = g.W - 24;
+        g.text(12, 12, `frame ${F}: original (thick) and rebuilt from 1 and from 6 codes`, { size: 11.5, align: "left", color: "ink2" });
+        const amp = Math.max(...orig.map(Math.abs)) * 1.1;
+        wav(g, 12, 52, w, h, orig, { color: "s3", lw: 4, alpha: 0.45, amp }); wav(g, 12, 52, w, h, rec1, { color: "s4", lw: 1.4, alpha: g.seg(p, 0.1, 0.35), amp }); wav(g, 12, 52, w, h, rec6, { color: "s2", lw: 1.6, alpha: g.seg(p, 0.35, 0.6), amp });
+        tag(g, 12, 34, `1 code: ${fsnr(rec1).toFixed(1)} dB`, { tone: "s4", align: "left", alpha: g.seg(p, 0.1, 0.35), size: 11 }); tag(g, 150, 34, `6 codes: ${fsnr(rec6).toFixed(1)} dB`, { tone: "s2", align: "left", alpha: g.seg(p, 0.35, 0.6), size: 11 });
+        const y2 = 76 + h, u = g.seg(p, 0.55, 1); g.text(12, y2 - 6, "generated tune, first 24 frames, decoded", { size: 11.5, align: "left", color: "ink2", alpha: u });
+        g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(12, y2, w * u, h + 4); g.ctx.clip(); wav(g, 12, y2, w, h, GW, { color: "s2", lw: 1 }); g.ctx.restore(); } },
+  ];
+  L.flow({ title: "Watch codec and language model run: sound → codes → new codes → sound", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -112,5 +112,68 @@ function draw() {
   const ok = view.filter((p) => CENTRES[ui.v.data].some((c) => Math.hypot(p[0] - c[0], p[1] - c[1]) < 3 * WIDTH[ui.v.data])).length / view.length; L.readout("#ro", { "training step": `${step} of ${TOTAL}`, "distance to the truth (KL)": L.fmt(kl[kl.length - 1][1], 2), "samples that lie on the data": L.pct(ok, 0), "partition function Z (grid sum)": L.fmt(L.sum(t.E.map((v) => Math.exp(-v))) * CELL * CELL, 2) });
 }
 init(); settle();   // trains in small portions right after loading
+// ---- mechanism flow: energy network, Langevin walk, dig and fill, replay-buffer training loop, sampling ----
+(() => {
+  // our own copy of the network, trained on "two moons" with the lab's recipe (replay buffer, 10 Langevin steps)
+  const C = CENTRES.moons, WD = WIDTH.moons, RM = L.Random(21), drawM = (R) => { const c = R.choice(C); return [c[0] + WD * R.n(), c[1] + WD * R.n()]; };
+  const TR = (() => { const o = new Float64Array(G * G); let s = 0; for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { let v = 0; C.forEach((c) => (v += Math.exp(-((at(i) - c[0]) ** 2 + (at(j) - c[1]) ** 2) / (2 * WD * WD)))); s += o[j * G + i] = v; } return o.map((v) => v / s); })();
+  const my = { P: new Float64Array(NP), M1: new Float64Array(NP), M2: new Float64Array(NP), step: 0, buf: null };
+  for (let i = 0; i < 2 * H; i++) my.P[i] = 4 * RM.n(); for (let h = 0; h < H; h++) my.P[O.b1 + h] = 2 * RM.n(); for (let i = O.w2; i < O.b2; i++) my.P[i] = RM.n() / Math.sqrt(H); for (let h = 0; h < H; h++) my.P[O.w3 + h] = (0.5 * RM.n()) / Math.sqrt(H);
+  my.buf = L.range(BUF).map(() => noise(RM));
+  const withMine = (f) => { const sp = P, sg = GR; P = my.P; try { return f(); } finally { P = sp; GR = sg; } };   // borrow the lab's energy code for our weights, then restore the lab's
+  const snap = () => withMine(() => { const t = table("none"); let kl = 0; for (let i = 0; i < TR.length; i++) if (TR[i] > 1e-12) kl += TR[i] * Math.log(TR[i] / Math.max(t.p[i], 1e-300)); return { st: my.step, E: t.E, m: t.m, buf: my.buf.slice(0, 250).map((q) => q.slice()), kl }; });
+  const tstep = (rec) => withMine(() => { my.step++; GR = new Float64Array(NP); const pos = [], neg = [];
+    for (let b = 0; b < BATCH; b++) { const x = drawM(RM), e0 = energy(x[0], x[1], true); learn(x[0], x[1], (1 + 0.02 * e0) / BATCH); if (rec) pos.push(x); }
+    for (let b = 0; b < BATCH; b++) { const i = RM.int(BUF), p = RM.u() > 0.05 ? my.buf[i] : noise(RM), st = p.slice(), tr = rec ? [st] : null; for (let k = 0; k < 10; k++) { walk(p, 1, "none", RM); if (rec) tr.push(p.slice()); } my.buf[i] = p; const e0 = energy(p[0], p[1], true); learn(p[0], p[1], (-1 + 0.02 * e0) / BATCH); if (rec) neg.push(tr); }
+    const s = my.step, lr = LR * (s < TOTAL * 0.5 ? 1 : 1 - (0.9 * (s - TOTAL * 0.5)) / (TOTAL * 0.5)), c1 = 1 - 0.5 ** s, c2 = 1 - 0.99 ** s;
+    for (let i = 0; i < NP; i++) { my.M1[i] = 0.5 * my.M1[i] + 0.5 * GR[i]; my.M2[i] = 0.99 * my.M2[i] + 0.01 * GR[i] * GR[i]; my.P[i] -= (lr * my.M1[i]) / c1 / (Math.sqrt(my.M2[i] / c2) + 1e-8); }
+    return { pos, neg }; });
+  const S0 = snap(), B1 = tstep(true), S1 = snap(), DE = S1.E.map((v, i) => v - S1.m - (S0.E[i] - S0.m));
+  const E0 = withMine(() => energy(...C[10]));
+  // the rest of the training runs in small portions once the reader reaches it
+  const AT = [50, 150, 500], SN = [S0]; let busy = false, GEN = null, api = null;
+  const more = () => { if (busy || my.step >= TOTAL) return; busy = true; const go = () => { const t0 = performance.now(); while (my.step < TOTAL && performance.now() - t0 < 25) { tstep(false); if (AT.includes(my.step)) SN.push(snap()); }
+      if (my.step >= TOTAL && !GEN) { const R = L.Random(5); GEN = withMine(() => L.range(120).map(() => { const p = noise(R), tr = [p.slice()]; for (let k = 0; k < 70; k++) { walk(p, 1, "none", R); if (k % 5 === 4) tr.push(p.slice()); } return tr; })); }
+      if (api && api.step >= 3) api.redraw(); if (my.step < TOTAL) setTimeout(go, 0); else busy = false; }; go(); };
+  // drawing
+  const cc = new Map(); const cols = (S) => { const k = S.st + (L.isDark() ? "d" : "l"); if (!cc.has(k)) cc.set(k, Array.from(S.E, (v) => L.rgbStr(L.seq(1 - L.clamp((v - S.m) / 6, 0, 1))))); return cc.get(k); };
+  const V = (g) => { const s = Math.min(g.H - 26, g.W * 0.52); return { x0: 10, y0: 18, s, rx: 10 + s + 18, P: ([x, y]) => [10 + ((x + RANGE) / (2 * RANGE)) * s, 18 + ((RANGE - y) / (2 * RANGE)) * s] }; };
+  const heat = (g, v, cl) => { const c = v.s / G; for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { g.ctx.fillStyle = cl[j * G + i]; g.ctx.fillRect(v.x0 + i * c, v.y0 + (G - 1 - j) * c, c + 0.6, c + 0.6); } g.ctx.save(); g.ctx.strokeStyle = g.c("axis"); g.ctx.strokeRect(v.x0, v.y0, v.s, v.s); g.ctx.restore(); };
+  const inside = (q) => Math.abs(q[0]) < RANGE && Math.abs(q[1]) < RANGE;
+  const DATA = (() => { const R = L.Random(3); return L.range(150).map(() => drawM(R)); })();
+  const dots = (g, v, pts, tone, r = 2, a = 1) => pts.forEach((q) => { if (inside(q)) g.dot(...v.P(q), r, { tone, alpha: a }); });
+  const side = (g, v, lines) => lines.forEach(([s, o = {}], k) => g.wrap(v.rx, 24 + k * 24 + (o.dy || 0), s, g.W - v.rx - 10, { size: o.size || 12, bold: !!o.bold, color: o.color || "ink", alpha: o.alpha ?? 1, maxLines: o.lines || 2 }));
+  const head = (g, v, s) => g.text(v.x0 + v.s / 2, 9, s, { size: 11.5, color: "ink2" });
+
+  const steps = [
+    { how: 0, title: "An energy network: one number for every point", dur: 4,
+      text: `Any network with a single output will do; here 2 → 32 → 32 → 1 plus a fixed bowl $|\\mathbf x|^2/2$. Before training its landscape is random hills (deep blue = low energy). The real data, two moons (green), are not in its valleys yet. Our own copy of the lab's network (same start).`,
+      draw(g, p) { const v = V(g); head(g, v, `energy before training (${L.isDark() ? "light" : "dark"} = low)`); heat(g, v, cols(S0)); dots(g, v, DATA, "s3", 2, g.seg(p, 0.3, 0.6));
+        const q = v.P(C[10]); g.ring(...q, 8, { tone: "ink", alpha: g.seg(p, 0.6, 0.8) });
+        side(g, v, [["E(x) = network(x) + |x|²/2", { bold: true }], [`one data point: E = ${E0.toFixed(2)}`, { alpha: g.seg(p, 0.6, 0.8) }], ["probability ∝ exp(−E): low energy = likely", { color: "ink2", alpha: g.seg(p, 0.8, 1), dy: 10, lines: 3 }]]); } },
+    { how: 1, title: "Draw samples: roll downhill and shake (Langevin)", dur: 5,
+      text: `Marbles start at random places and take 10 steps $\\mathbf x \\leftarrow \\mathbf x - \\tfrac{\\eta^2}{2}\\nabla E(\\mathbf x) + \\eta\\,\\boldsymbol\\xi$ with $\\eta = ${ETA}$ and fresh noise $\\boldsymbol\\xi$. They gather in the current valleys, wherever those are. These are the negatives of the first training step.`,
+      draw(g, p) { const v = V(g), k = Math.min(10, Math.floor(g.seg(p, 0, 0.9) * 11)); head(g, v, "64 marbles, 10 Langevin steps"); heat(g, v, cols(S0));
+        B1.neg.forEach((tr) => { const pts = tr.slice(0, k + 1).filter(inside).map(v.P); if (pts.length > 1) g.line(pts, { color: "s2", lw: 1, alpha: 0.6 }); if (inside(tr[k])) g.dot(...v.P(tr[k]), 2.6, { tone: "s2" }); });
+        side(g, v, [[`step ${k} of 10`, { bold: true, size: 13 }], ["orange: model samples (negatives)", { color: "ink2" }]]); } },
+    { how: 2, title: "Dig at the data, fill where the marbles are", dur: 5,
+      text: "The weight update lowers the energy at 64 real points (green) and raises it at the 64 marbles (orange): the gradient of $E(\\text{data}) - E(\\text{samples})$. The map shows how one real update changed the landscape: blue = dug, red = filled.",
+      draw(g, p) { const v = V(g), mx = Math.max(...DE.map(Math.abs)), u = g.seg(p, 0.3, 0.7), c = v.s / G; head(g, v, "change of energy after one update");
+        for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) { g.ctx.fillStyle = L.rgbStr(L.mix(L.hex2rgb(L.col("surface")), L.div(L.clamp(DE[j * G + i] / mx, -1, 1)), 0.85 * u)); g.ctx.fillRect(v.x0 + i * c, v.y0 + (G - 1 - j) * c, c + 0.6, c + 0.6); }
+        g.ctx.save(); g.ctx.strokeStyle = g.c("axis"); g.ctx.strokeRect(v.x0, v.y0, v.s, v.s); g.ctx.restore();
+        dots(g, v, B1.pos, "s3", 2.6, g.seg(p, 0, 0.2)); dots(g, v, B1.neg.map((tr) => tr[10]), "s2", 2.6, g.seg(p, 0, 0.2));
+        side(g, v, [["green: energy pushed down", { color: "ink" }], ["orange: energy pushed up", { color: "ink" }], ["When samples and data are spread alike, the two pushes cancel.", { color: "ink2", dy: 10, lines: 4 }]]); } },
+    { how: 3, title: "Repeat with a replay buffer of marbles", dur: 6,
+      text: "The marbles are kept (600 in a buffer) and continue their walk in the next training step, so they need not start from scratch. False valleys fill up, the real ones deepen, and the distance to the true density (KL) falls. Training runs while you watch this step.",
+      draw(g, p) { more(); const v = V(g), k = Math.min(SN.length - 1, Math.floor(g.seg(p, 0, 0.9) * 4)), S = SN[k]; head(g, v, `after ${S.st} training steps`); heat(g, v, cols(S)); dots(g, v, DATA, "s3", 1.8, 0.8); dots(g, v, S.buf, "s2", 1.8, 0.8);
+        side(g, v, [[`step ${S.st} of ${TOTAL}`, { bold: true, size: 13 }], [`KL to the truth: ${S.kl.toFixed(2)}`, {}], ...(SN.length < 4 ? [[`training… ${my.step} of ${TOTAL}`, { color: "ink2" }]] : []), ["green: data, orange: buffer marbles", { color: "ink2", dy: 10 }]]); } },
+    { how: 4, title: "Generate: let new marbles walk on the finished landscape", dur: 5,
+      text: "Sampling needs no extra network: drop 120 marbles at random and let them walk 70 Langevin steps downhill. They end in the valleys, which now lie where the data are. (Needs the training of the previous step; it finishes in a moment.)",
+      draw(g, p) { more(); const v = V(g), S = SN[SN.length - 1]; head(g, v, GEN ? "120 new samples, 70 steps" : `training… ${my.step} of ${TOTAL}`); heat(g, v, cols(S));
+        if (GEN) { const k = Math.min(14, Math.floor(g.seg(p, 0, 0.9) * 15)); GEN.forEach((tr) => { const pts = tr.slice(0, k + 1).filter(inside).map(v.P); if (pts.length > 1) g.line(pts, { color: "s2", lw: 0.8, alpha: 0.45 }); if (inside(tr[k])) g.dot(...v.P(tr[k]), 2.4, { tone: "s2" }); });
+          side(g, v, [[`Langevin step ${k * 5} of 70`, { bold: true, size: 13 }], ["same walk as in step 2, now on the trained landscape", { color: "ink2", lines: 3 }]]); } } },
+  ];
+  api = L.flow({ title: "Watch an energy-based model learn: dig at the data, fill at the samples", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

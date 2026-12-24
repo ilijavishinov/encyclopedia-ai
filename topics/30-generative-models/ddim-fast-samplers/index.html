@@ -128,5 +128,69 @@ function draw() {
   L.readout("#ro", { "steps taken": n, "distance of samples to the data": L.fmt(far, 3), "samples that miss the data": L.pct(off, 1), "median distance to the exact end point": m === "ddpm" ? "– (random path)" : L.fmt(gap(paths.map((p) => p[p.length - 1]), exact), 4), "measured order (NFE 16 → 64)": m === "ddpm" ? "–" : L.fmt(order[m], 2) });
 }
 run(); draw();
+// ---- mechanism flow: noise levels, the guess, the DDIM stride, the loop, the DPM-Solver++ correction, the last jump ----
+(() => {
+  const S = SETS.spiral, NS = 8, SG = [...GRID.karras(NS), 0], cs = (s) => Math.sqrt(1 + s * s);
+  const trace = (method, s0) => { let x = s0[0] * SMAX, y = s0[1] * SMAX, px = 0, py = 0, hp = 0; const T = [];
+    for (let i = 0; i < NS; i++) { const s = SG[i], q = SG[i + 1]; D(x, y, s, S); const gx = G.x, gy = G.y; let ux = gx, uy = gy;
+      if (method === "dpm" && i > 0 && q > 0) { const h = Math.log(s / q), w = h / (2 * hp); ux = (1 + w) * gx - w * px; uy = (1 + w) * gy - w * py; hp = h; } else if (q > 0) hp = Math.log(s / q);
+      const nx = ux + (q / s) * (x - ux), ny = uy + (q / s) * (y - uy);
+      T.push({ i, s, q, p: [x / cs(s), y / cs(s)], gs: [gx, gy], u: [ux, uy], n: [nx / cs(q), ny / cs(q)] }); px = gx; py = gy; x = nx; y = ny; }
+    return T; };
+  const ref = refs.spiral ?? solve("heun", 799, "karras", S, STARTS);
+  const e8 = (m) => solve(m, NS, "karras", S, STARTS), dd = e8("ddim"), dp = e8("dpm"), err = (E, k) => Math.hypot(E[k][0] - ref[k][0], E[k][1] - ref[k][1]);
+  const K = L.argmax(STARTS.map((_, k) => (err(dd, k) < 0.25 ? err(dd, k) - 2 * err(dp, k) : -1))), T1 = trace("ddim", STARTS[K]), T2 = trace("dpm", STARTS[K]), EX = ref[K];
+  const R1 = L.Random(1), ST = L.range(600).map(() => [R1.n(), R1.n()]), END = { ddim: solve("ddim", 12, "karras", S, ST), dpm: solve("dpm", 12, "karras", S, ST) }, FAR = { ddim: toData(END.ddim), dpm: toData(END.dpm) };   // the lab's default noise (seed 1), 12 calls
+  // drawing
+  const view = (g) => { const sz = g.H - 20; return { x0: 10, y0: 10, sz, rx: 10 + sz + 18, P: ([x, y]) => [10 + ((x + 2) / 4) * sz, 10 + ((2 - y) / 4) * sz] }; };
+  const plane = (g, v) => { g.box(v.x0, v.y0, v.sz, v.sz, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); const r = (2 * S.s / 4) * v.sz; S.m.forEach((m) => g.ring(...v.P(m), r, { tone: "ink2", lw: 1, alpha: 0.6 })); };
+  const cross = (g, [x, y], s = 5, tone = "ink") => { g.line([[x - s, y - s], [x + s, y + s]], { color: tone, lw: 2 }); g.line([[x - s, y + s], [x + s, y - s]], { color: tone, lw: 2 }); };
+  const walk = (g, v, T, k, tone, { guesses = true, a = 1 } = {}) => { const pts = [T[0].p, ...T.slice(0, k).map((q) => q.n)].map(v.P); g.line(pts, { color: tone, lw: 2, alpha: a }); pts.forEach((p) => g.dot(...p, 3.2, { tone, alpha: a }));
+    if (guesses) T.slice(0, k).forEach((q) => g.dot(...v.P(q.gs), 3, { tone: "s4", alpha: 0.8 * a })); };
+  const sgl = (s) => (s >= 10 ? s.toFixed(0) : s >= 1 ? s.toFixed(1) : s.toFixed(2));
+  const f3 = (x) => x.toFixed(3);
+
+  const steps = [
+    { how: 0, title: "Choose a short list of noise levels", dur: 3.5,
+      text: `${NS} levels from σ = ${SMAX} down to 0.01, then 0, spaced like the lab's default (Karras, ρ = 7): wide strides at high noise, small ones near the data. One network call per level for DDIM.`,
+      draw(g, p) { const x0 = 40, x1 = g.W - 40, y = g.H * 0.45, lx = (s) => x0 + ((Math.log10(SMAX) - Math.log10(Math.max(s, SMIN))) / (Math.log10(SMAX) - Math.log10(SMIN))) * (x1 - x0);
+        g.line([[x0, y], [x1, y]], { color: "axis" }); [100, 10, 1, 0.1, 0.01].forEach((s) => { g.line([[lx(s), y - 4], [lx(s), y + 4]], { color: "axis" }); g.text(lx(s), y + 18, String(s), { size: 11, color: "ink2" }); });
+        g.text((x0 + x1) / 2, y + 40, "noise level σ (log scale; sampling runs left to right)", { size: 11.5, color: "ink2" });
+        SG.slice(0, NS).forEach((s, i) => { const a = g.seg(p, i / NS * 0.8, (i + 1) / NS * 0.8); g.dot(lx(s), y, 6, { tone: "s2", alpha: a }); g.text(lx(s), y - 20 - (i % 2) * 18, `σ${"₀₁₂₃₄₅₆₇"[i]} = ${sgl(s)}`, { size: 11.5, alpha: a, bold: true }); });
+        g.text(x1 + 4, y, "→ 0", { size: 12, align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: "Ask the network for its guess of the clean point", dur: 4,
+      text: `Start from pure noise at σ₀ = ${SMAX} (drawn scaled to unit size). The network's guess $D(x, \\sigma)$ (amber) is what it believes the clean point is. At this much noise it can only answer close to the centre of all data. (In the lab, the network is the exact denoiser of the blobs.)`,
+      draw(g, p) { const v = view(g), q = T1[0]; plane(g, v); const P = v.P(q.p), Gd = v.P(q.gs); g.dot(...P, 5, { tone: "s2" }); g.text(P[0] + 10, P[1] - 10, "x", { size: 13, bold: true, align: "left" });
+        g.arrow(...P, ...Gd, { p: g.seg(p, 0.2, 0.6), color: "s4", dash: [4, 3] }); g.dot(...Gd, 5.5, { tone: "s4", alpha: g.seg(p, 0.55, 0.7) });
+        const x = v.rx, w = g.W - x - 10; g.text(x, 30, `σ = ${SMAX}`, { size: 13, bold: true, align: "left" }); g.text(x, 56, `guess D = (${q.gs.map((t) => t.toFixed(2)).join(", ")})`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.55, 0.7), max: w });
+        g.wrap(x, 84, "one network call", w, { size: 12, color: "ink2" }); } },
+    { how: 2, title: "DDIM: a straight stride towards the guess", dur: 4,
+      text: `Move from x towards the guess until exactly the next noise level is left: $x' = D + \\frac{\\sigma_1}{\\sigma_0}(x - D)$, here $\\sigma_1/\\sigma_0 = ${(SG[1] / SG[0]).toFixed(2)}$. No random kick, so the same noise always gives the same image.`,
+      draw(g, p) { const v = view(g), q = T1[0]; plane(g, v); const P = v.P(q.p), Gd = v.P(q.gs), N = v.P(q.n), u = g.seg(p, 0.15, 0.75);
+        g.line([P, Gd], { color: "s4", lw: 1, dash: [4, 3] }); g.dot(...Gd, 5, { tone: "s4" }); g.dot(...P, 4, { tone: "s2", alpha: 0.5 });
+        const M = [g.lerp(P[0], N[0], u), g.lerp(P[1], N[1], u)]; g.line([P, M], { color: "s2", lw: 2.4 }); g.dot(...M, 5.5, { tone: "s2" }); g.text(N[0] + 10, N[1] + 12, "x'", { size: 13, bold: true, align: "left", alpha: g.seg(p, 0.7, 0.85) });
+        const x = v.rx, w = g.W - x - 10; g.text(x, 30, `σ: ${SMAX} → ${sgl(SG[1])}`, { size: 13, bold: true, align: "left" }); g.wrap(x, 50, "x' lies on the line from the guess to x", w, { size: 12, color: "ink2" }); } },
+    { how: 2, title: "Repeat: new level, new guess, new stride", dur: 6,
+      text: `At each level the guess (amber) gets sharper: first the centre, then an arm of the spiral, then one blob. ${NS} calls bring the path (orange) to the spiral, but it stops short of the exact end of the same path (×), computed with 799 calls.`,
+      draw(g, p) { const v = view(g), k = Math.min(NS, 1 + Math.floor(g.seg(p, 0, 0.9) * NS)); plane(g, v); walk(g, v, T1, k, "s2"); if (k === NS) cross(g, v.P(EX));
+        const q = T1[k - 1], x = v.rx; g.text(x, 30, `step ${k} of ${NS}`, { size: 13, bold: true, align: "left" }); g.text(x, 54, `σ = ${sgl(q.s)} → ${q.q ? sgl(q.q) : 0}`, { size: 12, align: "left" });
+        if (k === NS) g.text(x, 84, `miss: ${f3(Math.hypot(T1[NS - 1].n[0] - EX[0], T1[NS - 1].n[1] - EX[1]))}`, { size: 12.5, bold: true, align: "left", color: "s2" }); } },
+    { how: 3, title: "DPM-Solver++ 2M: bend the stride with the previous guess", dur: 5.5,
+      text: `The guesses change along the way, so a straight stride lags behind. DPM-Solver++ aims at $(1+r)\\,D_i - r\\,D_{i-1}$, a guess pushed further in the direction it has been moving, at no extra network call. Same start, same ${NS} calls (blue): it lands much closer to ×.`,
+      draw(g, p) { const v = view(g), k = Math.min(NS, 1 + Math.floor(g.seg(p, 0, 0.9) * NS)); plane(g, v); walk(g, v, T1, NS, "s2", { guesses: false, a: 0.35 }); walk(g, v, T2, k, "s1", { guesses: false });
+        const q = T2[k - 1]; if (k > 1 && q.q > 0) { g.dot(...v.P(q.gs), 4, { tone: "s4" }); g.arrow(...v.P(q.gs), ...v.P(q.u), { color: "s1", lw: 1.6 }); g.dot(...v.P(T2[k - 2].gs), 3, { tone: "s4", alpha: 0.5 }); }
+        if (k === NS) cross(g, v.P(EX));
+        const x = v.rx; g.text(x, 30, `step ${k} of ${NS}`, { size: 13, bold: true, align: "left" });
+        if (k === NS) { g.text(x, 60, `DDIM miss: ${f3(Math.hypot(T1[NS - 1].n[0] - EX[0], T1[NS - 1].n[1] - EX[1]))}`, { size: 12.5, align: "left", color: "s2" }); g.text(x, 82, `DPM-Solver++ miss: ${f3(Math.hypot(T2[NS - 1].n[0] - EX[0], T2[NS - 1].n[1] - EX[1]))}`, { size: 12.5, align: "left", color: "s1", bold: true }); } } },
+    { how: 4, title: "The last step jumps to the guess", dur: 4.5,
+      text: `At the end the next level is 0, so $x' = D$: the sample is the final guess. With the lab's default noise (600 samples, 12 calls) DDIM ends at distance ${FAR.ddim.toFixed(2)} from the data and DPM-Solver++ at ${FAR.dpm.toFixed(2)}, with the same network.`,
+      draw(g, p) { const v = view(g); plane(g, v); const a = g.seg(p, 0, 0.4), b = g.seg(p, 0.45, 0.85);
+        END.ddim.forEach((e) => g.dot(...v.P(e), 1.8, { tone: "s2", alpha: 0.45 * a * (1 - b) })); END.dpm.forEach((e) => g.dot(...v.P(e), 1.8, { tone: "s1", alpha: 0.45 * b }));
+        const x = v.rx; g.text(x, 30, "600 samples, 12 calls", { size: 13, bold: true, align: "left" });
+        g.text(x, 58, `DDIM: ${FAR.ddim.toFixed(3)}`, { size: 12.5, align: "left", color: "s2", alpha: a }); g.text(x, 80, `DPM-Solver++ 2M: ${FAR.dpm.toFixed(3)}`, { size: 12.5, align: "left", color: "s1", bold: true, alpha: b });
+        g.wrap(x, 108, "distance to the data (600 real points: about 0.04 by chance)", g.W - x - 10, { size: 12, color: "ink2", maxLines: 3 }); } },
+  ];
+  L.flow({ title: "Watch a fast sampler run: guess, stride, repeat", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

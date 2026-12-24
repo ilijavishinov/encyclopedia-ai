@@ -97,5 +97,59 @@ function draw() {
 // a token "conflicts" if removing it would make the sentence consistent with some corpus sentence
 function conflict(x, i) { const others = (s) => s.every((w, j) => j === i || w === x[j]); return CORPUS.some(others) && !CORPUS.some((s) => s.every((w, j) => w === x[j])); }
 draw();
+// ---- mechanism flow: masked training, all-masked start, rounds of predict-sample-keep, too few rounds ----
+(() => {
+  const top = (m) => [...m.entries()].sort((a, b) => b[1] - a[1]);
+  const gen = (T, R) => { let x = new Array(N).fill(M); const per = L.range(T).map((s) => Math.floor(((s + 1) * N) / T) - Math.floor((s * N) / T)), st = [];
+    for (let s = 0; s < T; s++) { const mg = marginals(x), masked = L.range(N).filter((i) => x[i] === M); if (!masked.length) break;
+      const order = masked.slice().sort((a, b) => Math.max(...mg[b].values()) - Math.max(...mg[a].values()) || a - b), pick = order.slice(0, per[s]), nx = x.slice();
+      pick.forEach((i) => (nx[i] = mg[i].size ? sampleFrom(mg[i], R) : "?")); st.push({ x: x.slice(), mg: mg.map(top), pick, nx: nx.slice() }); x = nx; }
+    return { st, fin: x, ok: valid(x) }; };
+  let G4 = null, G1 = null; for (let s = 1; s < 60 && !G4; s++) { const g = gen(4, L.Random(70 + s)); if (g.ok && g.fin[0] === "in") G4 = g; }
+  for (let s = 1; s < 60 && !G1; s++) { const g = gen(1, L.Random(170 + s)); if (!g.ok && g.fin[0] === "in") G1 = g; }
+  G4 ??= gen(4, L.Random(71)); G1 ??= gen(1, L.Random(171));
+  const rate = (T) => { const R = L.Random(42 + T); let v = 0; for (let k = 0; k < 150; k++) if (gen(T, R).ok) v++; return v / 150; }, RATES = [1, 2, 4, 8].map((T) => [T, rate(T)]);
+  // training example: one corpus sentence, half of it masked
+  const TS = CORPUS[2], TM = [1, 3, 5, 7], TX = TS.map((w, i) => (TM.includes(i) ? M : w)), TG = marginals(TX).map(top), TP = TM.map((i) => (TG[i].find((q) => q[0] === TS[i]) || [0, 1e-9])[1]), TL = -L.mean(TP.map(Math.log));
+  // drawing
+  const lay = (g) => { const cw = (g.W - 24) / N; return { cw, x: (i) => 12 + i * cw, y: 34, dy: 66 }; };
+  const row = (g, Ly, x, { y = Ly.y, tone = () => null, ring = () => false, alpha = () => 1 } = {}) => x.forEach((w, i) => { const t = tone(i);
+    g.box(Ly.x(i) + 2, y, Ly.cw - 4, 26, { tone: t || undefined, fill: t ? undefined : w === M ? "grid" : "surface", stroke: ring(i) ? "ink" : t || "axis", lw: ring(i) ? 2.4 : 1, r: 4, text: w, size: 12, bold: false, alpha: alpha(i) }); });
+  const dists = (g, Ly, mg, which, { y = Ly.dy, a = 1, hl = [] } = {}) => which.forEach((i) => { const c = mg[i].slice(0, 3), x0 = Ly.x(i) + 3, w = Ly.cw - 6;
+    c.forEach(([wd, p], k) => { const yy = y + k * 30; g.box(x0, yy, w, 26, { fill: "surface", stroke: "grid", r: 3, lw: 1, alpha: a }); g.box(x0, yy, Math.max(2, w * p), 26, { tone: hl.includes(i) && k === 0 ? "s1" : "ink2", r: 3, lw: 1, alpha: a * 0.9 });
+      g.text(x0 + 4, yy + 13, wd, { size: 11, align: "left", alpha: a, max: w - 34 }); g.text(x0 + w - 3, yy + 13, p.toFixed(2), { size: 10.5, align: "right", alpha: a }); }); });
+  const roundStep = (k) => ({ how: 2, title: `Round ${k + 1} of 4: predict every blank, keep the 2 surest`, dur: 4.5,
+      text: k === 0 ? `The model predicts a distribution for every masked position at once (bars: its top three words). The two positions it is most sure of are sampled and kept; the rest stay masked. The model here is the exact posterior over the ${CORPUS.length} corpus sentences.`
+        : k === 1 ? "With some words visible, the predictions sharpen: fewer corpus sentences fit what is already filled in. Again the two most confident positions are sampled and kept."
+        : k === 2 ? `More context, sharper guesses. Note the order: sure filler words go first, the correlated slots (city, country, language) are left for the end.` : `The last two blanks are filled. Result: "${G4.fin.join(" ")}", a ${G4.ok ? "valid" : "broken"} corpus sentence after 4 rounds of 2 tokens.`,
+      draw(g, p) { const Ly = lay(g), S = G4.st[k], masked = L.range(N).filter((i) => S.x[i] === M), u = g.seg(p, 0.55, 0.8);
+        g.text(12, 14, `before round ${k + 1}`, { size: 11.5, align: "left", color: "ink2" });
+        row(g, Ly, S.x.map((w, i) => (S.pick.includes(i) && u > 0.5 ? S.nx[i] : w)), { tone: (i) => (S.pick.includes(i) && u > 0.5 ? "s1" : null), ring: (i) => S.pick.includes(i) && p > 0.4 });
+        dists(g, Ly, S.mg, masked, { a: g.seg(p, 0, 0.35), hl: p > 0.4 ? S.pick : [] });
+        g.text(12, g.H - 12, `kept this round: ${S.pick.map((i) => `"${S.nx[i]}"`).join(", ")}`, { size: 12, align: "left", bold: true, alpha: u, max: g.W - 24 }); } });
+
+  const steps = [
+    { how: 0, title: "Training: mask a random fraction, predict the originals", dur: 4.5,
+      text: `A corpus sentence with half of its tokens masked (ratio $t = 0.5$). The model predicts each blank from both sides. The loss is the average $-\\log p$ of the true words: ${TL.toFixed(2)} here. Training repeats this at every ratio from 0 to 1, like BERT at all masking levels.`,
+      draw(g, p) { const Ly = lay(g); g.text(12, 14, "corpus sentence, 4 of 8 tokens masked", { size: 11.5, align: "left", color: "ink2" });
+        row(g, Ly, TS.map((w, i) => (TM.includes(i) && p > 0.15 ? M : w)), { ring: (i) => TM.includes(i) && p > 0.15 });
+        dists(g, Ly, TG, TM, { a: g.seg(p, 0.3, 0.6), hl: [] });
+        TM.forEach((i, k) => g.text(Ly.x(i) + Ly.cw / 2, Ly.dy + 98, `true: ${TS[i]}`, { size: 11, color: "s3", bold: true, alpha: g.seg(p, 0.6, 0.8), max: Ly.cw - 4 }));
+        g.text(12, g.H - 12, `p(true word): ${TP.map((q) => q.toFixed(2)).join(", ")}  →  loss ${TL.toFixed(2)}`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.8, 1), max: g.W - 24 }); } },
+    { how: 1, title: "Generation starts fully masked", dur: 2.5,
+      text: "To write a new sentence, start with all 8 positions masked. We use 4 rounds (T = 4), so 8/4 = 2 tokens are unmasked per round, most confident first.",
+      draw(g, p) { const Ly = lay(g); g.text(12, 14, "start", { size: 11.5, align: "left", color: "ink2" }); row(g, Ly, new Array(N).fill(M), { alpha: (i) => g.seg(p, i / 10, i / 10 + 0.3) });
+        g.text(g.W / 2, Ly.dy + 40, "T = 4 rounds × 2 tokens", { size: 13, bold: true, alpha: g.seg(p, 0.6, 0.9) }); } },
+    roundStep(0), roundStep(1), roundStep(2), roundStep(3),
+    { how: 3, title: "Too few rounds: blanks filled independently clash", dur: 5,
+      text: `With T = 1 all 8 blanks are sampled at once, each from its own marginal, with no word visible. "${G1.fin.join(" ")}" mixes slots of different sentences. Valid sentences (150 of our own samples each): ${RATES.map(([T, r]) => `T = ${T}: ${Math.round(r * 100)}%`).join(", ")}.`,
+      draw(g, p) { const Ly = lay(g), S = G1.st[0], u = g.seg(p, 0.45, 0.7); g.text(12, 14, "T = 1: everything in one round", { size: 11.5, align: "left", color: "ink2" });
+        const bad = L.range(N).filter((i) => conflict(G1.fin, i));
+        row(g, Ly, u > 0.5 ? G1.fin : S.x, { tone: (i) => (u > 0.5 ? (bad.includes(i) ? "s2" : "s1") : null) });
+        dists(g, Ly, S.mg, L.range(N), { a: g.seg(p, 0, 0.35) * (1 - 0.6 * u) });
+        g.text(12, g.H - 12, G1.ok ? "valid by luck" : bad.length ? "orange: the token that clashes with the rest" : "no corpus sentence matches: several slots clash", { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.75, 0.95), max: g.W - 24 }); } },
+  ];
+  L.flow({ title: "Watch a diffusion language model fill in a sentence", steps, height: (w) => Math.max(240, Math.min(250, w * 0.4)) });
+})();
 </script>
 </body></html>

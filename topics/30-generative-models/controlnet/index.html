@@ -105,5 +105,82 @@ function draw() {
   L.readout("#ro", { "training step": step, "points that obey the hint": isNaN(o) ? "no hint" : L.pct(o, 0), "average height in the wished direction": hh.length ? L.fmt(L.mean(hh), 2) : "–", "largest weight of the output layer": L.fmt(Math.max(...Array.from(nets[ui.v.net].B, Math.abs)), 3), "loss: frozen / with control": nets.zero.run === null ? "–" : `${L.fmt(baseLoss, 2)} / ${L.fmt(nets[ui.v.net].run, 2)}` });
 }
 init(); for (let i = 0; i < 100; i++) trainStep(); draw();
+// ---- mechanism flow: frozen denoiser, trainable branch with the hint, zero output layer, training, guided sampling ----
+(() => {
+  const HINT = Float64Array.from(hint), ix = L.range(N);                       // the lab's starting hint
+  const NET = new Control(true, 1), RTR = L.Random(2);                          // our own copy of the zero-start branch (same seeds as the lab's)
+  const R0 = L.Random(41), X0 = curve(R0), S1 = 1, NOI = Float64Array.from(X0, () => R0.n()), XN = X0.map((v, i) => v + S1 * NOI[i]), DB = base(XN, S1), C0 = hintOf(X0, L.Random(43));
+  const HID = ix.map((i) => { NET.at(C0, DB, i, S1); return Array.from(NET.h.slice(0, H)); });
+  const corr = (net, c, d, s) => ix.map((i) => net.at(c, d, i, s));
+  const sampler = (net, str, seed, keep) => { const R = L.Random(seed); let x = Float64Array.from({ length: N }, () => R.n() * SIG[0]); const tr = [];
+    for (let k = 0; k < 20; k++) { const s = SIG[k], d = base(x, s), gd = Float64Array.from(d); if (str) { const co = cout(s) * str; for (let i = 0; i < N; i++) gd[i] += co * net.at(HINT, d, i, s); } if (keep) tr.push({ s, x: Float64Array.from(x), d, gd }); x = gd.map((v, i) => v + (SIG[k + 1] / s) * (x[i] - v)); }
+    return keep ? { x, tr } : x; };
+  const obeyOf = (xs) => { let ok = 0, n = 0; xs.forEach((x) => HINT.forEach((c, i) => { if (c) { n++; ok += Math.sign(x[i]) === c; } })); return ok / n; };
+  const CZ = corr(NET, C0, DB, S1);                                            // all zeros: the output layer starts at 0
+  const OB0 = obeyOf(L.range(30).map((k) => sampler(NET, 1, 300 + k)));
+  // training (the lab's recipe, one branch): computed when the reader reaches it
+  let TR = null; const AT = [0, 20, 100];
+  const train = () => { const out = [], sample = () => corr(NET, C0, DB, S1);
+    let lossRun = null;
+    for (let st = 0; st <= 100; st++) {
+      if (AT.includes(st)) out.push({ st, c: sample(), loss: lossRun, bmax: Math.max(...Array.from(NET.B, Math.abs)) });
+      if (st === 100) break; const lr = 0.004 * Math.min(1, (TOTAL - st) / 700 + 0.05); let l = 0;
+      for (let b = 0; b < 12; b++) { const x0 = curve(RTR), c = hintOf(x0, RTR), s = Math.exp(RTR.n(-0.2, 1)), x = x0.map((v) => v + s * RTR.n()), d = base(x, s), co = cout(s);
+        for (let i = 0; i < N; i++) { const r = (x0[i] - d[i]) / co, e = NET.at(c, d, i, s) - r; l += e * e / N / 12; NET.back(2 * e / N / 12); } }
+      NET.adam(lr); lossRun = lossRun === null ? l : L.lerp(lossRun, l, 0.25); }
+    const G1 = sampler(NET, 1, 7, true), str = [0, 0.5, 1, 2].map((v) => ({ v, x: sampler(NET, v, 7), ob: obeyOf(L.range(30).map((k) => sampler(NET, v, 300 + k))) }));
+    return { out, G1, str }; };
+  const ensure = () => (TR ??= train());
+  // drawing
+  const V = (g, right = 0) => { const x0 = 40, w = g.W - x0 - 12 - right, y0 = 18, h = g.H - 70; return { x0, w, y0, h, X: (i) => x0 + ((i + 0.5) / N) * w, Y: (v) => y0 + ((3.2 - v) / 6.4) * h, sy: y0 + h + 12 }; };
+  const frame = (g, v) => { g.line([[v.x0, v.Y(0)], [v.x0 + v.w, v.Y(0)]], { color: "axis", lw: 1 }); [-2, 0, 2].forEach((t) => g.text(v.x0 - 6, v.Y(t), String(t), { size: 10.5, color: "ink2", align: "right" })); };
+  const strip = (g, v, c, { label = "hint", alpha = 1 } = {}) => { const cw = v.w / N; c.forEach((q, i) => g.box(v.x0 + i * cw + 1, v.sy, cw - 2, 16, { fill: q > 0 ? "s1" : q < 0 ? "s2" : "grid", stroke: q > 0 ? "s1" : q < 0 ? "s2" : "grid", r: 2, lw: 1, alpha }));
+    g.text(v.x0 - 6, v.sy + 8, label, { size: 10.5, color: "ink2", align: "right", alpha }); };
+  const crv = (g, v, y, o = {}) => g.line(Array.from(y, (q, i) => [v.X(i), v.Y(L.clamp(q, -3.3, 3.3))]), { lw: 2, ...o });
+  const pts = (g, v, y, tone, r = 2.4, a = 0.8) => y.forEach((q, i) => g.dot(v.X(i), v.Y(L.clamp(q, -3.2, 3.2)), r, { tone, alpha: a }));
+  const legend = (g, items, y = 10) => { let x = g.W - 12; items.slice().reverse().forEach(([s, col, dash]) => { g.font(11); const w = g.ctx.measureText(s).width; g.text(x, y, s, { size: 11, align: "right", color: "ink2" }); x -= w + 6; g.line([[x - 18, y], [x, y]], { color: col, lw: 2.2, dash }); x -= 30; }); };
+  const f2 = (v) => v.toFixed(2);
+
+  const steps = [
+    { how: 0, title: "The frozen model: a denoiser of smooth curves", dur: 4,
+      text: "The lab's base model knows one style: smooth random curves of 32 points. Given a noisy curve (dots, noise σ = 1) it returns its best clean guess (grey). Its weights are locked from now on; it has never seen a hint.",
+      draw(g, p) { const v = V(g); frame(g, v); crv(g, v, X0, { color: "ink", lw: 1.3, dash: [4, 3] }); pts(g, v, XN, "ink2", 2.6, g.seg(p, 0, 0.3)); crv(g, v, DB, { color: "ink2", alpha: g.seg(p, 0.35, 0.8) });
+        legend(g, [["true curve", "ink", [4, 3]], ["frozen guess D(x, σ)", "ink2"]]); g.box(v.x0 + 8, v.sy - 4, 130, 22, { tone: "ink2", text: "weights locked", size: 11.5, alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "A trainable copy reads the hint", dur: 5,
+      text: "The control branch is a small trainable network. At every position it reads 11 hint values (above / below zero / no wish) and 11 values of the frozen guess around it, plus the noise level, and computes 32 features. The hint here is extracted from the true curve, as in training.",
+      draw(g, p) { const v = V(g, 110), i = Math.min(N - 1, Math.floor(g.seg(p, 0, 0.9) * N)), cw = v.w / N; frame(g, v); crv(g, v, DB, { color: "ink2" }); strip(g, v, C0);
+        g.ctx.save(); g.ctx.strokeStyle = g.c("accent"); g.ctx.lineWidth = 2; const a = Math.max(0, i - W), b = Math.min(N - 1, i + W); g.ctx.strokeRect(v.x0 + a * cw, v.y0, (b - a + 1) * cw, v.sy + 18 - v.y0); g.ctx.restore();
+        g.dot(v.X(i), v.Y(DB[i]), 5, { tone: "accent" });
+        const bx = g.W - 110, hh = HID[i], ch = (v.h + 10) / H; g.text(bx + 50, v.y0 - 6, "32 features", { size: 11, color: "ink2" });
+        hh.forEach((q, k) => { g.box(bx + 50, v.y0 + 4 + k * ch, 40 * Math.abs(q), ch - 1, { fill: q > 0 ? "s5" : "s7", stroke: q > 0 ? "s5" : "s7", r: 1, lw: 0.5 }); });
+        g.arrow(v.x0 + (b + 1) * cw + 2, v.y0 + v.h / 2, bx + 44, v.y0 + v.h / 2, { color: "accent" }); g.text(bx + 24, g.H - 12, `position ${i + 1}`, { size: 11.5, bold: true }); } },
+    { how: 2, title: "Zero convolution: the copy starts silent", dur: 4,
+      text: `The features reach the frozen model through an output layer whose weights and bias are exactly 0. So the correction is 0 everywhere and, at step 0, the combined model is the original: about ${Math.round(OB0 * 100)}% of the points obey the hint, by luck alone (30 samples).`,
+      draw(g, p) { const v = V(g); frame(g, v); strip(g, v, C0); crv(g, v, DB, { color: "ink2", lw: 4, alpha: 0.4 }); const c = CZ;
+        crv(g, v, DB.map((q, i) => q + cout(S1) * c[i]), { color: "s3", alpha: g.seg(p, 0.2, 0.5) });
+        legend(g, [["frozen guess", "ink2"], ["frozen + correction", "s3"]]);
+        g.box(g.W / 2 - 150, v.Y(-2.3) - 16, 300, 32, { tone: "s3", text: "correction = 0 · features + 0 = 0", size: 12.5, alpha: g.seg(p, 0.4, 0.7) }); } },
+    { how: 3, title: "Train on (curve, its own hint) pairs", dur: 6,
+      text: "Each batch: 12 curves, a hint taken from each curve (signs with gaps), noise of random size; the loss is the ordinary denoising error of frozen guess + correction. Only the branch learns, and its output weights grow from 0. Shown: the corrected guess for the noisy curve of step 1. Computed when you reach this step.",
+      draw(g, p) { const T = ensure(), v = V(g), k = Math.min(AT.length - 1, Math.floor(g.seg(p, 0, 0.9) * AT.length)), S = T.out[k]; frame(g, v); strip(g, v, C0);
+        crv(g, v, X0, { color: "ink", lw: 1.3, dash: [4, 3] }); crv(g, v, DB, { color: "ink2", lw: 1.4, alpha: 0.7 }); crv(g, v, DB.map((q, i) => q + cout(S1) * S.c[i]), { color: "s3" });
+        legend(g, [["true", "ink", [4, 3]], ["frozen", "ink2"], ["frozen + correction", "s3"]]);
+        g.box(v.x0 + 6, v.y0 + 4, 230, 44, { fill: "surface", stroke: "axis", r: 6 });
+        g.text(v.x0 + 16, v.y0 + 17, `training step ${S.st}`, { size: 12.5, bold: true, align: "left" }); g.text(v.x0 + 16, v.y0 + 36, `largest output weight ${S.bmax.toFixed(3)}`, { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 4, title: "Generate: frozen guess plus correction, 20 times", dur: 6,
+      text: "Sampling starts from pure noise. At each of 20 noise levels the frozen model guesses, the branch adds its correction for the hint (strength 1), and the sampler takes a step towards that guess. The hint is the lab's default strip; the noise is our own.",
+      draw(g, p) { const T = ensure(), v = V(g), k = Math.min(19, Math.floor(g.seg(p, 0, 0.92) * 20)), q = T.G1.tr[k]; frame(g, v); strip(g, v, HINT);
+        HINT.forEach((c, i) => { if (c) g.box(v.X(i) - v.w / N / 2, Math.min(v.Y(0), v.Y(3 * c)), v.w / N, Math.abs(v.Y(3 * c) - v.Y(0)), { fill: c > 0 ? "s1" : "s2", stroke: c > 0 ? "s1" : "s2", alpha: 0.1, r: 0, lw: 0 }); });
+        pts(g, v, q.x, "ink2", 2.4, 0.7); crv(g, v, q.d, { color: "ink2", lw: 1.4 }); crv(g, v, q.gd, { color: "s3" });
+        legend(g, [["current x", "ink2", [2, 3]], ["frozen guess", "ink2"], ["with correction", "s3"]]);
+        g.text(v.x0 + 8, v.y0 + 8, `level ${k + 1} of 20, σ = ${q.s < 1 ? q.s.toFixed(2) : q.s.toFixed(1)}`, { size: 12.5, bold: true, align: "left" }); } },
+    { how: 4, title: "Control strength scales the correction", dur: 4.5,
+      text: "Same noise, four strengths. At 0 the hint is ignored (the frozen model alone); at 1 the curve follows it in the frozen model's smooth style; at 2 it is exaggerated. Share of hint points obeyed over 30 of our own samples after 100 training steps (top right).",
+      draw(g, p) { const T = ensure(), v = V(g); frame(g, v); strip(g, v, HINT); const cols = ["ink2", "s4", "s3", "s5"];
+        T.str.forEach((S, k) => { const a = g.seg(p, k * 0.2, k * 0.2 + 0.25); crv(g, v, S.x, { color: cols[k], lw: k === 2 ? 2.6 : 1.8, alpha: a }); });
+        legend(g, T.str.map((S, k) => [`${S.v}: ${Math.round(S.ob * 100)}%`, cols[k]])); } },
+  ];
+  L.flow({ title: "Watch ControlNet run: frozen model, silent branch, learned corrections", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

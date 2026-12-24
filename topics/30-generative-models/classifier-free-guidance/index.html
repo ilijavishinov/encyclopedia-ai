@@ -108,5 +108,91 @@ function draw() {
   L.readout("#ro", { "fidelity": L.pct(end.fid, 1), "variety": L.pct(end.div, 0), "variety of the textbook target": L.pct(Math.exp(-L.sum(T.map((v) => (v > 0 ? v * Math.log(v) : 0)))) / 5, 0), "network passes per image": STEPS + (ui.v.w === 1 ? 0 : SIG.slice(0, STEPS).filter(active).length) });
 }
 run(); draw();
+// ---- mechanism flow: prompt dropout, two predictions per step, extrapolation by w, the sampling loop, its effect ----
+(() => {
+  const BL = 0.14, W2 = SD ** 2 + BL ** 2, RF2 = SD ** 2 + (1.8 * BL) ** 2, WG = 4;   // the lab's default model blur and guidance weight
+  const run1 = (w, nx, ny, act) => { let x = nx * SMAX, y = ny * SMAX, px = 0, py = 0, hp = 0; const tr = [];
+    for (let i = 0; i < STEPS; i++) { const s = SIG[i], q = SIG[i + 1]; D(x, y, s, A, W2); const c = [g[0], g[1]]; D(x, y, s, ALL, RF2); const u = [g[0], g[1]];
+      const on = w !== 1 && act(s), gd = on ? [u[0] + w * (c[0] - u[0]), u[1] + w * (c[1] - u[1])] : c, cs = Math.sqrt(1 + s * s);
+      tr.push({ s, x, y, c, u, gd, on, d: [x / cs, y / cs] });
+      let ux = gd[0], uy = gd[1]; if (q > 0) { const h = Math.log(s / q); if (i) { const r = h / (2 * hp); ux += r * (gd[0] - px); uy += r * (gd[1] - py); } hp = h; } px = gd[0]; py = gd[1];
+      x = ux + (q / s) * (x - ux); y = uy + (q / s) * (y - uy); }
+    tr.push({ s: 0, x, y, d: [x, y] }); return tr; };
+  const blob = (p) => L.argmin(ALL.map((c) => L.dist2(p, c)));
+  let SEED = 1; for (let k = 1; k < 80; k++) { const R = L.Random(900 + k), nx = R.n(), ny = R.n(), a = run1(1, nx, ny, () => true), b = run1(WG, nx, ny, () => true);
+    const ea = [a[STEPS].x, a[STEPS].y], eb = [b[STEPS].x, b[STEPS].y]; if (blob(ea) !== blob(eb) && blob(eb) < 5) { SEED = k; break; } }
+  const R1 = L.Random(900 + SEED), N0 = [R1.n(), R1.n()], P1 = run1(1, ...N0, () => true), P4 = run1(WG, ...N0, () => true);
+  const IS = L.argmax(P4.slice(0, STEPS).map((q) => (Math.abs(q.x) < 2.4 && Math.abs(q.y) < 1.8 && Math.abs(q.gd[0]) < 2.5 && Math.abs(q.gd[1]) < 1.9 ? Math.hypot(q.c[0] - q.u[0], q.c[1] - q.u[1]) : -1))), ST = P4[IS];   // the step with the largest visible difference
+  const many = (w, act) => { const R = L.Random(5), E = []; for (let j = 0; j < 300; j++) { const t = run1(w, R.n(), R.n(), act); E.push([t[STEPS].x, t[STEPS].y]); } return { E, J: judge(E) }; };
+  const M1 = many(1, () => true), M4 = many(WG, () => true), MI = many(WG, (s) => s < 1);
+  const TRN = (() => { const R = L.Random(12); return L.range(12).map((k) => { const cl = k % 3 === 2 ? 1 : 0, c = (cl ? B : A)[R.int(5)]; return { p: [c[0] + SD * R.n(), c[1] + SD * R.n()], cl, drop: [3, 8].includes(k) }; }); })();
+  // drawing helpers
+  const view = (g, zoom) => { const w = Math.min(g.W * 0.62, (g.H - 16) * 1.3), h = w / 1.3; let hw = 2.6, cx = 0, cy = 0;
+    if (zoom) { const xs = [ST.x, ST.c[0], ST.u[0], ST.gd[0]], ys = [ST.y, ST.c[1], ST.u[1], ST.gd[1]]; cx = (Math.min(...xs) + Math.max(...xs)) / 2; cy = (Math.min(...ys) + Math.max(...ys)) / 2; hw = Math.max(0.7, 0.75 * (Math.max(...xs) - Math.min(...xs)), 0.75 * 1.3 * (Math.max(...ys) - Math.min(...ys))); }
+    return { x0: 10, y0: (g.H - h) / 2, w, h, rx: 10 + w + 16, cx, cy, hw, zoom }; };
+  const P = (V, [x, y]) => [V.x0 + V.w / 2 + ((x - V.cx) / (2 * V.hw)) * V.w, V.y0 + V.h / 2 - ((y - V.cy) / (2 * V.hw)) * V.w];
+  const plane = (g, V, { alpha = 1 } = {}) => { g.box(V.x0, V.y0, V.w, V.h, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); const r = (3 * SD / (2 * V.hw)) * V.w;
+    g.ctx.save(); g.rrect(V.x0, V.y0, V.w, V.h, 6); g.ctx.clip(); B.forEach((c) => g.ring(...P(V, c), r, { tone: "s2", lw: 1.6, alpha })); A.forEach((c) => g.ring(...P(V, c), r, { tone: "s1", lw: 1.8, alpha })); g.ctx.restore();
+    if (V.zoom) g.text(V.x0 + 8, V.y0 + 12, `zoomed ${(2.6 / V.hw).toFixed(1)}×`, { size: 11, align: "left", color: "ink2" }); };
+  const tag = (g, x, y, s, { tone = "s1", align = "left", alpha = 1, size = 12 } = {}) => { g.font(size, true); const w = g.ctx.measureText(s).width + 14, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x; g.box(x0, y - size / 2 - 4, w, size + 8, { tone, r: (size + 8) / 2, alpha, text: s, size }); return w; };
+  const f2 = (v) => v.toFixed(2), vec = (v) => `(${f2(v[0])}, ${f2(v[1])})`;
+  const share = (J) => J.q.map((v) => Math.round(v * 100) + "%").join(" · ");
+  const ends = (g, V, E, tone, a = 1) => E.forEach((e) => g.dot(...P(V, [L.clamp(e[0], -2.55, 2.55), L.clamp(e[1], -1.95, 1.95)]), 2.2, { tone, alpha: 0.55 * a }));
+
+  const steps = [
+    { how: 0, title: "Training: hide the prompt for some examples", dur: 4,
+      text: "Every training image comes with its prompt (class A or B). For about 15% of them the prompt is replaced by an empty one, ∅, so the same network also learns the unconditional answer. In the lab, the trained network is replaced by the exact denoiser of the blobs, slightly blurred.",
+      draw(g, p) { const V = view(g); plane(g, V); const k = Math.floor(g.seg(p, 0, 0.85) * TRN.length + 0.001);
+        TRN.slice(0, k).forEach((t, i) => { g.dot(...P(V, t.p), 5, { tone: t.drop ? "ink2" : t.cl ? "s2" : "s1", stroke: i === k - 1 ? "ink" : null, lw: 2 }); });
+        g.text(V.rx, V.y0 + 10, "training examples", { size: 12, bold: true, align: "left" });
+        TRN.slice(0, k).forEach((t, i) => { const y = V.y0 + 34 + i * 21; if (y > g.H - 10) return;
+          g.text(V.rx, y, `#${i + 1}`, { size: 11.5, align: "left", color: "ink2" }); tag(g, V.rx + 34, y, t.cl ? "B" : "A", { tone: t.cl ? "s2" : "s1", size: 11, alpha: t.drop ? 0.35 : 1 });
+          if (t.drop) { g.text(V.rx + 66, y, "→", { size: 12, align: "left" }); tag(g, V.rx + 84, y, "∅ (dropped)", { tone: "ink2", size: 11 }); } }); } },
+    { how: 1, title: "At a sampling step, ask twice", dur: 4,
+      text: `Take the noisy point of step ${IS + 1} of ${STEPS}, at noise level σ = ${f2(ST.s)}. The network predicts the clean point twice: with the prompt A (blue arrow) and with the empty prompt (grey arrow), which sees all ten blobs and so points between the classes.`,
+      draw(g, p) { const V = view(g, true); plane(g, V); const X = P(V, [ST.x, ST.y]), C = P(V, ST.c), U = P(V, ST.u);
+        g.dot(...X, 6, { tone: "s3" }); g.text(X[0], X[1] - 14, "x", { size: 13, bold: true });
+        g.arrow(...X, ...U, { p: g.seg(p, 0.45, 0.8), color: "ink2", lw: 4, alpha: 0.6 }); g.arrow(...X, ...C, { p: g.seg(p, 0.1, 0.45), color: "s1", lw: 2 });
+        g.text(C[0], C[1] + 16, "A", { size: 12, bold: true, color: "s1", alpha: g.seg(p, 0.35, 0.45) }); g.text(U[0], U[1] - 16, "∅", { size: 13, bold: true, color: "ink2", alpha: g.seg(p, 0.7, 0.8) });
+        const x = V.rx; g.text(x, V.y0 + 16, `noisy point x = ${vec([ST.x, ST.y])}`, { size: 12, align: "left", max: g.W - x - 8 });
+        g.text(x, V.y0 + 46, "with prompt A:", { size: 12, align: "left", color: "s1", bold: true, alpha: g.seg(p, 0.2, 0.45) }); g.text(x, V.y0 + 66, `D(x | A) = ${vec(ST.c)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.2, 0.45), max: g.W - x - 8 });
+        g.text(x, V.y0 + 96, "with no prompt:", { size: 12, align: "left", color: "ink2", bold: true, alpha: g.seg(p, 0.55, 0.8) }); g.text(x, V.y0 + 116, `D(x | ∅) = ${vec(ST.u)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.55, 0.8), max: g.W - x - 8 });
+        g.wrap(x, V.y0 + 146, "two network passes per step", g.W - x - 8, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Extrapolate past the prompt by w", dur: 4.5,
+      text: `The guided prediction starts at the unconditional one and moves $w = ${WG}$ times the difference: $\\hat D = D(x|\\varnothing) + w\\,(D(x|A) - D(x|\\varnothing))$. It overshoots the blue answer, deeper into class A.`,
+      draw(g, p) { const V = view(g, true); plane(g, V); const X = P(V, [ST.x, ST.y]), C = P(V, ST.c), U = P(V, ST.u), Gd = P(V, ST.gd), u = g.seg(p, 0.25, 0.8);
+        g.arrow(...X, ...C, { color: "s1", lw: 1.6, alpha: 0.5 }); g.arrow(...X, ...U, { color: "ink2", lw: 1.6, alpha: 0.5 }); g.dot(...X, 6, { tone: "s3" });
+        g.line([U, C], { color: "s1", lw: 3, alpha: g.seg(p, 0, 0.25) });
+        const E = [g.lerp(U[0], Gd[0], u), g.lerp(U[1], Gd[1], u)]; g.line([U, E], { color: "s4", lw: 2, dash: [5, 4] }); g.dot(...E, 6, { tone: "s4", stroke: "ink", lw: 1.5 });
+        g.text(C[0], C[1] + 16, "A", { size: 12, bold: true, color: "s1" }); g.text(U[0], U[1] - 16, "∅", { size: 13, bold: true, color: "ink2" }); g.text(E[0], E[1] - 16, "guided", { size: 12, bold: true, alpha: u });
+        const x = V.rx; g.text(x, V.y0 + 16, "difference A − ∅:", { size: 12, align: "left", bold: true }); g.text(x, V.y0 + 36, vec([ST.c[0] - ST.u[0], ST.c[1] - ST.u[1]]), { size: 12, align: "left", mono: true });
+        g.text(x, V.y0 + 70, `× w = ${WG}, added to D(x | ∅):`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.3, 0.5) }); g.text(x, V.y0 + 90, `guided = ${vec(ST.gd)}`, { size: 12, align: "left", mono: true, color: "ink", alpha: g.seg(p, 0.7, 0.9), max: g.W - x - 8 });
+        g.wrap(x, V.y0 + 124, "w = 1 would give back the blue answer exactly.", g.W - x - 8, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "Repeat at every step: w = 1 against w = 4", dur: 6,
+      text: `The sampler (DPM-Solver++, ${STEPS} steps, as in the lab) moves the point towards the guided prediction, lowers the noise and asks again. Same starting noise, two weights: at w = 1 (grey) the path ends in blob ${blob([P1[STEPS].x, P1[STEPS].y]) < 5 ? "A" : "B"}${blob([P1[STEPS].x, P1[STEPS].y]) % 5 + 1}, at w = 4 (orange) in blob A${blob([P4[STEPS].x, P4[STEPS].y]) + 1}.`,
+      draw(g, p) { const V = view(g); plane(g, V); const t = g.seg(p, 0, 0.9) * STEPS, f = Math.min(STEPS - 1, Math.floor(t)), uu = t - f;
+        const path = (T, tone, lw) => { const pts = T.slice(0, f + 1).map((q) => P(V, q.d)), a = T[f].d, b = T[f + 1].d; pts.push(P(V, [g.lerp(a[0], b[0], uu), g.lerp(a[1], b[1], uu)])); g.line(pts, { color: tone, lw }); g.dot(...pts[pts.length - 1], 5, { tone }); };
+        path(P1, "ink2", 1.6); path(P4, "s4", 2.2);
+        const q = P4[f], x = V.rx; g.text(x, V.y0 + 16, `step ${f + 1} of ${STEPS}`, { size: 13, bold: true, align: "left" });
+        g.text(x, V.y0 + 40, `noise σ = ${q.s < 1 ? q.s.toFixed(2) : q.s.toFixed(1)}`, { size: 12, align: "left" });
+        g.text(x, V.y0 + 62, `|A − ∅| = ${Math.hypot(q.c[0] - q.u[0], q.c[1] - q.u[1]).toFixed(2)}`, { size: 12, align: "left", mono: true });
+        g.wrap(x, V.y0 + 92, "The difference is largest at high noise: that is where the path chooses its blob.", g.W - x - 8, { size: 12, color: "ink2", maxLines: 4 }); } },
+    { how: 3, title: "Many samples: sharper, but less varied", dur: 4.5,
+      text: `300 samples of our own noise. At w = 1, ${Math.round(M1.J.fid * 100)}% land inside a class-A circle; at w = 4, ${Math.round(M4.J.fid * 100)}%. But variety drops from ${Math.round(M1.J.div * 100)}% to ${Math.round(M4.J.div * 100)}%: the blobs next to class B (the "unusual dogs") are hardly drawn any more.`,
+      draw(g, p) { const V = view(g); plane(g, V); const u = g.seg(p, 0, 0.4), v = g.seg(p, 0.45, 0.85);
+        ends(g, V, M1.E, "ink2", u * (1 - v)); ends(g, V, M4.E, "s4", v);
+        const x = V.rx; g.text(x, V.y0 + 16, "share per class-A blob", { size: 12, bold: true, align: "left" });
+        g.text(x, V.y0 + 40, "w = 1:", { size: 12, align: "left", bold: true, alpha: u }); g.wrap(x, V.y0 + 52, share(M1.J), g.W - x - 8, { size: 12, mono: true, alpha: u });
+        g.text(x, V.y0 + 96, "w = 4:", { size: 12, align: "left", bold: true, color: "ink", alpha: v }); g.wrap(x, V.y0 + 108, share(M4.J), g.W - x - 8, { size: 12, mono: true, alpha: v });
+        A.forEach((c, k) => { const [X, Y] = P(V, c); g.text(X, Y - (3 * SD / 5.2) * V.w - 9, `A${k + 1}`, { size: 11, bold: true, color: "s1" }); }); } },
+    { how: 4, title: "Guide only at lower noise", dur: 4.5,
+      text: `Switch guidance off while σ > 1, where the blob is chosen, and keep it below. With w = 4 on these 300 samples: fidelity ${Math.round(MI.J.fid * 100)}%, variety back to ${Math.round(MI.J.div * 100)}%, and fewer network passes.`,
+      draw(g, p) { const V = view(g); plane(g, V); const v = g.seg(p, 0.2, 0.7); ends(g, V, M4.E, "s4", 1 - v); ends(g, V, MI.E, "s3", v);
+        const x = V.rx; g.text(x, V.y0 + 16, "w = 4 everywhere:", { size: 12, bold: true, align: "left" }); g.wrap(x, V.y0 + 28, share(M4.J), g.W - x - 8, { size: 12, mono: true });
+        g.text(x, V.y0 + 76, "w = 4 only for σ < 1:", { size: 12, bold: true, align: "left", alpha: v }); g.wrap(x, V.y0 + 88, share(MI.J), g.W - x - 8, { size: 12, mono: true, alpha: v });
+        g.wrap(x, V.y0 + 136, `passes per image: ${2 * STEPS} → ${STEPS + SIG.slice(0, STEPS).filter((s) => s < 1).length}`, g.W - x - 8, { size: 12, alpha: g.seg(p, 0.75, 0.95) }); } },
+  ];
+  L.flow({ title: "Watch classifier-free guidance run: two predictions, one exaggerated step", steps, height: (w) => Math.max(300, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -145,5 +145,84 @@ function draw() {
   L.readout("#ro", { t, "ᾱₜ": ab[t].toFixed(3), "SNR ᾱ/(1−ᾱ)": L.fmt(ab[t] / Math.max(1e-9, 1 - ab[t]), 3), status: parts.length ? (running ? `sampling step ${si}/${ui.v.steps}` : "done") : "forward view" });
 }
 draw();
+// ---- mechanism flow: forward noising, the noise-prediction target, one reverse step, the loop, guidance ----
+(() => {
+  const a_ = (t) => Math.sqrt(ab[t]), s_ = (t) => Math.sqrt(Math.max(1e-6, 1 - ab[t]));
+  const eps = (x, t, cls, w) => { const e = (x0) => [(x[0] - a_(t) * x0[0]) / s_(t), (x[1] - a_(t) * x0[1]) / s_(t)], eu = e(x0hat(x, t, null)); if (cls === null) return eu; const ec = e(x0hat(x, t, cls)); return [eu[0] + w * (ec[0] - eu[0]), eu[1] + w * (ec[1] - eu[1])]; };
+  const x0of = (x, t, e) => [(x[0] - s_(t) * e[0]) / a_(t), (x[1] - s_(t) * e[1]) / a_(t)].map((v) => L.clamp(v, -2, 2));
+  // forward process on the training points (fixed noise per point)
+  const RF = L.Random(8), EPS = data.map(() => [RF.n(), RF.n()]), TK = 17, TS = [0, 200, 400, 600, 800, 1000];
+  const fwd = (t) => data.map((d, i) => [a_(t) * d.x[0] + s_(t) * EPS[i][0], a_(t) * d.x[1] + s_(t) * EPS[i][1]]);
+  // one training example at t = 500
+  const T1 = 500, X0 = data[TK].x, E1 = EPS[TK], XT = [a_(T1) * X0[0] + s_(T1) * E1[0], a_(T1) * X0[1] + s_(T1) * E1[1]], EH = eps(XT, T1, null, 0), LOSS = (E1[0] - EH[0]) ** 2 + (E1[1] - EH[1]) ** 2;
+  // sampling runs (computed when first shown)
+  const run = (n, steps, sampler, cls, w, seed) => { const R = L.Random(seed), sch = L.range(steps + 1).map((i) => Math.round(T - (i * T) / steps)); let P = L.range(n).map(() => [R.n(), R.n()]); const fr = [P], info = [];
+    for (let k = 0; k < steps; k++) { const t = sch[k], tp = sch[k + 1], a = ab[t], ap = ab[tp];
+      P = P.map((x, j) => { const e = eps(x, t, cls, w), x0 = x0of(x, t, e); let nx;
+        if (sampler === "ddim") nx = x0.map((v, i) => Math.sqrt(ap) * v + Math.sqrt(1 - ap) * (x[i] - Math.sqrt(a) * v) / Math.sqrt(1 - a));
+        else { const beta = 1 - a / ap, vr = tp > 0 ? ((1 - ap) / (1 - a)) * beta : 0, c0 = (Math.sqrt(ap) * beta) / (1 - a), ct = (Math.sqrt(a / ap) * (1 - ap)) / (1 - a), z = [R.n(), R.n()];
+          const mean = [c0 * x0[0] + ct * x[0], c0 * x0[1] + ct * x[1]]; nx = [mean[0] + Math.sqrt(vr) * z[0], mean[1] + Math.sqrt(vr) * z[1]]; if (j === 0) info.push({ t, tp, x, e, x0, mean, nx, sd: Math.sqrt(vr) }); }
+        return nx; }); fr.push(P); }
+    return { fr, info, sch }; };
+  let RUN = null, GUI = null;
+  const near = (P, c) => L.mean(P.map((p) => { let b = 1e9, k = 0; data.forEach((d) => { const q = L.dist2(p, d.x); if (q < b) { b = q; k = d.c; } }); return k === c ? 1 : 0; }));
+  const left = (P) => L.mean(P.filter((p) => p[0] < 0).map((p) => (p[0] < -0.55 ? 1 : 0)));
+  const guide = () => { const o = {}; [[0, 0], [1, 1], [5, 5]].forEach(([w]) => { const r = run(150, 60, "ddim", 0, w, 33), E = r.fr[r.fr.length - 1]; o[w] = { E, ring: near(E, 0), left: left(E) }; });
+    const t = 600, x = [0.05, 0.2], eu = eps(x, t, null, 0), ec = eps(x, t, 0, 1), eg = eps(x, t, 0, 5); o.pt = { t, x, u: x0of(x, t, eu), c: x0of(x, t, ec), g: x0of(x, t, eg) }; return o; };
+  // drawing
+  const V = (g) => { const h = g.H - 16, w = h * 3.2 / 2.8; return { x0: 8, y0: 8, w, h, rx: 8 + w + 16, P: ([x, y]) => [8 + ((x + 1.6) / 3.2) * w, 8 + ((1.5 - y) / 2.8) * h], s: w / 3.2 }; };
+  const plane = (g, v, a = 0.35) => { g.box(v.x0, v.y0, v.w, v.h, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); data.forEach((d) => g.dot(...v.P(d.x), 2, { tone: d.c ? "s3" : "s1", alpha: a })); };
+  const clipIn = (g, v, f) => { g.ctx.save(); g.rrect(v.x0, v.y0, v.w, v.h, 6); g.ctx.clip(); f(); g.ctx.restore(); };
+  const f2 = (x) => x.toFixed(2), vec = (p) => `(${f2(p[0])}, ${f2(p[1])})`;
+
+  const steps = [
+    { how: 0, title: "Forward: blend the data with noise", dur: 5,
+      text: "Every training point is mixed with its own Gaussian noise: $x_t = \\sqrt{\\bar\\alpha_t}\\,x_0 + \\sqrt{1-\\bar\\alpha_t}\\,\\varepsilon$. With the lab's cosine schedule the ring (blue) and cross (green) dissolve as t runs from 0 to 1000; at the end only standard noise is left.",
+      draw(g, p) { const v = V(g), t = Math.round(g.seg(p, 0, 0.9) * 50) * 20, P = fwd(t); g.box(v.x0, v.y0, v.w, v.h, { fill: "surface", stroke: "grid", r: 6, lw: 1 });
+        clipIn(g, v, () => P.forEach((q, i) => g.dot(...v.P(q), 2.4, { tone: data[i].c ? "s3" : "s1", alpha: 0.8 })));
+        const x = v.rx, w = g.W - x - 10; g.text(x, 26, `t = ${t}`, { size: 14, bold: true, align: "left" });
+        g.text(x, 52, `√ᾱ = ${a_(t).toFixed(3)}  (signal)`, { size: 12, align: "left", mono: true, max: w }); g.text(x, 74, `√(1−ᾱ) = ${s_(t).toFixed(3)}  (noise)`, { size: 12, align: "left", mono: true, max: w });
+        g.box(x, 92, w * 0.9, 12, { fill: "surface", stroke: "axis", r: 3 }); g.box(x, 92, w * 0.9 * a_(t), 12, { tone: "s1", r: 3 }); } },
+    { how: 1, title: "Training: predict the noise that was added", dur: 5,
+      text: `One training point at t = ${T1}: the noise ε that was added is known. The network sees only $x_t$ and t and must guess ε (dashed). Its loss is $\\lVert\\varepsilon-\\hat\\varepsilon\\rVert^2 = ${f2(LOSS)}$ here. In the lab the trained network is replaced by the best possible guess for these 140 points.`,
+      draw(g, p) { const v = V(g); plane(g, v, 0.5); const A = v.P(X0), B = v.P(XT), u = g.seg(p, 0.05, 0.35), k = v.s * s_(T1);
+        g.dot(...A, 5, { tone: "s1", stroke: "ink" }); g.text(A[0], A[1] - 12, "x₀", { size: 12.5, bold: true });
+        g.arrow(...A, A[0] + (B[0] - A[0]) * u, A[1] + (B[1] - A[1]) * u, { color: "ink2", p: u > 0 ? 1 : 0 }); g.dot(...B, 5, { tone: "s2", alpha: u }); g.text(B[0] + 10, B[1] - 10, "xₜ", { size: 12.5, bold: true, align: "left", alpha: u });
+        const ua = g.seg(p, 0.4, 0.6), ub = g.seg(p, 0.6, 0.8);
+        g.arrow(...B, B[0] + E1[0] * k * 0.5, B[1] - E1[1] * k * 0.5, { color: "s2", lw: 2.2, alpha: ua, p: ua > 0 ? 1 : 0 }); g.arrow(...B, B[0] + EH[0] * k * 0.5, B[1] - EH[1] * k * 0.5, { color: "ink", lw: 1.8, dash: [4, 3], alpha: ub, p: ub > 0 ? 1 : 0 });
+        const x = v.rx, w = g.W - x - 10; g.text(x, 26, `t = ${T1}`, { size: 14, bold: true, align: "left" });
+        g.text(x, 52, `true ε = ${vec(E1)}`, { size: 12, align: "left", mono: true, color: "s2", alpha: ua, max: w }); g.text(x, 74, `guess ε̂ = ${vec(EH)}`, { size: 12, align: "left", mono: true, alpha: ub, max: w });
+        g.text(x, 104, `loss = ${f2(LOSS)}`, { size: 13, bold: true, align: "left", alpha: g.seg(p, 0.85, 1) }); g.wrap(x, 126, "arrows drawn at half length", w, { size: 11, color: "ink2" }); } },
+    { how: 2, title: "Sampling: one reverse step", dur: 5,
+      text: "Start from pure noise. From the predicted noise the model computes a guess of the clean point $\\hat x_0$ (amber), moves part of the way towards it (the DDPM mean) and adds a little fresh noise. Shown: one particle at step 30 of the lab's 60. Computed when you reach this step.",
+      draw(g, p) { RUN ??= run(150, 60, "ddpm", null, 0, 21); const v = V(g), I = RUN.info[29]; plane(g, v, 0.5);
+        const X = v.P(I.x), X0p = v.P(I.x0), Mn = v.P(I.mean), Nx = v.P(I.nx);
+        g.dot(...X, 5, { tone: "s2" }); g.text(X[0] + 10, X[1] - 10, "xₜ", { size: 12.5, bold: true, align: "left" });
+        g.arrow(...X, ...X0p, { color: "s4", dash: [4, 3], p: g.seg(p, 0.1, 0.35) }); g.dot(...X0p, 4.5, { tone: "s4", alpha: g.seg(p, 0.3, 0.4) }); g.text(X0p[0] + 8, X0p[1] + 12, "x̂₀", { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.3, 0.4) });
+        g.arrow(...X, ...Mn, { color: "ink", lw: 2, p: g.seg(p, 0.4, 0.6) }); g.ring(...Mn, v.s * I.sd, { tone: "ink2", dash: [3, 3], alpha: g.seg(p, 0.6, 0.7) });
+        g.arrow(...Mn, ...Nx, { color: "s2", p: g.seg(p, 0.7, 0.85) }); g.dot(...Nx, 4.5, { tone: "s2", alpha: g.seg(p, 0.8, 0.9) });
+        const x = v.rx, w = g.W - x - 10; g.text(x, 26, `t: ${I.t} → ${I.tp}`, { size: 14, bold: true, align: "left" });
+        [["guess x̂₀ = " + vec(I.x0), 0.3], ["mean = " + vec(I.mean), 0.55], ["+ noise, sd " + I.sd.toFixed(3), 0.7], ["new x = " + vec(I.nx), 0.85]].forEach(([s, a], k) => g.text(x, 54 + 22 * k, s, { size: 12, align: "left", mono: true, alpha: g.seg(p, a, a + 0.1), max: w })); } },
+    { how: 2, title: "Repeat 60 times: noise flows into the shapes", dur: 6,
+      text: "The same step for 150 particles of our own noise, from t = 1000 down to 0. Early steps decide where a particle goes (ring or cross); late steps only polish. Short trails show the last few moves.",
+      draw(g, p) { RUN ??= run(150, 60, "ddpm", null, 0, 21); const v = V(g), k = Math.min(60, Math.floor(g.seg(p, 0, 0.92) * 61)); plane(g, v, 0.3);
+        clipIn(g, v, () => { L.range(150).forEach((j) => { const tr = RUN.fr.slice(Math.max(0, k - 6), k + 1).map((F) => v.P(F[j])); g.line(tr, { color: "s2", lw: 0.8, alpha: 0.35 }); g.dot(...tr[tr.length - 1], 2.4, { tone: "s2" }); }); });
+        const x = v.rx; g.text(x, 26, `step ${k} of 60`, { size: 14, bold: true, align: "left" }); g.text(x, 50, `t = ${RUN.sch[k]}`, { size: 12, align: "left", mono: true }); } },
+    { how: 3, title: "Guidance: push past the class prediction", dur: 5,
+      text: "To ask for a ring, the model predicts twice, with the class and without, and uses $\\hat\\varepsilon = \\hat\\varepsilon_u + w(\\hat\\varepsilon_c - \\hat\\varepsilon_u)$. For a point between the shapes at t = 600, the clean-point guesses: without class (grey), class ring (blue), and with w = 5 (amber), pushed further away from the cross (off the left edge).",
+      draw(g, p) { GUI ??= guide(); const v = V(g), Q = GUI.pt; plane(g, v, 0.5); const X = v.P(Q.x); g.dot(...X, 5, { tone: "s2" }); g.text(X[0], X[1] - 12, "xₜ", { size: 12.5, bold: true });
+        clipIn(g, v, () => [["u", "ink2", 0.1], ["c", "s1", 0.35], ["g", "s4", 0.6]].forEach(([k, tone, a]) => { const B = v.P(Q[k]); g.arrow(...X, ...B, { color: tone, lw: 2, p: g.seg(p, a, a + 0.2) }); g.dot(...B, 5, { tone, stroke: "ink", alpha: g.seg(p, a + 0.15, a + 0.25) }); }));
+        const x = v.rx, w = g.W - x - 10; g.text(x, 26, `t = ${Q.t}`, { size: 14, bold: true, align: "left" });
+        [["no class: " + vec(Q.u), "ink2", 0.2], ["class ring: " + vec(Q.c), "s1", 0.45], ["w = 5: " + vec(Q.g), "s4", 0.7]].forEach(([s, c, a], k) => g.text(x, 54 + 22 * k, s, { size: 12, align: "left", mono: true, color: c === "ink2" ? "ink2" : "ink", alpha: g.seg(p, a, a + 0.1), max: w })); } },
+    { how: 3, title: "Guided samples: on target, but less varied", dur: 5,
+      text: "150 DDIM samples (60 steps, our own noise) asking for a ring. At w = 0 the class is ignored and many land on the cross; at w = 1 all land on the ring, evenly; at w = 5 they crowd onto its left half, the side that differs most from the cross.",
+      draw(g, p) { GUI ??= guide(); const v = V(g), ws = [0, 1, 5], k = Math.min(2, Math.floor(g.seg(p, 0, 0.95) * 3)), G = GUI[ws[k]]; plane(g, v, 0.3);
+        clipIn(g, v, () => G.E.forEach((q) => g.dot(...v.P(q), 2.6, { tone: "s2", alpha: 0.85 })));
+        const x = v.rx; g.text(x, 26, `w = ${ws[k]}`, { size: 14, bold: true, align: "left" });
+        ws.slice(0, k + 1).forEach((w, j) => g.text(x, 54 + 22 * j, `w = ${w}: ${Math.round(GUI[w].ring * 100)}% on the ring`, { size: 12, align: "left", max: g.W - x - 10 }));
+        g.wrap(x, 130, `on the ring's left half: ${ws.slice(0, k + 1).map((w) => Math.round(GUI[w].left * 100) + "%").join(" → ")}`, g.W - x - 10, { size: 12, color: "ink2", maxLines: 3 }); } },
+  ];
+  L.flow({ title: "Watch diffusion run: noise in, noise predicted, noise removed", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

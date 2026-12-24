@@ -126,5 +126,73 @@ function draw() {
 }
 gen(); build(); draw();
 L.preview(ui.els.play, () => { let l = 0; for (let k = 0; k < 10; k++) l += trainStep(); hist.push([l / 10, retrieval()]); return step < 2000; }, build, { draw, text: "The charts show an example run of 2,000 training steps. ▶ starts from the beginning and goes on to 20,000." });
+// ---- mechanism flow: encode a batch, similarity matrix, row-wise softmax, InfoNCE pulls and pushes, training ----
+(() => {
+  const TAU = 0.15, PAL = ["s1", "s2", "s3", "s4", "s5", "s7"], tone = (t) => PAL[Math.floor((t / (2 * Math.PI)) * 6) % 6];
+  const PICK = L.range(6).map((k) => L.argmin(th.map((t) => Math.abs(((t - (k + 0.5) * Math.PI / 3 + 3 * Math.PI) % (2 * Math.PI)) - Math.PI)))), n = PICK.length;
+  const R6 = L.Random(6), FX = new NN.Net([6, 32, 2], ["tanh", "linear"], R6), GY = new NN.Net([6, 32, 2], ["tanh", "linear"], R6);   // same start as the lab's Reset
+  const state = () => { const raw = PICK.map((i) => [FX.forward(X[i]).slice(), GY.forward(Y[i]).slice()]), U = raw.map((r) => nrm(r[0])[0]), V = raw.map((r) => nrm(r[1])[0]);
+    const S = U.map((u) => V.map((v) => L.dot(u, v))), Pr = S.map((r) => L.softmax(r.map((s) => s / TAU))), Pc = L.T(S).map((c) => L.softmax(c.map((s) => s / TAU)));
+    const loss = -L.sum(L.range(n).map((i) => Math.log(Pr[i][i]) + Math.log(Pc[i][i]))) / (2 * n);
+    const gu = U.map((u, i) => { const d = [0, 0]; for (let j = 0; j < n; j++) { const G = (Pr[i][j] - (i === j) + Pc[j][i] - (i === j)) / (2 * n); d[0] += (G * V[j][0]) / TAU; d[1] += (G * V[j][1]) / TAU; } const r = L.dot(d, u); return [-(d[0] - r * u[0]), -(d[1] - r * u[1])]; });
+    return { raw, U, V, S, Pr, Pc, loss, gu }; };
+  const S0 = state(), ROW = 2;
+  // training on random batches of 12 (the lab's default N), our own random order; run when the reader reaches that step
+  let SNAP = null; const AT = [0, 100, 400, 1500];
+  const train = () => { const R = L.Random(21), out = []; for (let st = 0; st <= AT[AT.length - 1]; st++) { if (AT.includes(st)) { const s = state(); s.st = st; s.all = [X.map((x) => embed(FX, x)), Y.map((y) => embed(GY, y))]; out.push(s); }
+      if (st === AT[AT.length - 1]) break; const idx = R.shuffle(L.range(NP)).slice(0, 12), N = 12, U = [], V = [], ru = [], rv = [];
+      idx.forEach((i) => { const [u, nu] = nrm(FX.forward(X[i]).slice()), [v, nv] = nrm(GY.forward(Y[i]).slice()); U.push(u); V.push(v); ru.push(nu); rv.push(nv); });
+      const S = U.map((u) => V.map((v) => L.dot(u, v) / TAU)), Pr = S.map((r) => L.softmax(r)), Pc = L.T(S).map((c) => L.softmax(c));
+      idx.forEach((ii, i) => { const gu = [0, 0], gv = [0, 0]; for (let j = 0; j < N; j++) { const a = (Pr[i][j] - (i === j) + Pc[j][i] - (i === j)) / (2 * N), b = (Pr[j][i] - (i === j) + Pc[i][j] - (i === j)) / (2 * N); gu[0] += a * V[j][0] / TAU; gu[1] += a * V[j][1] / TAU; gv[0] += b * U[j][0] / TAU; gv[1] += b * U[j][1] / TAU; }
+        const back = (net, x, g, u, nn) => { net.forward(x); const d = L.dot(g, u); net.backward(g.map((v, k) => (v - d * u[k]) / nn)); }; back(FX, X[ii], gu, U[i], ru[i]); back(GY, Y[ii], gv, V[i], rv[i]); });
+      FX.step(0.01); GY.step(0.01); }
+    return out; };
+  // drawing
+  const geo = (g) => { const r = Math.min((g.H - 40) / 2, g.W * 0.2), cx = 18 + r * 1.15, cy = g.H / 2; return { r, cx, cy, mx: cx + r * 1.15 + 30 }; };
+  const at = (G, u, s = 1) => [G.cx + G.r * s * u[0], G.cy - G.r * s * u[1]];
+  const diamond = (g, x, y, s, col, a = 1) => { const c = g.ctx; c.save(); c.globalAlpha = a; c.fillStyle = g.c(col); c.strokeStyle = g.c("surface"); c.beginPath(); c.moveTo(x, y - s); c.lineTo(x + s, y); c.lineTo(x, y + s); c.lineTo(x - s, y); c.closePath(); c.fill(); c.stroke(); c.restore(); };
+  const circle = (g, G, U, V, { a = 1, links = true, hl = -1, faint = null } = {}) => { g.ring(G.cx, G.cy, G.r, { tone: "grid", lw: 1.2 });
+    if (faint) { faint[0].forEach((u, i) => g.dot(...at(G, u), 2.4, { tone: tone(th[i]), alpha: 0.35 })); faint[1].forEach((v, i) => diamond(g, ...at(G, v), 3, tone(th[i]), 0.35)); }
+    PICK.forEach((i, k) => { const p = at(G, U[k]), q = at(G, V[k]), on = hl < 0 || hl === k; if (links) g.line([p, q], { color: "ink2", lw: 1, alpha: 0.5 * a });
+      g.dot(...p, 6, { tone: tone(th[i]), alpha: a * (on ? 1 : 0.35), stroke: hl === k ? "ink" : null, lw: 2 }); diamond(g, ...q, 7, tone(th[i]), a * (on ? 1 : 0.35)); }); };
+  const mat = (g, G, S, { hl = [], upto = n * n, rowHl = -1, room = 50 } = {}) => { const w = Math.min(g.W - G.mx - 14, g.H - room), cs = w / n, x0 = G.mx + 14, y0 = 30;
+    const M = S.map((r, i) => r.map((v, j) => (i * n + j < upto ? v : 0))); g.matrix(x0, y0, w, w, M, { lo: -1, hi: 1, diverge: true, labels: true, digits: 2, hl });
+    PICK.forEach((i, k) => { g.dot(x0 - 9, y0 + (k + 0.5) * cs, 4.5, { tone: tone(th[i]) }); diamond(g, x0 + (k + 0.5) * cs, y0 - 9, 5, tone(th[i])); });
+    if (rowHl >= 0) { g.ctx.save(); g.ctx.strokeStyle = g.c("accent"); g.ctx.lineWidth = 2.5; g.ctx.strokeRect(x0 - 1, y0 + rowHl * cs - 1, w + 2, cs + 2); g.ctx.restore(); }
+    return { x0, y0, w, cs }; };
+  const f2 = (v) => v.toFixed(2);
+
+  const steps = [
+    { how: 0, title: "Encode both sides into unit vectors", dur: 4,
+      text: "Six pairs of the lab's data, as in one small batch: each image (●) goes through the image encoder, its text (◆) through the text encoder. Both outputs are 2-D and are scaled to length 1, so they land on the circle. The networks are untrained (the lab's Reset state).",
+      draw(g, p) { const G = geo(g), u = g.seg(p, 0.2, 0.8); g.ring(G.cx, G.cy, G.r, { tone: "grid", lw: 1.2 });
+        const sc = Math.max(...S0.raw.flat().map((r) => Math.hypot(...r)));
+        PICK.forEach((i, k) => { const ra = S0.raw[k][0].map((v) => v / sc * 1.1), rb = S0.raw[k][1].map((v) => v / sc * 1.1), pa = at(G, [g.lerp(ra[0], S0.U[k][0], u), g.lerp(ra[1], S0.U[k][1], u)]), pb = at(G, [g.lerp(rb[0], S0.V[k][0], u), g.lerp(rb[1], S0.V[k][1], u)]);
+          g.dot(...pa, 6, { tone: tone(th[i]), alpha: g.seg(p, 0, 0.15) }); diamond(g, ...pb, 7, tone(th[i]), g.seg(p, 0, 0.15)); });
+        const x = G.mx; g.box(x, 30, g.W - x - 14, 44, { tone: "s1", text: "image encoder f(x): 6 → 32 → 2", size: 12 }); g.box(x, 86, g.W - x - 14, 44, { tone: "s2", text: "text encoder g(y): 6 → 32 → 2", size: 12 });
+        g.wrap(x, 150, "then u = f(x) / |f(x)| and v = g(y) / |g(y)|: only the direction counts", g.W - x - 14, { size: 12, color: "ink2", maxLines: 3, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Compare every image with every text", dur: 4,
+      text: `The $6\\times 6$ matrix holds the cosine similarities $u_i\\cdot v_j$: rows are images, columns texts. The true pairs sit on the diagonal (outlined). Before training the diagonal is no brighter than the rest.`,
+      draw(g, p) { const G = geo(g); circle(g, G, S0.U, S0.V); mat(g, G, S0.S, { upto: Math.floor(g.seg(p, 0, 0.9) * n * n + 0.001), hl: L.range(n).map((i) => [i, i]) }); } },
+    { how: 2, title: "Each row is a 6-way guess", dur: 4.5,
+      text: `Divide row ${ROW + 1} by the temperature τ = ${TAU} and apply softmax: the image "guesses" which text is its partner. Before training it gives its own text only ${f2(S0.Pr[ROW][ROW])}. The same is done for every column (text → image).`,
+      draw(g, p) { const G = geo(g); circle(g, G, S0.U, S0.V, { hl: ROW }); const M = mat(g, G, S0.S, { hl: [[ROW, ROW]], rowHl: ROW, room: 140 }), u = g.seg(p, 0.2, 0.7), pr = S0.Pr[ROW];
+        const y = M.y0 + M.w + 10, h = g.H - y - 16; if (h > 24) { pr.forEach((q, j) => { const bh = q * h * u; g.box(M.x0 + j * M.cs + 3, y + h - bh, M.cs - 6, bh, { tone: j === ROW ? "good" : "ink2", r: 3, lw: 1 }); g.text(M.x0 + (j + 0.5) * M.cs, y + h - bh - 8, f2(q), { size: 10.5, alpha: u }); }); }
+        else g.text(M.x0, M.y0 + M.w + 14, `softmax: ${pr.map(f2).join(" ")}`, { size: 11, align: "left", alpha: u }); } },
+    { how: 3, title: "Cross-entropy pulls partners together, pushes others apart", dur: 4.5,
+      text: `The loss is the average of $-\\log p_{ii}$ over rows and columns: ${f2(S0.loss)} now, against $\\log 6 = ${f2(Math.log(6))}$ for blind guessing. Its gradient moves each image along the circle towards its text and away from texts that look too similar (arrows).`,
+      draw(g, p) { const G = geo(g); circle(g, G, S0.U, S0.V, { a: 0.9 }); const m = Math.max(...S0.gu.map((d) => Math.hypot(...d))), u = g.seg(p, 0.1, 0.6);
+        S0.U.forEach((v, k) => { const a = at(G, v), d = S0.gu[k].map((q) => (q / m) * 0.55), b = [a[0] + G.r * d[0] * u, a[1] - G.r * d[1] * u]; g.arrow(...a, ...b, { p: u > 0 ? 1 : 0, color: "ink", lw: 2 }); });
+        const x = G.mx; g.text(x, 40, `InfoNCE loss = ${f2(S0.loss)}`, { size: 14, bold: true, align: "left" }); g.text(x, 64, `chance level log 6 = ${f2(Math.log(6))}`, { size: 12, align: "left", color: "ink2" });
+        g.text(x, 100, "p(correct partner), per row:", { size: 12, align: "left", alpha: g.seg(p, 0.5, 0.7) }); g.text(x, 122, S0.Pr.map((r, i) => f2(r[i])).join("  "), { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.5, 0.7), max: g.W - x - 10 });
+        g.wrap(x, 150, "small τ: sharp softmax, strong push from the nearest wrong partner", g.W - x - 10, { size: 12, color: "ink2", maxLines: 3, alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 3, title: "Repeat on many batches: a bright diagonal", dur: 6,
+      text: "Training repeats this on random batches of 12 of the 64 pairs (Adam, our own batch order), here 1,500 steps. Partners move together, all embeddings spread over the circle, and the diagonal of the same six pairs lights up. Computed when you reach this step.",
+      draw(g, p) { SNAP ??= train(); const G = geo(g), k = Math.min(SNAP.length - 1, Math.floor(g.seg(p, 0, 0.9) * SNAP.length)), S = SNAP[k];
+        circle(g, G, S.U, S.V, { faint: S.all }); const M = mat(g, G, S.S, { hl: L.range(n).map((i) => [i, i]) });
+        g.text(M.x0, g.H - 10, `step ${S.st}: loss on these 6 = ${f2(S.loss)}`, { size: 12.5, bold: true, align: "left", max: g.W - M.x0 - 6 }); } },
+  ];
+  L.flow({ title: "Watch contrastive learning run: one batch, one similarity matrix, one loss", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

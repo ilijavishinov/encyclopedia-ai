@@ -122,5 +122,82 @@ function draw() {
   L.readout("#ro", { "tokens": n, "multiply-adds per pass": ops.toLocaleString("en"), "weights": net.count.toLocaleString("en"), "denoising error (24 pictures)": L.fmt(error(p, s), 3), "error without any model": L.fmt(s, 2) });
 }
 start(); finish(); draw();
+// ---- mechanism flow: patches, tokens, the condition vector, attention with adaLN-Zero dials, un-patching, the sampling loop ----
+(() => {
+  const net = NETS[2], W = net.W, PS = 2, g6 = S / PS, n = net.n, pp = PS * PS, CL = 0, SIGMA = 10 ** -0.1;
+  const R = L.Random(91), X0 = picture(CL, R), X = X0.map((v) => v + SIGMA * R.n());            // the lab's first picture (ring) at its default σ = 0.79
+  const at = (i, k) => (Math.floor(i / g6) * PS + Math.floor(k / PS)) * S + (i % g6) * PS + (k % PS), r = Math.hypot(SIGMA, SD);
+  const TOK = new Float32Array(n * pp); for (let i = 0; i < n; i++) for (let k = 0; k < pp; k++) TOK[i * pp + k] = X[at(i, k)] / r;
+  const Z = mul(TOK, n, pp, W.inp, d); for (let i = 0; i < n; i++) for (let j = 0; j < d; j++) Z[i * d + j] += W.bias[j] + W.pos[i * d + j];
+  const Zm = L.range(n).map((i) => Array.from(Z.subarray(i * d, (i + 1) * d)));
+  const E16 = (() => { const lo = Math.log(SIGMA) / 2, e = []; for (let i = 0; i < 8; i++) e[i] = Math.sin(lo * (i + 1) * 0.5); for (let i = 0; i < 8; i++) e[8 + i] = Math.cos(lo * (i + 1) * 0.5); return e; })();
+  const C = Array.from(condition(W, SIGMA, CL)), CLS = Array.from(W.cls.subarray(CL * dc, (CL + 1) * dc));
+  const DIAL = L.range(DEPTH).map((b) => { const M = mul(Float32Array.from(C), 1, dc, W["ad" + b], 6 * d).map((v, i) => v + W["ab" + b][i]); return L.range(6).map((k) => Array.from(M.subarray(k * d, (k + 1) * d))); });
+  const meanAbs = (a) => L.mean(a.map(Math.abs)), KEEP = [], Y = dit(net, X, SIGMA, CL, KEEP), Q = Math.floor(4 / PS) * g6 + Math.floor(3 / PS), BLK = 1;   // the lab's marked patch (row 4, column 3), block 2
+  const ATT = Array.from(KEEP[BLK].slice(Q * n, (Q + 1) * n)), ON = L.range(n).map((i) => Math.max(...L.range(pp).map((k) => X0[at(i, k)])) > 0.4), RAT = L.mean(ATT.filter((_, i) => ON[i] && i !== Q)) / L.mean(ATT.filter((_, i) => !ON[i])), err = (y) => Math.sqrt(L.mean(Array.from(y, (v, i) => (v - X0[i]) ** 2)));
+  let GEN = null; const genTrace = () => { const Rg = L.Random(41); let x = Float32Array.from({ length: S * S }, () => Rg.n() * SIG[0]); const fr = [x];
+    for (let k = 0; k < STEPS; k++) { const s = SIG[k], q = SIG[k + 1], a = dit(net, x, s, CL), b = dit(net, x, s, 3); x = x.map((v, i) => { const D = b[i] + 2 * (a[i] - b[i]); return D + (q / s) * (v - D); }); fr.push(x); } return fr; };
+  // drawing
+  const img = (g, x0, y0, sz, v, { k = 1, grid = false, hl = -1, alpha = 1 } = {}) => { const c = sz / S, ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    for (let i = 0; i < S * S; i++) { ctx.fillStyle = L.rgbStr(shade(v[i] / k)); ctx.fillRect(x0 + (i % S) * c, y0 + Math.floor(i / S) * c, c + 0.5, c + 0.5); }
+    if (grid) { ctx.strokeStyle = g.c("surface"); ctx.lineWidth = 1; for (let q = 0; q <= g6; q++) { ctx.beginPath(); ctx.moveTo(x0 + q * PS * c, y0); ctx.lineTo(x0 + q * PS * c, y0 + sz); ctx.moveTo(x0, y0 + q * PS * c); ctx.lineTo(x0 + sz, y0 + q * PS * c); ctx.stroke(); } }
+    if (hl >= 0) { ctx.strokeStyle = g.c("ink"); ctx.lineWidth = 2.4; ctx.strokeRect(x0 + (hl % g6) * PS * c + 1, y0 + Math.floor(hl / g6) * PS * c + 1, PS * c - 2, PS * c - 2); } ctx.restore(); };
+  const sz = (g) => Math.min(g.H - 44, g.W * 0.34);
+  const cap = (g, x, y, s) => g.text(x, y, s, { size: 11.5, color: "ink2" });
+  const vbar = (g, x, y, w, h, v, { tone = "s1", max } = {}) => { max ??= Math.max(...v.map(Math.abs), 1e-9); const bw = w / v.length; g.line([[x, y + h / 2], [x + w, y + h / 2]], { color: "axis", lw: 1 });
+    v.forEach((a, i) => { const bh = (a / max) * (h / 2); g.box(x + i * bw + 1, y + h / 2 - Math.max(0, bh), Math.max(1, bw - 2), Math.abs(bh), { fill: tone, stroke: tone, r: 1, lw: 0.5 }); }); };
+  const f2 = (v) => v.toFixed(2);
+
+  const steps = [
+    { how: 0, title: "Cut the noisy picture into patches", dur: 3.5,
+      text: `The lab's ring at noise σ = ${f2(SIGMA)}: 12 × 12 pixels. With 2 × 2 patches it becomes ${n} small tiles, read row by row like the words of a sentence. (Real DiTs cut the latent of an autoencoder, not the pixels.)`,
+      draw(g, p) { const s = sz(g), x0 = 20, y0 = 30; cap(g, x0 + s / 2, 14, "noisy input"); img(g, x0, y0, s, X, { grid: p > 0.3 });
+        const x1 = x0 + s + 50, c = Math.min(26, (g.W - x1 - 20) / g6 - 4), k = Math.floor(g.seg(p, 0.3, 0.95) * n);
+        cap(g, x1 + (g6 * (c + 4)) / 2, 14, `${n} patches, in order`);
+        for (let i = 0; i < k; i++) { const xx = x1 + (i % g6) * (c + 4), yy = y0 + Math.floor(i / g6) * (c + 18); const sub = L.range(pp).map((q) => X[at(i, q)]);
+          sub.forEach((v, q) => { g.ctx.fillStyle = L.rgbStr(shade(v)); g.ctx.fillRect(xx + (q % PS) * c / PS, yy + Math.floor(q / PS) * c / PS, c / PS + 0.5, c / PS + 0.5); }); g.text(xx + c / 2, yy + c + 8, String(i + 1), { size: 10.5, color: "ink2" }); } } },
+    { how: 1, title: "Each patch becomes a token, plus a position code", dur: 4,
+      text: `The 4 pixel values of a patch are multiplied by one learned 4 × ${d} matrix, and a learned position vector is added: ${n} tokens of ${d} numbers each (rows on the right). From here on, the network treats the picture like a sentence of ${n} words.`,
+      draw(g, p) { const s = sz(g), x0 = 20, y0 = 30, i = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.85) * n)); cap(g, x0 + s / 2, 14, "noisy input"); img(g, x0, y0, s, X, { grid: true, hl: i });
+        const mx = x0 + s + 60, mw = g.W - mx - 16, mh = g.H - 50, rows = Zm.map((r, q) => (q <= i ? r : r.map(() => 0)));
+        cap(g, mx + mw / 2, 14, `tokens: ${n} × ${d}`); const M = g.matrix(mx, y0, mw, mh, rows, { diverge: true, lo: -3, hi: 3 });
+        g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(mx, y0 + i * M.ch, mw, M.ch); g.ctx.restore();
+        g.arrow(x0 + ((i % g6) + 0.5) * PS * s / S, y0 + (Math.floor(i / g6) + 0.5) * PS * s / S, mx - 4, y0 + (i + 0.5) * M.ch, { color: "accent", alpha: 0.8 }); } },
+    { how: 2, title: "Noise level and class become one vector c", dur: 4,
+      text: `The noise level is written as 16 sine and cosine waves of $\\log\\sigma$, passed through a small MLP, and the learned vector of the class "ring" is added. The result $\\mathbf c$ has ${dc} numbers. It is not a token: it will only turn the dials of every layer.`,
+      draw(g, p) { const x0 = 20, w = (g.W - 80) / 3, h = g.H - 90, y0 = 46;
+        [["σ = " + f2(SIGMA) + " → 16 waves", E16, "s7", 0], ['class "ring" → 12 numbers', CLS, "s4", 0.3], ["c = MLP(σ) + class", C, "s1", 0.6]].forEach(([t, v, tone, a], k) => { const u = g.seg(p, a, a + 0.3), x = x0 + k * (w + 20);
+          g.text(x + w / 2, 26, t, { size: 12, bold: true, alpha: u, max: w }); g.ctx.save(); g.ctx.globalAlpha = u; vbar(g, x, y0, w, h, v, { tone }); g.ctx.restore(); });
+        g.text(x0 + 2 * (w + 20) - 10, y0 + h / 2, "+", { size: 18, bold: true, alpha: g.seg(p, 0.55, 0.65) }); } },
+    { how: 3, title: "Inside a block: every tile looks at every tile", dur: 4.5,
+      text: `Self-attention lets each token gather information from all ${n} tokens. The marked patch on the ring's outline (block 2) gives the other outline patches on average ${RAT.toFixed(1)} times as much attention as empty ones: that is how a tile learns where the rest of the circle is.`,
+      draw(g, p) { const s = sz(g), x0 = 20, y0 = 30, x1 = x0 + s + 40, mx = Math.max(...ATT), u = g.seg(p, 0.2, 0.7);
+        cap(g, x0 + s / 2, 14, "noisy input"); img(g, x0, y0, s, X, { grid: true, hl: Q }); cap(g, x1 + s / 2, 14, "attention of the marked patch, block 2");
+        const c = s / g6; for (let i = 0; i < n; i++) g.box(x1 + (i % g6) * c + 0.5, y0 + Math.floor(i / g6) * c + 0.5, c - 1, c - 1, { fill: "s2", stroke: "surface", r: 1, lw: 0.5, alpha: 0.06 + 0.94 * u * (ATT[i] / mx) });
+        g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.4; g.ctx.strokeRect(x1 + (Q % g6) * c + 1, y0 + Math.floor(Q / g6) * c + 1, c - 2, c - 2); g.ctx.restore();
+        const top = L.range(n).sort((a, b) => ATT[b] - ATT[a]).slice(0, 4), tx = x1 + s + 20; if (tx < g.W - 90) { g.text(tx, y0 + 10, "largest weights", { size: 11.5, bold: true, align: "left" }); top.forEach((j, k) => g.text(tx, y0 + 32 + k * 20, `patch ${j + 1}: ${ATT[j].toFixed(3)}`, { size: 11.5, align: "left", mono: true, alpha: u })); g.text(tx, y0 + 122, `uniform: ${(1 / n).toFixed(3)}`, { size: 11.5, align: "left", color: "ink2", alpha: u }); } } },
+    { how: 3, title: "adaLN-Zero: c sets scale, shift and gate", dur: 4.5,
+      text: `In each of the ${DEPTH} blocks, c is mapped to six vectors: scale and shift of the normalised tokens and a gate α for the attention, the same three for the MLP. The output added to each token is α × (its update). All gates started at 0, so before training every block did nothing.`,
+      draw(g, p) { const x0 = 92, w = g.W - x0 - 16, rh = (g.H - 40) / DEPTH, names = ["scale", "shift", "gate α"];
+        g.text(x0 + w / 4, 14, "attention dials", { size: 11.5, bold: true, color: "ink2" }); g.text(x0 + (3 * w) / 4, 14, "MLP dials", { size: 11.5, bold: true, color: "ink2" });
+        DIAL.forEach((Dl, b) => { const y = 28 + b * rh, u = g.seg(p, b * 0.25, b * 0.25 + 0.35); g.text(12, y + rh / 2, `block ${b + 1}`, { size: 12, bold: true, align: "left" });
+          [0, 1, 2, 3, 4, 5].forEach((k) => { const cx = x0 + (k < 3 ? 0 : w / 2) + (k % 3) * (w / 6), val = meanAbs(Dl[k]), bw = w / 6 - 12, hh = rh - 30;
+            g.box(cx + 4, y + 6 + hh * (1 - Math.min(1, val / 1.2) * u), bw, hh * Math.min(1, val / 1.2) * u, { tone: k % 3 === 2 ? "s2" : "s7", r: 3 });
+            g.text(cx + 4 + bw / 2, y + rh - 14, `${names[k % 3]} ${val.toFixed(2)}`, { size: 10.5, color: "ink2", max: bw + 8 }); }); }); } },
+    { how: 4, title: "Tokens back to patches: the denoised picture", dur: 4,
+      text: `A last dial-controlled layer maps each token back to 4 pixel values, and the patches are put back in place. Mixed with the input in the usual diffusion way, this gives the clean-picture guess. Its error is ${f2(err(Y))}, against ${f2(err(X))} for the noisy input.`,
+      draw(g, p) { const s = Math.min(g.H - 50, (g.W - 80) / 3), y0 = 30, xs = [16, 16 + s + 24, 16 + 2 * (s + 24)];
+        [["noisy input", X, 0], ["denoised by the DiT", Y, 0.3], ["clean picture", X0, 0.6]].forEach(([t, v, a], k) => { const u = g.seg(p, a, a + 0.3); cap(g, xs[k] + s / 2, 14, t); img(g, xs[k], y0, s, v, { alpha: Math.max(0.15, u), grid: k === 1 && u < 1 }); });
+        g.text(xs[1] + s / 2, y0 + s + 14, `error ${f2(err(Y))}`, { size: 12, bold: true, alpha: g.seg(p, 0.4, 0.6) }); g.text(xs[0] + s / 2, y0 + s + 14, `error ${f2(err(X))}`, { size: 12, alpha: g.seg(p, 0.1, 0.3) }); } },
+    { how: 4, title: "Sampling repeats the pass 18 times", dur: 6,
+      text: "Generation starts from pure noise. At each of the lab's 18 noise levels the DiT is run twice (with the class and without, guidance weight 2) and a DDIM step is taken. A ring appears out of the noise; this is our own noise draw. Computed when you reach this step.",
+      draw(g, p) { GEN ??= genTrace(); const k = Math.min(STEPS, Math.floor(g.seg(p, 0, 0.9) * (STEPS + 1))), s = Math.min(g.H - 50, g.W * 0.4), x0 = 20, y0 = 30, sc = Math.hypot(SIG[k], SD) / SD;
+        cap(g, x0 + s / 2, 14, `step ${k} of ${STEPS}`); img(g, x0, y0, s, GEN[k], { k: sc });
+        const x1 = x0 + s + 30, w = g.W - x1 - 16, th = Math.min(46, w / 6 - 4); g.text(x1, 20, `σ = ${SIG[k] < 1 ? SIG[k].toFixed(2) : SIG[k].toFixed(1)}`, { size: 13, bold: true, align: "left" });
+        [0, 3, 6, 9, 12, 18].forEach((q, j) => { if (q > k) return; const xx = x1 + j * (th + 4); img(g, xx, 44, th, GEN[q], { k: Math.hypot(SIG[q], SD) / SD }); g.text(xx + th / 2, 44 + th + 9, String(q), { size: 10.5, color: "ink2" }); });
+        g.wrap(x1, 44 + th + 30, `${2 * k} network passes so far`, w, { size: 12, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a Diffusion Transformer run: patches in, a cleaner picture out", steps, height: (w) => Math.max(290, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

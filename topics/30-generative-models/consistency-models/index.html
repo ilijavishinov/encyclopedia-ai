@@ -111,5 +111,90 @@ function draw() {
   L.readout("#ro", { "distance to the data (W₁)": L.fmt(w1(x), 3), [`diffusion (DDIM), ${ui.v.k} step${ui.v.k > 1 ? "s" : ""}`]: L.fmt(w1(y), 3), "samples between the peaks": L.pct(between(x), 1), "training": trained ? "converged" : `sweep ${sweeps}` });
 }
 solve(); draw();
+// ---- mechanism flow: ODE paths, the function f, the neighbour rule, training sweeps, one jump, extra jumps ----
+(() => {
+  const N = 40, SG = levels(N), LO = Math.log10(SMIN), HI = Math.log10(SMAX), ROWS = 60, LG = SG.map(Math.log10);
+  const solveT = (kind) => { const T = [boundary()]; for (let n = 1; n <= N; n++) T.push(Float64Array.from(U, (u) => target(kind, u * unit(SG[n]), SG[n], SG[n - 1], T[n - 1]))); return T; };
+  const FT = solveT("cd");                                                       // the lab's default: distillation, 40 levels (a few ms)
+  const HP = PATHS[14], hpAt = (s) => { let b = 0; HP.forEach((q, i) => { if (Math.abs(Math.log(q[0] / s)) < Math.abs(Math.log(HP[b][0] / s))) b = i; }); return HP[b]; }, END = HP[HP.length - 1][1];
+  const MARK = [8, 2, 0.4].map((s) => hpAt(s));
+  // one training pair at the level nearest σ = 1
+  const n1 = L.argmin(SG.map((s) => Math.abs(Math.log(s)))) + 1, s1 = SG[n1], s0 = SG[n1 - 1], xa = hpAt(s1)[1] + 0.25 * unit(s1), ga = denoise(xa, s1), xb = ga + (s0 / s1) * (xa - ga), tgt = look(FT[n1 - 1], s0, xb), before = 0.3 * xa / unit(s1);
+  // training from scratch: computed only when the reader reaches that step
+  let SNAP = null; const SW = [0, 6, 15, 30, 60];
+  const train = () => { let T = SG.map((s, n) => (n ? Float64Array.from(U, (u) => u * 0.3) : boundary())), k = 0; const out = [];
+    for (; k <= 400; k++) { if (SW.includes(k)) out.push({ k, T }); const G = T.map((f, n) => (n ? f.map((v, j) => v + 0.35 * (target("cd", U[j] * unit(SG[n]), SG[n], SG[n - 1], T[n - 1]) - v)) : f));
+      let ch = 0; G.forEach((q, n) => { if (n) for (let j = 0; j < J; j += 8) ch = Math.max(ch, Math.abs(q[j] - T[n][j])); }); T = G; if (k > 60 && ch < 2e-3) break; }
+    out.push({ k: k + 1, T }); return out; };
+  // samples: one jump from σ_max with the trained table
+  const R5 = L.Random(5), ONE = L.range(M).map(() => { const z = R5.n(0, unit(SMAX)); return [z, look(FT[N], SMAX, z)]; }), W1c = w1(ONE.map((q) => q[1])), W1d = w1(ddimSamples(1));
+  let CT = null; const TA = [3, 1, 0.4];
+  const multi = () => { const T = solveT("ct"), R = L.Random(5), xs = L.range(M).map(() => look(T[N], SMAX, R.n(0, unit(SMAX)))), w = [w1(xs)], R2 = L.Random(8);
+    let z = R2.n(0, unit(SMAX)), x = look(T[N], SMAX, z); const tr = [{ s: SMAX, u: z / unit(SMAX), x }];
+    TA.forEach((t) => { const n = L.argmin(SG.map((s) => Math.abs(Math.log(s / t)))); for (let i = 0; i < M; i++) xs[i] = look(T[n], SG[n], xs[i] + SG[n] * R.n()); w.push(w1(xs)); const y = x + SG[n] * R2.n(); tr.push({ s: SG[n], u: y / unit(SG[n]), from: x }); x = look(T[n], SG[n], y); tr[tr.length - 1].x = x; });
+    return { w, tr }; };
+  // drawing: the map of f over (noise level, position)
+  const V = (g) => { const x0 = 44, w = g.W * 0.6 - 44, y0 = 14, h = g.H - 44; return { x0, y0, w, h, rx: x0 + w + 18, X: (s) => x0 + ((Math.log10(s) - LO) / (HI - LO)) * w, Y: (u) => y0 + ((3 - u) / 6) * h }; };
+  const ccache = new Map();
+  const colours = (T, key) => { const k = key + (L.isDark() ? "d" : "l"); if (!ccache.has(k)) { const sf = L.hex2rgb(L.col("surface")); ccache.set(k, T.map((f) => L.range(ROWS).map((r) => L.rgbStr(L.mix(sf, L.div(L.clamp(look(f, 0, 3 - (6 * (r + 0.5)) / ROWS) / 1.5, -1, 1)), 0.75))))); } return ccache.get(k); };
+  const heat = (g, v, T, key, { upto = N, alpha = 1 } = {}) => { const C = colours(T, key), ctx = g.ctx; ctx.save(); ctx.globalAlpha = alpha;
+    for (let n = 0; n <= upto; n++) { const a = n ? (LG[n - 1] + LG[n]) / 2 : LO, b = n < N ? (LG[n] + LG[n + 1]) / 2 : HI, xa = v.x0 + ((a - LO) / (HI - LO)) * v.w, xb = v.x0 + ((b - LO) / (HI - LO)) * v.w;
+      for (let r = 0; r < ROWS; r++) { ctx.fillStyle = C[n][r]; ctx.fillRect(xa, v.y0 + (r * v.h) / ROWS, xb - xa + 0.6, v.h / ROWS + 0.6); } } ctx.restore(); };
+  const frame = (g, v) => { g.box(v.x0, v.y0, v.w, v.h, { fill: "surface", stroke: "axis", r: 2, lw: 1, alpha: 1 }); };
+  const axes = (g, v) => { g.ctx.save(); g.ctx.strokeStyle = g.c("axis"); g.ctx.lineWidth = 1; g.ctx.strokeRect(v.x0, v.y0, v.w, v.h); g.ctx.restore();
+    [0.01, 0.1, 1, 10].forEach((s) => g.text(v.X(s), v.y0 + v.h + 11, String(s), { size: 10.5, color: "ink2" })); g.text(v.x0 + v.w / 2, v.y0 + v.h + 25, "noise level σ  (data on the left, pure noise on the right)", { size: 10.5, color: "ink2", max: v.w });
+    [-2, 0, 2].forEach((u) => g.text(v.x0 - 6, v.Y(u), String(u), { size: 10.5, color: "ink2", align: "right" })); };
+  const path = (g, v, p, { color = "ink", lw = 1, alpha = 0.6, upto = 1 } = {}) => { const k = Math.max(2, Math.round(p.length * upto)); g.ctx.save(); g.rrect(v.x0, v.y0, v.w, v.h, 0); g.ctx.clip(); g.line(p.slice(0, k).map((q) => [v.X(q[0]), v.Y(q[1] / unit(q[0]))]), { color, lw, alpha }); g.ctx.restore(); };
+  const f2 = (x) => x.toFixed(2);
+
+  const steps = [
+    { how: 0, title: "Every noise point has a path to one clean point", dur: 4,
+      text: "The lab's data are three peaks in one dimension. Running the deterministic diffusion ODE from pure noise (σ = 40, right edge) down to σ = 0.01 (left edge) gives each starting point one path and one end. 22 exact paths are drawn; one is highlighted.",
+      draw(g, p) { const v = V(g); frame(g, v); const u = g.seg(p, 0, 0.85); PATHS.forEach((q) => path(g, v, q, { upto: u })); path(g, v, HP, { color: "s4", lw: 2.6, alpha: 1, upto: u }); axes(g, v);
+        g.wrap(v.rx, 24, "Paths start spread out at high noise and squeeze into the three peaks at low noise.", g.W - v.rx - 10, { size: 12, color: "ink2", maxLines: 5 });
+        if (u > 0.98) g.text(v.rx, 110, `highlighted path ends at x = ${f2(END)}`, { size: 12, align: "left", bold: true, max: g.W - v.rx - 10 }); } },
+    { how: 1, title: "f(x, σ) = the end of the path through x", dur: 4,
+      text: `The consistency function gives every point of a path the same answer, the path's end. On the orange path, three points at σ = 8, 2 and 0.4 all map to ${f2(END)}. At the lowest level the answer is known: $f(x, \\sigma_{\\min}) = x$ (the coloured left edge).`,
+      draw(g, p) { const v = V(g); frame(g, v); heat(g, v, FT, "ft", { upto: 0 }); PATHS.forEach((q) => path(g, v, q, { alpha: 0.25 })); path(g, v, HP, { color: "s4", lw: 2.6, alpha: 1 }); axes(g, v);
+        const E = [v.X(SMIN), v.Y(END)];
+        MARK.forEach((q, k) => { const P = [v.X(q[0]), v.Y(q[1] / unit(q[0]))], a = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k); g.dot(...P, 5, { tone: "s4", stroke: "ink", alpha: Math.max(0.3, a) }); g.arrow(...P, ...E, { p: a, color: "ink", bend: -0.15, alpha: 0.8 });
+          g.text(v.rx, 30 + 24 * k, `σ = ${q[0] < 1 ? q[0].toFixed(1) : Math.round(q[0])}:  f = ${f2(END)}`, { size: 12.5, align: "left", mono: true, alpha: a }); });
+        g.wrap(v.rx, 116, "colour = the answer f (blue low, red high); only the left edge is known before training", g.W - v.rx - 10, { size: 12, color: "ink2", maxLines: 4, alpha: g.seg(p, 0.75, 0.95) }); } },
+    { how: 2, title: "Train: a point must agree with its neighbour", dur: 5,
+      text: `Take x at level ${n1} (σ = ${f2(s1)}). One teacher step along its path reaches x' at the next lower level (σ = ${f2(s0)}). The frozen copy of the network answers ${f2(tgt)} there; that becomes the target for $f(x, ${f2(s1)})$. Untrained, it said ${f2(before)}.`,
+      draw(g, p) { const v = V(g); frame(g, v); heat(g, v, FT, "ft", { upto: n1 - 1, alpha: 0.9 }); PATHS.forEach((q) => path(g, v, q, { alpha: 0.25 })); axes(g, v);
+        const A = [v.X(s1), v.Y(xa / unit(s1))], Bp = [v.X(s0), v.Y(xb / unit(s0))];
+        g.dot(...A, 6, { tone: "s3", stroke: "ink" }); g.text(A[0] + 10, A[1] - 12, "x", { size: 13, bold: true, align: "left" });
+        g.arrow(...A, ...Bp, { p: g.seg(p, 0.15, 0.4), color: "ink", lw: 2 }); g.dot(...Bp, 5, { tone: "ink", alpha: g.seg(p, 0.35, 0.45) }); g.text(Bp[0] - 12, Bp[1] + 16, "x'", { size: 13, bold: true, alpha: g.seg(p, 0.35, 0.45) });
+        const x = v.rx, w = g.W - x - 10; [[`x = ${f2(xa)}  at σ = ${f2(s1)}`, 0.05], [`teacher step → x' = ${f2(xb)}`, 0.35], [`frozen f(x', ${f2(s0)}) = ${f2(tgt)}`, 0.55], [`target for f(x, ${f2(s1)}): ${f2(tgt)}`, 0.75]].forEach(([s, a], k) =>
+          g.text(x, 30 + 26 * k, s, { size: 12, align: "left", mono: true, bold: k === 3, alpha: g.seg(p, a, a + 0.15), max: w }));
+        g.wrap(x, 150, "The loss pulls the noisier answer towards the cleaner one. The cleaner side's weights are held fixed.", w, { size: 12, color: "ink2", maxLines: 5, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "Repeat: the answers spread from data to noise", dur: 6,
+      text: "All levels are trained together (each step moves the answer 35% towards its target). At first only the left edge is right; the correct colours creep to the right one level after another. When they arrive, each path runs through a single colour. Computed when you reach this step.",
+      draw(g, p) { const v = V(g); SNAP ??= train(); const k = Math.min(SNAP.length - 1, Math.floor(g.seg(p, 0, 0.9) * SNAP.length)), S = SNAP[k];
+        frame(g, v); heat(g, v, S.T, "snap" + k); PATHS.forEach((q) => path(g, v, q, { alpha: 0.45 })); axes(g, v);
+        g.text(v.rx, 30, `after ${S.k} sweep${S.k === 1 ? "" : "s"}`, { size: 13.5, bold: true, align: "left" }); g.text(v.rx, 54, k === SNAP.length - 1 ? "converged" : "still learning", { size: 12, align: "left", color: "ink2" });
+        g.wrap(v.rx, 84, "A path that changes colour from left to right means: not yet self-consistent.", g.W - v.rx - 10, { size: 12, color: "ink2", maxLines: 5 }); } },
+    { how: 3, title: "Generate: draw noise, evaluate f once", dur: 4.5,
+      text: `Each sample is one evaluation: start at σ = 40 and read off $f$. On 3000 samples the distance to the data is W₁ = ${W1c.toFixed(3)}. A diffusion model with a single step can only answer the average of all data (W₁ = ${W1d.toFixed(2)}).`,
+      draw(g, p) { const v = V(g); frame(g, v); heat(g, v, FT, "ft", { alpha: 0.5 }); axes(g, v);
+        const sh = ONE.slice(0, 14), u = g.seg(p, 0.05, 0.5);
+        sh.forEach(([z, x], k) => { const a = [v.X(SMAX) - 2, v.Y(z / unit(SMAX))], b = [v.X(SMIN) + 2, v.Y(x)]; g.dot(...a, 3.5, { tone: "ink" }); if (u > 0) { g.arrow(...a, ...b, { p: u, color: "ink", lw: 1, alpha: 0.55 }); g.dot(...b, 3.5, { tone: "s1", alpha: u }); } });
+        const x0 = v.rx, w = g.W - x0 - 10, y0 = 30, h = v.h - 40, H = L.histogram(ONE.map((q) => q[1]), -2.5, 2.5, 40), mx = Math.max(...H.counts), a = g.seg(p, 0.5, 0.9);
+        g.text(x0, v.y0 + 6, "3000 samples, same x scale", { size: 11.5, align: "left", color: "ink2", alpha: a });
+        H.counts.forEach((c, k) => { const ya = v.Y(H.centers[k] + H.width / 2), yb = v.Y(H.centers[k] - H.width / 2); g.box(x0, ya, (c / mx) * w * 0.9, yb - ya - 0.5, { fill: "s1", stroke: "s1", r: 0, lw: 0.5, alpha: a }); }); } },
+    { how: 4, title: "Optional: add noise back and jump again", dur: 5,
+      text: "Trained from data alone (no teacher), one jump leaves some samples between the peaks. Adding noise back at σ = 3, 1 and 0.4 and jumping again each time repairs most of it: the lab's 4-step sampler with consistency training. Computed when you reach this step.",
+      draw(g, p) { const v = V(g); CT ??= multi(); frame(g, v); heat(g, v, FT, "ft", { alpha: 0.35 }); axes(g, v);
+        const T = CT.tr, k = Math.min(T.length - 1, Math.floor(g.seg(p, 0, 0.85) * T.length));
+        T.slice(0, k + 1).forEach((q, i) => { const a = [v.X(q.s), v.Y(q.u)], b = [v.X(SMIN) + 2, v.Y(q.x)];
+          if (i) { const f = [v.X(SMIN) + 2, v.Y(q.from)]; g.arrow(...f, ...a, { color: "s4", lw: 1.6, dash: [4, 3], bend: 0.2 }); }
+          g.dot(...a, 4.5, { tone: i ? "s4" : "ink" }); g.arrow(...a, ...b, { color: "ink", lw: 1.4, alpha: i === k ? 1 : 0.45 }); g.dot(...b, 4.5, { tone: "s1" }); });
+        const x = v.rx, w = g.W - x - 10; g.text(x, 26, "W₁ after each jump", { size: 12, bold: true, align: "left" });
+        CT.w.slice(0, k + 1).forEach((q, i) => g.text(x, 52 + 24 * i, `${i + 1} jump${i ? "s" : ""}: ${q.toFixed(3)}`, { size: 12.5, align: "left", mono: true }));
+        g.wrap(x, 160, "dashed: noise put back; solid: one evaluation of f", w, { size: 12, color: "ink2", maxLines: 3 }); } },
+  ];
+  L.flow({ title: "Watch a consistency model learn and sample: one jump from noise to data", steps, height: (w) => Math.max(300, Math.min(370, w * 0.55)) });
+})();
 </script>
 </body></html>
