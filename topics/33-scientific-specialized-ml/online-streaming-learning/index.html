@@ -115,5 +115,137 @@ function draw() {
   L.readout("#ro", { "2nd half, frozen model": after(0), "2nd half, linear model": after(1), "2nd half, Hoeffding tree": after(2), "leaves of the tree now": sn.leaves, "numbers stored by the tree": sn.leaves * BINS * 4, "first split after": S.splits.length ? S.splits[0].n + " examples" : "–", ...(ui.v.drift === "sudden" && ui.v.detect ? { "change noticed after": al ? al - CH + " examples" : "never" } : {}) });
 }
 run(); draw();
+// ---- mechanism flow: one stream, test-then-train, Hoeffding split test, DDM alarm and restart (the lab's first stream, default knobs) ----
+(() => {
+  const tr = ([x, y], t) => (t >= CH ? (x > 0.75 ? 0 : y > 0.45 ? 1 : 0) : x > 0.35 ? (y > 0.3 ? 1 : 0) : y > 0.75 ? 1 : 0);
+  const delta = 1e-6, SN = [229, 299, 999, 5999, 6999, N - 1];
+  function sim(detect) {
+    const R = L.Random(1), X = [], Y = [], P = [], dd = new Array(N).fill(null), alarms = [], snap = {}; let tree = leaf([0, 0, 1, 1]), n = 0, err = 0, pm = 9, sm = 9;
+    for (let t = 0; t < N; t++) {
+      const x = [R.u(), R.u()], c = tr(x, t), y = R.u() < NOISE ? 1 - c : c, pt = hPred(tree, x);
+      X.push(x); Y.push(y); P.push(pt); hLearn(tree, x, y, delta, [], t);
+      n++; err += pt === y ? 0 : 1; const p = err / n, s = Math.sqrt((p * (1 - p)) / n); if (n > 200 && p + s < pm + sm) { pm = p; sm = s; }
+      if (n > 300) dd[t] = [p + s, pm + 3 * sm, n];
+      if (detect && n > 300 && p + s > pm + 3 * sm) { alarms.push(t); snap.old = clone(tree); tree = leaf([0, 0, 1, 1]); n = err = 0; pm = sm = 9; }
+      if (SN.includes(t)) snap[t] = clone(tree);
+    }
+    return { X, Y, P, dd, alarms, snap, acc2: L.mean(P.slice(CH).map((v, i) => (v === Y[CH + i] ? 1 : 0))) };
+  }
+  const A = sim(true), B = sim(false), AL = A.alarms.find((a) => a >= CH) ?? N - 1, nL = (T) => leaves(T);
+  const rec = (t) => { let s = 0, k = 0; for (let i = Math.max(0, t - WIN + 1); i <= t; i++) { s += A.P[i] === A.Y[i] ? 1 : 0; k++; } return s / k; };
+  const rootAt = (m) => { const l = leaf([0, 0, 1, 1]); for (let i = 0; i < m; i++) { const y = A.Y[i]; l.c[y]++; l.n++; for (const f of [0, 1]) l.h[f][L.clamp(Math.floor(A.X[i][f] * BINS), 0, BINS - 1)][y]++; } return l; };
+  const CK = [50, 100, 150, 200].map((m) => { const l = rootAt(m), [a, b] = gains(l); return { m, a, b, eps: Math.sqrt(Math.log(1 / delta) / (2 * m)) }; });
+  const SP = CK.find((c) => c.a.g - c.b.g > c.eps) || CK[3], fn = (f) => "feature " + (f + 1), f2 = (v) => v.toFixed(2);
+  const pseudo = (m) => { const l = rootAt(m); return { n: l.n, c: l.c, p: 0.5, box: [0, 0, 1, 1] }; };
+  const tone = (y) => (y ? "s2" : "s1"), cls = (y) => (y ? "B" : "A");
+  const BEFORE = [[0, 0.75], [0.35, 0.75], [0.35, 0.3], [1, 0.3]], AFTER = [[0, 0.45], [0.75, 0.45], [0.75, 1]];
+  function sq(g, x0, y0, s, T, { after = false, title, sub, pts = [], cand = null, alpha = 1 } = {}) {
+    const X_ = (u) => x0 + u * s, Y_ = (v) => y0 + (1 - v) * s, ctx = g.ctx;
+    ctx.save(); ctx.globalAlpha = alpha;
+    ctx.fillStyle = g.c("surface"); ctx.fillRect(x0, y0, s, s);
+    const walk = (nd) => { if (nd.f === undefined) { const [a, b, c, d] = nd.box, pr = (nd.n > 5 ? nd.c[1] / nd.n : nd.p) > 0.5 ? 1 : 0; ctx.fillStyle = g.a(tone(pr), L.isDark() ? 0.32 : 0.2); ctx.fillRect(X_(a), Y_(d), (c - a) * s, (d - b) * s); return; } walk(nd.l); walk(nd.r); };
+    walk(T); ctx.restore();
+    const cuts = (nd) => { if (nd.f === undefined) return; const [a, b, c, d] = nd.box; g.line(nd.f === 0 ? [[X_(nd.v), Y_(b)], [X_(nd.v), Y_(d)]] : [[X_(a), Y_(nd.v)], [X_(c), Y_(nd.v)]], { color: "s3", lw: 2.2, alpha }); cuts(nd.l); cuts(nd.r); };
+    cuts(T);
+    if (cand) g.line(cand.f === 0 ? [[X_(cand.v), Y_(0)], [X_(cand.v), Y_(1)]] : [[X_(0), Y_(cand.v)], [X_(1), Y_(cand.v)]], { color: "s3", lw: 2, dash: [5, 4], alpha });
+    g.line((after ? AFTER : BEFORE).map(([u, v]) => [X_(u), Y_(v)]), { color: "ink", lw: 2, alpha: alpha * 0.85 });
+    pts.forEach(([x, y, a, miss]) => { g.dot(X_(x[0]), Y_(x[1]), 3.3, { tone: tone(y), alpha: a * alpha, stroke: "surface", lw: 0.8 }); if (miss) g.ring(X_(x[0]), Y_(x[1]), 6, { tone: "bad", alpha: a * alpha, lw: 1.6 }); });
+    g.line([[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]], { color: "axis", lw: 1, close: true, alpha });
+    if (title) g.text(x0 + s / 2, y0 - 22, title, { size: 12, bold: true, alpha, max: s + 30 });
+    if (sub) g.text(x0 + s / 2, y0 - 8, sub, { size: 11, color: "ink2", alpha, max: s + 30 });
+    return { X_, Y_ };
+  }
+  const lay = (g) => { const s = Math.min(g.H - 62, g.W * 0.44); return { s, x0: 14, y0: 44, rx: 14 + s + 26 }; };
+  const steps = [
+    { how: 0, title: "Predict first, then look at the label", dur: 4.5,
+      text: "Example after example arrives. The tree must guess before it sees the label, and every guess is scored. At the very start it is a single empty leaf that guesses A, later the majority so far. The black line is the true border, which the tree does not know.",
+      draw(g, p) {
+        const { s, x0, y0, rx } = lay(g), k = Math.min(8, Math.floor(g.seg(p, 0, 0.92) * 8) + 1), cw = (g.W - rx - 6) / 6;
+        sq(g, x0, y0, s, pseudo(Math.max(0, k - 1)), { title: "the tree: one leaf", sub: "shade = what it predicts", pts: L.range(k).map((i) => [A.X[i], A.Y[i], i === k - 1 ? 1 : 0.6, A.P[i] !== A.Y[i]]) });
+        ["#", "feat. 1", "feat. 2", "guess", "label", ""].forEach((h, c) => g.text(rx + (c + 0.5) * cw, y0 - 8, h, { size: 11, color: "ink2", bold: true }));
+        const rh = Math.min(26, (g.H - y0 - 40) / 8);
+        for (let i = 0; i < k; i++) { const y = y0 + 8 + i * rh, ok = A.P[i] === A.Y[i], u = i === k - 1 ? g.seg((p * 8) % 1 || 1, 0.2, 0.7) : 1;
+          if (i === k - 1) g.box(rx, y - rh / 2 + 1, g.W - rx - 6, rh - 2, { tone: "accent", r: 5, lw: 1 });
+          g.text(rx + 0.5 * cw, y, String(i + 1), { size: 11.5, mono: true });
+          g.text(rx + 1.5 * cw, y, f2(A.X[i][0]), { size: 11.5, mono: true }); g.text(rx + 2.5 * cw, y, f2(A.X[i][1]), { size: 11.5, mono: true });
+          g.dot(rx + 3.5 * cw - 9, y, 4.5, { tone: tone(A.P[i]) }); g.text(rx + 3.5 * cw + 3, y, cls(A.P[i]), { size: 12, bold: true });
+          g.dot(rx + 4.5 * cw - 9, y, 4.5, { tone: tone(A.Y[i]), alpha: u }); g.text(rx + 4.5 * cw + 3, y, cls(A.Y[i]), { size: 12, bold: true, alpha: u });
+          g.text(rx + 5.5 * cw, y, ok ? "✓" : "✗", { size: 14, bold: true, color: ok ? "good" : "bad", alpha: u }); }
+        const right = L.range(k).filter((i) => A.P[i] === A.Y[i]).length;
+        g.text(rx, y0 + 8 + 8 * rh + 8, `score so far: ${right} of ${k} right`, { size: 12.5, bold: true, align: "left" });
+      } },
+    { how: 1, title: "Learn from it, then throw it away", dur: 4.5,
+      text: "After the guess, the leaf adds the example to its counts: one tally per class in one of 16 bins of each feature. Then the example is dropped. After 200 examples the leaf still holds just $2\\times16\\times2=64$ numbers, never the examples themselves.",
+      draw(g, p) {
+        const { s, x0, y0, rx } = lay(g), m = Math.round(g.lerp(8, 200, g.seg(p, 0, 0.9))), l = rootAt(m), last = m - 1;
+        sq(g, x0, y0, s, pseudo(m), { title: `the leaf after ${m} examples`, sub: "only the last few are still drawn", pts: L.range(Math.max(0, m - 14), m).map((i) => [A.X[i], A.Y[i], (i - (m - 14)) / 14]) });
+        const pw = g.W - rx - 10, ph = (g.H - y0 - 80) / 2, top = rootAt(200), mx = Math.max(...[0, 1].flatMap((f) => top.h[f].map((b) => b[0] + b[1])));
+        [0, 1].forEach((f) => { const y = y0 + f * (ph + 34), bw = pw / BINS, hb = L.clamp(Math.floor(A.X[last][f] * BINS), 0, BINS - 1);
+          g.text(rx, y - 8, `counts of ${fn(f)} (16 bins)`, { size: 11.5, bold: true, align: "left" });
+          l.h[f].forEach(([a, b], k) => { const ha = (a / mx) * ph, hb2 = (b / mx) * ph, x = rx + k * bw;
+            g.ctx.fillStyle = g.c("s1"); g.ctx.fillRect(x + 1, y + ph - ha, bw - 2, ha); g.ctx.fillStyle = g.c("s2"); g.ctx.fillRect(x + 1, y + ph - ha - hb2, bw - 2, hb2);
+            if (k === hb) g.ring(x + bw / 2, y + ph - ha - hb2 - 7, 4, { tone: "ink", lw: 1.5 }); });
+          g.line([[rx, y + ph], [rx + pw, y + ph]], { color: "axis", lw: 1 });
+          ["0", "0.5", "1"].forEach((t, q) => g.text(rx + (q * pw) / 2, y + ph + 10, t, { size: 10.5, color: "ink2", align: q === 0 ? "left" : q === 2 ? "right" : "center" })); });
+        g.text(rx, g.H - 14, `kept: A ${l.c[0]}, B ${l.c[1]} → 64 numbers, 0 examples`, { size: 12, bold: true, align: "left", max: pw });
+      } },
+    { how: 2, title: "Split only when the lead beats the Hoeffding bound", dur: 5,
+      text: `Every 50 examples the leaf finds the best cut of each feature from its counts and compares the two gains. With $\\delta=10^{-6}$ the error bar is $\\varepsilon=\\sqrt{\\ln(1/\\delta)/2n}$. At $n=${SP.m}$ the lead ${f2(SP.a.g - SP.b.g)} first exceeds $\\varepsilon=${f2(SP.eps)}$: the leaf splits at ${fn(SP.a.f)} = ${f2(SP.a.v)}, for good.`,
+      draw(g, p) {
+        const { s, x0, y0, rx } = lay(g), k = Math.min(CK.length - 1, Math.floor(g.seg(p, 0, 0.8) * CK.length)), c = CK[k], done = c === SP && p > 0.85;
+        sq(g, x0, y0, s, done ? A.snap[229] : pseudo(c.m), { title: done ? "split! two leaves" : `check at n = ${c.m}`, sub: done ? "shaded after 30 more examples" : "dashed: best cut so far", cand: done ? null : c.a });
+        const pw = g.W - rx - 10, ch = g.H - y0 - 120, mx = 0.45, bw = pw / CK.length, yb = y0 + ch, Yv = (v) => yb - (v / mx) * ch;
+        g.text(rx, y0 - 8, "lead G(best) − G(other feature)  vs  ε", { size: 11.5, bold: true, align: "left", max: pw });
+        CK.forEach((q, i) => { if (i > k) return; const x = rx + i * bw, lead = q.a.g - q.b.g, win = lead > q.eps;
+          g.box(x + bw * 0.22, Yv(lead), bw * 0.56, yb - Yv(lead), { tone: win ? "good" : "s3", r: 3 });
+          g.line([[x + bw * 0.1, Yv(q.eps)], [x + bw * 0.9, Yv(q.eps)]], { color: "ink", lw: 2.2 });
+          g.text(x + bw / 2, yb - 10, f2(lead), { size: 11, bold: true });
+          g.text(x + bw * (q.eps < lead ? 0.5 : 0.9), Yv(q.eps) + (q.eps < lead ? 11 : -8), "ε " + f2(q.eps), { size: 10.5, color: q.eps < lead ? "ink" : "ink2", align: q.eps < lead ? "center" : "right" });
+          g.text(x + bw / 2, yb + 11, "n=" + q.m, { size: 11, color: "ink2" }); });
+        g.line([[rx, yb], [rx + pw, yb]], { color: "axis", lw: 1 });
+        const ty = yb + 32;
+        g.text(rx, ty, `best: ${fn(c.a.f)} < ${f2(c.a.v)}, G = ${f2(c.a.g)}`, { size: 11.5, align: "left", max: pw });
+        g.text(rx, ty + 18, `other: ${fn(c.b.f)} < ${c.b.v == null ? "–" : f2(c.b.v)}, G = ${f2(c.b.g)}`, { size: 11.5, align: "left", max: pw });
+        const win = c.a.g - c.b.g > c.eps;
+        g.text(rx, ty + 38, `lead ${f2(c.a.g - c.b.g)} ${win ? ">" : "<"} ε = ${f2(c.eps)} → ${win ? "split" : "wait"}`, { size: 12, bold: true, align: "left", color: win ? "good" : "ink", max: pw });
+      } },
+    { how: 2, title: "The same test runs in every new leaf", dur: 4,
+      text: `Each new leaf starts with empty counts and repeats the test on the examples that reach it. In this stream the tree has ${nL(A.snap[299])} leaves after 300 examples and ${nL(A.snap[999])} after 1,000, which already copy the true border. Then it stops splitting: no lead is clear enough.`,
+      draw(g, p) {
+        const ts = [299, 999, 5999], s = Math.min((g.W - 40) / 3 - 14, g.H - 70), gap = (g.W - 3 * s) / 4; const yq = Math.max(50, (g.H - s) / 2);
+        ts.forEach((t, i) => { const u = g.seg(p, i * 0.28, i * 0.28 + 0.3); if (u <= 0) return;
+          sq(g, gap + i * (s + gap), yq, s, A.snap[t], { title: `after ${(t + 1).toLocaleString("en")} examples`, sub: `${nL(A.snap[t])} leaves · last 400: ${L.pct(rec(t), 0)} right`, alpha: u }); });
+        g.text(g.W / 2, g.H - 10, "coloured lines: the tree's splits · black line: the true border (best possible: 90%)", { size: 11, color: "ink2", max: g.W - 10 });
+      } },
+    { how: 3, title: "The rule changes; the detector watches the error", dur: 5,
+      text: `At example 6,000 the true border jumps. The old tree keeps guessing by the old border, misses pile up (red rings) and its error rate $p_i$ rises. DDM raises the alarm when $p_i+s_i$ crosses $p_{\\min}+3s_{\\min}$, here ${(AL - CH).toLocaleString("en")} examples after the change.`,
+      draw(g, p) {
+        const { s, x0, y0 } = lay(g), t0 = CH - 1500, tc = Math.round(g.lerp(CH - 300, AL, g.seg(p, 0, 0.85)));
+        const from = Math.max(CH, tc - 200), pts = L.range(from, Math.max(from, tc + 1)).filter((i) => i >= CH).map((i) => [A.X[i], A.Y[i], 0.85, A.P[i] !== A.Y[i]]);
+        sq(g, x0, y0, s, A.snap.old, { after: tc >= CH, title: tc >= CH ? "old tree, new border" : "old tree, old border", sub: tc >= CH ? `examples ${(from + 1).toLocaleString("en")}–${(tc + 1).toLocaleString("en")}` : "before the change", pts });
+        const rx = lay(g).rx + 30, pw = g.W - rx - 10, ch = g.H - y0 - 70, seg = A.dd.slice(t0, AL + 1).filter(Boolean), lo = Math.min(...seg.map((d) => d[0])) - 0.004, hi = Math.max(...seg.map((d) => d[1])) + 0.006;
+        const Xp = (t) => rx + ((t - t0) / (AL + 60 - t0)) * pw, Yp = (v) => y0 + ch - ((v - lo) / (hi - lo)) * ch;
+        g.text(rx, y0 - 8, "error since the last restart", { size: 11.5, bold: true, align: "left" });
+        g.line([[rx, y0 + ch], [rx + pw, y0 + ch]], { color: "axis", lw: 1 }); g.line([[Xp(CH), y0], [Xp(CH), y0 + ch]], { color: "ink2", lw: 1.2, dash: [4, 3] });
+        g.text(Xp(CH) - 4, y0 + 8, "change", { size: 10.5, color: "ink2", align: "right" });
+        const line = (k) => L.range(t0, tc + 1).filter((t) => A.dd[t] && (t % 5 === 0 || t === tc)).map((t) => [Xp(t), Yp(A.dd[t][k])]);
+        g.line(line(1), { color: "s8", lw: 2, dash: [6, 3] }); g.line(line(0), { color: "ink", lw: 2 });
+        [[t0, (t0).toLocaleString("en")], [CH, "6,000"]].forEach(([t, lb]) => g.text(Xp(t), y0 + ch + 10, lb, { size: 10.5, color: "ink2" }));
+        [lo + 0.004, hi - 0.006].forEach((v) => g.text(rx - 3, Yp(v), L.pct(v, 1), { size: 10.5, color: "ink2", align: "right" }));
+        const d = A.dd[tc];
+        if (d) { g.text(rx, g.H - 34, `p + s = ${L.pct(d[0], 1)}`, { size: 12, bold: true, align: "left" }); g.text(rx + pw / 2, g.H - 34, `alarm line ${L.pct(d[1], 1)}`, { size: 12, bold: true, align: "left", color: "s8" }); }
+        if (p > 0.85) { g.arrow(Xp(AL), y0 + ch - 4, Xp(AL), Yp(A.dd[AL][0]) + 6, { color: "s8", lw: 2 }); g.text(rx, g.H - 14, `alarm at example ${(AL + 1).toLocaleString("en")}`, { size: 12, bold: true, align: "left", color: "s8" }); }
+      } },
+    { how: 4, title: "Alarm: throw the tree away and start a new one", dur: 4.5,
+      text: `The detector resets and a fresh one-leaf tree learns the new rule with the same Hoeffding test. Over the second half of this stream it is right ${L.pct(A.acc2, 1)} of the time; an old tree that kept learning without a restart reaches ${L.pct(B.acc2, 1)}. (The "Try this" numbers average 10 streams.)`,
+      draw(g, p) {
+        const T = [[A.snap.old, "old tree at the alarm", `${nL(A.snap.old)} leaves · last 400: ${L.pct(rec(AL), 0)}`], [A.snap[6999], "new tree at 7,000", `${nL(A.snap[6999])} leaves · last 400: ${L.pct(rec(6999), 0)}`], [A.snap[N - 1], "new tree at 12,000", `${nL(A.snap[N - 1])} leaves · last 400: ${L.pct(rec(N - 1), 0)}`]];
+        const s = Math.min((g.W - 40) / 3 - 14, g.H - 70), gap = (g.W - 3 * s) / 4, yq = Math.max(50, (g.H - s) / 2);
+        T.forEach(([tr0, ti, su], i) => { const u = g.seg(p, i * 0.28, i * 0.28 + 0.3); if (u <= 0) return; sq(g, gap + i * (s + gap), yq, s, tr0, { after: true, title: ti, sub: su, alpha: i === 0 ? 1 - 0.5 * g.seg(p, 0.3, 0.5) : u }); });
+        g.text(g.W / 2, g.H - 10, `second half: ${L.pct(A.acc2, 1)} with the restart, ${L.pct(B.acc2, 1)} without`, { size: 12, bold: true, alpha: g.seg(p, 0.85, 1) });
+      } },
+  ];
+  L.flow({ title: "Watch a streaming learner run: guess, count, split, notice the change, restart", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

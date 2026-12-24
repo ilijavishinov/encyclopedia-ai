@@ -119,5 +119,106 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { trainStep(); return step < MAX; }, init, { draw });
+// ---- mechanism flow: the lab's start settings (seed 1, 3,162 simulations, mixture of 4 Gaussians, outbreak R0 2.5 / 6 days) replayed; the network is trained on first use, in slices ----
+(() => {
+  const K4 = 4, NS = Math.round(10 ** 3.5), R = L.Random(1), sims = L.range(NS).map(() => { const th = prior(R), z = firstCases(R), m = epidemic(th[0], th[1], z), x = Array.from(m, (v) => R.poisson(v)); return { th, u: toU(th), x, z, m }; });
+  const DI = sims.findIndex((s) => s.th[0] > 2.2 && s.th[0] < 3.6 && s.th[1] > 4.5 && s.th[1] < 8.5), DP = sims[DI], SNAP = [0, 100, 400, 1200, MAX];
+  const OBS = simulate([2.5, 6], L.Random(1001)), POST = exactPost(OBS);
+  const mixN = (nt, x) => { const o = nt.forward(feat(x)), w = L.softmax(L.range(K4).map((k) => o[6 * k])); return w.map((v, k) => ({ w: v, m: [o[6 * k + 1], o[6 * k + 2]], a: Math.exp(L.clamp(o[6 * k + 3], -4, 5)), c: Math.exp(L.clamp(o[6 * k + 4], -4, 5)), b: o[6 * k + 5] })); };
+  const cloudOf = (gs, n, seed) => { const Q = L.Random(seed); return L.range(n).map(() => sample(gs, Q)); };
+  const nlq = (gs, u) => -(logq(gs, u) - Math.log(2 * Math.PI));
+  let T = null, S = null, FL = null;
+  const one = () => { const nt = T.net; let ls = 0;
+    for (let b = 0; b < BATCH; b++) { const q = sims[T.R.int(NS)], gs = mixN(nt, q.x), z = gs.map((g) => white(g, q.u)), lp = gs.map((g, k) => Math.log(g.w + 1e-12) + Math.log(g.a * g.c) - (z[k][0] ** 2 + z[k][1] ** 2) / 2), resp = L.softmax(lp);
+      ls += Math.log(2 * Math.PI) - L.logsumexp(lp); nt.backward(gs.flatMap((g, k) => { const r = resp[k], [z0, z1, d0, d1] = z[k]; return [g.w - r, -r * z0 * g.a, -r * (z0 * g.b + z1 * g.c), r * (z0 * g.a * d0 - 1), r * (z1 * g.c * d1 - 1), r * z0 * d1]; })); }
+    T.acc += ls / BATCH; T.step++; nt.step(0.004 * (1 - (0.97 * T.step) / MAX)); if (T.step % 50 === 0) { T.loss.push(T.acc / 50); T.acc = 0; }
+    if (SNAP.includes(T.step)) T.snap[T.step] = shot(); };
+  const shot = () => { const gs = mixN(T.net, DP.x); return { cloud: cloudOf(gs, 300, 9), nl: nlq(gs, DP.u) }; };
+  const finish = () => { const gs = mixN(T.net, OBS), Q = L.Random(5), cloud = L.range(700).map(() => sample(gs, Q)), Qr = L.Random(77);
+    const rk = fresh.map((s) => { const g2 = mixN(T.net, s.x), t = logq(g2, s.u); let n = 0; for (let i = 0; i < 60; i++) if (logq(g2, sampleU(g2, Qr)) > t) n++; return (n + Qr.u()) / 61; });
+    const iv = (d) => { const v = cloud.map((c) => c[d]).sort((a, b) => a - b); return [L.quantile(v, 0.05), L.quantile(v, 0.95)]; };
+    const mx = () => { const m = new Float64Array(NG); POST.p.forEach((p, i) => (m[i % NG] += p)); let c = 0, a = 0, b = 0; m.forEach((v, i) => { if (c < 0.05 && c + v >= 0.05) a = (i + (0.05 - c) / v) / NG; if (c < 0.95 && c + v >= 0.95) b = (i + (0.95 - c) / v) / NG; c += v; }); return [LO[0] + (HI[0] - LO[0]) * a, LO[0] + (HI[0] - LO[0]) * b]; };
+    S = { cloud, rk, srt: rk.slice().sort((a, b) => a - b), r0: iv(0), ex: mx(), loss: T.loss, snap: T.snap }; S.cov = (a) => S.rk.filter((v) => v <= a).length / S.rk.length; };
+  const begin = (sync) => { if (T) return; const R0 = L.Random(8); T = { net: new NN.Net([WEEKS, 32, 32, 6 * K4], ["tanh", "tanh", "linear"], R0), R: L.Random(1), step: 0, acc: 0, loss: [], snap: {} };
+    for (let k = 0; k < K4; k++) { T.net.b[2][6 * k + 1] = R0.n(0, 1); T.net.b[2][6 * k + 2] = R0.n(0, 1); }
+    for (const s of sims) { prior(T.R); firstCases(T.R); s.m.forEach((v) => T.R.poisson(v)); } // the same random stream as the lab's init()
+    T.snap[0] = shot();
+    const done = () => { finish(); if (FL) { const tx = FL.section.querySelector(".flow-text"); tx.innerHTML = steps[FL.step].text; if (window.renderMathInElement) L.renderMath(tx); FL.redraw(); } };
+    if (sync) { while (T.step < MAX) one(); return done(); }
+    const slice = () => { const t0 = performance.now(); while (T.step < MAX && performance.now() - t0 < 20) one(); if (FL) FL.redraw(); if (T.step < MAX) setTimeout(slice, 0); else done(); }; setTimeout(slice, 0); };
+  const pl = (g) => { const s = Math.min(g.H - 48, g.W * 0.44); return { x0: 46, y0: 12, s }; };
+  const plane = (g, b, { ticks = true } = {}) => { const { x0, y0, s } = b, V = { X: (r) => x0 + ((r - LO[0]) / (HI[0] - LO[0])) * s, Y: (d) => y0 + (1 - (d - LO[1]) / (HI[1] - LO[1])) * s };
+    g.box(x0, y0, s, s, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 0, lw: 1 });
+    if (ticks) { [2, 3, 4, 5].forEach((r) => g.text(V.X(r), y0 + s + 10, String(r), { size: 10.5, color: "ink2" })); [2, 4, 6, 8, 10, 12].forEach((d) => g.text(x0 - 5, V.Y(d), String(d), { size: 10.5, color: "ink2", align: "right" }));
+      g.text(x0 + s / 2, y0 + s + 26, "R₀", { size: 11, color: "ink2" }); g.text(x0 - 30, y0 + s / 2, "days", { size: 10.5, color: "ink2" }); } return V; };
+  const exact = (g, b) => { const cs = b.s / NG, P = POST.p, lv = POST.lvl; // marching squares on the exact posterior grid, cell centres
+    for (let r = 0; r < NG - 1; r++) for (let c = 0; c < NG - 1; c++) { const v = [P[r * NG + c], P[r * NG + c + 1], P[(r + 1) * NG + c + 1], P[(r + 1) * NG + c]].map((q) => q - lv), Q = [[0, 0], [1, 0], [1, 1], [0, 1]], pts = [];
+      for (let e = 0; e < 4; e++) { const a = v[e], d = v[(e + 1) % 4]; if ((a > 0) !== (d > 0)) { const t = a / (a - d), A = Q[e], B = Q[(e + 1) % 4]; pts.push([b.x0 + (c + 0.5 + A[0] + t * (B[0] - A[0])) * cs, b.y0 + b.s - (r + 0.5 + A[1] + t * (B[1] - A[1])) * cs]); } }
+      if (pts.length >= 2) g.line([pts[0], pts[1]], { color: "ink", lw: 2 }); if (pts.length === 4) g.line([pts[2], pts[3]], { color: "ink", lw: 2 }); } };
+  const cross = (g, x, y, tone = "s2") => { g.line([[x - 6, y - 6], [x + 6, y + 6]], { color: tone, lw: 2.6 }); g.line([[x - 6, y + 6], [x + 6, y - 6]], { color: tone, lw: 2.6 }); };
+  const weeks = (g, x0, y0, w, h, x, { m = null, tone = "s1", top = null, alpha = 1 } = {}) => { const tp = top || Math.max(5, ...x, ...(m || [])) * 1.1;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis", lw: 1 }); g.bars(x0, y0, w, h, x, { max: tp, tone, alpha, gap: 4 });
+    if (m) g.line(Array.from(m, (v, i) => [x0 + ((i + 0.5) * w) / WEEKS, y0 + h - (v / tp) * h]), { color: "ink", lw: 1.6, dash: [4, 3] });
+    g.text(x0, y0 + h + 10, "week 1", { size: 10.5, color: "ink2", align: "left" }); g.text(x0 + w, y0 + h + 10, "week 10", { size: 10.5, color: "ink2", align: "right" }); g.text(x0, y0 - 8, `max ${Math.round(Math.max(...x))} cases`, { size: 10.5, color: "ink2", align: "left" }); };
+  const busy = (g, msg) => { const k = T ? T.step : 0; g.text(g.W / 2, g.H / 2 - 12, msg, { size: 13, bold: true }); g.box(g.W / 2 - 100, g.H / 2 + 4, 200, 10, { fill: "surface", stroke: "axis", r: 5, lw: 1 }); g.box(g.W / 2 - 100, g.H / 2 + 4, (200 * k) / MAX, 10, { tone: "s1", r: 5, lw: 1 }); g.text(g.W / 2, g.H / 2 + 28, `${k} of ${MAX} steps`, { size: 11.5, color: "ink2" }); };
+  const f1 = (v) => v.toFixed(1), side = (g, b) => b.x0 + b.s + 24, wait = "(The network is trained when you press ▶ or step: 2,400 steps on the same simulations and random draws as the lab.)";
+  const steps = [
+    { how: 0, title: "Prior: which parameters are possible", dur: 4,
+      text: `Two unknowns: R₀ (people infected by one case) between 1.2 and 5, and the infectious time between 2 and 12 days. Every value in this box is equally likely before any data are seen. Each dot is one draw from the prior.`,
+      draw(g, p) { const b = pl(g), V = plane(g, b), k = Math.ceil(g.seg(p, 0, 0.9) * 120); sims.slice(0, k).forEach((s) => g.dot(V.X(s.th[0]), V.Y(s.th[1]), 3, { tone: "s1", alpha: 0.7 })); const x = side(g, b), w = g.W - x - 8;
+        g.text(x, b.y0 + 14, `${k} of ${NS} draws`, { size: 13, bold: true, align: "left", max: w }); g.text(x, b.y0 + 40, "R₀ ∈ [1.2, 5]", { size: 12.5, align: "left", mono: true }); g.text(x, b.y0 + 60, "days ∈ [2, 12]", { size: 12.5, align: "left", mono: true });
+        g.wrap(x, b.y0 + 88, "uniform: no value is preferred", w, { size: 12, color: "ink2", maxLines: 3 }); } },
+    { how: 1, title: "Run the simulator for every draw", dur: 5,
+      text: `For the ringed draw (R₀ = ${f1(DP.th[0])}, ${f1(DP.th[1])} days) the epidemic model, started from ${f1(DP.z)} hidden first cases, gives the expected weekly reports (dashed); random reporting turns them into counts (bars). This is repeated for all ${NS.toLocaleString("en")} draws, giving pairs $(\\theta, x)$.`,
+      draw(g, p) { const b = pl(g), V = plane(g, b), x = side(g, b), w = g.W - x - 12, h = Math.min(110, b.s * 0.36); sims.slice(0, 120).forEach((s) => g.dot(V.X(s.th[0]), V.Y(s.th[1]), 2.5, { tone: "s1", alpha: 0.35 }));
+        const px = V.X(DP.th[0]), py = V.Y(DP.th[1]); g.dot(px, py, 5, { tone: "s1", stroke: "ink" }); g.ring(px, py, 10, { tone: "ink", lw: 2 });
+        g.box(x, b.y0, w, 26, { tone: "s4", text: "simulator: SIR epidemic, 2,000 people", size: 11.5, alpha: g.seg(p, 0, 0.2) }); g.arrow(px + 11, py, x - 4, b.y0 + 13, { p: g.seg(p, 0.05, 0.25), bend: -0.1 });
+        const u = g.seg(p, 0.25, 0.55); weeks(g, x, b.y0 + 56, w, h, DP.x.map((v) => v * u), { m: u > 0 ? DP.m : null, top: Math.max(5, ...DP.x, ...DP.m) * 1.1 });
+        const k = Math.round(g.seg(p, 0.6, 0.95) * 14), y2 = b.y0 + 56 + h + 24; g.text(x, y2 + 6, `pairs (θ, x) so far: ${k < 14 ? Math.round((k / 14) * NS) : NS.toLocaleString("en")}`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.6, 0.7), max: w });
+        L.range(Math.min(k, 12)).forEach((j) => { const s = sims[j + 1], cw = w / 6, bx = x + (j % 6) * cw, by = y2 + 18 + Math.floor(j / 6) * 36; g.bars(bx + 2, by, cw - 6, 26, s.x, { tone: "s1", gap: 1, alpha: 0.75 }); }); } },
+    { how: 2, title: "Score one pair: how probable is the true θ?", dur: 4.5,
+      get text() { return S ? `The network reads the 10 weekly counts and outputs a mixture of 4 Gaussians over θ (cloud = samples from it). Before training it is a vague guess: $-\\log q(\\theta\\mid x)=${S.snap[0].nl.toFixed(2)}$ at the true θ (cross). The loss is the average of this number over the pairs.` : `The network reads the 10 weekly counts and outputs a mixture of 4 Gaussians over θ. Its loss for one pair is $-\\log q(\\theta\\mid x)$ at the true θ: small when it puts high probability there. ${wait}`; },
+      draw(g, p) { const b = pl(g), V = plane(g, b), x = side(g, b), w = g.W - x - 12, sn = T && T.snap[0];
+        g.bars(x, b.y0 + 18, w * 0.46, 46, DP.x, { tone: "s1", gap: 2 }); g.text(x, b.y0 + 6, "x: 10 weekly counts", { size: 11, color: "ink2", align: "left" });
+        g.arrow(x + w * 0.48, b.y0 + 41, x + w * 0.58, b.y0 + 41, { p: g.seg(p, 0.1, 0.3) }); g.box(x + w * 0.6, b.y0 + 20, w * 0.4, 44, { tone: "s4", text: "network", sub: "10 → 32 → 32 → 24", size: 12, alpha: g.seg(p, 0.1, 0.3) });
+        g.text(x, b.y0 + 90, "24 outputs = 4 × (weight, centre, width)", { size: 11.5, color: "ink2", align: "left", max: w, alpha: g.seg(p, 0.3, 0.5) });
+        if (sn) { const u = g.seg(p, 0.35, 0.75); sn.cloud.forEach((c) => g.dot(V.X(c[0]), V.Y(c[1]), 2.2, { tone: "s1", alpha: 0.4 * u })); cross(g, V.X(DP.th[0]), V.Y(DP.th[1]), "ink");
+          g.text(x, b.y0 + 124, `−log q(θ | x) = ${sn.nl.toFixed(2)}`, { size: 13, bold: true, mono: true, align: "left", alpha: g.seg(p, 0.75, 1), max: w }); g.text(x, b.y0 + 146, "before training", { size: 12, color: "ink2", align: "left", alpha: g.seg(p, 0.75, 1) }); }
+        else { cross(g, V.X(DP.th[0]), V.Y(DP.th[1]), "ink"); g.text(x, b.y0 + 124, T ? `training… ${T.step} / ${MAX}` : "press ▶ to train", { size: 12, color: "ink2", align: "left" }); } } },
+    { how: 2, title: "Train: push the probability onto the truth", dur: 6,
+      get text() { return S ? `2,400 steps, each on 32 random pairs. The average loss falls from ${S.loss[0].toFixed(2)} to ${S.loss.at(-1).toFixed(2)} (measured on the network's stretched θ scale). For the example pair the cloud tightens around the truth: $-\\log q$ goes from ${S.snap[0].nl.toFixed(2)} to ${S.snap[MAX].nl.toFixed(2)}. No likelihood is ever computed.` : `2,400 steps, each on 32 random pairs; the weights move to lower the average $-\\log q$. ${wait}`; },
+      draw(g, p) { if (!T) return busy(g, "press ▶ to train the network"); const b = pl(g), V = plane(g, b), x = side(g, b), w = g.W - x - 12, h = Math.min(130, b.s * 0.45), done = !!S;
+        const lim = done ? Math.round(g.seg(p, 0, 0.85) * MAX) : T.step, kk = SNAP.filter((t) => t <= lim && T.snap[t]).at(-1), sn = T.snap[kk];
+        sn.cloud.forEach((c) => g.dot(V.X(c[0]), V.Y(c[1]), 2.2, { tone: "s1", alpha: 0.45 })); cross(g, V.X(DP.th[0]), V.Y(DP.th[1]), "ink");
+        g.text(b.x0 + 6, b.y0 + 12, `example pair, step ${kk}`, { size: 11.5, bold: true, align: "left" });
+        const ls = T.loss.slice(0, Math.max(1, Math.floor(lim / 50))), hi = Math.max(...T.loss.slice(0, 3), 1), lo = Math.min(...T.loss) - 0.15, y0 = b.y0 + 30;
+        g.text(x, b.y0 + 12, "average loss −log q", { size: 12.5, bold: true, align: "left", max: w }); g.line([[x, y0], [x, y0 + h], [x + w, y0 + h]], { color: "axis", lw: 1 });
+        if (ls.length > 1) g.line(ls.map((v, i) => [x + ((i + 1) / (MAX / 50)) * w, y0 + h - ((Math.min(v, hi) - lo) / (hi - lo)) * h]), { color: "s1", lw: 2 });
+        g.text(x, y0 + h + 11, "0", { size: 10.5, color: "ink2", align: "left" }); g.text(x + w, y0 + h + 11, `${MAX} steps`, { size: 10.5, color: "ink2", align: "right" });
+        g.text(x, y0 + h + 36, `−log q at the cross: ${sn.nl.toFixed(2)}`, { size: 12.5, mono: true, align: "left", max: w }); if (!done) g.text(x, y0 + h + 58, `training… ${T.step} / ${MAX}`, { size: 12, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Feed in the observed outbreak: the posterior at once", dur: 5,
+      get text() { return S ? `The real data (orange bars; here simulated with R₀ = 2.5 and 6 days) go through the trained network once. Its 700 samples (blue) fill the same ridge as the exact 90% region (black). 90% range for R₀: network ${f1(S.r0[0])} to ${f1(S.r0[1])}, exact ${f1(S.ex[0])} to ${f1(S.ex[1])}.` : `The observed counts go through the trained network once and out comes the posterior; a new outbreak needs no new training. ${wait}`; },
+      draw(g, p) { if (!S) return busy(g, T ? "training the network…" : "press ▶ to train the network"); const b = pl(g), V = plane(g, b), x = side(g, b), w = g.W - x - 12;
+        g.bars(x, b.y0 + 18, w * 0.6, 50, OBS, { tone: "s2", gap: 2 }); g.text(x, b.y0 + 6, "observed outbreak", { size: 11, color: "ink2", align: "left" });
+        g.arrow(x + w * 0.3, b.y0 + 74, x + w * 0.3, b.y0 + 96, { p: g.seg(p, 0.05, 0.2) }); g.box(x, b.y0 + 98, w * 0.6, 30, { tone: "s4", text: "trained network", size: 12, alpha: g.seg(p, 0.1, 0.25) });
+        const u = g.seg(p, 0.25, 0.65), n = Math.round(u * 700); S.cloud.slice(0, n).forEach((c) => g.dot(V.X(c[0]), V.Y(c[1]), 2.1, { tone: "s1", alpha: 0.4 }));
+        if (p > 0.65) exact(g, b); cross(g, V.X(2.5), V.Y(6));
+        const v = g.seg(p, 0.7, 0.95); g.text(x, b.y0 + 152, "R₀, 90% range", { size: 12.5, bold: true, align: "left", alpha: v }); g.text(x, b.y0 + 174, `network ${f1(S.r0[0])} – ${f1(S.r0[1])}`, { size: 12.5, align: "left", alpha: v, mono: true, max: w }); g.text(x, b.y0 + 194, `exact   ${f1(S.ex[0])} – ${f1(S.ex[1])}`, { size: 12.5, align: "left", alpha: v, mono: true, max: w }); } },
+    { how: 4, title: "Check the coverage on 500 new outbreaks", dur: 5.5,
+      get text() { return S ? `For each fresh simulation with known θ: what share of the network's samples is more probable than the truth? If that share is below α, the truth lies inside the α region. Counting over 500 outbreaks, the 90% region holds the truth in ${Math.round(100 * S.cov(0.9))}% of cases: close to the diagonal means honest.` : `Fresh simulations with known θ test whether a 90% region really contains the truth 90% of the time. ${wait}`; },
+      draw(g, p) { if (!S) return busy(g, T ? "training the network…" : "press ▶ to train the network"); const s = Math.min(g.H - 50, g.W * 0.44), x0 = 50, y0 = 12, n = Math.round(g.seg(p, 0, 0.6) * 500), rk = S.rk.slice(0, n), x = x0 + s + 24, w = g.W - x - 12;
+        g.box(x0, y0, s, s, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 0, lw: 1 }); g.line([[x0, y0 + s], [x0 + s, y0]], { color: "ink2", lw: 1.2, dash: [5, 4] });
+        [0, 0.5, 1].forEach((v) => { g.text(x0 + v * s, y0 + s + 10, `${100 * v}%`, { size: 10.5, color: "ink2" }); g.text(x0 - 5, y0 + (1 - v) * s, `${100 * v}%`, { size: 10.5, color: "ink2", align: "right" }); });
+        g.text(x0 + s / 2, y0 + s + 26, "promised α", { size: 11, color: "ink2" });
+        if (n > 5) { const lv = L.range(0, 21).map((i) => i / 20); g.line(lv.map((a) => [x0 + a * s, y0 + s - (rk.filter((v) => v <= a).length / n) * s]), { color: "s1", lw: 2.4 }); }
+        g.text(x, y0 + 14, `${n} of 500 outbreaks`, { size: 13, bold: true, align: "left", max: w }); g.bars(x, y0 + 30, w, 70, L.range(20).map((j) => rk.filter((v) => v >= j / 20 && v < (j + 1) / 20).length), { tone: "s1", gap: 1, max: 60 });
+        g.text(x, y0 + 112, "share of samples more probable than the truth", { size: 10.5, color: "ink2", align: "left", max: w });
+        const v = g.seg(p, 0.65, 0.95), ty = y0 + s - S.cov(0.9) * s; g.line([[x0 + 0.9 * s, y0 + s], [x0 + 0.9 * s, ty]], { color: "ink", lw: 1.2, dash: [3, 3], alpha: v }); g.dot(x0 + 0.9 * s, ty, 4.5, { tone: "ink", alpha: v });
+        g.text(x, y0 + 146, `90% region: truth inside in ${Math.round(100 * S.cov(0.9))}%`, { size: 12.5, bold: true, align: "left", alpha: v, max: w }); } },
+  ];
+  FL = L.flow({ title: "Watch neural posterior estimation run: simulate, train, ask, check", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+  const go = () => begin(/flowshot/.test(location.hash));
+  FL.section.addEventListener("flowstep", (e) => { if (e.detail > 1) go(); }); FL.section.querySelector(".flow-play").addEventListener("click", go); if (FL.step > 1) go();
+})();
 </script>
 </body></html>

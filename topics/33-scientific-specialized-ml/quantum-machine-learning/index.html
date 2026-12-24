@@ -130,5 +130,102 @@ function draw() {
   L.readout("#ro", { "training step": `${step} / ${MAX}`, "quantum circuit, test": L.pct(acc(), 1), "ordinary sum of waves, test": L.pct(K.acc, 1), "trainable angles": C.P, "amplitudes to simulate": 1 << ui.v.n, "circuit runs on a real machine": `${L.fmt(runs / 1e6, 0)} million${shots() === Infinity ? " (at 1,000 shots)" : ""}` });
 }
 init(); L.preview(ui.els.play, () => { while (step < MAX) trainStep(); }, init); draw();
+// ---- mechanism flow: one example through the lab's default circuit (2 qubits, 4 layers, CZ), shots, parameter shift, training (own copy, trained when first needed) ----
+(() => {
+  const D0 = D, T0 = T, C0 = circuit(2, 4, true), NQ = 2, R0 = L.Random(17), TH0 = L.range(C0.P).map(() => R0.n(0, 0.6)), EX = 3, X0 = D0.X[EX], Y0 = D0.y[EX];
+  const col = (gi) => { const gt = C0.g[gi]; if (gt.t === "c") return Math.floor(gi / 9) * 5 + 4; const l = Math.floor(gi / 9), k = (gi % 9) - gt.q * 4; return l * 5 + k; };
+  // presentation order: layer 1 data gates, layer 1 trainable gates + CZ, then layers 2-4 gate by gate (gates on different qubits commute)
+  const ORDER = [0, 1, 4, 5, 2, 3, 6, 7, 8, ...L.range(9, C0.g.length)];
+  const st = mk(NQ), states = [[[1, 0], [0, 0], [0, 0], [0, 0]]];
+  st.re.fill(0); st.im.fill(0); st.re[0] = 1;
+  ORDER.forEach((gi) => { const gt = C0.g[gi]; apply(st, gt, angle(gt, TH0, X0)); states.push(L.range(4).map((i) => [st.re[i], st.im[i]])); });
+  const ZX = fwd(C0, TH0, X0, mk(NQ)), P0 = (1 + ZX) / 2, SH = 100, RS = L.Random(9), shots = L.range(SH).map(() => (RS.u() < P0 ? 0 : 1)), pB = L.sigmoid(AMP * ZX);
+  const shift = [1, -1].map((h) => { const q = TH0.slice(); q[0] += (h * Math.PI) / 2; return fwd(C0, q, X0, mk(NQ)); }), exactG = new Float64Array(C0.P); grad(C0, TH0, X0, mk(NQ), mk(NQ), exactG);
+  let OWN = null;
+  const own = () => { if (OWN) return OWN;                    // copy of the lab's trainStep with ideal shots and the lab's start angles
+    const th2 = TH0.slice(), m2 = new Float64Array(C0.P), v2 = new Float64Array(C0.P), a = mk(NQ), b = mk(NQ), KS = [0, 20, 60, MAX], maps = [], o = new Float64Array(C0.P); let g1 = null;
+    const mapOf = () => ({ g: L.range(25).map((r) => L.range(25).map((c) => fwd(C0, th2, [-1.5 + (c + 0.5) * 0.12, 1.5 - (r + 0.5) * 0.12], a))), acc: L.mean(T0.X.map((x, i) => ((fwd(C0, th2, x, a) > 0 ? 1 : 0) === T0.y[i] ? 1 : 0))) });
+    for (let k = 1; k <= MAX; k++) { if (KS.includes(k - 1)) maps.push({ k: k - 1, ...mapOf() });
+      const g = new Float64Array(C0.P); for (let bb = 0; bb < BATCH; bb++) { const i = R0.int(D0.X.length), z = grad(C0, th2, D0.X[i], a, b, o), e = L.sigmoid(AMP * z) - D0.y[i]; for (let q = 0; q < C0.P; q++) g[q] += (AMP * e * o[q]) / BATCH; }
+      if (k === 1) g1 = Array.from(g);
+      const lr = 0.08 * (1 - (0.8 * k) / MAX); for (let q = 0; q < C0.P; q++) { m2[q] = 0.9 * m2[q] + 0.1 * g[q]; v2[q] = 0.99 * v2[q] + 0.01 * g[q] ** 2; th2[q] -= (lr * m2[q]) / (1 - 0.9 ** k) / (Math.sqrt(v2[q] / (1 - 0.99 ** k)) + 1e-8); } }
+    maps.push({ k: MAX, ...mapOf() });
+    return (OWN = { maps, g1 }); };
+  const ket = (i) => `|${i & 1}${(i >> 1) & 1}⟩`, f2 = (v) => v.toFixed(2), deg = (a) => Math.round((Math.atan2(a[1], a[0]) * 180) / Math.PI);
+  function circ(g, done, cur, { y = 14, h = 74, meas = 0 } = {}) {        // done = gates applied so far (presentation order), cur = gate being applied
+    const x0 = 34, w = g.W - x0 - 46, cw = w / 20, Y = (q) => y + 14 + q * (h - 28), bw = Math.min(cw * 0.84, 30), bh = 20, on = new Set(ORDER.slice(0, done));
+    for (let q = 0; q < NQ; q++) { g.line([[x0 - 8, Y(q)], [x0 + w + 26, Y(q)]], { color: "ink2", lw: 1.2 }); g.text(x0 - 18, Y(q), `q${q + 1}`, { size: 11, color: "ink2" }); }
+    C0.g.forEach((gt, gi) => { const cx = x0 + (col(gi) + 0.5) * cw, applied = on.has(gi), now = gi === cur, al = applied || now ? 1 : 0.35;
+      if (gt.t === "c") { g.line([[cx, Y(0)], [cx, Y(1)]], { color: "s7", lw: 2, alpha: al }); g.dot(cx, Y(0), 4, { tone: "s7", alpha: al }); g.dot(cx, Y(1), 4, { tone: "s7", alpha: al }); if (now) g.ring(cx, (Y(0) + Y(1)) / 2, 16, { tone: "ink", lw: 2 }); return; }
+      g.box(cx - bw / 2, Y(gt.q) - bh / 2, bw, bh, { tone: gt.p !== undefined ? "s3" : "s1", alpha: al, r: 4, text: gt.t === "y" ? "Ry" : "Rz", size: 10.5, bold: false, glow: now ? 1 : 0, lw: now ? 2.5 : 1.2 }); });
+    const mx = x0 + w + 14; g.ctx.save(); g.ctx.globalAlpha = 0.35 + 0.65 * meas; g.ctx.strokeStyle = g.c("s8"); g.ctx.lineWidth = 2; g.ctx.beginPath(); g.ctx.arc(mx, Y(0) + 5, 9, Math.PI, 0); g.ctx.moveTo(mx, Y(0) + 5); g.ctx.lineTo(mx + 6, Y(0) - 6); g.ctx.stroke(); g.ctx.restore();
+    [0, 1, 2, 3].forEach((l) => g.text(x0 + (l * 5 + 2) * cw, y + h + 2, `layer ${l + 1}`, { size: 10.5, color: "ink2" }));
+  }
+  function amps(g, S, { y, h, from = null, u = 1, hlBit = -1, x0 = 10, w = g.W - 20 } = {}) {   // the 4 amplitudes: arrow (size and phase) + probability bar
+    const cw = w / 4, R = Math.min(h * 0.4, cw * 0.3);
+    [0, 2, 1, 3].forEach((i, pos) => { const a = S[i], b = from ? from[i] : a, re = g.lerp(b[0], a[0], u), im = g.lerp(b[1], a[1], u), pr = re * re + im * im, x = x0 + pos * cw, cx = x + R + 8, cy = y + h / 2;
+      const dim = hlBit >= 0 && (i & 1) !== hlBit ? 0.35 : 1;
+      g.ring(cx, cy, R, { tone: "grid", lw: 1, alpha: dim }); g.line([[cx - R, cy], [cx + R, cy]], { color: "grid", lw: 1, alpha: dim });
+      if (Math.hypot(re, im) > 0.02) g.arrow(cx, cy, cx + re * R, cy - im * R, { color: "s5", lw: 2.2, alpha: dim, head: 6 });
+      const bx = cx + R + 10, bwid = Math.min(34, cw - (bx - x) - 8), bh = h - 26;
+      g.ctx.fillStyle = g.a("ink2", 0.12); g.ctx.fillRect(bx, y + 4, bwid, bh); g.ctx.globalAlpha = dim; g.ctx.fillStyle = g.c("s5"); g.ctx.fillRect(bx, y + 4 + bh * (1 - pr), bwid, bh * pr); g.ctx.globalAlpha = 1;
+      g.text(bx + bwid / 2, y + bh + 14, L.pct(pr, 0), { size: 11, bold: true, alpha: dim });
+      g.text(cx, y + h + 6, ket(i), { size: 12.5, bold: true, alpha: dim }); });
+  }
+  const H1 = 104, last = states.length - 1;
+  const steps = [
+    { how: 0, title: "Two qubits, both in state 0", dur: 3,
+      text: "The lab's start circuit: 2 qubits, 4 layers, entangling gates on. A simulator keeps $2^2=4$ complex amplitudes, one per basis state; each is drawn as an arrow (length and phase) with its probability $|a|^2$. At the start all weight sits on $|00\\rangle$.",
+      draw(g, p) { circ(g, 0, -1); amps(g, states[0], { y: H1 + 22, h: g.H - H1 - 50 }); } },
+    { how: 1, title: "Encode the example as rotation angles", dur: 4,
+      text: `The example is a class B point of the moons, $x=(${f2(X0[0])}, ${f2(X0[1])})$. Each qubit is turned by $R_y(1.6\\,x_1)$ and $R_z(1.6\\,x_2)$, angles ${f2(SC * X0[0])} and ${f2(SC * X0[1])}. Now the weight is spread over all four states.`,
+      draw(g, p) { const k = Math.min(3, Math.floor(p * 4)), u = g.seg((p * 4) % 1 || 1, 0, 0.8); circ(g, 1 + k - 1, ORDER[k]); amps(g, states[k + 1], { y: H1 + 22, h: g.H - H1 - 50, from: states[k], u: p >= 1 ? 1 : u }); } },
+    { how: 2, title: "Trainable turns, then entangle", dur: 4.5,
+      text: `Four trainable angles turn the qubits further (start values ${TH0.slice(0, 4).map(f2).join(", ")}, …). The CZ gate then flips the sign of $|11\\rangle$ only: its arrow turns by 180°, the probabilities stay. That sign is what lets the two qubits influence each other later.`,
+      draw(g, p) { const k = Math.min(4, Math.floor(p * 5)), u = g.seg((p * 5) % 1 || 1, 0, 0.8); circ(g, 4 + k, ORDER[4 + k]); amps(g, states[5 + k], { y: H1 + 22, h: g.H - H1 - 50, from: states[4 + k], u: p >= 1 ? 1 : u }); } },
+    { how: 2, title: "Load the data again, layer after layer", dur: 5,
+      text: "Layers 2, 3 and 4 repeat the same pattern: data angles, trainable angles, CZ. Loading the data several times is what lets the output become a sum of many waves in $x$. After all 35 gates the state is fixed; it is never read out directly.",
+      draw(g, p) { const n = last - 9, k = Math.min(n - 1, Math.floor(p * n)), u = g.seg((p * n) % 1 || 1, 0, 0.8); circ(g, 9 + k, ORDER[9 + k]); amps(g, states[10 + k], { y: H1 + 22, h: g.H - H1 - 50, from: states[9 + k], u: p >= 1 ? 1 : u }); } },
+    { how: 3, title: "Measure qubit 1, many times", dur: 5,
+      text: `A measurement gives one bit and destroys the state. Qubit 1 reads 0 with probability $|a_{00}|^2+|a_{01}|^2=${f2(P0)}$, so $\\langle Z\\rangle=${f2(ZX)}$. A real machine estimates it from shots; here 100 shots give ${shots.filter((s) => s === 0).length} zeros. The lab assumes infinitely many shots.`,
+      draw(g, p) {
+        circ(g, last, -1, { meas: 1 }); const y = H1 + 22, h = g.H - H1 - 50, wl = g.W * 0.5;
+        amps(g, states[last], { y, h, hlBit: 0, w: wl - 10 });
+        const k = Math.round(g.seg(p, 0.05, 0.85) * SH), z0 = shots.slice(0, k).filter((s) => s === 0).length, bx = wl + 20, bw = g.W - bx - 14;
+        g.text(bx, y + 4, `shots: ${k} of ${SH}`, { size: 12, bold: true, align: "left" });
+        shots.slice(0, k).forEach((s, i) => { const col2 = s === 0 ? 0 : 1, row = shots.slice(0, i).filter((q) => q === s).length; g.dot(bx + 14 + col2 * (bw / 2) + (row % 10) * 9, y + 24 + Math.floor(row / 10) * 9, 3.3, { tone: s === 0 ? "s1" : "s2" }); });
+        g.text(bx + 14, y + 24 + 9 * 7 + 6, `read 0: ${z0}`, { size: 11.5, align: "left" }); g.text(bx + 14 + bw / 2, y + 24 + 9 * 7 + 6, `read 1: ${k - z0}`, { size: 11.5, align: "left" });
+        const est = k ? (2 * z0) / k - 1 : 0, al = g.seg(p, 0.85, 1);
+        g.text(bx, y + h - 22, `estimate ⟨Z⟩ = ${f2(est)} (exact ${f2(ZX)})`, { size: 12, bold: true, align: "left", alpha: k ? 1 : 0, max: bw });
+        g.text(bx, y + h, `P(class B) = σ(4·⟨Z⟩) = ${f2(pB)}: wrong at the start`, { size: 12, align: "left", alpha: al, max: bw });
+      } },
+    { how: 4, title: "A normal computer finds the slopes", dur: 4.5,
+      text: `For each angle the circuit is run twice more, with that angle shifted by $\\pm\\pi/2$. For the first angle: $(${f2(shift[0])}-(${f2(shift[1])}))/2=${f2((shift[0] - shift[1]) / 2)}$, exactly the slope (the lab gets the same number in one backward sweep, which only a simulator can do). Averaged over 32 examples this gives one slope per angle.`,
+      draw(g, p) {
+        const O = own(), wl = g.W * 0.42, cy = 70;
+        [["θ₁ + π/2", shift[0]], ["θ₁ − π/2", shift[1]]].forEach(([lb, z], k) => { const y = cy + k * 54, u = g.seg(p, 0.05 + 0.2 * k, 0.25 + 0.2 * k); g.box(14, y - 18, wl - 20, 36, { tone: "s3", alpha: u, text: `${lb}: ⟨Z⟩ = ${f2(z)}`, size: 12 }); });
+        g.text(14, cy + 108, `slope = (${f2(shift[0])} − (${f2(shift[1])}))/2 = ${f2((shift[0] - shift[1]) / 2)}`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.45, 0.6), max: wl - 10 });
+        g.text(14, cy + 130, `backward sweep: ${f2(exactG[0])}`, { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.5, 0.65) });
+        g.text(14, 26, "this example, first trainable angle", { size: 11.5, bold: true, align: "left" });
+        const bx = wl + 20, bw = g.W - bx - 14, by = 46, bh = g.H - 100, gm = Math.max(...O.g1.map(Math.abs)), u = g.seg(p, 0.6, 1), cw = bw / C0.P;
+        g.text(bx, 26, "loss slope for all 16 angles (first batch of 32)", { size: 11.5, bold: true, align: "left", max: bw });
+        g.line([[bx, by + bh / 2], [bx + bw, by + bh / 2]], { color: "axis", lw: 1 });
+        O.g1.forEach((v, k) => { const hh = (v / gm) * (bh / 2 - 6) * u; g.ctx.fillStyle = g.c("s3"); g.ctx.fillRect(bx + k * cw + 2, by + bh / 2 - Math.max(0, hh), cw - 4, Math.abs(hh)); });
+        g.text(bx + bw / 2, by + bh + 14, "each angle moves against its slope", { size: 11, color: "ink2", alpha: u });
+      } },
+    { how: 4, title: "Repeat: the border takes shape", dur: 5,
+      text: "300 such steps, each on 32 random examples (the lab's run, ideal shots). The shading is the circuit's answer at every place in the plane, the dots are the 200 training points. The test accuracy on 1,000 new points is written under each map.",
+      draw(g, p) {
+        const O = own(), n = O.maps.length, s = Math.min((g.W - 20) / n - 12, g.H - 70), gap = (g.W - n * s) / (n + 1), y0 = Math.max(36, (g.H - s) / 2 - 8), c = g.ctx;
+        O.maps.forEach((M, k) => { const u = g.seg(p, k * 0.22, k * 0.22 + 0.25); if (u <= 0) return; const x0 = gap + k * (s + gap), cs = s / 25; c.globalAlpha = u;
+          M.g.forEach((row, r) => row.forEach((z, q) => { c.fillStyle = g.a(z > 0 ? "s2" : "s1", 0.12 + 0.45 * Math.min(1, Math.abs(z) * 1.5)); c.fillRect(x0 + q * cs, y0 + r * cs, cs + 0.5, cs + 0.5); }));
+          D0.X.forEach((x, i) => { if (i % 2) return; g.dot(x0 + ((x[0] + 1.5) / 3) * s, y0 + ((1.5 - x[1]) / 3) * s, 1.8, { tone: D0.y[i] ? "s2" : "s1", alpha: u, stroke: "surface", lw: 0.6 }); });
+          c.globalAlpha = 1; g.line([[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]], { color: "axis", lw: 1, close: true, alpha: u });
+          g.text(x0 + s / 2, y0 - 12, `after ${M.k} steps`, { size: 12, bold: true, alpha: u }); g.text(x0 + s / 2, y0 + s + 14, `test ${L.pct(M.acc, 1)}`, { size: 12, alpha: u }); });
+        g.text(g.W / 2, g.H - 12, "blue: class A · orange: class B (every other training point drawn)", { size: 11, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch a quantum circuit classify one point, then learn", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>

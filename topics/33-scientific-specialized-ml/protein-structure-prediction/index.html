@@ -37,7 +37,7 @@
   <p><b>About the data.</b> Everything here is simulated. The "protein" is a toy three-helix bundle; the "alignment" is sampled from the model above, with a coupling on every true contact and no family tree. Each position has only two states instead of twenty, which makes the effect clean. Real alignments are noisier, and the real signal is weaker. The folded shape is compared with the true one allowing a mirror image, because contacts cannot tell the two apart.</p>
   <div class="callout try"><b>Try this</b>
     <ul>
-      <li>Look at the contact map. Above the diagonal is the measured signal, below it the true contacts (grey) with the predicted ones on top. With 500 sequences all of the top 36 pairs are real contacts, and the chain folded from them sits within 3.0 Å of the true shape (2.2 to 4.1 Å over six alignments).</li>
+      <li>Look at the contact map. Above the diagonal is the measured signal, below it the true contacts (grey) with the predicted ones on top. With 500 sequences all of the top 36 pairs are real contacts, and the chain folded from them sits within 4.0 Å of the true shape (2.2 to 4.1 Å over six alignments).</li>
       <li>Switch to <i>positions that vary together</i>. Indirect pairs appear: A touches B, B touches C, so A and C look correlated. The top 36 are then 92% right instead of 100%, and more sequences do not help: at 4,000 it stalls at 90%. Set the coupling to 1.2 and the gap widens to 76% against 100%, because stronger couplings reach further.</li>
       <li>Pull <i>sequences in the alignment</i> down to 32. Only 43% of the top 36 are real and the fold is 5.3 Å out. The share rises as 42%, 58%, 93%, 99%, 100% for 32, 63, 125, 250, 500 sequences. A protein with few known relatives is stuck at the left end of this curve. Below 63 sequences plain correlation is the better of the two (65% against 42%): inverting a covariance matrix estimated from a handful of sequences is mostly noise.</li>
       <li>Change <i>contacts used for folding</i>. With 18 contacts, all of them correct, the shape is still 4.6 Å out: too few restraints leave it under-determined, and the readout shows nothing is broken. With 108 contacts, 44% of them wrong, it is 4.9 Å out and the restraints contradict each other. The middle setting wins.</li>
@@ -160,5 +160,131 @@ function draw() {
   L.readout("#ro", { "true contacts": S.ncon, "of the top 36, true contacts": L.pct(S.prec, 0), "contacts used for folding": S.pred.length, "of those, true": L.pct(S.prec2, 0), "error of the folded shape": L.fmt(S.rmsd, 1) + " Å", "restraints still broken": L.fmt(S.energy, 0) });
 }
 run(); draw();
+// ---- mechanism flow: alignment -> covariance -> inverse -> top contacts -> folding (the lab's start alignment; the fold is re-run with snapshots when its step is first shown) ----
+(() => {
+  const seqs = S.seqs, NS = seqs.length, Cm = score(seqs, "cov"), Th = S.M, T = S.T, NP = S.pred.length;
+  const mxC = Math.max(...Cm.flatMap((r, i) => r.filter((v, j) => j !== i))), mxT = Math.max(...Th.flatMap((r, i) => r.filter((v, j) => j !== i)));
+  const off = (M, mx) => M.map((r, i) => r.map((v, j) => (i === j ? 0 : v / mx)));
+  const Cn = off(Cm, mxC), Tn = off(Th, mxT);
+  const ex = W.C.slice().sort((a, b) => Th[b[0]][b[1]] - Th[a[0]][a[1]])[0], [EI, EJ] = ex;              // the strongest true contact
+  const cnt = [[0, 0], [0, 0]]; seqs.forEach((s) => cnt[s[EI] > 0 ? 0 : 1][s[EJ] > 0 ? 0 : 1]++);
+  const mi = L.mean(seqs.map((s) => s[EI])), mj = L.mean(seqs.map((s) => s[EJ])), mij = L.mean(seqs.map((s) => s[EI] * s[EJ]));
+  let tri = null, bestT = -9;                                                                             // A-B and B-C touch, A-C do not
+  for (let a = 0; a < N; a++) for (let c = a + SEP; c < N; c++) { if (T[a][c]) continue; for (let b = 0; b < N; b++) if (T[a][b] && T[b][c]) { const sc = Cn[a][c] - Tn[a][c]; if (sc > bestT) { bestT = sc; tri = [a, b, c]; } } }
+  const pr = (i, j) => `${Math.min(i, j) + 1}–${Math.max(i, j) + 1}`, rk = S.all.slice(0, NP), precAt = rk.map((q, k) => rk.slice(0, k + 1).filter(([i, j]) => T[i][j]).length);
+  let FD = null;
+  const foldRec = () => { if (FD) return FD;                                                              // same code, seed and starts as the lab's fold(), with snapshots
+    const pred = S.pred.map(([i, j]) => [i, j]), has = L.zeros(N, N); pred.forEach(([i, j]) => { has[i][j] = has[j][i] = 1; });
+    const pairs = []; for (let i = 0; i < N; i++) for (let j = i + 2; j < N; j++) pairs.push([i, j, has[i][j] ? 1 : j - i >= SEP ? -1 : 0]);
+    const broken = (x) => pred.filter(([i, j]) => dist(x[i], x[j]) > CUT).length, KS = [0, 30, 80, 160, 300, 500];
+    let best = null;
+    for (let start = 0; start < 4; start++) {
+      const R = L.Random(seed * 97 + start), x = L.range(N).map((i) => [i * 2 + R.n(), R.n(2), R.n(2)]), v = L.range(N).map(() => [0, 0, 0]), snaps = [];
+      for (let it = 0; it <= 500; it++) { if (KS.includes(it)) snaps.push({ it, x: x.map((q) => q.slice()), br: broken(x) }); if (it === 500) break;
+        const g = L.range(N).map(() => [0, 0, 0]);
+        const pull = (i, j, target, w) => { const d = Math.max(0.2, dist(x[i], x[j])), f = (2 * w * (d - target)) / d; for (let c = 0; c < 3; c++) { const t = f * (x[i][c] - x[j][c]); g[i][c] += t; g[j][c] -= t; } };
+        for (let i = 0; i + 1 < N; i++) pull(i, i + 1, BOND, 3);
+        for (const [i, j, kind] of pairs) { const d = dist(x[i], x[j]); if (kind === 1) { if (d > CUT) pull(i, j, CUT, 1); } else if (kind === -1) { if (d < CUT) pull(i, j, CUT, 0.4); } if (d < PUSH) pull(i, j, PUSH, 2); }
+        const step = 0.015 * (1 - (0.8 * it) / 500);
+        for (let i = 0; i < N; i++) for (let c = 0; c < 3; c++) { v[i][c] = 0.85 * v[i][c] - step * g[i][c]; x[i][c] += v[i][c]; } }
+      let e = 0; for (let i = 0; i + 1 < N; i++) e += 3 * (dist(x[i], x[i + 1]) - BOND) ** 2;
+      for (const [i, j, kind] of pairs) { const d = dist(x[i], x[j]); if (kind === 1 && d > CUT) e += (d - CUT) ** 2; if (kind === -1 && d < CUT) e += 0.4 * (CUT - d) ** 2; if (d < PUSH) e += 2 * (PUSH - d) ** 2; }
+      if (!best || e < best.e) best = { e, snaps, start };
+    }
+    return (FD = best); };
+  const hcol = (i) => (i < 10 ? "s1" : i < 23 ? "s3" : "s7");
+  function chain(g, pts, bx, by, bw, bh, { restr = null, alpha = 1, lw = 3, ref = pts } = {}) {   // x-y projection, z as dot size; ref fixes the frame
+    const cx = L.mean(ref.map((q) => q[0])), cy = L.mean(ref.map((q) => q[1])), r = Math.max(...ref.map((q) => Math.max(Math.abs(q[0] - cx), Math.abs(q[1] - cy)))) * 1.12 || 1;
+    const sc = Math.min(bw, bh) / 2 / r, P = (q) => [bx + bw / 2 + (q[0] - cx) * sc, by + bh / 2 - (q[1] - cy) * sc], zs = pts.map((q) => q[2]), z0 = Math.min(...zs), z1 = Math.max(...zs);
+    if (restr) restr.forEach(([i, j]) => { const ok = dist(pts[i], pts[j]) <= CUT; g.line([P(pts[i]), P(pts[j])], { color: ok ? "good" : "bad", lw: 1, alpha: alpha * (ok ? 0.45 : 0.7), dash: ok ? null : [3, 3] }); });
+    for (let i = 0; i + 1 < N; i++) g.line([P(pts[i]), P(pts[i + 1])], { color: hcol(i), lw, alpha });
+    pts.forEach((q, i) => { const [x, y] = P(q); g.dot(x, y, 2.2 + 2 * ((q[2] - z0) / (z1 - z0 || 1)), { tone: hcol(i), alpha }); });
+  }
+  function msa(g, x, y, w, h, rows, { hl = [], alpha = 1 } = {}) {
+    const cw = w / N, rh = h / rows, c = g.ctx;
+    for (let r = 0; r < rows; r++) for (let i = 0; i < N; i++) { c.globalAlpha = alpha; c.fillStyle = seqs[r][i] > 0 ? g.a("ink", 0.72) : g.a("ink", 0.1); c.fillRect(x + i * cw + 0.5, y + r * rh + 0.5, cw - 1, rh - 1); }
+    c.globalAlpha = 1; hl.forEach(([i, tn]) => { c.lineWidth = 2; c.strokeStyle = g.c(tn); c.strokeRect(x + i * cw, y - 2, cw, h + 4); });
+    return { cw, rh };
+  }
+  const matrix = (g, x, y, s, M, { hl = [], alpha = 1 } = {}) => { const m = g.matrix(x, y, s, s, M, { lo: 0, hi: 1, tone: "s7", hl, alpha }); g.line([[x, y], [x + s, y], [x + s, y + s], [x, y + s]], { color: "axis", lw: 1, close: true }); return m; };
+  const steps = [
+    { how: 0, title: "Line up the same protein from many species", dur: 4,
+      text: `Each row is one sequence of the family, each column one of the 36 positions. In the lab each position has two states (dark, light) instead of twenty letters. The alignment has ${NS} rows; the first 22 are shown.`,
+      draw(g, p) {
+        const w = Math.min(g.W * 0.62, 470), rows = Math.max(1, Math.round(g.seg(p, 0, 0.8) * 22)), h = g.H - 60;
+        msa(g, 40, 30, w, (h * rows) / 22, rows);
+        for (let r = 0; r < rows; r += 3) g.text(34, 30 + (r + 0.5) * (h / 22), String(r + 1), { size: 10.5, color: "ink2", align: "right" });
+        [0, 9, 19, 29, 35].forEach((i) => g.text(40 + (i + 0.5) * (w / N), 20, String(i + 1), { size: 10.5, color: "ink2" }));
+        g.text(40 + w / 2, g.H - 14, `… ${NS - 22} more rows`, { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+        const bx = 40 + w + 20, bw = g.W - bx - 10;
+        g.text(bx, 40, "position →", { size: 11.5, color: "ink2", align: "left" }); g.text(bx, 60, "species ↓", { size: 11.5, color: "ink2", align: "left" });
+        g.wrap(bx, 90, "A change that breaks a contact is undone by a change at the partner position, or the protein stops working.", bw, { size: 11.5, color: "ink" });
+      } },
+    { how: 1, title: "Count how two positions vary together", dur: 4.5,
+      text: `Positions ${EI + 1} and ${EJ + 1} touch in the true shape. Over all ${NS} sequences $\\langle s_is_j\\rangle=${mij.toFixed(2)}$ and $\\langle s_i\\rangle\\langle s_j\\rangle=${(mi * mj).toFixed(2)}$, so $C_{ij}=${(mij - mi * mj).toFixed(2)}$. The same is done for every pair: the 36 × 36 covariance map.`,
+      draw(g, p) {
+        const w = Math.min(g.W * 0.4, 300), h = g.H - 150;
+        msa(g, 14, 30, w, h, 22, { hl: [[EI, "s1"], [EJ, "s1"]] });
+        g.text(14 + (EI + 0.5) * (w / N), 20, String(EI + 1), { size: 11, bold: true, color: "s1" }); g.text(14 + (EJ + 0.5) * (w / N), 20, String(EJ + 1), { size: 11, bold: true, color: "s1" });
+        const ty = 30 + h + 22, u = g.seg(p, 0.1, 0.45);
+        g.text(14, ty, `pairs of states at ${EI + 1} and ${EJ + 1}:`, { size: 11.5, bold: true, align: "left", alpha: u, max: w });
+        [["dark·dark", cnt[0][0]], ["dark·light", cnt[0][1]], ["light·dark", cnt[1][0]], ["light·light", cnt[1][1]]].forEach(([lb, v], k) => g.text(14 + (k % 2) * (w / 2), ty + 22 + Math.floor(k / 2) * 18, `${lb}: ${v}`, { size: 11.5, align: "left", mono: true, alpha: u }));
+        g.text(14, ty + 64, `C = ${mij.toFixed(2)} − ${(mi * mj).toFixed(2)} = ${(mij - mi * mj).toFixed(2)}`, { size: 12, bold: true, align: "left", alpha: g.seg(p, 0.35, 0.5), max: w });
+        const s = Math.min(g.H - 50, g.W - w - 60), mx = g.W - s - 12, k = Math.floor(g.seg(p, 0.45, 1) * N);
+        const M = Cn.map((r, i) => r.map((v, j) => (i < k || j < k ? v : 0)));
+        matrix(g, mx, 30, s, M, { hl: [[EI, EJ], [EJ, EI]] }); g.text(mx + s / 2, 18, "|C| for all pairs", { size: 11.5, bold: true });
+      } },
+    { how: 2, title: "Invert it to remove the indirect pairs", dur: 5,
+      text: `Positions ${pr(tri[0], tri[1])} and ${pr(tri[1], tri[2])} touch; ${tri[0] + 1}–${tri[2] + 1} do not, yet they vary together through ${tri[1] + 1}. The precision matrix $\\Theta=C^{-1}$ holds every other position fixed, and the indirect pair drops from ${L.pct(Cn[tri[0]][tri[2]], 0)} to ${L.pct(Tn[tri[0]][tri[2]], 0)} of the strongest value.`,
+      draw(g, p) {
+        const s = Math.min(g.H - 50, (g.W - 40) / 2 - 90), u = g.seg(p, 0.35, 0.75), [a, b, c] = tri;
+        matrix(g, 14, 30, s, Cn, { hl: [[a, c], [c, a]] }); g.text(14 + s / 2, 18, "covariance |C|", { size: 11.5, bold: true });
+        const x2 = 14 + s + 24; matrix(g, x2, 30, s, Tn, { hl: [[a, c], [c, a]], alpha: u }); g.text(x2 + s / 2, 18, "precision |Θ| = |C⁻¹|", { size: 11.5, bold: true, alpha: u });
+        const bx = x2 + s + 22, bw = g.W - bx - 10, prs = [[Math.min(a, b), Math.max(a, b), "touch"], [Math.min(b, c), Math.max(b, c), "touch"], [a, c, "indirect"]];
+        prs.forEach(([i, j, lb], k) => { const y = 40 + k * 70, ind = lb === "indirect";
+          g.text(bx, y, `${i + 1}–${j + 1} (${lb})`, { size: 11.5, bold: true, align: "left", color: ind ? "bad" : "ink", max: bw });
+          g.box(bx, y + 10, Math.max(2, bw * Cn[i][j]), 12, { tone: "s7", r: 3 }); g.text(bx + bw, y + 16, "C", { size: 10.5, color: "ink2", align: "right" });
+          g.box(bx, y + 28, Math.max(2, bw * Tn[i][j] * u), 12, { tone: ind ? "bad" : "s1", r: 3, alpha: u > 0 ? 1 : 0 }); g.text(bx + bw, y + 34, "Θ", { size: 10.5, color: "ink2", align: "right", alpha: u }); });
+        g.wrap(bx, 40 + 3 * 70, "bars: share of the strongest value in each map", bw, { size: 10.5, color: "ink2" });
+      } },
+    { how: 3, title: "Keep the strongest pairs as contacts", dur: 4.5,
+      text: `All pairs at least 5 apart in the chain are sorted by $|\\Theta_{ij}|$ and the top ${NP} are kept (the lab's setting). Below the diagonal: true contacts in grey, kept pairs blue if right, orange if wrong. Here ${precAt[NP - 1]} of ${NP} are right, and the top 36 are ${L.pct(S.prec, 0)} right.`,
+      draw(g, p) {
+        const s = Math.min(g.H - 40, g.W * 0.55), x0 = 30, y0 = 20, cw = s / N, k = Math.round(g.seg(p, 0.05, 0.9) * NP), c = g.ctx;
+        c.fillStyle = g.c("surface"); c.fillRect(x0, y0, s, s);
+        for (let i = 0; i < N; i++) for (let j = i + 1; j < N; j++) { c.fillStyle = g.a("s7", 0.9 * Tn[i][j]); c.fillRect(x0 + j * cw, y0 + i * cw, cw, cw); }
+        W.C.forEach(([i, j]) => { c.fillStyle = g.a("ink2", 0.35); c.fillRect(x0 + i * cw, y0 + j * cw, cw, cw); });
+        rk.slice(0, k).forEach(([i, j], q) => { c.fillStyle = g.c(T[i][j] ? "s1" : "s2"); c.fillRect(x0 + i * cw + 0.8, y0 + j * cw + 0.8, cw - 1.6, cw - 1.6); if (q === k - 1) g.ring(x0 + (i + 0.5) * cw, y0 + (j + 0.5) * cw, cw * 1.2, { tone: "ink", lw: 1.5 }); });
+        g.line([[x0, y0], [x0 + s, y0 + s]], { color: "ink2", lw: 1 }); g.line([[x0, y0], [x0 + s, y0], [x0 + s, y0 + s], [x0, y0 + s]], { color: "axis", lw: 1, close: true });
+        const bx = x0 + s + 24, bw = g.W - bx - 10;
+        g.text(bx, 34, `kept so far: ${k} of ${NP}`, { size: 12.5, bold: true, align: "left", max: bw });
+        g.text(bx, 56, `right: ${k ? precAt[k - 1] : 0}  ·  wrong: ${k ? k - precAt[k - 1] : 0}`, { size: 12, align: "left", max: bw });
+        if (k) { const [i, j, v] = rk[k - 1]; g.text(bx, 84, `last kept: ${i + 1}–${j + 1}, |Θ| = ${(v / mxT).toFixed(2)} of max`, { size: 11.5, color: "ink2", align: "left", max: bw }); }
+        g.wrap(bx, 116, "upper triangle: |Θ| of every pair · ring: the pair just kept", bw, { size: 11, color: "ink2" });
+      } },
+    { how: 4, title: "Fold a chain that obeys the contacts", dur: 5,
+      text: "Start from a random stretched coil and roll downhill: neighbours stay 3.8 Å apart, kept pairs are pulled within 8 Å, all other distant pairs pushed out to 8 Å, nothing overlaps. Dashed red lines are contacts still broken. Four random starts are tried; the best one is shown.",
+      draw(g, p) {
+        const F = foldRec(), j = Math.min(F.snaps.length - 1, Math.floor(g.seg(p, 0, 0.95) * F.snaps.length)), sn = F.snaps[j], s = Math.min(g.H - 50, g.W * 0.6);
+        chain(g, sn.x, 14, 30, g.W * 0.64, g.H - 50, { restr: S.pred });
+        const bx = g.W * 0.68, bw = g.W - bx - 10;
+        g.text(bx, 40, `step ${sn.it} of 500`, { size: 13, bold: true, align: "left" });
+        g.text(bx, 62, `contacts broken: ${sn.br} of ${NP}`, { size: 12, align: "left", color: sn.br ? "bad" : "good", bold: true, max: bw });
+        F.snaps.forEach((q, k) => { const y = 92 + k * 20, on = k <= j; g.text(bx, y, `step ${q.it}`, { size: 11, color: on ? "ink" : "ink2", align: "left", alpha: on ? 1 : 0.4 }); g.box(bx + 62, y - 6, Math.max(2, ((bw - 70) * q.br) / NP), 12, { tone: "bad", r: 3, alpha: on ? 1 : 0.25 }); });
+        g.text(bx, 92 + F.snaps.length * 20 + 8, "dot size: nearer to you", { size: 10.5, color: "ink2", align: "left" });
+        void s;
+      } },
+    { how: 4, title: "Compare with the true shape", dur: 4,
+      text: `The folded chain is turned and shifted onto the true bundle (the mirror image is allowed, because contacts cannot tell left from right). The average distance between matching residues is ${S.rmsd.toFixed(1)} Å, which is the lab's "error of the folded shape".`,
+      draw(g, p) {
+        const u = g.seg(p, 0.1, 0.7), bw = (g.W - 40) / 2, A0 = S2.truth, Fi = S2.fit;
+        g.text(14 + bw / 2, 18, "true shape", { size: 12, bold: true }); chain(g, A0, 14, 30, bw, g.H - 60);
+        g.text(26 + bw + bw / 2, 18, "folded, laid over the true one", { size: 12, bold: true });
+        chain(g, A0, 26 + bw, 30, bw, g.H - 60, { alpha: 0.22, lw: 5 }); chain(g, Fi.map((q, i) => q.map((v, c) => g.lerp(A0[i][c] + (c === 0 ? 30 : 0), v, u))), 26 + bw, 30, bw, g.H - 60, { ref: A0 });
+        g.text(g.W / 2, g.H - 12, `RMSD ${S.rmsd.toFixed(1)} Å · ${L.pct(S.prec2, 0)} of the ${NP} contacts used were true`, { size: 12, bold: true, alpha: g.seg(p, 0.75, 1) });
+      } },
+  ];
+  L.flow({ title: "Watch contacts become a fold: alignment, covariance, inverse, top pairs, folding", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
