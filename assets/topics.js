@@ -2566,6 +2566,21 @@ window.TOPICS = [
   { slug: "distributional-rl", cat: "rl", year: 2017, title: "Distributional RL",
     who: "Bellemare, Dabney & Munos (2017); Dabney, Rowland, Bellemare & Munos (2018)", paper: "A distributional perspective on reinforcement learning (2017)",
     blurb: "Learning the whole distribution of returns instead of its mean: the distributional Bellman update, categorical (C51) and quantile (QR) representations, and risk-sensitive choices such as CVaR." },
+  { slug: "deadly-triad", cat: "rl", year: 1995, title: "Function approximation & the deadly triad",
+    who: "Baird (1995); Tsitsiklis & Van Roy (1997); Sutton, Maei et al. (2009); Sutton, Mahmood & White (2016)", paper: "Residual algorithms: reinforcement learning with function approximation (1995)",
+    blurb: "Why learning values with shared weights, bootstrapped targets and off-policy data can blow up, shown on Baird's seven-state star, and the fixes that make it converge." },
+  { slug: "goal-conditioned-rl", cat: "rl", year: 2017, title: "Goal-conditioned RL & hindsight experience replay",
+    who: "Kaelbling (1993); Schaul et al. (2015); Andrychowicz et al. (2017); Eysenbach et al. (2022); Wang et al. (2025)", paper: "Hindsight Experience Replay (2017)",
+    blurb: "Give the policy its goal as an input, then learn from every failure by pretending the place you ended up was the goal all along." },
+  { slug: "causal-impact", cat: "causal", year: 2015, title: "Interrupted time series & CausalImpact",
+    who: "Campbell & Stanley (1963); Box & Tiao (1975); Brodersen et al. (2015)", paper: "Inferring causal impact using Bayesian structural time-series models (2015)",
+    blurb: "Estimate what an intervention did to one series by forecasting, from its own past and a few untouched control series, what would have happened without it." },
+  { slug: "g-methods", cat: "causal", year: 1986, title: "Time-varying treatments & g-methods",
+    who: "Robins (1986); Robins, Hernán & Brumback (2000); Hernán & Robins (2020)", paper: "A new approach to causal inference in mortality studies with a sustained exposure period (1986)",
+    blurb: "When treatment and confounders change over time and feed each other, ordinary adjustment breaks; the g-formula and inverse-probability-weighted marginal structural models still recover the effect of a treatment plan." },
+  { slug: "nonlinear-kalman", cat: "timeseries", year: 1997, title: "Nonlinear Kalman filters: EKF, UKF & ensemble Kalman",
+    who: "Smith, Schmidt & McGee (1962); Evensen (1994); Julier & Uhlmann (1997)", paper: "A new extension of the Kalman filter to nonlinear systems (1997)",
+    blurb: "Three ways to keep a Kalman filter working when the motion or the sensor is nonlinear: linearise it (EKF), push a few chosen points through it (UKF), or carry an ensemble of samples (EnKF)." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

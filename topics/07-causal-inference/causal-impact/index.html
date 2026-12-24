@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interrupted time series &amp; CausalImpact</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="causal-impact">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A shop launches an advertising campaign on 1 March and sales go up. Would they have gone up anyway? There is no second shop that skipped the campaign. But there is the past: if you can predict this shop's daily sales well from its own history and from a few series the campaign could not have touched (sales of the same products in another country, web searches for the product category, the weather), then use that prediction for the days after 1 March. The gap between what happened and what the prediction said would happen is the effect.</p>
+  <p>This is an <b>interrupted time series</b>: one unit, observed for a long time, interrupted once. The old way fits a straight trend before and after the break (segmented regression). <b>CausalImpact</b> builds the "no campaign" forecast from a structural time-series model with control series, and reports a band of plausible counterfactuals, so the effect comes with an honest interval.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Collect the outcome before and after the intervention, plus control series that move with it but that the intervention cannot have affected.</li>
+    <li>Fit a model on the pre-period only: a slowly wandering level, a weekly pattern, and a regression on the controls (a structural time-series model, run with the Kalman filter).</li>
+    <li>Forecast the post-period with that model, feeding in the controls' actual values: this is the counterfactual, with a band that widens with time.</li>
+    <li>The pointwise effect is observed minus counterfactual, day by day.</li>
+    <li>Add the daily effects up for the cumulative effect; its interval comes from simulating many counterfactual paths.</li>
+    <li>Compare with the simpler baseline, segmented regression, which extrapolates a straight pre-period trend; and check that the interval is not too narrow.</li>
+  </ol>
+</div>
+<h2>Quasi-experiments (1963) → intervention analysis (1975) → segmented regression (2002) → CausalImpact (2015)</h2>
+<p><r-n n="Donald Campbell and Julian Stanley">Two researchers</r-n> listed the interrupted time series among the strongest quasi-experimental designs in 1963: many observations before and after a change make it hard for a coincidence to look like an effect. <r-n n="George Box and George Tiao">Two researchers</r-n> (1975) added intervention terms to ARIMA models. In health policy, segmented regression of monthly rates became the standard tool (<r-n n="Anita Wagner and colleagues">researchers</r-n>, 2002). At Google, <r-n n="Kay Brodersen and colleagues">researchers</r-n> (2015) estimated the effect of online advertising campaigns with Bayesian structural time series: a state-space model in the tradition of <r-n n="Andrew Harvey">a researcher</r-n>'s structural models, with a spike-and-slab prior that picks a few useful series out of many candidate controls. Their open-source R package CausalImpact is now a standard way to measure launches, price changes and policy changes when nothing was randomised. The idea is close to <a href="../../07-causal-inference/synthetic-control/index.html">synthetic control</a> (a weighted blend of untreated units) and to <a href="../../07-causal-inference/difference-in-differences/index.html">difference-in-differences</a> (a control group's change), but it needs only one treated series and leans on forecasting.</p>
+<h3>Baseline: segmented regression</h3>
+$$y_t=\beta_0+\beta_1 t+\beta_2\,D_t+\beta_3\,(t-T_0)\,D_t+\varepsilon_t,\qquad \varepsilon_t=\rho\,\varepsilon_{t-1}+u_t$$
+<span class="fx"><b>In words:</b> a straight line before the intervention; after it, the line may jump ($\beta_2$, a change of level) and bend ($\beta_3$, a change of slope). The effect on day $t$ is $\beta_2+\beta_3(t-T_0)$. Errors of neighbouring days are correlated, so the model gives them an AR(1) structure; ignoring it makes the intervals far too narrow, because 30 correlated days carry much less information than 30 independent ones.<span class="sym">$D_t$ — 1 from the intervention day $T_0$ on; $\rho$ — lag-1 autocorrelation of the errors; seasonal dummies are added in the lab</span></span>
+<h3>A structural model with control series</h3>
+$$y_t=\mu_t+\gamma_t+\boldsymbol\beta^\top\mathbf x_t+\varepsilon_t,\qquad \mu_t=\mu_{t-1}+\eta_t,\qquad \gamma_t=-\sum_{j=1}^{S-1}\gamma_{t-j}$$
+<span class="fx"><b>In words:</b> the outcome is a level that drifts like a random walk, plus a seasonal pattern whose $S$ values sum to zero over a cycle, plus a regression on control series, plus noise. The level absorbs slow changes that no straight line would capture; the controls absorb shocks that hit everyone (a holiday, a competitor's sale). All of it is a linear-Gaussian state-space model, so the <a href="../../08-markov-monte-carlo/kalman/index.html">Kalman filter</a> fits it and gives its likelihood; CausalImpact puts priors on the variances and $\boldsymbol\beta$ and samples them with MCMC.<span class="sym">$\mu_t$ — local level; $\eta_t\sim\mathcal N(0,\sigma_\eta^2)$; $\gamma_t$ — seasonal effect; $\mathbf x_t$ — control series; $\varepsilon_t\sim\mathcal N(0,\sigma_\varepsilon^2)$</span></span>
+<h3>The effect and its interval</h3>
+$$\hat\tau_t=y_t-\tilde y_t,\qquad \hat\tau_{\text{cum}}=\sum_{t\ge T_0}\big(y_t-\tilde y_t\big),\qquad \tilde y^{(m)}_{T_0:T}\sim p\big(\tilde y_{T_0:T}\mid y_{1:T_0-1},\,\mathbf x_{1:T}\big)$$
+<span class="fx"><b>In words:</b> draw many counterfactual paths for the whole post-period from the model fitted on the pre-period, given the controls' observed values. For each path compute the daily gaps and their running sum; the middle 95% of the sums is the interval for the cumulative effect. Drawing whole paths matters: the level's random walk makes consecutive forecast errors move together, so the cumulative interval is much wider than the daily intervals added in quadrature.<span class="sym">$\tilde y_t$ — counterfactual (no intervention); $m$ — index of a simulated path; $T$ — last day</span></span>
+<h2>Assumptions and pitfalls</h2>
+<ul>
+  <li><b>The controls must be untouched.</b> If the campaign also lifts the control series (searches for the brand, sales in a neighbouring region), the counterfactual rises with it and the effect is underestimated.</li>
+  <li><b>The relation must be stable.</b> The model learns how the outcome moves with the controls before the intervention and assumes the same relation afterwards. Nothing else may change on the same day.</li>
+  <li><b>Long post-periods are weak.</b> The band widens with the horizon; effects that build slowly over months are hard to separate from drift.</li>
+  <li><b>Check with placebo dates.</b> Rerun the analysis with a fake intervention date inside the pre-period; it should find nothing. A <a href="../../06-time-series-forecasting/change-point-detection/index.html">change-point</a> found at another date is a warning.</li>
+  <li><b>It is a forecasting model.</b> A bad forecaster (poor controls, a short pre-period) gives a wide band at best and a biased answer at worst; no amount of Bayesian machinery replaces good controls.</li>
+</ul>
+<p><b>About the data.</b> The lab simulates 100 days. A hidden common factor drifts as a random walk (steps with SD 0.8); the outcome is 100 plus that factor, a fixed weekly pattern and noise, and from the intervention day on it is raised by the true effect. The control series is 50 plus a mix of the same factor (weight = the chosen correlation) and a second, independent random walk, plus a little noise; it never feels the intervention. The structural model is fitted on the pre-period by maximum likelihood with a Kalman filter (level variance and noise variance; the control weight is a state with no noise), and 1000 counterfactual paths are drawn from its predictive distribution. That is the model CausalImpact uses by default, without its MCMC and its priors. The segmented regression uses all 100 days, seasonal dummies and AR(1) errors (Prais–Winsten).</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li><b>The default sample.</b> The true cumulative effect is 30 days × 5 = 150. The structural model estimates 140 with a 95% interval from 53 to 224. Segmented regression says 70: its straight trend cannot follow the drifting level. Its AR(1) interval (−4 to 145) just misses the truth. Plain least squares, which treats the days as independent, says 91 with an interval (49 to 133) little more than half as wide, and also misses. Over 20 samples the structural interval covers the truth in 20, the AR(1) segmented interval in 11, the OLS interval in 3; the mean absolute errors are 25 and 90.</li>
+  <li><b>No effect at all.</b> Set the effect to 0. Over 20 samples the structural model never declares an effect (no interval excludes 0), while segmented regression declares a "significant" effect in 9 of 20: the drift of the level looks like a break.</li>
+  <li><b>The control series does the work.</b> Set the correlation to 1: the structural estimate's mean error over 20 samples drops to 7 and the interval to about 43 wide. At 0 the control is useless: the model can only extrapolate the level, the interval is about 310 wide and its error matches segmented regression (90).</li>
+  <li><b>Horizon.</b> Move the intervention to day 40 (60 days after it): even the structural model's average error rises to 86 and its interval to about 480. Move it to day 85: error 11, interval 64. Short, well-controlled post-periods are where the method shines.</li>
+</ul></div>
+<div class="refs">References: <r-n n="D. T. Campbell & J. C. Stanley">researchers</r-n>, <i>Experimental and Quasi-Experimental Designs for Research</i> (1963); <r-n n="G. E. P. Box & G. C. Tiao">researchers</r-n>, "Intervention analysis with applications to economic and environmental problems", <i>JASA</i> 70 (1975); <r-n n="A. C. Harvey">a researcher</r-n>, <i>Forecasting, Structural Time Series Models and the Kalman Filter</i> (1989); <r-n n="A. K. Wagner, S. B. Soumerai, F. Zhang & D. Ross-Degnan">researchers</r-n>, "Segmented regression analysis of interrupted time series studies in medication use research", <i>J. Clinical Pharmacy and Therapeutics</i> 27 (2002); <r-n n="S. L. Scott & H. R. Varian">researchers</r-n>, "Predicting the present with Bayesian structural time series", <i>Int. J. Mathematical Modelling and Numerical Optimisation</i> 5 (2014); <r-n n="K. H. Brodersen, F. Gallusser, J. Koehler, N. Remy & S. L. Scott">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1214/14-AOAS788" target="_blank" rel="noopener">Inferring causal impact using Bayesian structural time-series models</a>", <i>Annals of Applied Statistics</i> 9 (2015); <r-n n="J. L. Bernal, S. Cummins & A. Gasparrini">researchers</r-n>, "Interrupted time series regression for the evaluation of public health interventions: a tutorial", <i>Int. J. Epidemiology</i> 46 (2017).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const TT = 100, SP = 7, M = 8;   // series length, season period, state size (level, β, 6 seasonal)
+const PAT = L.range(SP).map((k) => Math.sin((2 * Math.PI * k) / SP) + 0.5 * Math.cos((4 * Math.PI * k) / SP));
+function simulate(o, seed) {
+  const R = L.Random(seed), y = [], x = [], y0 = [];
+  let f = 0, gq = 0;
+  const cc = o.corr, ss = Math.sqrt(1 - cc * cc);
+  for (let t = 0; t < TT; t++) {
+    f += R.n(0, 0.8); gq += R.n(0, 0.8);
+    const base = 100 + f + o.season * PAT[t % SP] + R.n(0, o.noise);
+    y0.push(base); y.push(base + (t >= o.T0 ? o.effect : 0));
+    x.push(50 + cc * f + ss * gq + R.n(0, 0.3));
+  }
+  return { y, x, y0 };
+}
+// --- structural time series: level (random walk) + static regression on the control + dummy seasonal ---
+const applyT = (v) => { const s = v[2] + v[3] + v[4] + v[5] + v[6] + v[7]; return [v[0], v[1], -s, v[2], v[3], v[4], v[5], v[6]]; };
+function TPT(P) { const A = P.map(applyT); const B = L.range(M).map((j) => applyT(A.map((r) => r[j]))); return L.range(M).map((i) => L.range(M).map((j) => B[j][i])); }
+// Kalman filter over t < n with obs variance 1 and level variance q (scale concentrated out); keeps the filtered path
+function kfilter(y, x, q, n, keep) {
+  let a = new Array(M).fill(0), P = L.range(M).map((i) => L.range(M).map((j) => (i === j ? 1e6 : 0)));
+  let sv = 0, slf = 0, cnt = 0; const path = [];
+  for (let t = 0; t < n; t++) {
+    const Z = [1, x[t], 1, 0, 0, 0, 0, 0];
+    const Mv = P.map((r) => L.dot(r, Z)), F = L.dot(Z, Mv) + 1, v = y[t] - L.dot(Z, a);
+    a = a.map((ai, i) => ai + (Mv[i] * v) / F);
+    P = P.map((r, i) => r.map((pij, j) => pij - (Mv[i] * Mv[j]) / F));
+    if (t >= 9) { sv += (v * v) / F; slf += Math.log(F); cnt++; }
+    if (keep) path.push({ a: a.slice(), P: P.map((r) => r.slice()) });
+    a = applyT(a); P = TPT(P); P[0][0] += q;
+  }
+  const s2 = sv / cnt;
+  return { a, P, s2, ll: -0.5 * slf - 0.5 * cnt * Math.log(s2), path };
+}
+function fitSTS(y, x, T0) {
+  // profile likelihood over q = σ²_level / σ²_obs, golden section on log10 q
+  let lo = -4, hi = 1; const f = (lq) => kfilter(y, x, 10 ** lq, T0).ll, gr = (Math.sqrt(5) - 1) / 2;
+  let c = hi - gr * (hi - lo), d = lo + gr * (hi - lo), fc = f(c), fd = f(d);
+  for (let i = 0; i < 28; i++) { if (fc > fd) { hi = d; d = c; fd = fc; c = hi - gr * (hi - lo); fc = f(c); } else { lo = c; c = d; fc = fd; d = lo + gr * (hi - lo); fd = f(d); } }
+  const q = 10 ** ((lo + hi) / 2), K = kfilter(y, x, q, T0, true);
+  return { q, s2: K.s2, a: K.a, P: K.P.map((r) => r.map((v) => v * K.s2)), path: K.path, beta: K.path[T0 - 1].a[1], betaSd: Math.sqrt(K.path[T0 - 1].P[1][1] * K.s2) };
+}
+// posterior-predictive counterfactual paths for t ≥ T0
+function forecast(fit, x, T0, nsim, seed) {
+  const R = L.Random(seed), Lc = L.cholesky(fit.P, 1e-9), sdObs = Math.sqrt(fit.s2), sdLev = Math.sqrt(fit.q * fit.s2), H = TT - T0;
+  const sims = [];
+  for (let m = 0; m < nsim; m++) {
+    const z = L.range(M).map(() => R.n()); let al = fit.a.map((ai, i) => ai + L.sum(L.range(i + 1).map((j) => Lc[i][j] * z[j])));
+    const path = new Float64Array(H);
+    for (let h = 0; h < H; h++) { const t = T0 + h; path[h] = al[0] + al[1] * x[t] + al[2] + R.n(0, sdObs); al = applyT(al); al[0] += R.n(0, sdLev); }
+    sims.push(path);
+  }
+  return sims;
+}
+// --- segmented regression with AR(1) errors (Prais–Winsten), and plain OLS ---
+function design(T0) { return L.range(TT).map((t) => { const post = t >= T0 ? 1 : 0, r = [1, t / TT, post, post * (t - T0) / TT]; for (let k = 1; k < SP; k++) r.push(t % SP === k ? 1 : 0); return r; }); }
+function ols(X, y) {
+  const p = X[0].length, XtX = L.range(p).map((i) => L.range(p).map((j) => L.sum(X.map((r) => r[i] * r[j])))), Xty = L.range(p).map((i) => L.sum(X.map((r, t) => r[i] * y[t])));
+  const b = L.solve(XtX.map((r) => r.slice()), Xty), res = y.map((v, t) => v - L.dot(X[t], b)), s2 = L.sum(res.map((e) => e * e)) / (y.length - p);
+  const inv = L.range(p).map((j) => L.solve(XtX.map((r) => r.slice()), L.range(p).map((i) => (i === j ? 1 : 0))));
+  return { b, res, V: inv.map((r) => r.map((v) => v * s2)) };
+}
+function segmented(y, T0) {
+  const X = design(T0), O = ols(X, y); let rho = 0, F = O;
+  for (let it = 0; it < 8; it++) {
+    const e = F === O ? O.res : y.map((v, t) => v - L.dot(X[t], F.b));
+    rho = L.clamp(L.sum(e.slice(1).map((v, t) => v * e[t])) / L.sum(e.slice(0, -1).map((v) => v * v)), -0.98, 0.98);
+    const k = Math.sqrt(1 - rho * rho), Xs = X.map((r, t) => (t ? r.map((v, j) => v - rho * X[t - 1][j]) : r.map((v) => v * k))), ys = y.map((v, t) => (t ? v - rho * y[t - 1] : v * k));
+    F = ols(Xs, ys);
+  }
+  const c = new Array(X[0].length).fill(0); for (let t = T0; t < TT; t++) { c[2] += 1; c[3] += (t - T0) / TT; }
+  const se = (V, cv = c) => Math.sqrt(L.dot(cv, V.map((r) => L.dot(r, cv))));
+  const cf = L.range(TT).map((t) => { const r = X[t].slice(); r[2] = 0; r[3] = 0; return L.dot(r, F.b); });
+  const cumPath = [], sePath = [], ch = new Array(X[0].length).fill(0);
+  for (let t = T0; t < TT; t++) { ch[2] += 1; ch[3] += (t - T0) / TT; cumPath.push(L.dot(ch, F.b)); sePath.push(se.call(null, F.V, ch)); }
+  return { cumPath, sePath, cum: L.dot(c, F.b), se: se(F.V), cumOls: L.dot(c, O.b), seOls: se(O.V), rho, cf, b: F.b, c };
+}
+function analyse(o, seed) {
+  const D = simulate(o, seed), fit = fitSTS(D.y, D.x, o.T0), sims = forecast(fit, D.x, o.T0, 1000, seed + 7), H = TT - o.T0;
+  const q = (arr, p) => L.quantile(Float64Array.from(arr).sort(), p);
+  const mean = L.range(H).map((h) => L.mean(sims.map((s) => s[h]))), lo = L.range(H).map((h) => q(sims.map((s) => s[h]), 0.025)), hi = L.range(H).map((h) => q(sims.map((s) => s[h]), 0.975));
+  const cumS = sims.map((s) => { let c = 0; return Array.from(s, (v, h) => (c += D.y[o.T0 + h] - v)); });
+  const cumMean = L.range(H).map((h) => L.mean(cumS.map((c) => c[h]))), cumLo = L.range(H).map((h) => q(cumS.map((c) => c[h]), 0.025)), cumHi = L.range(H).map((h) => q(cumS.map((c) => c[h]), 0.975));
+  const seg = segmented(D.y, o.T0);
+  return { D, fit, mean, lo, hi, cumMean, cumLo, cumHi, seg, truth: o.effect * H, H };
+}
+let seed = 1, A = null;
+const ui = L.controls("#ctl", {
+  T0: { label: "intervention day", min: 30, max: 90, step: 1, value: 70 },
+  effect: { label: "true effect (per day)", min: -10, max: 10, step: 0.5, value: 5 },
+  noise: { label: "noise SD", min: 0.2, max: 4, step: 0.1, value: 1 },
+  season: { label: "weekly seasonality", min: 0, max: 8, step: 0.5, value: 3 },
+  corr: { label: "control series' correlation", min: 0, max: 1, step: 0.05, value: 0.9 },
+  btns: { type: "buttons", items: [{ label: "New sample", primary: true, onClick: () => { seed++; init(); draw(); } }] },
+}, () => { init(); draw(); });
+const opts = () => ({ T0: ui.v.T0, effect: ui.v.effect, noise: ui.v.noise, season: ui.v.season, corr: ui.v.corr });
+function init() { A = analyse(opts(), seed); }
+const P1 = new L.Plot("#c", { height: 270, xlim: [0, TT - 1], ylim: [80, 120], pad: { l: 48, b: 34 } });
+const P2 = new L.Plot("#c2", { height: 210, xlim: [0, 30], ylim: [-50, 200], pad: { l: 52, b: 34 } });
+P1.ondraw = draw; P2.ondraw = draw;
+function draw() {
+  const { D, seg, H } = A, T0 = ui.v.T0, ts = L.range(TT), post = L.range(H).map((h) => T0 + h);
+  // the control, rescaled to the outcome by a least-squares fit on the pre-period (display only)
+  const xm = L.mean(D.x.slice(0, T0)), ym = L.mean(D.y.slice(0, T0)), bx = L.sum(D.x.slice(0, T0).map((v, t) => (v - xm) * (D.y[t] - ym))) / Math.max(1e-9, L.sum(D.x.slice(0, T0).map((v) => (v - xm) ** 2)));
+  const xr = D.x.map((v) => ym + bx * (v - xm));
+  const all = D.y.concat(A.lo, A.hi, xr), lo = Math.floor(Math.min(...all) - 1), hi = Math.ceil(Math.max(...all) + 1);
+  P1.setLimits([0, TT - 1], [lo, hi]);
+  P1.clear().axes({ xlabel: "day", ylabel: "outcome" });
+  P1.rect(T0 - 0.5, lo, TT - 1, hi, { color: L.col("neutral"), alpha: 0.35 });
+  P1.line(ts, xr, { color: L.col("ink2"), width: 1.2, alpha: 0.7 });
+  P1.band(post, A.lo, A.hi, { color: L.col("s1"), alpha: 0.2 });
+  P1.line(post, A.mean, { color: L.col("s1"), width: 2.2 });
+  P1.line(ts, seg.cf, { color: L.col("s2"), width: 1.8, dash: [6, 4] });
+  P1.line(ts, D.y, { color: L.col("ink"), width: 1.4 });
+  P1.vline(T0 - 0.5, { color: L.col("ink"), width: 1.2, dash: [3, 3] });
+  P1.text("intervention", T0 + 0.5, hi - (hi - lo) * 0.06, { size: 11, color: L.col("ink2") });
+  L.legend("#leg", [{ label: "observed outcome", color: L.col("ink"), kind: "line" }, { label: "control series (rescaled)", color: L.col("ink2"), kind: "line" },
+    { label: "structural model: counterfactual + 95% band", color: L.col("s1"), kind: "line" }, { label: "segmented regression: trend without the break", color: L.col("s2"), kind: "dash" }]);
+  // cumulative effect
+  const hs = L.range(H).map((h) => h + 1), tr = hs.map((h) => ui.v.effect * h), sl = seg.cumPath.map((c, h) => c - 1.96 * seg.sePath[h]), sh = seg.cumPath.map((c, h) => c + 1.96 * seg.sePath[h]);
+  const all2 = A.cumLo.concat(A.cumHi, sl, sh, tr, [0]), lo2 = Math.min(...all2), hi2 = Math.max(...all2), pd = 0.06 * (hi2 - lo2 || 1);
+  P2.setLimits([0, H], [lo2 - pd, hi2 + pd]);
+  P2.clear().axes({ xlabel: "days since the intervention", ylabel: "cumulative effect" });
+  P2.hline(0, { color: L.col("ink2"), width: 1 });
+  P2.band(hs, sl, sh, { color: L.col("s2"), alpha: 0.15 });
+  P2.band(hs, A.cumLo, A.cumHi, { color: L.col("s1"), alpha: 0.22 });
+  P2.line(hs, seg.cumPath, { color: L.col("s2"), width: 2, dash: [6, 4] });
+  P2.line(hs, A.cumMean, { color: L.col("s1"), width: 2.4 });
+  P2.line(hs, tr, { color: L.col("ink"), width: 1.6, dash: [2, 3] });
+  L.legend("#leg2", [{ label: "structural model, 95% interval", color: L.col("s1"), kind: "line" }, { label: "segmented regression (AR(1) errors), 95%", color: L.col("s2"), kind: "dash" }, { label: "truth", color: L.col("ink"), kind: "dot" }]);
+  const iv = (a, b) => `[${L.fmt(a, 0)}, ${L.fmt(b, 0)}]`, last = H - 1;
+  L.readout("#ro", {
+    "true cumulative effect": L.fmt(A.truth, 0),
+    "structural model": `${L.fmt(A.cumMean[last], 0)} ${iv(A.cumLo[last], A.cumHi[last])}`,
+    "segmented, AR(1) errors": `${L.fmt(seg.cum, 0)} ${iv(seg.cum - 1.96 * seg.se, seg.cum + 1.96 * seg.se)}`,
+    "segmented, plain OLS interval": iv(seg.cumOls - 1.96 * seg.seOls, seg.cumOls + 1.96 * seg.seOls),
+    "residual autocorrelation ρ": L.fmt(seg.rho, 2),
+    "weight on the control β": `${L.fmt(A.fit.beta, 2)} ± ${L.fmt(A.fit.betaSd, 2)}`,
+  });
+}
+init(); draw();
+// ---- mechanism flow (reuses the lab analysis computed at load, which has the defaults): the default sample, fitted on the pre-period, forecast, differenced and summed ----
+(() => {
+  const o = { T0: 70, effect: 5, noise: 1, season: 3, corr: 0.9 }, F = A, D = F.D, T0 = o.T0, H = F.H, fit = F.fit;
+  const fitted = fit.path.map((s, t) => s.a[0] + s.a[1] * D.x[t] + s.a[2]);           // filtered signal (no noise)
+  const bPath = fit.path.map((s) => [s.a[1], Math.sqrt(Math.max(0, s.P[1][1] * fit.s2))]);
+  const xm = L.mean(D.x.slice(0, T0)), ym = L.mean(D.y.slice(0, T0)), bx = L.sum(D.x.slice(0, T0).map((v, t) => (v - xm) * (D.y[t] - ym))) / L.sum(D.x.slice(0, T0).map((v) => (v - xm) ** 2));
+  const xr = D.x.map((v) => ym + bx * (v - xm));
+  const all = D.y.concat(F.lo, F.hi, xr), lo = Math.floor(Math.min(...all)), hi = Math.ceil(Math.max(...all));
+  const last = H - 1, iv = (a, b) => `${Math.round(a)} to ${Math.round(b)}`;
+  const frame = (g) => { const x0 = 46, y0 = 18, w = g.W - x0 - 14, h = g.H - 58; return { x0, y0, w, h, X: (t) => x0 + (t / (TT - 1)) * w, Y: (v) => y0 + h - ((v - lo) / (hi - lo)) * h }; };
+  function base(g, { upto = TT, ctrl = 1, post = 1 } = {}) {
+    const Fr = frame(g); g.box(Fr.x0, Fr.y0, Fr.w, Fr.h, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+    g.ctx.save(); g.ctx.fillStyle = g.a("ink2", 0.08); g.ctx.fillRect(Fr.X(T0 - 0.5), Fr.y0, Fr.X(TT - 1) - Fr.X(T0 - 0.5), Fr.h); g.ctx.restore();
+    [lo, Math.round((lo + hi) / 2), hi].forEach((v) => g.text(Fr.x0 - 5, Fr.Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+    [0, 25, 50, 75, 99].forEach((t) => g.text(Fr.X(t), Fr.y0 + Fr.h + 11, String(t), { size: 10.5, color: "ink2" }));
+    g.text(Fr.x0 + Fr.w, Fr.y0 + Fr.h + 26, "day", { size: 10.5, color: "ink2", align: "right" });
+    g.line([[Fr.X(T0 - 0.5), Fr.y0], [Fr.X(T0 - 0.5), Fr.y0 + Fr.h]], { color: "ink", dash: [3, 3], lw: 1.2 });
+    g.text(Fr.X(T0) + 4, Fr.y0 + 10, "intervention", { size: 10.5, color: "ink2", align: "left" });
+    const n = Math.min(TT, Math.max(2, Math.round(upto))), nn = post ? n : Math.min(n, T0);
+    if (ctrl > 0) g.line(xr.slice(0, nn).map((v, t) => [Fr.X(t), Fr.Y(v)]), { color: "ink2", lw: 1.2, alpha: 0.7 * ctrl });
+    g.line(D.y.slice(0, nn).map((v, t) => [Fr.X(t), Fr.Y(v)]), { color: "ink", lw: 1.4 });
+    return Fr;
+  }
+  const band = (g, Fr, lo2, hi2, u, tone) => { const m = Math.max(1, Math.round(u * H)), pts = L.range(m).map((h) => [Fr.X(T0 + h), Fr.Y(hi2[h])]).concat(L.range(m).reverse().map((h) => [Fr.X(T0 + h), Fr.Y(lo2[h])]));
+    g.line(pts, { close: true, fill: g.a(tone, 0.2), color: g.a(tone, 0.2), lw: 0.5 }); };
+  const steps = [
+    { how: 0, title: "Before the intervention: outcome and control", dur: 4,
+      text: `The lab's default sample. Solid line: the outcome, observed for ${T0} days before the intervention. Thin grey line: a control series that follows the same hidden drift (correlation 0.9) but that the intervention cannot touch, rescaled here to the outcome's units for display.`,
+      draw(g, p) { base(g, { upto: g.seg(p, 0, 0.9) * T0, post: 0 }); } },
+    { how: 1, title: "Fit the structural model on the pre-period", dur: 5,
+      text: `The Kalman filter walks through the ${T0} pre-period days, updating its level, weekly pattern and the control's weight $\\beta$ after each day (blue: the filtered fit). Maximum likelihood sets the level's variance to ${fit.q.toFixed(3)} times the noise variance (${fit.s2.toFixed(2)}). At the end $\\hat\\beta=${fit.beta.toFixed(2)}\\pm${fit.betaSd.toFixed(2)}$.`,
+      draw(g, p) { const Fr = base(g, { post: 0 }), n = Math.max(12, Math.round(g.seg(p, 0, 0.85) * T0));
+        g.line(fitted.slice(9, n).map((v, t) => [Fr.X(t + 9), Fr.Y(v)]), { color: "s1", lw: 2 });
+        const t = n - 1, [b, sd] = bPath[t], bx0 = Fr.x0 + 14, by0 = Fr.y0 + Fr.h - 68, bw = Math.min(200, Fr.w * 0.36);
+        g.box(bx0, by0, bw, 56, { fill: "surface", stroke: "axis", r: 5, lw: 1 });
+        g.text(bx0 + 8, by0 + 12, `day ${t}: β = ${b.toFixed(2)} ± ${sd.toFixed(2)}`, { size: 11, bold: true, align: "left", mono: true });
+        const sx = (v) => bx0 + 10 + ((L.clamp(v, -0.5, 1.5) + 0.5) / 2) * (bw - 20);
+        g.line([[sx(b - 2 * sd), by0 + 36], [sx(b + 2 * sd), by0 + 36]], { color: "s1", lw: 5, alpha: 0.35 }); g.dot(sx(b), by0 + 36, 4, { tone: "s1" });
+        g.text(sx(0), by0 + 48, "0", { size: 10.5, color: "ink2" }); g.text(sx(1), by0 + 48, "1", { size: 10.5, color: "ink2" }); } },
+    { how: 2, title: "Forecast the counterfactual", dur: 4.5,
+      text: `From day ${T0} on, the fitted model is run forward with the control's observed values but no intervention. 1000 simulated paths give the blue band (95%), which widens as the level's random walk adds uncertainty: ${(F.hi[0] - F.lo[0]).toFixed(1)} wide on the first day, ${(F.hi[last] - F.lo[last]).toFixed(1)} on the last.`,
+      draw(g, p) { const Fr = base(g, { upto: T0 + g.seg(p, 0, 0.9) * H }), u = g.seg(p, 0, 0.9);
+        band(g, Fr, F.lo, F.hi, u, "s1"); const m = Math.max(1, Math.round(u * H)); g.line(F.mean.slice(0, m).map((v, h) => [Fr.X(T0 + h), Fr.Y(v)]), { color: "s1", lw: 2.2 }); } },
+    { how: 3, title: "Daily effect: observed minus counterfactual", dur: 4,
+      text: `Each day after the intervention, the gap between the observed outcome and the middle of the band is that day's estimated effect. The true daily effect is ${o.effect}; the estimated gaps average ${(F.cumMean[last] / H).toFixed(1)}.`,
+      draw(g, p) { const Fr = base(g); band(g, Fr, F.lo, F.hi, 1, "s1"); g.line(F.mean.map((v, h) => [Fr.X(T0 + h), Fr.Y(v)]), { color: "s1", lw: 2 });
+        const m = Math.round(g.seg(p, 0, 0.85) * H); for (let h = 0; h < m; h++) g.line([[Fr.X(T0 + h), Fr.Y(F.mean[h])], [Fr.X(T0 + h), Fr.Y(D.y[T0 + h])]], { color: "s8", lw: 2 }); } },
+    { how: 4, title: "Add up the gaps: the cumulative effect", dur: 5,
+      text: `For each simulated path the gaps are summed day by day; the band holds the middle 95% of those sums. After ${H} days: ${Math.round(F.cumMean[last])}, with a 95% interval from ${iv(F.cumLo[last], F.cumHi[last])}. The truth (dotted) is ${F.truth}.`,
+      draw(g, p) { const x0 = 56, y0 = 20, w = g.W - x0 - 20, h = g.H - 62, vmax = Math.max(...F.cumHi, F.truth) * 1.05, vmin = Math.min(0, ...F.cumLo) * 1.05;
+        const X = (k) => x0 + (k / H) * w, Y = (v) => y0 + h - ((v - vmin) / (vmax - vmin)) * h, m = Math.max(1, Math.round(g.seg(p, 0, 0.85) * H));
+        g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "ink2", lw: 1 });
+        [0, Math.round(vmax / 2 / 50) * 50, Math.floor(vmax / 50) * 50].forEach((v) => g.text(x0 - 5, Y(v), String(v), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x0 + w, y0 + h + 14, "days since the intervention", { size: 10.5, color: "ink2", align: "right" });
+        g.line(L.range(m).map((k) => [X(k + 1), Y(F.cumHi[k])]).concat(L.range(m).reverse().map((k) => [X(k + 1), Y(F.cumLo[k])])), { close: true, fill: g.a("s1", 0.2), color: g.a("s1", 0.2), lw: 0.5 });
+        g.line(L.range(m).map((k) => [X(k + 1), Y(F.cumMean[k])]), { color: "s1", lw: 2.4 });
+        g.line(L.range(H).map((k) => [X(k + 1), Y(o.effect * (k + 1))]), { color: "ink", lw: 1.6, dash: [2, 3] });
+        if (m === H) g.chip(X(H) - 4, Y(F.cumMean[last]) - 16, `${Math.round(F.cumMean[last])} [${Math.round(F.cumLo[last])}, ${Math.round(F.cumHi[last])}]`, { align: "right", tone: "s1" }); } },
+    { how: 5, title: "The baseline: segmented regression", dur: 5,
+      text: `A straight pre-period trend with weekly dummies (orange, dashed), extended past the break, cannot follow the drifting level. It puts the cumulative effect at ${Math.round(F.seg.cum)}. With AR(1) errors (residual autocorrelation ${F.seg.rho.toFixed(2)}) its interval runs from ${iv(F.seg.cum - 1.96 * F.seg.se, F.seg.cum + 1.96 * F.seg.se)}; plain least squares, which treats the days as independent, says ${Math.round(F.seg.cumOls)} with an interval from ${iv(F.seg.cumOls - 1.96 * F.seg.seOls, F.seg.cumOls + 1.96 * F.seg.seOls)}, which misses the truth of ${F.truth}.`,
+      draw(g, p) { const Fr = base(g), u = g.seg(p, 0, 0.8), m = Math.max(2, Math.round(u * TT));
+        band(g, Fr, F.lo, F.hi, 1, "s1"); g.line(F.mean.map((v, h) => [Fr.X(T0 + h), Fr.Y(v)]), { color: "s1", lw: 1.6, alpha: 0.6 });
+        g.line(F.seg.cf.slice(0, m).map((v, t) => [Fr.X(t), Fr.Y(v)]), { color: "s2", lw: 2, dash: [6, 4] }); } },
+  ];
+  L.flow({ title: "Watch CausalImpact build a counterfactual and measure the gap", steps, height: (w) => Math.max(290, Math.min(370, w * 0.54)) });
+})();
+</script>
+</body></html>
