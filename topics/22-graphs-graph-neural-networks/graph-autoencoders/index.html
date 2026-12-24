@@ -103,5 +103,73 @@ function draw() {
   L.legend("#leg3", [{ label: "graph autoencoder", color: L.col("s1"), kind: "line" }, { label: "simply counting common neighbours", color: L.col("s4"), kind: "line" }]); const last = hist.auc.at(-1); L.readout("#ro", { "hidden links found (AUC)": L.pct(last, 0), "known links (AUC)": L.pct(auc(G.train.map(([i, j]) => logit(mu, i, j)), G.not.map(([i, j]) => logit(mu, i, j))), 0), "common neighbours": L.pct(G.cn, 0), "copy error (loss)": hist.loss.length ? L.fmt(hist.loss.at(-1), 2) : "–", "typical cloud width σ": b ? L.fmt(L.mean(Array.from(ls, Math.exp)), 2) : "none (GAE)", links: `${G.train.length} known + ${G.hid.length} hidden` });
 }
 make(); train(); draw();
+// ---- mechanism flow: hide links, encode, decode, train (snapshots computed lazily), exam; default settings of the lab ----
+(() => {
+  const G0 = G, SIDE = ["s1", "s3", "s5"], col = (i) => SIDE[G0.side[i]], muF = net.mu.slice(), bF = net.P[3][0], aucF = hist.auc.at(-1);
+  const swap = (fn) => { const keep = { net, hist, G, v: { ...ui.v } }; G = G0; Object.assign(ui.v, { beta: 2, dec: "same", enc: "gcn" }); try { return fn(); } finally { net = keep.net; hist = keep.hist; G = keep.G; Object.assign(ui.v, keep.v); } };
+  const S0 = swap(() => { init(); return { mu: net.mu.slice(), b: net.P[3][0], h: net.h.slice() }; });
+  const lg = (mu, b, i, j) => mu[2 * i] * mu[2 * j] + mu[2 * i + 1] * mu[2 * j + 1] + b;
+  const rebuilt = (mu, b) => { const P = new Float64Array(S2); for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) P[i * N + j] = i === j ? 0 : sig(lg(mu, b, i, j)); return P; };
+  const L0 = 1.15 * Math.max(...Array.from(S0.mu, Math.abs)), R0 = rebuilt(S0.mu, S0.b), RF = rebuilt(muF, bF);
+  let SN = null; const AT = [0, 10, 30, 80, STEPS];
+  const snaps = () => SN || (SN = swap(() => { init(); const o = [{ t: 0, mu: net.mu.slice(), b: net.P[3][0], R: R0, loss: null }]; while (net.t < STEPS) { step(); if (AT.includes(net.t)) o.push({ t: net.t, mu: net.t === STEPS ? muF : net.mu.slice(), b: net.P[3][0], R: net.t === STEPS ? RF : rebuilt(net.mu, net.P[3][0]), loss: hist.loss.at(-1) }); } return o; }));
+  const hidS = G0.hid.map(([i, j]) => lg(muF, bF, i, j)), notS = G0.not.map(([i, j]) => lg(muF, bF, i, j));
+  const hp = G0.hid[L.argmax(hidS)], np = G0.not.filter(([i, j]) => G0.side[i] !== G0.side[j]).sort((a, b) => lg(muF, bF, ...a) - lg(muF, bF, ...b))[0];
+  function mat(g, x, y, sz, f) { const cs = sz / N, c = g.ctx; for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const r = f(i, j); if (!r) continue; c.fillStyle = r; c.fillRect(x + j * cs, y + i * cs, cs + 0.3, cs + 0.3); } g.box(x, y, sz, sz, { fill: "rgba(0,0,0,0)", stroke: "ink2", r: 0, lw: 1 }); }
+  const real = (u) => { const k = g0c("ink"), h = g0c("s2"); return (i, j) => (G0.A[i * N + j] ? (G0.B[i * N + j] ? k : u > 0 ? L.rgbStr(L.mix(L.hex2rgb(L.col("ink")), L.hex2rgb(L.col("s2")), u)) : k) : null); }, g0c = (n) => L.col(n);
+  const probM = (P) => { const tn = L.range(21).map((t) => L.rgbStr(L.hex2rgb(L.col("s1")), t / 20)); return (i, j) => (P[i * N + j] < 0.03 ? null : tn[Math.round(20 * P[i * N + j])]); };
+  function map(g, x, y, sz, mu, { lim, links = 1, pair = null, pu = 0, title } = {}) {
+    lim ??= Math.max(1.5, 1.12 * Math.max(...Array.from(mu, Math.abs))); const P = (i) => [x + sz / 2 + (mu[2 * i] / lim) * sz / 2, y + sz / 2 - (mu[2 * i + 1] / lim) * sz / 2], O = [x + sz / 2, y + sz / 2];
+    g.box(x, y, sz, sz, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.line([[x, O[1]], [x + sz, O[1]]], { color: "grid", lw: 1 }); g.line([[O[0], y], [O[0], y + sz]], { color: "grid", lw: 1 });
+    if (title) g.text(x + sz / 2, y - 10, title, { size: 12, bold: true });
+    G0.train.forEach(([i, j]) => g.line([P(i), P(j)], { color: "ink2", lw: 0.7, alpha: 0.15 * links })); G0.hid.forEach(([i, j]) => g.line([P(i), P(j)], { color: "s2", lw: 1.1, alpha: 0.5 * links, dash: [4, 3] }));
+    for (let i = 0; i < N; i++) { const [a, b] = P(i); g.dot(a, b, 4, { tone: col(i), stroke: "surface", lw: 1 }); }
+    if (pair && pu > 0) pair.forEach(([i, tone]) => { const [a, b] = P(i); g.arrow(O[0], O[1], a, b, { p: pu, color: tone, lw: 2.2 }); g.ring(a, b, 7, { tone, alpha: pu }); });
+  }
+  const PAIRTXT = (mu, b, [i, j]) => { const d = mu[2 * i] * mu[2 * j] + mu[2 * i + 1] * mu[2 * j + 1]; return [`z${i}·z${j} = ${d.toFixed(2)}`, `+ b (${b.toFixed(2)}) → σ = ${sig(d + b).toFixed(2)}`]; };
+  function decode(g, p, mu, b, R, tag, lim) {
+    const sz = Math.min(g.H - 40, g.W * 0.42), x = 10, y = 26; map(g, x, y, sz, mu, { lim, pair: [[hp[0], "s2"], [hp[1], "s2"], [np[0], "ink"], [np[1], "ink"]], pu: g.seg(p, 0, 0.4), links: 0.4, title: `the map ${tag}` });
+    const rx = x + sz + 22, rw = g.W - rx - 10; [[hp, "s2", "a hidden link"], [np, "ink", "a non-link (two circles)"]].forEach(([pr, tone, nm], k) => { const yy = 34 + k * 74, u = g.seg(p, 0.3 + 0.25 * k, 0.55 + 0.25 * k), t2 = PAIRTXT(mu, b, pr);
+      g.text(rx, yy, `${nm}: nodes ${pr[0]} and ${pr[1]}`, { size: 12, bold: true, align: "left", color: tone === "s2" ? "s2" : "ink", alpha: u, max: rw }); g.text(rx, yy + 20, t2[0], { size: 12, mono: true, align: "left", alpha: u, max: rw }); g.text(rx, yy + 38, t2[1], { size: 12, mono: true, align: "left", alpha: u, max: rw }); });
+    const ms = Math.min(g.H - 206, rw * 0.6); if (ms > 60) { g.text(rx, 184, "all pairs: σ(z_i·z_j + b)", { size: 11.5, color: "ink2", align: "left", alpha: g.seg(p, 0.8, 1) }); if (p > 0.8) mat(g, rx, 196, ms, probM(R)); }
+  }
+  const steps = [
+    { how: 0, title: "Hide some links for the exam", dur: 3,
+      text: `The lab's graph: 60 people in three circles, ${G0.train.length + G0.hid.length} links (black squares in the 60 × 60 table). ${G0.hid.length} (20%) are hidden (orange) and as many non-linked pairs set aside; training sees the other ${G0.train.length}.`,
+      draw(g, p) { const sz = g.H - 40, u = g.seg(p, 0.2, 0.7); g.text(10 + sz / 2, 14, "real links", { size: 12, bold: true }); mat(g, 10, 26, sz, real(u));
+        const x = sz + 36; g.text(x, 50, `${G0.train.length + G0.hid.length} links in total`, { size: 13, bold: true, align: "left" });
+        g.text(x, 78, `${G0.train.length} used for training`, { size: 12.5, align: "left" }); g.chip(x, 106, `${G0.hid.length} hidden`, { tone: "s2", align: "left", alpha: u }); g.chip(x, 134, `${G0.not.length} non-links set aside`, { tone: "ink2", align: "left", alpha: u });
+        g.wrap(x, 160, "Blocks along the diagonal are the three circles: friends mostly within a circle.", g.W - x - 12, { size: 12, color: "ink2", alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 1, title: "Encoder: mix with neighbours, end with 2 numbers", dur: 4,
+      text: "Each node starts as its own one-hot column (no features). The graph network averages over neighbours twice: $\\mathbf Z=\\tilde{\\mathbf A}\\,\\mathrm{ReLU}(\\tilde{\\mathbf A}\\mathbf X\\mathbf W_0)\\mathbf W_1$, 60 × 16 numbers in between, 2 at the end. With untrained weights the map is a small random cloud (zoomed in here).",
+      draw(g, p) { const s = Math.min(g.H - 80, g.W * 0.24), y = 40, x0 = 10, An = (i, j) => (G0.An[i * N + j] > 0 ? L.rgbStr(L.hex2rgb(L.col("s1")), Math.min(1, 0.25 + 2.5 * G0.An[i * N + j])) : null);
+        g.text(x0 + s / 2, 24, "Ã (60 × 60)", { size: 12, bold: true }); mat(g, x0, y, s, An);
+        const hx = x0 + s + 30, hw = s * 0.3, hm = Math.max(...S0.h) || 1, u1 = g.seg(p, 0.15, 0.45), u2 = g.seg(p, 0.45, 0.7), u3 = g.seg(p, 0.7, 0.95);
+        g.arrow(x0 + s + 4, y + s / 2, hx - 4, y + s / 2, { p: u1 }); g.text(hx + hw / 2, 24, "ReLU(ÃXW₀)", { size: 12, bold: true, alpha: u1 }); g.text(hx + hw / 2, y + s + 14, "60 × 16", { size: 11, color: "ink2", alpha: u1 });
+        if (u1 > 0) { const ch = s / N, cw = hw / H; for (let i = 0; i < N; i++) for (let k = 0; k < H; k++) { const v = S0.h[i * H + k]; if (v > 0) { g.ctx.fillStyle = g.a("s4", u1 * Math.min(1, 0.15 + v / hm)); g.ctx.fillRect(hx + k * cw, y + i * ch, cw, ch + 0.3); } } g.box(hx, y, hw, s, { fill: "rgba(0,0,0,0)", stroke: "ink2", r: 0, lw: 1, alpha: u1 }); }
+        const zx = hx + hw + 30, zw = s * 0.09, zm = Math.max(...Array.from(S0.mu, Math.abs)) || 1; g.arrow(hx + hw + 4, y + s / 2, zx - 4, y + s / 2, { p: u2 }); g.text(zx + zw / 2, 24, "Z", { size: 12, bold: true, alpha: u2 }); g.text(zx + zw / 2, y + s + 14, "60 × 2", { size: 11, color: "ink2", alpha: u2 });
+        if (u2 > 0) for (let i = 0; i < N; i++) for (let k = 0; k < 2; k++) { const v = S0.mu[2 * i + k] / zm; g.ctx.fillStyle = g.a(v > 0 ? "s1" : "s2", u2 * Math.abs(v)); g.ctx.fillRect(zx + k * zw / 2, y + i * (s / N), zw / 2, s / N + 0.3); }
+        const mx = zx + zw + 30, ms = Math.min(g.W - mx - 10, g.H - 60); g.arrow(zx + zw + 4, y + s / 2, mx - 4, y + s / 2, { p: u3 }); if (u3 > 0) map(g, mx, y, ms, S0.mu, { lim: L0, links: u3, title: "map before training (zoomed)" }); } },
+    { how: 2, title: "Decoder: inner product of two positions", dur: 4,
+      text: "The score of a pair is $\\sigma(\\mathbf z_i\\cdot\\mathbf z_j+b)$: pointing the same way from the centre means \u201clink\u201d. One hidden link and one pair from different circles are followed; on the untrained map every pair gets about the same chance.",
+      draw(g, p) { decode(g, p, S0.mu, S0.b, R0, "before training (zoomed)", L0); } },
+    { how: 3, title: "Compare with the real graph and train", dur: 5,
+      text: `The loss compares every rebuilt pair with the known links (links weighted up, since they are rare); gradients adjust $\\mathbf W_0,\\mathbf W_1$. Snapshots at steps ${AT.join(", ")}: the three circles move apart in three directions, and the rebuilt table grows the three blocks.`,
+      draw(g, p) { const T = snaps(), k = Math.min(T.length - 1, Math.floor(p * T.length * 0.999)), s = T[k], sz = Math.min(g.H - 40, g.W * 0.45), lim = Math.max(1.5, 1.12 * Math.max(...Array.from(muF, Math.abs)));
+        map(g, 10, 26, sz, s.mu, { lim, links: 0.6, title: `the map, step ${s.t}` }); const rx = sz + 40, ms = Math.min(g.H - 70, g.W - rx - 10);
+        g.text(rx + ms / 2, 14, "links rebuilt from the map", { size: 12, bold: true }); mat(g, rx, 26, ms, probM(s.R)); g.text(rx, 26 + ms + 18, s.loss == null ? "loss: –" : `copy error (loss) ${s.loss.toFixed(2)}`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 2, title: "Decode again on the trained map", dur: 3.5,
+      text: "After 250 steps the same two pairs: the hidden link points the same way and gets a high chance, the pair from two circles points apart and gets a low one, although training never saw either pair.",
+      draw(g, p) { decode(g, p, muF, bF, RF, "after training"); } },
+    { how: 4, title: "Exam: hidden links vs non-links", dur: 3.5,
+      text: `Every hidden link and every set-aside non-link gets its score. AUC = share of (hidden, non-link) pairs in which the hidden link scores higher: ${L.pct(aucF, 0)} here, where guessing gives 50% (counting common neighbours: ${L.pct(G0.cn, 0)}).`,
+      draw(g, p) { const x = 40, w = g.W - 80, all = [...hidS, ...notS], lo = Math.min(...all), hi = Math.max(...all), X = (v) => x + ((v - lo) / (hi - lo || 1)) * w, R = L.Random(4);
+        g.text(x, 30, "score z_i·z_j + b of each pair (left = unlikely, right = likely)", { size: 12, bold: true, align: "left" });
+        [[hidS, "s2", "hidden links", 90], [notS, "ink2", "non-links", 180]].forEach(([S, tone, nm, yy], k) => { const u = g.seg(p, 0.1 + 0.3 * k, 0.4 + 0.3 * k); g.text(x, yy - 34, `${nm} (${S.length})`, { size: 12, align: "left", color: tone === "s2" ? "s2" : "ink", bold: true, alpha: u });
+          S.forEach((v) => g.dot(X(v), yy + (R.u() - 0.5) * 30, 3.5, { tone, alpha: 0.8 * u })); });
+        g.line([[x, 225], [x + w, 225]], { color: "axis", lw: 1 }); g.chip(g.W / 2, 256, `AUC = ${L.pct(aucF, 0)}`, { tone: "s1", alpha: g.seg(p, 0.8, 1), size: 13 }); } },
+  ];
+  L.flow({ title: "Watch a graph autoencoder learn its map", steps, height: (w) => Math.max(330, Math.min(390, w * 0.56)) });
+})();
 </script>
 </body></html>

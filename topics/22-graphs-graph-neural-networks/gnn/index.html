@@ -107,5 +107,91 @@ function draw() {
 }
 gen(); init(); draw();
 L.preview(ui.els.play, () => { trainEpoch(); return ep < 300; }, init, { draw });
+// ---- mechanism flow: one GCN layer on the lab's graph, then semi-supervised training (trained lazily) ----
+(() => {
+  const S = { pos, cls, E, Ahat, Xf, lab }, nb = L.range(NN).map(() => []); E.forEach(([a, b]) => { nb[a].push(b); nb[b].push(a); });
+  const dt = nb.map((n) => n.length + 1), MU = [[1, 0], [-0.5, 0.87], [-0.5, -0.87]], TN = ["s1", "s2", "s3"];
+  const near = (x) => L.argmax(MU.map((m) => -((x[0] - m[0]) ** 2 + (x[1] - m[1]) ** 2)));
+  const AX = S.Ahat.map((row) => row.reduce((o, [j, w]) => [o[0] + w * S.Xf[j][0], o[1] + w * S.Xf[j][1]], [0, 0]));
+  const cand = L.range(NN).filter((i) => !lab[i] && nb[i].length >= 3 && nb[i].length <= 6);
+  const v = cand.find((i) => near(S.Xf[i]) !== cls[i] && near(AX[i]) === cls[i]) ?? cand[0];
+  const ok0 = L.range(NN).filter((i) => near(S.Xf[i]) === cls[i]).length, ok1 = L.range(NN).filter((i) => near(AX[i]) === cls[i]).length;
+  const row = new Map(S.Ahat[v]), f2 = (x) => `(${x[0].toFixed(2)}, ${x[1].toFixed(2)})`;
+  const f0 = forward(), W1 = net.W1.map((r) => r.slice()), z = f0.Z1[v], h = f0.H[v], pr0 = f0.prob[v];
+  let TR = null; // trained lazily: 300 epochs on a copy, only when the reader reaches the training step
+  function ensure() {
+    if (TR) return TR; const keep = { net, ep, hist, pos, cls, E, Ahat, Xf, lab, K: ui.v.K };
+    ({ pos, cls, E, Ahat, Xf, lab } = S); ui.v.K = 2; init(); const snaps = [], at = [0, 10, 30, 100, 300];
+    for (;;) { if (at.includes(ep)) { const pr = forward().prob; snaps.push({ ep, pr, acc: L.mean(L.range(NN).filter((i) => !lab[i]).map((i) => +(L.argmax(pr[i]) === cls[i]))) }); } if (ep >= 300) break; trainEpoch(); }
+    ({ net, ep, hist, pos, cls, E, Ahat, Xf, lab } = keep); ui.v.K = keep.K; return (TR = snaps);
+  }
+  const ego = (g) => { const x0 = 10, w = g.W * 0.42, cx = x0 + w / 2, cy = 30 + (g.H - 70) / 2, R = Math.min(w, g.H - 70) * 0.38;
+    return { cx, cy, at: nb[v].map((u, k) => [cx + R * Math.cos(-Math.PI / 2 + (Math.PI * (2 * k + 1)) / nb[v].length), cy + R * Math.sin(-Math.PI / 2 + (Math.PI * (2 * k + 1)) / nb[v].length)]) }; };
+  function drawEgo(g, { loop = 1, wts = 0, degs = 1 } = {}) {
+    const e = ego(g); g.text(e.cx, 14, `node ${v} and its ${nb[v].length} neighbours`, { size: 12, bold: true });
+    nb[v].forEach((u, k) => { const [x, y] = e.at[k]; g.line([[e.cx, e.cy], [x, y]], { color: "ink2", lw: 2, alpha: 0.6 });
+      if (wts > 0) g.chip(g.lerp(e.cx, x, 0.62), g.lerp(e.cy, y, 0.62), row.get(u).toFixed(2), { tone: "ink2", size: 10.5, alpha: wts, mono: true }); });
+    if (loop > 0) { g.ctx.save(); g.ctx.globalAlpha = loop; g.ctx.beginPath(); g.ctx.arc(e.cx, e.cy - 20, 11, Math.PI * 0.65, Math.PI * 0.65 + 2 * Math.PI * 0.8 * loop); g.ctx.strokeStyle = g.c("accent"); g.ctx.lineWidth = 2; g.ctx.stroke(); g.ctx.restore();
+      if (wts > 0) g.chip(e.cx, e.cy - 46, row.get(v).toFixed(2), { tone: "accent", size: 10.5, alpha: wts, mono: true }); }
+    nb[v].forEach((u, k) => { const [x, y] = e.at[k]; g.dot(x, y, 10, { tone: TN[cls[u]], stroke: lab[u] ? "ink" : null, lw: 2 }); g.text(x, y + (y > e.cy + 2 ? 22 : -20), `d̃ = ${dt[u]}`, { size: 11, alpha: degs, color: "ink2" }); });
+    g.dot(e.cx, e.cy, 12, { tone: TN[cls[v]], stroke: "ink", lw: 2.5 }); g.text(e.cx + 20, e.cy - 6, `d̃ = ${dt[v]}`, { size: 11, bold: true, alpha: degs, align: "left" });
+  }
+  const allX = [...S.Xf, ...AX], bx = [Math.min(...allX.map((q) => q[0])), Math.max(...allX.map((q) => q[0]))], by = [Math.min(...allX.map((q) => q[1])), Math.max(...allX.map((q) => q[1]))];
+  const FP = (g) => [g.W * 0.5, 30, g.W * 0.48, g.H - 78], fp = (g, q) => { const [x, y, w, hh] = FP(g), s = Math.min(w / (bx[1] - bx[0]), hh / (by[1] - by[0])); return [x + w / 2 + (q[0] - (bx[0] + bx[1]) / 2) * s, y + hh / 2 - (q[1] - (by[0] + by[1]) / 2) * s]; };
+  function plane(g, title) { const [x, y, w, hh] = FP(g); g.box(x, y, w, hh, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); g.text(x + w / 2, 14, title, { size: 12, bold: true });
+    MU.forEach((m, c) => { const [px, py] = fp(g, m); g.line([[px - 7, py], [px + 7, py]], { color: TN[c], lw: 2.5 }); g.line([[px, py - 7], [px, py + 7]], { color: TN[c], lw: 2.5 }); }); }
+  const nu = () => L.hex2rgb(L.col("neutral")), predCol = (pr) => { const c = L.argmax(pr); return L.rgbStr(L.mix(nu(), L.hex2rgb(L.col(TN[c])), Math.min(1, (pr[c] - 1 / C) * 2.2))); };
+  const gp = (g, q) => { const xs = S.pos.map((p) => p[0]), ys = S.pos.map((p) => p[1]), w = g.W * 0.6, hh = g.H - 40, s = Math.min(w / (Math.max(...xs) - Math.min(...xs)), hh / (Math.max(...ys) - Math.min(...ys)));
+    return [10 + w / 2 + (q[0] - (Math.max(...xs) + Math.min(...xs)) / 2) * s, 24 + hh / 2 - (q[1] - (Math.max(...ys) + Math.min(...ys)) / 2) * s]; };
+  const P2 = S.pos.map(() => null);
+  function sbars(g, x, y, w, hh, vals, tone, a = 1, mx) { const bw = w / vals.length; mx ??= Math.max(...vals.map(Math.abs)) || 1; g.line([[x, y + hh / 2], [x + w, y + hh / 2]], { color: "axis", lw: 1, alpha: a });
+    vals.forEach((q, k) => { const bh = (q / mx) * (hh / 2); if (Math.abs(bh) > 0.3) g.box(x + k * bw + 1.5, bh > 0 ? y + hh / 2 - bh : y + hh / 2, bw - 3, Math.abs(bh), { fill: tone, stroke: tone, r: 1.5, lw: 0.5, alpha: a }); }); }
+  const steps = [
+    { how: 0, title: "Add a self-loop to every node", dur: 3,
+      text: `One node of the lab's graph, node ${v}, with its ${nb[v].length} neighbours (colour = true community). The self-loop $\\tilde A=A+I$ lets it keep its own features. Each node's degree now counts itself too: $\\tilde d_v=${dt[v]}$.`,
+      draw(g, p) { drawEgo(g, { loop: g.seg(p, 0.1, 0.6), degs: g.seg(p, 0.5, 0.9) }); plane(g, "node features (2 numbers each)");
+        [v, ...nb[v]].forEach((u) => { const [x, y] = fp(g, S.Xf[u]); g.dot(x, y, u === v ? 7 : 5, { tone: TN[cls[u]], stroke: u === v ? "ink" : null, lw: 2 }); });
+        g.text(g.W * 0.5, g.H - 32, `+ = community centres; node ${v} starts nearest a wrong one`, { size: 11, align: "left", color: "ink2", max: g.W * 0.48 }); } },
+    { how: 1, title: "Average with degree-normalised weights", dur: 4.5,
+      text: `Neighbour $u$ contributes with weight $1/\\sqrt{\\tilde d_v\\tilde d_u}$, the node itself with $1/\\tilde d_v$. The features of node ${v} move from ${f2(S.Xf[v])} to ${f2(AX[v])}, now nearest the centre of its own community.`,
+      draw(g, p) { drawEgo(g, { wts: g.seg(p, 0, 0.3) }); plane(g, "weighted sum of the features");
+        const u2 = g.seg(p, 0.3, 0.8), tgt = fp(g, AX[v]);
+        [v, ...nb[v]].forEach((u) => { const [x, y] = fp(g, S.Xf[u]); g.dot(x, y, u === v ? 7 : 5, { tone: TN[cls[u]], alpha: u === v ? 0.5 : 0.9 }); g.arrow(x, y, tgt[0], tgt[1], { p: u2, color: TN[cls[u]], alpha: 0.6, lw: 0.8 + 6 * row.get(u) }); });
+        g.dot(tgt[0], tgt[1], 7, { tone: TN[cls[v]], stroke: "ink", lw: 2, alpha: g.seg(p, 0.75, 0.9) });
+        g.text(g.W * 0.5, g.H - 32, `x = ${f2(S.Xf[v])}  →  Âx = ${f2(AX[v])}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.8, 1), max: g.W * 0.48 }); } },
+    { how: 1, title: "All 75 nodes average at once", dur: 4,
+      text: `The same weighted average runs on every node in parallel; that is one matrix product. The noisy clouds pull towards their communities: ${ok0} of 75 nodes are nearest their own centre before, ${ok1} after one hop.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.8); plane(g, `features of all 75 nodes: X → ÂX`);
+        L.range(NN).forEach((i) => { const a = fp(g, S.Xf[i]), b = fp(g, AX[i]); g.dot(g.lerp(a[0], b[0], u), g.lerp(a[1], b[1], u), 4, { tone: TN[cls[i]], alpha: 0.85 }); });
+        g.text(g.W * 0.5, g.H - 32, `nearest own centre: ${ok0} of 75  →  ${u > 0.95 ? ok1 : "…"} of 75`, { size: 12, align: "left", bold: true, max: g.W * 0.48 });
+        S.E.forEach(([a, b]) => g.line([gp(g, S.pos[a]), gp(g, S.pos[b])].map(([x, y]) => [x * 0.8, y * 0.8 + 30]), { color: "grid", lw: 1 }));
+        L.range(NN).forEach((i) => { const [x, y] = gp(g, S.pos[i]); g.dot(x * 0.8, y * 0.8 + 30, 3.5, { tone: TN[cls[i]], alpha: 0.9 }); });
+        g.text(g.W * 0.24, 14, "the lab's graph (true communities)", { size: 12, bold: true }); } },
+    { how: 2, title: "Shared weights and a ReLU", dur: 4,
+      text: `Node ${v}'s 2 averaged numbers are multiplied by the same $2\\times16$ matrix $W$ that every node uses, giving 16 numbers; the ReLU sets the negative ones to 0. (Weights at the start of training, the lab's seed.)`,
+      draw(g, p) { const x = 16, w = g.W - 32;
+        g.text(x, 22, `Âx of node ${v}`, { size: 12, align: "left", bold: true }); g.matrix(x + 110, 12, 70, 22, [AX[v]], { diverge: true, labels: true, digits: 2 });
+        g.text(x + 200, 22, "× W  (2 × 16, the same for all 75 nodes)", { size: 12, align: "left", color: "ink2" });
+        g.matrix(x, 42, w, 40, W1, { diverge: true, alpha: g.seg(p, 0, 0.3) });
+        const u1 = g.seg(p, 0.3, 0.6), u2 = g.seg(p, 0.65, 0.95), H2 = (g.H - 150) / 2;
+        g.text(x, 98, "= 16 numbers  z", { size: 12, align: "left", bold: true, alpha: u1 }); sbars(g, x, 108, w, H2, z, "s4", u1, Math.max(...z.map(Math.abs)));
+        g.text(x, 118 + H2, `ReLU: max(0, z) → ${h.filter((q) => q > 0).length} of 16 stay positive`, { size: 12, align: "left", bold: true, alpha: u2 }); sbars(g, x, 128 + H2, w, H2, h, "s6", u2, Math.max(...z.map(Math.abs))); } },
+    { how: 3, title: "Second layer and softmax: 3 class scores", dur: 3.5,
+      text: `A second averaging step and a $16\\times3$ matrix turn the 16 numbers into one score per community; softmax makes them probabilities. Before training they are near $1/3$ each: (${pr0.map((q) => q.toFixed(2)).join(", ")}).`,
+      draw(g, p) { drawEgo(g, { loop: 1, degs: 0 }); const x = g.W * 0.52, w = g.W * 0.42, top = 50, hh = g.H - 120, u = g.seg(p, 0.2, 0.8);
+        g.text(x + w / 2, 14, `node ${v}: P(community) before training`, { size: 12, bold: true });
+        g.bars(x, top, w, hh, pr0.map((q) => q * u), { toneOf: (k) => TN[k], max: 1, labels: ["community 1", "community 2", "community 3"] });
+        pr0.forEach((q, k) => g.text(x + (k + 0.5) * (w / 3), top + hh - q * u * hh - 10, q.toFixed(2), { size: 12, bold: true, alpha: u }));
+        g.line([[x, top + hh - hh / 3], [x + w, top + hh - hh / 3]], { color: "ink2", dash: [4, 4], lw: 1 }); g.text(x + w, top + hh - hh / 3 - 9, "1/3", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 3, title: "Train on 9 labelled nodes", dur: 5,
+      text: "Only 3 nodes per community carry a label (ringed). The loss compares their softmax with the labels; the gradient flows back through both averaging steps, so all 75 nodes learn. Colours show the prediction at epoch 0, 10, 30, 100 and 300 (grey = unsure).",
+      draw(g, p) { const T = ensure(), k = Math.min(T.length - 1, Math.floor(p * T.length * 0.999)), sn = T[k];
+        S.E.forEach(([a, b]) => g.line([gp(g, S.pos[a]), gp(g, S.pos[b])], { color: "grid", lw: 1 }));
+        L.range(NN).forEach((i) => { const [x, y] = gp(g, S.pos[i]); g.dot(x, y, S.lab[i] ? 7.5 : 5, { fill: predCol(sn.pr[i]), stroke: S.lab[i] ? "ink" : null, lw: 2.2 }); });
+        const x = g.W * 0.66; g.text(x, 26, `epoch ${sn.ep}`, { size: 15, bold: true, align: "left" }); g.text(x, 52, "66 unlabelled nodes:", { size: 12, align: "left", color: "ink2" });
+        T.forEach((s, q) => g.text(x, 78 + q * 24, `epoch ${s.ep}: ${L.pct(s.acc, 0)} right`, { size: 12, align: "left", alpha: q <= k ? 1 : 0.25, bold: q === k, max: g.W * 0.33 })); } },
+  ];
+  L.flow({ title: "Watch a GCN run: one layer, then training on a few labels", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>
