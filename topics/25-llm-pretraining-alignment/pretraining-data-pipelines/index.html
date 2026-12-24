@@ -112,5 +112,92 @@ function draw() {
   L.readout("#ro", { "training set": big(now.size), "passes over it": L.fmt(now.passes, now.passes < 1 ? 2 : 1), "good pages in it": L.pct(now.good, 0), "effective tokens": `${big(now.eff)} (${L.pct(now.eff / 10 ** ui.v.budget, 0)} of the reading)`, loss: L.fmt(now.loss, 3), "best share to keep": `${L.pct(curves[1].best, 0)} (loss ${L.fmt(Math.min(...curves[1].ys), 3)})` });
 }
 compute(); draw();
+
+// ---- mechanism flow: twelve small pages pass extraction, rules, MinHash deduplication, a quality score and the final checks (own toy pages) ----
+(() => {
+  const A = "Photosynthesis turns light, water and carbon dioxide into sugar. The leaf stores the energy and uses it at night.";
+  const PG = [
+    [A, 2], [A, 2], [A.replace("at night.", "in winter."), 2],
+    ["Der Hund schläft im Garten und die Katze schläft auch.", 0], ["cheap shoes cheap shoes buy cheap shoes now cheap shoes sale", 0], ["click here for the deals of the day and the night and the best of it all", 0],
+    ["Our bakery in the old town opens at 8. Fresh bread every day, call us to order a cake.", 1], ["The heart pumps blood through the body. Arteries carry it away from the heart, veins bring it back.", 2],
+    ["Contact the author at anna.berg@example.com for the full data on the river birds.", 1], ["Question: a train leaves at 3 pm and travels at 60 km per hour. How far has it gone at 5 pm?", 1],
+    ["the best deals in the city. buy the best now and save. the deals end soon.", 0], ["Water boils at a lower temperature on a mountain, because the air pressure is lower.", 2],
+  ].map(([t, type], i) => ({ t, type, i }));
+  const BENCH = "a train leaves at 3 pm and travels at 60 km per hour. how far has it gone at 5 pm";
+  const STOP = new Set(["the", "and", "is", "of", "to", "a", "in", "at", "for", "it", "on", "us", "it", "into", "from", "because", "per", "how", "has"]);
+  const words = (t) => t.toLowerCase().replace(/[^a-zäöüß0-9@. ]/g, " ").split(/\s+/).filter(Boolean).map((w) => w.replace(/\.$/, ""));
+  PG.forEach((d) => { const w = words(d.t); d.rep = 1 - new Set(w).size / w.length; d.stop = w.filter((x) => STOP.has(x)).length / w.length; d.punct = /[.?!]/.test(d.t);
+    if (d.rep > 0.45) [d.out, d.why] = [1, `repeated words ${Math.round(100 * d.rep)}%`]; else if (d.stop < 0.08) [d.out, d.why] = [1, `English stop words ${Math.round(100 * d.stop)}%`]; else if (!d.punct) [d.out, d.why] = [1, "no punctuation"]; });
+  // MinHash on 3-word shingles, 16 hash functions
+  const fnv = (s) => { let h = 2166136261; for (let k = 0; k < s.length; k++) h = Math.imul(h ^ s.charCodeAt(k), 16777619); return h >>> 0; };
+  const mix = (x, k) => { x = (x ^ Math.imul(k + 1, 0x9e3779b1)) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b); x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35); return (x ^ (x >>> 16)) >>> 0; };
+  const sh = (t) => { const w = words(t); return new Set(L.range(w.length - 2).map((k) => w.slice(k, k + 3).join(" "))); };
+  const sig = (S) => L.range(16).map((k) => Math.min(...[...S].map((x) => mix(fnv(x), k))));
+  const S0 = sh(PG[0].t), S2 = sh(PG[2].t), inter = [...S0].filter((x) => S2.has(x)).length, jac = inter / (S0.size + S2.size - inter);
+  const G0 = sig(S0), G2 = sig(S2), same = G0.filter((v, k) => v === G2[k]).length, pFound = 1 - (1 - jac ** 8) ** 14;
+  PG[1].out = 2; PG[1].why = "exact copy of page 1"; PG[2].out = 2; PG[2].why = `near copy, similarity ${jac.toFixed(2)}`;
+  const QR = L.Random(3), WQ = [0.1, 0.45, 0.9], TH = 0.3;
+  PG.forEach((d) => (d.score = L.clamp(WQ[d.type] + 0.12 * QR.n(), 0, 1)));
+  PG.filter((d) => !d.out && d.score < TH).forEach((d) => { d.out = 3; d.why = `quality score ${d.score.toFixed(2)}`; });
+  const bw = words(BENCH), pw = words(PG[9].t); let run = 0; for (let a = 0; a < pw.length; a++) for (let b = 0; b < bw.length; b++) { let k = 0; while (a + k < pw.length && b + k < bw.length && pw[a + k] === bw[b + k]) k++; run = Math.max(run, k); }
+  PG[9].out = 4; PG[9].why = `test question, ${run} words`;
+  PG[8].fix = PG[8].t.replace(/\S+@\S+/, "[email]");
+  const loose = outcome(1, 1e10).loss, tight = outcome(0.1, 1e10).loss;
+  const TONE = ["s8", "s4", "s3"];
+  function cards(g, stage, p, { hi = [], top = 10 } = {}) {
+    const cols = 4, cw = (g.W - 24) / cols, ch = (g.H - top - 8) / 3;
+    PG.forEach((d, k) => { const x = 12 + (k % cols) * cw, y = top + Math.floor(k / cols) * ch, gone = d.out && d.out < stage, now = d.out === stage, u = now ? g.seg(p, 0.3, 0.7) : 0;
+      const a = gone ? 0.28 : 1 - 0.6 * u;
+      g.box(x + 3, y + 3, cw - 6, ch - 6, { tone: TONE[d.type], alpha: a, r: 6, lw: hi.includes(k) ? 2.5 : 1.2 });
+      g.text(x + 10, y + 13, "page " + (k + 1), { size: 10.5, align: "left", bold: true, color: "ink2", alpha: a });
+      g.wrap(x + 10, y + 21, stage >= 4 && k === 8 && g.seg(p, 0.3, 0.6) > 0.5 || stage > 4 && k === 8 ? d.fix : d.t, cw - 20, { size: 10.5, maxLines: Math.max(1, Math.floor((ch - 46) / 13.6)), alpha: a });
+      if (gone || now) { const v = gone ? 0.85 : g.seg(p, 0.45, 0.8); g.box(x + 8, y + ch - 25, cw - 16, 18, { fill: g.a("bad", 0.22), stroke: "bad", r: 9, lw: 1, alpha: v });
+        g.text(x + cw / 2, y + ch - 16, d.why, { size: 10.5, alpha: v, max: cw - 24 }); } });
+  }
+  const steps = [
+    { how: 0, title: "Extract the main text", dur: 3.5,
+      text: "A crawled page is mostly scaffolding: menus, scripts, adverts, footers. The extractor keeps the main text only. Whole sites on a block list of spam and adult URLs are dropped before anything is read.",
+      draw(g, p) { const w = g.W * 0.46, x0 = 12, y0 = 14, L1 = [["<nav>Home | Shop | Login</nav>", 0], ["<script>track(user)<\/script>", 0], ['<div class="ad">Buy now!</div>', 0], ["<p>" + A.slice(0, 52) + "…</p>", 1], ["<footer>© 2024 · Cookies</footer>", 0]];
+        g.box(x0, y0, w, 30 + L1.length * 24, { fill: "surface", stroke: "axis", r: 6 }); g.text(x0 + 8, y0 + 12, "raw HTML of page 1", { size: 11, align: "left", bold: true, color: "ink2" });
+        L1.forEach(([s, keep], k) => { const u = g.seg(p, 0.15 + 0.1 * k, 0.3 + 0.1 * k); g.text(x0 + 8, y0 + 34 + k * 24, s, { size: 10.5, align: "left", mono: true, max: w - 16, alpha: keep ? 1 : 1 - 0.7 * u, color: keep ? "ink" : "ink2" });
+          if (!keep && u > 0) g.line([[x0 + 8, y0 + 34 + k * 24], [x0 + 8 + (w - 16) * u, y0 + 34 + k * 24]], { color: "bad", lw: 1.5 }); });
+        const bx = x0 + w + 30, bwid = g.W - bx - 12, v = g.seg(p, 0.65, 0.9);
+        g.arrow(x0 + w + 4, y0 + 34 + 3 * 24, bx - 4, y0 + 34 + 3 * 24, { p: v });
+        g.box(bx, y0 + 34 + 3 * 24 - 34, bwid, 80, { tone: "s3", alpha: v, r: 6 }); g.wrap(bx + 8, y0 + 34 + 3 * 24 - 28, A, bwid - 16, { size: 11, alpha: v, maxLines: 5 });
+        const z = g.seg(p, 0.8, 1), yy = g.H - 46; g.box(x0, yy, w, 30, { tone: "s8", text: "casino-bonus-spam.example: on the block list", size: 11.5, alpha: z }); g.line([[x0 + 6, yy + 15], [x0 + w - 6, yy + 15]], { color: "bad", lw: 2, alpha: z }); } },
+    { how: 1, title: "Cheap rules throw out the obvious junk", dur: 3.5,
+      text: "Each page is measured in microseconds: share of repeated words (over 45% is cut), share of common English words (under 8% means another language or a word list), and whether any sentence ends with punctuation. Colours: red junk, amber ordinary, green good (as in the lab).",
+      draw(g, p) { cards(g, 1, p); } },
+    { how: 2, title: "Deduplicate: one copy of each group", dur: 3.5,
+      text: "Page 2 is a byte-for-byte copy of page 1: equal hashes find it at once. Page 3 differs in two words, so its hash differs; MinHash (next step) finds it. Only page 1 is kept.",
+      draw(g, p) { cards(g, 2, p, { hi: [0, 1, 2] }); } },
+    { how: 2, title: "MinHash: estimate the overlap from a short signature", dur: 4.5,
+      text: `Cut both pages into 3-word pieces (shingles): they share ${inter} of ${S0.size + S2.size - inter}, a Jaccard similarity of ${jac.toFixed(2)}. Each of 16 hash functions keeps its smallest value; ${same} of 16 agree. With the lab's 14 bands of 8, a pair this similar is caught with probability ${pFound.toFixed(2)}.`,
+      draw(g, p) { const x0 = 12, w = g.W - 24, cw = (w - 70) / 16;
+        [[S0, G0, "page 1"], [S2, G2, "page 3"]].forEach(([S, G, nm], r) => { const y = 16 + r * Math.max(66, g.H * 0.22), u = g.seg(p, 0.05, 0.3);
+          g.text(x0, y + 8, nm + ` · ${S.size} shingles`, { size: 11.5, align: "left", bold: true });
+          const shl = [...S].slice(-3).map((s) => "“" + s + "”").join("  "); g.text(x0, y + 26, shl, { size: 10.5, align: "left", mono: true, color: "ink2", alpha: u, max: w }); });
+        const ys = Math.max(160, g.H * 0.55);
+        g.text(x0, ys - 14, "signature: smallest value of each hash function (last 3 digits shown)", { size: 11.5, align: "left", bold: true, alpha: g.seg(p, 0.3, 0.45) });
+        [G0, G2].forEach((G, r) => { g.text(x0 + 56, ys + 12 + r * 30, r ? "page 3" : "page 1", { size: 10.5, align: "right", color: "ink2" });
+          G.forEach((v, k) => { const u = g.seg(p, 0.3 + 0.025 * k, 0.4 + 0.025 * k), eq = v === [G2, G0][r][k], z = g.seg(p, 0.8, 0.95);
+            g.box(x0 + 62 + k * cw, ys + r * 30, cw - 3, 24, { fill: eq && z > 0.5 ? g.a("good", 0.35) : "surface", stroke: eq && z > 0.5 ? "good" : "axis", r: 3, lw: 1, alpha: u });
+            g.text(x0 + 62 + (k + 0.5) * cw - 1.5, ys + 12 + r * 30, String(v % 1000).padStart(3, "0"), { size: 10.5, mono: true, alpha: u, max: cw - 4 }); }); });
+        g.text(x0, ys + 80, `${same} / 16 equal ≈ similarity ${jac.toFixed(2)}  →  removed as a near copy`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "Quality classifier: score and threshold", dur: 4,
+      text: `A small fast model scores every remaining page; pages under the threshold ${TH} are dropped. In this toy, as in the lab, the score is the page's hidden usefulness plus some classifier noise, not a real model.`,
+      draw(g, p) { const live = PG.filter((d) => !d.out || d.out >= 3).sort((a, b) => b.score - a.score), x0 = 110, w = g.W - x0 - 60, rh = Math.min(30, (g.H - 40) / live.length);
+        g.text(x0, 14, "quality score 0 … 1", { size: 11.5, align: "left", color: "ink2" });
+        live.forEach((d, k) => { const y = 28 + k * rh, u = g.seg(p, 0.05 + 0.06 * k, 0.3 + 0.06 * k), out = d.out === 3 && g.seg(p, 0.7, 0.85) > 0.5;
+          g.text(x0 - 8, y + rh / 2, `page ${d.i + 1}`, { size: 11, align: "right", alpha: out ? 0.4 : 1 });
+          g.box(x0, y + 3, Math.max(2, w * d.score * u), rh - 6, { fill: g.a(TONE[d.type], out ? 0.2 : 0.65), stroke: TONE[d.type], r: 3, lw: 1 });
+          g.text(x0 + w * d.score * u + 6, y + rh / 2, u > 0.9 ? d.score.toFixed(2) + (out ? "  removed" : "") : "", { size: 11, align: "left", bold: out, color: out ? "bad" : "ink" }); });
+        const v = g.seg(p, 0.55, 0.7); g.line([[x0 + w * TH, 22], [x0 + w * TH, 28 + live.length * rh]], { color: "ink", lw: 2, alpha: v }); g.text(x0 + w * TH + 4, 22, "threshold", { size: 10.5, align: "left", alpha: v }); } },
+    { how: 4, title: "Final checks, then compare small training runs", dur: 4.5,
+      text: `The e-mail address in page 9 is masked; page 10 repeats a benchmark question and is removed. Then small models are trained on candidate sets: in the lab, at 10 billion tokens, keeping everything gives loss ${loose.toFixed(2)}, keeping the best 10% gives ${tight.toFixed(2)}.`,
+      draw(g, p) { cards(g, 4, p, { hi: [8, 9] }); } },
+  ];
+  L.flow({ title: "Watch the data pipeline run: twelve pages through the waterworks", steps, height: (w) => Math.max(320, Math.min(360, w * 0.54)) });
+})();
 </script>
 </body></html>

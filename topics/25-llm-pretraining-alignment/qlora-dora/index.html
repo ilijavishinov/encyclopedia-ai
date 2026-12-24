@@ -117,5 +117,78 @@ function draw() {
   L.readout("#ro", { [`rounding error, ${name}`]: q ? L.fmt(err(q), 3) + " σ" : "≈ 0", "NF4 / INT4 error": `${L.fmt(err(NF4), 3)} / ${L.fmt(err(LEVELS.int4), 3)} σ`, "error left: LoRA": L.fmt(last(C.lora), 4), "error left: DoRA": L.fmt(last(C.dora), 4), "trained numbers (toy)": `LoRA ${2 * D * r}, DoRA ${2 * D * r + D}, full ${D * D}` });
 }
 draw();
+
+// ---- mechanism flow: the lab's 24×24 toy layer is frozen, stored in NF4, given a low-rank part and a DoRA column length (default settings) ----
+(() => {
+  const r = 4, MAG = 0.3, M0 = L.range(D).map((i) => L.range(D).map((j) => W0[i * D + j])), Wq = quant(W0, NF4), Wt = target(MAG);
+  const blk = W0.slice(0, 64), sc = Math.max(...blk.map(Math.abs)), nb = blk.map((v) => v / sc), lev = nb.map((v) => NF4.indexOf(near(v, NF4)));
+  const berr = Math.sqrt(L.mean(blk.map((v, i) => (sc * NF4[lev[i]] - v) ** 2)));
+  const X = (() => { const q = L.Random(9); return L.range(D).map(() => q.n()); })(), mv = (M, x) => L.range(D).map((i) => L.sum(L.range(D).map((j) => M[i * D + j] * x[j])));
+  const Ax = L.range(r).map((k) => L.sum(L.range(D).map((j) => (A0[k * D + j] / Math.sqrt(r)) * 0.3 * X[j]))), Y = mv(Wq, X);
+  const cn = (Wm) => L.range(D).map((j) => Math.sqrt(L.sum(L.range(D).map((i) => Wm[i * D + j] ** 2)))), c0 = cn(W0), ct = cn(Wt), ratio = ct.map((v, j) => v / c0[j]);
+  let CV = null; const curves = () => (CV ||= { lora: train("lora", Wq, Wt, r), dora: train("dora", Wq, Wt, r) }); // about 0.1 s, only when step 6 is first shown
+  const [, w7, l7, f7] = MODELS["7B"], mb = (2 * 16 * l7 * (11 * w7 + 3 * f7)) / 1e6;
+  const col = (v) => v.map((x) => [x]), row = (v) => [v];
+  const steps = [
+    { how: 0, title: "Freeze the pretrained weights", dur: 3,
+      text: "The lab's toy layer $W_0$ has 24 × 24 = 576 weights. Frozen means: no gradient and no Adam averages are kept for them. Full fine-tuning would store 4 numbers per weight; here only the forward pass touches $W_0$.",
+      draw(g, p) { const s = Math.min(g.H - 40, g.W * 0.42), x0 = 20, y0 = 26;
+        g.text(x0, 14, "W₀  (24 × 24, frozen)", { size: 12, align: "left", bold: true }); g.matrix(x0, y0, s, s, M0, { diverge: true });
+        const bx = x0 + s + 30, w = g.W - bx - 14, u = g.seg(p, 0.3, 0.9);
+        [["value", true], ["gradient", false], ["Adam average 1", false], ["Adam average 2", false]].forEach(([n, keep], k) => { const y = y0 + 10 + k * 40;
+          g.box(bx, y, w, 30, { tone: keep ? "s1" : "ink2", text: n + (keep ? ": stored" : ": not needed"), size: 12, alpha: keep ? 1 : 1 - 0.65 * u });
+          if (!keep && u > 0) g.line([[bx + 8, y + 15], [bx + 8 + (w - 16) * u, y + 15]], { color: "bad", lw: 2 }); });
+        g.wrap(bx, y0 + 180, "per frozen weight", w, { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "QLoRA: store W₀ in 4 bits, 64 weights per scale", dur: 4.5,
+      text: `The first block of 64 weights is divided by its largest size, ${sc.toFixed(3)}, so it lies in $[-1, 1]$. Each value snaps to the nearest of the 16 NF4 levels and only the level's 4-bit index is stored. Rounding error in this block: ${berr.toFixed(4)}.`,
+      draw(g, p) { const x0 = 30, w = g.W - 60, y1 = 50, y2 = g.H * 0.62, u = g.seg(p, 0.35, 0.8), xp = (v) => x0 + ((v + 1) / 2) * w;
+        g.text(x0, 18, "64 weights ÷ block scale", { size: 12, align: "left", bold: true }); g.line([[x0, y1 + 18], [x0 + w, y1 + 18]], { color: "axis" });
+        g.text(x0, y2 + 56, "NF4 levels (dense near 0, like the bell curve of the weights) and their 4-bit codes", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.2, 0.4) });
+        NF4.forEach((v, k) => { g.line([[xp(v), y2 - 12], [xp(v), y2 + 12]], { color: "s1", lw: 2 }); g.text(xp(v), y2 + 26 + (k % 2) * 13, k.toString(2).padStart(4, "0"), { size: 10.5, mono: true, color: "ink2", alpha: g.seg(p, 0.15, 0.35) }); });
+        nb.forEach((v, i) => g.dot(xp(v), y1 + ((i * 37) % 11) * 1.5 + 4, 3, { tone: "s2", alpha: 0.25 }));
+        nb.forEach((v, i) => { const yj = y1 + ((i * 37) % 11) * 1.5 + 4, x = g.lerp(xp(v), xp(NF4[lev[i]]), u), y = g.lerp(yj, y2 - ((i * 37) % 7) * 2, u); g.dot(x, y, 3, { tone: "s2", alpha: 0.75 }); });
+        const z = g.seg(p, 0.85, 1); g.text(g.W - 30, 18, `stored: 64 × 4 bits + 1 scale`, { size: 12, align: "right", bold: true, alpha: z }); } },
+    { how: 2, title: "Add a trainable low-rank part BA", dur: 3.5,
+      text: `$B$ is 24 × ${r} and starts at zero, $A$ is ${r} × 24 and random. So $BA = 0$ and the model is unchanged at first. Trained numbers: ${2 * D * r} instead of 576, kept in 16 bits or more.`,
+      draw(g, p) { const cs = Math.min(9, (g.H - 60) / D), y0 = 36, x0 = 20, u = g.seg(p, 0.2, 0.6);
+        const Bm = L.range(D).map(() => L.range(r).map(() => 0)), Am = L.range(r).map((k) => L.range(D).map((j) => A0[k * D + j]));
+        g.text(x0, 18, "W₀ (4-bit, frozen)", { size: 11.5, align: "left", bold: true }); g.matrix(x0, y0, D * cs, D * cs, M0, { diverge: true, alpha: 0.6 });
+        const px = x0 + D * cs + 18; g.text(px, y0 + D * cs / 2, "+", { size: 20, bold: true });
+        const bx = px + 22; g.text(bx, 18, "B", { size: 12, align: "left", bold: true, alpha: u }); g.matrix(bx, y0, r * cs, D * cs, Bm, { lo: -1, hi: 1, diverge: true, alpha: u }); g.box(bx, y0, r * cs, D * cs, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 1, lw: 1, alpha: u });
+        g.text(bx + r * cs / 2, y0 + D * cs + 14, "zeros", { size: 10.5, color: "ink2", alpha: u });
+        const ax = bx + r * cs + 14; g.text(ax, 18, "A", { size: 12, align: "left", bold: true, alpha: u }); g.matrix(ax, y0, D * cs, r * cs, Am, { diverge: true, alpha: u });
+        g.text(ax, y0 + r * cs + 18, `${D}×${r} + ${r}×${D} = ${2 * D * r} trained numbers`, { size: 11.5, align: "left", bold: true, alpha: g.seg(p, 0.6, 0.9) });
+        g.text(ax, y0 + r * cs + 38, "B·A = 0 at the start", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 3, title: "Forward pass: decompress on the fly, add BA", dur: 4,
+      text: `An input $x$ (24 numbers) goes two ways: through $W_0$, rebuilt from the 4-bit codes and the scale just for this product, and through the thin path $A x$ (${r} numbers) then $B(Ax)$. With $B = 0$ the second path adds nothing yet.`,
+      draw(g, p) { const ch = Math.min(9, (g.H - 50) / D), y0 = 30, x0 = 18, vh = D * ch, u1 = g.seg(p, 0.05, 0.4), u2 = g.seg(p, 0.4, 0.75), u3 = g.seg(p, 0.75, 1);
+        const qx = x0 + 50, yx = g.W - 60, qw = yx - qx - 70, top = y0 + vh * 0.2, bot = y0 + vh * 0.8, px = yx - 34, py = y0 + vh / 2;
+        g.text(x0 + 7, 16, "x", { size: 12, bold: true }); g.matrix(x0, y0, 14, vh, col(X), { diverge: true });
+        g.arrow(x0 + 18, top, qx - 4, top, { p: u1 }); g.box(qx, top - 22, qw, 44, { tone: "s1", text: "W₀ = 4-bit codes × block scale", sub: "rebuilt in 16 bits for this product only", size: 11.5, alpha: u1 });
+        g.arrow(qx + qw + 4, top, px - 10, py - 6, { p: u1 });
+        const aw = qw * 0.3; g.arrow(x0 + 18, bot, qx - 4, bot, { p: u2 }); g.box(qx, bot - 18, aw, 36, { tone: "s2", text: "A", size: 12, alpha: u2 });
+        g.arrow(qx + aw + 2, bot, qx + aw + 18, bot, { p: u2 }); g.matrix(qx + aw + 22, bot - 6, r * 12, 12, row(Ax), { diverge: true, alpha: u2 }); g.text(qx + aw + 22 + r * 6, bot + 18, `A x: ${r} numbers`, { size: 10.5, color: "ink2", alpha: u2 });
+        const bx2 = qx + aw + 34 + r * 12; g.arrow(bx2 - 10, bot, bx2 - 2, bot, { p: u2 }); g.box(bx2, bot - 18, qx + qw - bx2, 36, { tone: "s2", text: "B (A x) = 0", sub: "B is still zero", size: 11.5, alpha: u2 });
+        g.arrow(qx + qw + 4, bot, px - 10, py + 6, { p: u2 });
+        g.dot(px, py, 10, { fill: "surface", stroke: "ink", lw: 1.5, alpha: u3 }); g.text(px, py, "+", { size: 14, bold: true, alpha: u3 }); g.arrow(px + 11, py, yx - 2, py, { p: u3 });
+        g.text(yx + 7, 16, "y", { size: 12, bold: true, alpha: u3 }); g.matrix(yx, y0, 14, vh, col(Y), { diverge: true, alpha: u3 }); } },
+    { how: 4, title: "DoRA: a separate length for every column", dur: 4,
+      text: `The lab's task stretches column $j$ by a factor $1 + 0.3\\,\\xi_j$ (bars: from ${Math.min(...ratio).toFixed(2)} to ${Math.max(...ratio).toFixed(2)}). That is a full-rank change, hard for a rank-${r} $BA$. DoRA writes each column as length $m_j$ times a direction and learns the 24 lengths directly.`,
+      draw(g, p) { const x0 = 40, w = g.W - 60, base = g.H * 0.62, h = g.H * 0.42, u = g.seg(p, 0.1, 0.7), mx = Math.max(...ratio) * 1.05, bw = w / D, y1 = (v) => base - (v / mx) * h;
+        g.text(x0, 16, "length of column j: needed ÷ pretrained", { size: 12, align: "left", bold: true });
+        ratio.forEach((v, j) => { const hh = (base - y1(v)) * u; g.box(x0 + j * bw + 1, base - hh, bw - 2, Math.max(1, hh), { fill: g.a(v >= 1 ? "s2" : "s1", 0.6), stroke: v >= 1 ? "s2" : "s1", r: 2, lw: 1 }); });
+        g.line([[x0, y1(1)], [x0 + w, y1(1)]], { color: "ink", dash: [4, 3], lw: 1.4 }); g.text(x0 - 4, y1(1), "1", { size: 10.5, align: "right" });
+        const z = g.seg(p, 0.7, 1); g.text(x0, base + 24, "W′ = m · V / ‖V‖  (per column):  m = 24 lengths,  V = W₀ + BA = direction", { size: 12, align: "left", bold: true, alpha: z, mono: true, max: w }); } },
+    { how: 5, title: "Train only the small parts; save a small file", dur: 4.5,
+      text: `Adam updates $B$, $A$ (and DoRA's $m$) for 400 steps on the 4-bit base. DoRA ends far lower because the lengths take the column stretch. A 7B model's rank-16 adapter in 16 bits is about ${Math.round(mb)} MB instead of a 14 GB copy.`,
+      draw(g, p) { const C = curves(), x0 = 56, w = g.W - 76, y0 = 20, h = g.H - 60, k = Math.max(1, Math.round(p * (C.lora.length - 1))), yp = (v) => y0 + (-Math.log10(Math.max(1e-4, v)) / 4) * h;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 1, 2, 3].forEach((e) => g.text(x0 - 6, y0 + (e / 4) * h, ["1", "0.1", "0.01", "0.001"][e], { size: 10.5, align: "right", color: "ink2" }));
+        g.text(x0 + w, y0 + h + 14, "step 400", { size: 10.5, align: "right", color: "ink2" }); g.text(x0, y0 + h + 14, "step 0", { size: 10.5, align: "left", color: "ink2" });
+        [["lora", "s1", "LoRA"], ["dora", "s2", "DoRA"]].forEach(([key, t, nm]) => { const c = C[key].slice(0, k + 1); g.line(c.map((v, i) => [x0 + (i / (C[key].length - 1)) * w, yp(v)]), { color: t, lw: 2.4 });
+          const e = c[c.length - 1]; g.text(x0 + (k / (C[key].length - 1)) * w - 4, yp(e) - 10, `${nm} ${e.toFixed(3)}`, { size: 11.5, bold: true, color: t, align: "right" }); });
+        g.text(x0 + 8, y0 + 4, "error left (start = 1), log scale", { size: 11, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch QLoRA and DoRA run on the lab's 24 × 24 layer", steps, height: (w) => Math.max(300, Math.min(350, w * 0.52)) });
+})();
 </script>
 </body></html>

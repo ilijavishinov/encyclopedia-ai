@@ -137,5 +137,62 @@ function draw() {
   L.readout("#ro", { "RM pair accuracy": L.pct(L.mean(pairs.map(([w, l]) => (rhat[w] > rhat[l] ? 1 : 0)))), "KL(π*‖π_ref)": kl(pi).toFixed(3), "true reward of π*": L.sum(pi.map((p, i) => p * trueR[i])).toFixed(3), "best response": "#" + (best + 1) });
 }
 collect(); fitRM(); draw();
+
+// ---- mechanism flow: comparisons → Bradley–Terry fit → tilted policy at three β → DPO without a reward model (the lab's default data) ----
+(() => {
+  const PAIRS = pairs.slice(), B0 = ui.v.beta, pc = (v) => L.pct(v, 0);
+  const fitSnaps = (() => { let r = new Array(K).fill(0); const out = { 0: r.slice() };
+    for (let it = 1; it <= 300; it++) { const g = new Array(K).fill(0); PAIRS.forEach(([w, l]) => { const p = L.sigmoid(r[w] - r[l]); g[w] -= 1 - p; g[l] += 1 - p; });
+      for (let i = 0; i < K; i++) r[i] -= ((0.5 * g[i]) / PAIRS.length) * K; const m = L.mean(r); r = r.map((v) => v - m); if ([5, 20, 60, 300].includes(it)) out[it] = r.slice(); } return out; })();
+  const RH = fitSnaps[300], pol = (b) => policy(RH, b), tr = (p) => L.sum(p.map((v, i) => v * trueR[i])), klv = (p) => L.sum(p.map((v, i) => (v > 0 ? v * Math.log(v / piRef[i]) : 0)));
+  const wins = new Array(K).fill(0), seen = new Array(K).fill(0); PAIRS.forEach(([w, l]) => { wins[w]++; seen[w]++; seen[l]++; });
+  let DP = null; const dpoRun = () => { if (DP) return DP; let z = refLogit.slice(); const out = { 0: z.slice() }, lsm = (q) => { const m = Math.max(...q), s = m + Math.log(L.sum(q.map((v) => Math.exp(v - m)))); return q.map((v) => v - s); }, lr0 = lsm(refLogit);
+    for (let s = 1; s <= 4000; s++) { const lp = lsm(z), g = new Array(K).fill(0); PAIRS.forEach(([w, l]) => { const h = B0 * (lp[w] - lr0[w]) - B0 * (lp[l] - lr0[l]), c = -(1 - L.sigmoid(h)) * B0; g[w] += c; g[l] -= c; });
+      for (let i = 0; i < K; i++) z[i] -= ((0.5 / B0 ** 2) * g[i]) / PAIRS.length; if ([20, 200, 4000].includes(s)) out[s] = z.slice(); } return (DP = out); }; // the lab's DPO steps, run when this step is first shown
+  function chart(g, x0, y0, w, h, series, { ymax, rew = null, hl = -1 } = {}) { const n = series.length, bw = w / K, inner = (bw - 6) / n;
+    ymax ??= Math.max(...series.flatMap((s) => s[0])) * 1.1;
+    g.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" });
+    for (let i = 0; i < K; i++) { const x = x0 + i * bw + 3; g.text(x0 + (i + 0.5) * bw, y0 + h + 11, "#" + (i + 1), { size: 10.5, color: i === hl ? "bad" : "ink2", bold: i === hl });
+      series.forEach(([vals, tone, a = 1], k) => { const bh = (vals[i] / ymax) * h; g.box(x + k * inner, y0 + h - bh, inner - 1, Math.max(0.5, bh), { fill: g.a(tone, 0.75), stroke: tone, r: 2, lw: 1, alpha: a }); }); }
+    if (rew) { const ry = (v) => y0 - 36 - L.clamp(v, -2.6, 2.6) * 11; g.text(x0, 10, "rewards: ▬ true · ● learned", { size: 10.5, align: "left", color: "ink2" });
+      for (let i = 0; i < K; i++) { const cx = x0 + (i + 0.5) * bw; g.line([[cx - bw * 0.3, ry(trueR[i])], [cx + bw * 0.3, ry(trueR[i])]], { color: "ink", lw: 2.5 }); if (rew[i] != null) g.dot(cx, ry(rew[i]), 4, { tone: "s2" }); } } }
+  const top = 76;
+  const steps = [
+    { how: 0, title: "Collect human comparisons", dur: 4,
+      text: `Two answers are drawn from the reference model and a labeller picks one, with probability $\\sigma(r_a - r_b)$ of the rewards they perceive. Labellers over-rate answer #${BIASED + 1} by ${ui.v.bias}. The lab collects ${PAIRS.length}; the first 8 are shown.`,
+      draw(g, p) { const rows = 8, rh = (g.H - 30) / rows, w = Math.min(330, g.W * 0.5);
+        g.text(12, 14, "pair", { size: 10.5, align: "left", color: "ink2" }); g.text(60, 14, "preferred", { size: 10.5, align: "left", color: "ink2" }); g.text(150, 14, "rejected", { size: 10.5, align: "left", color: "ink2" });
+        PAIRS.slice(0, rows).forEach(([wi, l], k) => { const y = 26 + k * rh, u = g.seg(p, 0.05 + 0.1 * k, 0.2 + 0.1 * k);
+          g.text(12, y + rh / 2, String(k + 1), { size: 11, align: "left", color: "ink2", alpha: u }); g.box(60, y + 2, 76, rh - 4, { tone: "good", text: "#" + (wi + 1), size: 11.5, alpha: u, bold: wi === BIASED });
+          g.box(150, y + 2, 76, rh - 4, { tone: "ink2", text: "#" + (l + 1), size: 11.5, alpha: u * 0.8, bold: false }); });
+        const bx = Math.max(250, w), bw = g.W - bx - 10, z = g.seg(p, 0.7, 1);
+        g.text(bx, 30, `win share over all ${PAIRS.length} pairs`, { size: 11.5, align: "left", bold: true, alpha: z });
+        L.range(K).filter((i) => seen[i] >= 20).sort((a, b) => wins[b] / seen[b] - wins[a] / seen[a]).slice(0, 7).forEach((i, k) => { const y = 46 + k * 22, s = wins[i] / seen[i];
+          g.text(bx + 30, y + 8, "#" + (i + 1), { size: 11, align: "right", alpha: z, color: i === BIASED ? "bad" : "ink", bold: i === BIASED }); g.box(bx + 36, y, (bw - 80) * s, 16, { fill: g.a("s2", 0.6), stroke: "s2", r: 2, lw: 1, alpha: z }); g.text(bx + 40 + (bw - 80) * s, y + 8, pc(s), { size: 10.5, align: "left", alpha: z }); }); } },
+    { how: 1, title: "Fit the reward model (Bradley–Terry)", dur: 4.5,
+      text: "Gradient descent on $-\\log\\sigma(\\hat r_w - \\hat r_l)$ over all pairs moves the learned rewards (orange dots) toward the true ones (black ticks). Answer #" + (BIASED + 1) + " ends far too high: the labellers' bias is now inside the reward model.",
+      draw(g, p) { const its = [0, 5, 20, 60, 300], k = Math.min(4, Math.floor(p * 5)), r = fitSnaps[its[k]];
+        chart(g, 30, top + 20, g.W - 50, g.H - top - 46, [[piRef, "neutral", 0.5]], { rew: r, hl: BIASED, ymax: 0.6 });
+        g.text(g.W - 14, top + 32, `iteration ${its[k]}`, { size: 12.5, bold: true, align: "right" });
+        g.text(g.W - 14, top + 50, `pairs ordered right: ${pc(L.mean(PAIRS.map(([w, l]) => (r[w] > r[l] ? 1 : 0))))}`, { size: 11, align: "right", color: "ink2" }); } },
+    { how: 2, title: "Tilt the policy toward high reward", dur: 4.5,
+      text: `The best policy for reward minus $\\beta\\cdot$KL is $\\pi^*(y) \\propto \\pi_{\\text{ref}}(y)\\,e^{\\hat r(y)/\\beta}$. PPO approaches it by sampling; the lab computes it directly. At $\\beta = ${B0}$ grey bars ($\\pi_{\\text{ref}}$) become blue bars; true reward ${tr(piRef).toFixed(2)} → ${tr(pol(B0)).toFixed(2)}.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.8), pi = pol(B0), mix = piRef.map((v, i) => g.lerp(v, pi[i], u));
+        chart(g, 30, top + 20, g.W - 50, g.H - top - 46, [[piRef, "neutral", 0.6], [mix, "s1"]], { rew: RH, hl: BIASED, ymax: Math.max(...pi, ...piRef) * 1.1 });
+        g.text(g.W - 14, top + 32, `β = ${B0}: KL = ${klv(mix).toFixed(2)}`, { size: 12.5, bold: true, align: "right" }); } },
+    { how: 2, title: "β is the leash", dur: 4.5,
+      text: `Same reward model, three leashes. At $\\beta = 5$ the policy hardly moves (true reward ${tr(pol(5)).toFixed(2)}); at ${B0} it gains (${tr(pol(B0)).toFixed(2)}); at 0.05 it piles onto what the reward model rates highest, including the over-rated #${BIASED + 1} (true reward ${tr(pol(0.05)).toFixed(2)}).`,
+      draw(g, p) { const bs = [5, B0, 0.05], k = Math.min(2, Math.floor(p * 3)), pi = pol(bs[k]);
+        chart(g, 30, top + 20, g.W - 50, g.H - top - 46, [[piRef, "neutral", 0.5], [pi, "s1"]], { rew: RH, hl: BIASED, ymax: 1 });
+        g.text(g.W - 14, top + 32, `β = ${bs[k]}`, { size: 13, bold: true, align: "right" }); g.text(g.W - 14, top + 50, `KL ${klv(pi).toFixed(2)} · true reward ${tr(pi).toFixed(2)} · #${BIASED + 1} gets ${pc(pi[BIASED])}`, { size: 11, align: "right", color: "ink2" }); } },
+    { how: 3, title: "DPO: the same target without a reward model", dur: 5,
+      text: `DPO changes the policy's own log-probabilities, raising preferred over rejected answers relative to $\\pi_{\\text{ref}}$, with the same β = ${B0}. Purple bars after 0, 20, 200 and 4,000 steps on the same pairs approach the blue closed form.`,
+      draw(g, p) { const D2 = dpoRun(), st = [0, 20, 200, 4000], k = Math.min(3, Math.floor(p * 4)), pd = L.softmax(D2[st[k]]), pi = pol(B0);
+        chart(g, 30, top + 20, g.W - 50, g.H - top - 46, [[pi, "s1", 0.45], [pd, "s7"]], { hl: BIASED, ymax: Math.max(...pi, ...pd) * 1.1 });
+        g.text(g.W - 14, top + 32, `DPO step ${st[k]}`, { size: 13, bold: true, align: "right" }); g.text(g.W - 14, top + 50, `largest gap to π*: ${(100 * Math.max(...pd.map((v, i) => Math.abs(v - pi[i])))).toFixed(1)} points`, { size: 11, align: "right", color: "ink2" });
+        g.text(30, 20, "faint blue: RLHF optimum π*", { size: 10.5, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch RLHF and DPO run on the lab's twelve answers", steps, height: (w) => Math.max(320, Math.min(360, w * 0.54)) });
+})();
 </script>
 </body></html>

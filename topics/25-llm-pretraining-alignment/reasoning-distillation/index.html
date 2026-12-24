@@ -102,5 +102,62 @@ function draw() {
   L.readout("#ro", Object.fromEntries(KEYS.map((k) => [ME[k][0].split(":")[0], `${pc(curvesT[k][len])}`]).concat([["teacher", pc(te[len])], ["heat map: average step accuracy", L.pct(tot)], ["repairs a wrong result (per step)", pc(S.c)]])));
 }
 train(); evaluate(); draw();
+
+// ---- mechanism flow: the teacher writes running-sum traces, the filter drops a wrong one, the student counts steps, on-policy feedback, longer tests ----
+(() => {
+  const SN = snaps, CT0 = curvesT, ERR = ui.v.err, Q0 = ui.v.know;
+  function trace(seed, e) { const R = L.Random(seed), ds = L.range(T0).map(() => R.int(10)), st = []; let h = 0, g = 0, nerr = 0, nfix = 0;
+    for (const d of ds) { const wrong = R.u() < e, r = wrong ? (h + d + 1 + R.int(9)) % 10 : (h + d) % 10, g2 = (g + d) % 10; let fx = -1, h2 = r; if (r !== g2) { fx = R.u() < CT ? 1 : 0; if (fx) h2 = g2; nerr++; nfix += fx; } st.push({ h, d, r, fx, g2 }); h = h2; g = g2; }
+    return { ds, st, ans: h, truth: g, nerr, nfix }; }
+  let A = null, B = null, C = null; for (let s = 1; s < 5000 && !(A && B && C); s++) { const t = trace(s, 0.12);
+    if (!A && t.nerr === 0) A = t; else if (!B && t.nerr === 1 && t.nfix === 1) B = t; else if (!C && t.nerr === 1 && t.nfix === 0 && t.st.findIndex((x) => x.fx === 0) >= 1) C = t; }
+  const TR = [A, B, C], pc = (v) => Math.round(100 * v) + "%";
+  const heat = (S) => L.range(10).map((s) => L.range(10).map((d) => (100 * S.K[s * 100 + d * 10 + ((s + d) % 10)]) / S.n[s * 10 + d]));
+  const SIZES = [10, 20, 50, 200].map((n) => SN.raw.reduce((a, s) => (Math.abs(Math.log(s.i / n)) < Math.abs(Math.log(a.i / n)) ? s : a)));
+  const H0 = (() => { const F = fresh(); return { K: F.K, n: F.n, c: F.fix / F.off, i: 0 }; })();
+  function rows(g, p, { filt = 0 } = {}) { const x0 = 104, cw = (g.W - x0 - 130) / T0, rh = Math.min(86, (g.H - 20) / 3);
+    TR.forEach((t, k) => { const y = 14 + k * rh, drop = !t || t.ans !== t.truth; if (!t) return; const a = 1 - 0.65 * filt * (drop ? 1 : 0), u = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k);
+      g.text(10, y + 14, `trace ${k + 1}`, { size: 11.5, align: "left", bold: true, alpha: a }); g.text(10, y + 32, "digits " + t.ds.join(""), { size: 10.5, align: "left", mono: true, color: "ink2", alpha: a, max: x0 - 14 });
+      t.st.forEach((q, j) => { const v = L.clamp(u * T0 - j, 0, 1); if (v <= 0) return; const x = x0 + j * cw, bad = q.r !== q.g2;
+        g.box(x + 2, y + 2, cw - 4, 26, { tone: bad ? "bad" : "s3", text: `${q.h}+${q.d}=${q.r}`, size: 11.5, alpha: a * v, bold: bad });
+        if (bad) g.text(x + cw / 2, y + 42, q.fx ? `wait: ${q.g2} ✓` : "not noticed", { size: 10.5, bold: true, color: q.fx ? "good" : "bad", alpha: a * v }); });
+      if (u >= 1) { const ok = t.ans === t.truth, x = x0 + T0 * cw + 8; g.text(x, y + 15, `answer ${t.ans}`, { size: 12, align: "left", bold: true, alpha: a });
+        g.text(x, y + 33, ok ? "right" : `wrong (is ${t.truth})`, { size: 11, align: "left", color: ok ? "good" : "bad", alpha: a });
+        if (filt > 0 && drop) { g.line([[8, y + rh / 2 - 8], [8 + (g.W - 16) * filt, y + rh / 2 - 8]], { color: "bad", lw: 2 }); g.text(g.W - 10, y + rh - 18, "dropped by the filter", { size: 11, align: "right", color: "bad", bold: true, alpha: filt }); } } });
+  }
+  function heatmap(g, S, x, y, s, title) { g.text(x, y - 10, title, { size: 11.5, align: "left", bold: true, max: s + 80 }); g.matrix(x, y, s, s, heat(S), { lo: 0, hi: 130, labels: true, digits: 0 }); }
+  const steps = [
+    { how: 0, title: "The teacher writes full traces", dur: 4,
+      text: "The task: add 6 digits modulo 10, one step at a time. The teacher writes every running sum. Sometimes a step is wrong; then it may notice and write \u201cwait\u201d with the repaired value. (Three of its traces, at a raised error rate so that both kinds of slip appear.)",
+      draw(g, p) { rows(g, p); } },
+    { how: 1, title: "Filter: keep traces with the right final answer", dur: 3,
+      text: "The final answer can be checked. Trace 3 ends wrong, because its slip went unnoticed, so it is dropped. Trace 2 stays: its slip and the repair are exactly what the student should see.",
+      draw(g, p) { rows(g, 1, { filt: g.seg(p, 0.2, 0.7) }); } },
+    { how: 2, title: "Fine-tune: the student counts the teacher's steps", dur: 4.5,
+      text: `The lab's student is a table: for each (sum so far, next digit) it counts which result follows. Cells show how often it now writes the right step, after 0, ${SIZES.map((s) => s.i).join(", ")} full traces. Before training it is right ${pc(Q0)} of the time.`,
+      draw(g, p) { const s = Math.min(g.H - 50, (g.W - 40) / 2), k = Math.min(SIZES.length, Math.floor(p * (SIZES.length + 0.99))), S = k === 0 ? H0 : SIZES[k - 1];
+        heatmap(g, S, 30, 30, s, `student after ${S.i} traces: sum so far (rows) + next digit (columns)`);
+        const bx = 30 + s + 30, w = g.W - bx - 10, avg = L.mean(heat(S).flat()) / 100;
+        g.text(bx, 46, `average step: ${pc(avg)} right`, { size: 12.5, align: "left", bold: true }); g.text(bx, 70, `repairs a wrong result: ${pc(S.c)}`, { size: 12, align: "left" });
+        g.wrap(bx, 96, "The repair habit is learned from the \u201cwait\u201d lines too; polished solutions would never show one.", w, { size: 11.5, color: "ink2", maxLines: 4 }); } },
+    { how: 3, title: "On-policy: the teacher comments on the student's own step", dur: 4,
+      text: `Now the student writes. For the step it just took, the teacher returns its probability for every result (${pc(1 - ERR)} on the right one), and the student adds them to its counts. One such update moves the right result from ${pc(Q0)} to ${pc((PRIOR * Q0 + 1 - ERR) / (PRIOR + 1))}.`,
+      draw(g, p) { const s0 = 3, d0 = 5, ok = (s0 + d0) % 10, F = fresh(), o = s0 * 100 + d0 * 10, before = L.range(10).map((r) => F.K[o + r] / F.n[s0 * 10 + d0]), tch = L.range(10).map((r) => (r === ok ? 1 - ERR : ERR / 9)), after = before.map((v, r) => (PRIOR * v + tch[r]) / (PRIOR + 1));
+        const cols = [[before, "student before", "s2"], [tch, "teacher's probabilities", "ink2"], [after, "student after one update", "s1"]], w = (g.W - 40) / 3, h = g.H - 90;
+        g.text(12, 16, `step: sum so far ${s0}, next digit ${d0}; right result ${ok}`, { size: 12, align: "left", bold: true });
+        cols.forEach(([v, nm, t], k) => { const u = g.seg(p, 0.1 + 0.3 * k, 0.4 + 0.3 * k), x = 20 + k * w; g.text(x, 40, nm, { size: 11.5, align: "left", bold: true, alpha: u });
+          g.bars(x, 56, w - 24, h - 20, v.map((q) => q * u), { max: 1, tone: t, labels: L.range(10).map(String), hl: [ok] }); g.text(x + (ok + 0.5) * ((w - 24) / 10), 56 + h - 20 - v[ok] * u * (h - 20) - 9, u > 0.9 ? pc(v[ok]) : "", { size: 11, bold: true }); }); } },
+    { how: 4, title: "Test on longer problems", dur: 4,
+      text: `Trained on 6 digits (the lab's default, 200 problems), tested up to 40. Each step can go wrong, so errors add up; the student that learned to repair (full traces) stays level, the one from polished solutions keeps falling.`,
+      draw(g, p) { const x0 = 50, w = g.W - 180, y0 = 20, h = g.H - 60, k = Math.max(2, Math.round(p * TMAX)), xp = (t) => x0 + ((t - 1) / (TMAX - 1)) * w, yp = (v) => y0 + (1 - v) * h;
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); [0, 0.5, 1].forEach((v) => g.text(x0 - 6, yp(v), pc(v), { size: 10.5, align: "right", color: "ink2" }));
+        [1, 10, 20, 30, 40].forEach((t) => g.text(xp(t), y0 + h + 12, String(t), { size: 10.5, color: "ink2" })); g.text(x0 + w / 2, y0 + h + 28, "digits in the test problem", { size: 10.5, color: "ink2" });
+        g.line([[xp(T0), y0], [xp(T0), y0 + h]], { color: "ink2", dash: [3, 3] }); g.text(xp(T0) + 4, y0 + 8, "training length", { size: 10.5, align: "left", color: "ink2" });
+        const SH = { ans: "answers only", clean: "polished", raw: "full traces", onp: "on-policy" }, ly = {}; let last = -1e9;
+        KEYS.slice().sort((a, b) => yp(CT0[a][k]) - yp(CT0[b][k])).forEach((key) => { const y = Math.max(yp(CT0[key][k]), last + 14); ly[key] = y; last = y; });
+        KEYS.forEach((key) => { const c = CT0[key]; g.line(L.range(1, k + 1).map((t) => [xp(t), yp(c[t])]), { color: ME[key][1], lw: 2.4 }); g.text(xp(k) + 6, ly[key], SH[key] + " " + pc(c[k]), { size: 11, align: "left", bold: true, color: ME[key][1], max: 120 }); }); } },
+  ];
+  L.flow({ title: "Watch reasoning distillation run: traces, filter, student, longer tests", steps, height: (w) => Math.max(300, Math.min(350, w * 0.52)) });
+})();
 </script>
 </body></html>

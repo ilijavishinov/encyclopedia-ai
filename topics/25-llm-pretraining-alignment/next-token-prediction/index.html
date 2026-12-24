@@ -141,5 +141,73 @@ function draw() {
   L.readout("#ro", { step, "loss on the whole language": L.fmt(stats.loss, 3), "floor H": L.fmt(FLOOR, 3), "perplexity (floor)": `${L.fmt(Math.exp(stats.loss), 2)} (${L.fmt(Math.exp(FLOOR), 2)})`, "single guess allowed by the grammar": L.pct(1 - L.sum(stats.good.slice(1).map((g, i) => (1 - g) * INNER.filter((n) => n.pre.length === i).reduce((a, n) => a + n.p, 0))) / LEN, 1), "whole sentence correct when writing alone": L.pct(stats.alive[MAXT], 1) });
 }
 init(80); draw();
+
+// ---- mechanism flow: one sentence through the guessing game, then the model writes alone (the lab's network after 80 steps, window 6) ----
+(() => {
+  const s = EX[0], T = s.length, K0 = net.k, inp = [0, ...s.slice(0, -1)], SEL = 5;
+  const pr = s.map((_, j) => Array.from(forward(ctxOf(s.slice(0, j), K0)).p)), pt = s.map((t, j) => pr[j][t]), nl = pt.map((v) => -Math.log(v)), mean = L.mean(nl);
+  const grad = pr[SEL].map((v, w) => v - (w === s[SEL] ? 1 : 0)), gtop = L.range(V).sort((a, b) => Math.abs(grad[b]) - Math.abs(grad[a])).slice(0, 6);
+  function sample(seed) { const r = L.Random(seed), out = []; let nd = ROOT, ok = true;
+    while (out.length < 11) { const p = forward(ctxOf(out.map((x) => x[0]), K0)).p; let u = r.u(), w = 0; while (w < V - 1 && u > p[w]) { u -= p[w]; w++; }
+      const good = ok && nd && nd.kids[w] !== undefined; out.push([w, good, p[w], ok]); if (good) nd = nd.kids[w]; else ok = false; if (w === 20) break; } return out; }
+  let A = null, B = null; for (let sd = 1; sd < 400 && !(A && B); sd++) { const q = sample(sd); const bad = q.some((x) => !x[1]); if (!bad && !A && q.length >= 6) A = q; if (bad && !B && q.findIndex((x) => !x[1]) >= 2 && q.length >= 5) B = q; }
+  const nm = (t) => (t === 0 ? "start" : W[t]);
+  const tw = (g) => (g.W - 96) / T, tx = (g, j) => 88 + (j + 0.5) * tw(g);
+  const row = (g, y, toks, { tone = () => null, alpha = () => 1, label } = {}) => { const w = tw(g) - 6; if (label) g.text(80, y + 14, label, { size: 11.5, align: "right", color: "ink2" });
+    toks.forEach((t, j) => g.box(tx(g, j) - w / 2, y, w, 28, { tone: tone(j), text: nm(t), size: 12, bold: false, alpha: alpha(j) })); };
+  const pc = (v) => (100 * v).toFixed(0) + "%";
+  const steps = [
+    { how: 0, title: "Input and target: the same text, shifted by one", dur: 3.5,
+      text: "The lab's first sentence has 8 tokens. The input starts with a start marker; the target is the text moved one place to the left. Position $t$ must guess the token that comes next.",
+      draw(g, p) { const u = g.seg(p, 0.2, 0.8), y1 = g.H * 0.25, y2 = g.H * 0.55;
+        row(g, y1, inp, { label: "input", tone: (j) => (j === 0 ? "ink2" : null) });
+        const w = tw(g) - 6; s.forEach((t, j) => { const x = g.lerp(tx(g, j + 1), tx(g, j), u); if (j + 1 >= T && u < 0.05) return; g.box(x - w / 2, y2, w, 28, { tone: "s2", text: W[t], size: 12, bold: false, alpha: j + 1 >= T ? u : 1 }); });
+        g.text(80, y2 + 14, "target", { size: 11.5, align: "right", color: "ink2" });
+        L.range(T).forEach((j) => g.arrow(tx(g, j), y1 + 30, tx(g, j), y2 - 2, { p: g.seg(p, 0.8, 1), alpha: 0.6 })); } },
+    { how: 1, title: "The causal mask: no peeking ahead", dur: 4,
+      text: `Row $t$ shows what position $t$ may read: only the tokens up to itself (blue), never the future (crossed). The lab's network sees at most ${K0} words, so very old ones drop out of the window too.`,
+      draw(g, p) { const n = T, sz = Math.min((g.H - 50) / n, 34), x0 = 88 + tw(g) * 0.5 - sz * 0.5 - 30, y0 = 34, k = Math.floor(p * n * 0.999) ;
+        inp.forEach((t, j) => { g.text(x0 + (j + 0.5) * sz, y0 - 10, nm(t), { size: 10.5, color: "ink2", max: sz + 8, alpha: 1 }); g.text(x0 - 6, y0 + (j + 0.5) * sz, "pos " + (j + 1), { size: 10.5, align: "right", color: j === k ? "ink" : "ink2", bold: j === k }); });
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) { const vis = c <= r && c > r - K0, fut = c > r, on = r <= k;
+          g.box(x0 + c * sz + 1, y0 + r * sz + 1, sz - 2, sz - 2, { fill: vis ? g.a("s1", on ? (r === k ? 0.85 : 0.45) : 0.1) : g.a("ink2", fut ? 0.06 : 0.2), stroke: r === k ? "ink" : "grid", r: 2, lw: r === k ? 1.5 : 1 });
+          if (fut && on) g.text(x0 + (c + 0.5) * sz, y0 + (r + 0.5) * sz, "×", { size: 12, color: "ink2" }); }
+        const bx = x0 + n * sz + 24, tr = s[k]; g.text(bx, y0 + 10, `position ${k + 1} reads:`, { size: 12, align: "left", bold: true });
+        g.wrap(bx, y0 + 26, inp.slice(Math.max(0, k - K0 + 1), k + 1).map(nm).join(" "), g.W - bx - 10, { size: 12, mono: true, maxLines: 3 });
+        g.text(bx, y0 + 90, "and must guess:", { size: 12, align: "left", color: "ink2" }); g.box(bx, y0 + 102, 80, 28, { tone: "s2", text: W[tr], size: 12 }); } },
+    { how: 2, title: "Every position guesses at once", dur: 4,
+      text: `In one pass all 8 positions output a probability for each of the 21 words. The bars show what the model (after 80 training steps) gives the true next word; teacher forcing keeps the input the true text even where a guess is poor.`,
+      draw(g, p) { const y1 = 14, y2 = 50, base = g.H - 34, hh = base - y2 - 40;
+        row(g, y1, inp, { label: "input" });
+        pt.forEach((v, j) => { const u = g.seg(p, 0.05 + 0.09 * j, 0.25 + 0.09 * j), h = hh * v * u, w = tw(g) * 0.5;
+          g.box(tx(g, j) - w / 2, base - h, w, Math.max(1, h), { fill: g.a(j === SEL ? "s2" : "s1", 0.75), stroke: j === SEL ? "s2" : "s1", r: 3, alpha: u > 0 ? 1 : 0 });
+          g.text(tx(g, j), base - h - 10, u > 0.9 ? pc(v) : "", { size: 11, bold: true }); g.text(tx(g, j), base + 12, W[s[j]], { size: 11, color: "ink2", max: tw(g) }); });
+        g.text(80, base + 12, "P(true next)", { size: 10.5, align: "right", color: "ink2" }); g.line([[88, base], [g.W - 8, base]], { color: "axis" }); } },
+    { how: 3, title: "Loss: minus the log of the true word's probability", dur: 4,
+      text: `Per position the loss is $-\\log p$: $${nl.map((v) => v.toFixed(2)).join(", ")}$, mean $${mean.toFixed(2)}$ nats. Its gradient at the scores is simply $p - \\text{one-hot}$; on the right for position ${SEL + 1}, where the true word is "${W[s[SEL]]}".`,
+      draw(g, p) { const lw = g.W * 0.58, base = g.H - 34, top = 30, sc = (base - top - 20) / Math.max(...nl), cw = (lw - 20) / T;
+        g.text(12, 16, "−log P(true next) per position", { size: 12, align: "left", bold: true });
+        nl.forEach((v, j) => { const u = g.seg(p, 0.05 + 0.06 * j, 0.25 + 0.06 * j), h = v * sc * u, x = 12 + j * cw;
+          g.box(x + 4, base - h, cw - 8, Math.max(1, h), { fill: g.a(j === SEL ? "s2" : "s4", 0.7), stroke: j === SEL ? "s2" : "s4", r: 3, alpha: u > 0 ? 1 : 0 });
+          g.text(x + cw / 2, base - h - 9, u > 0.9 ? v.toFixed(2) : "", { size: 10.5 }); g.text(x + cw / 2, base + 12, W[s[j]], { size: 10.5, color: "ink2", max: cw }); });
+        const v = g.seg(p, 0.55, 0.7), my = base - mean * sc; g.line([[12, my], [12 + lw - 20, my]], { color: "ink", dash: [5, 4], lw: 1.8, alpha: v }); g.text(lw - 8, my - 9, "mean " + mean.toFixed(2), { size: 11.5, bold: true, align: "right", alpha: v });
+        const gx = lw + 14, gw = g.W - gx - 10, z = g.seg(p, 0.65, 1), mid = gx + gw * 0.55;
+        g.text(gx, 16, `gradient at position ${SEL + 1}`, { size: 12, align: "left", bold: true, alpha: z });
+        gtop.forEach((w, r) => { const y = 36 + r * 26, d = grad[w], L2 = gw * 0.42 * Math.min(1, Math.abs(d)) * z;
+          g.text(mid - 4 - (d < 0 ? L2 : 0) - 2, y + 9, W[w], { size: 11, align: "right", alpha: z, bold: w === s[SEL] });
+          g.box(d < 0 ? mid - L2 : mid, y, Math.max(1, L2), 18, { fill: g.a(d < 0 ? "good" : "bad", 0.6), stroke: d < 0 ? "good" : "bad", r: 3, alpha: z });
+          g.text((d < 0 ? mid : mid + L2) + 4, y + 9, (d > 0 ? "+" : "") + d.toFixed(2), { size: 10.5, align: "left", alpha: z }); });
+        g.line([[mid, 30], [mid, 36 + 6 * 26]], { color: "axis", alpha: z }); g.wrap(gx, 46 + 6 * 26, "Descent raises the true word (negative) and lowers the rest.", gw, { size: 11, color: "ink2", alpha: z, maxLines: 3 }); } },
+    { how: 4, title: "Writing alone: sample, append, repeat", dur: 5,
+      text: "Now the model's own words are the input. Two samples from the same 80-step model: the first stays inside the grammar; in the second one wrong word (red) slips in, and from then on it continues from its own mistake (grey).",
+      draw(g, p) { const rows = [A, B].filter(Boolean), cw = Math.min(64, (g.W - 30) / 11);
+        rows.forEach((q, r) => { const y = 30 + r * (g.H - 40) / 2, k = Math.floor(g.seg(p, r * 0.45, r * 0.45 + 0.5) * q.length + 0.001);
+          g.text(12, y - 12, `sample ${r + 1}`, { size: 12, align: "left", bold: true });
+          q.slice(0, k).forEach(([w, ok, pw, was], j) => { const x = 12 + j * cw; g.box(x + 2, y, cw - 4, 28, { tone: ok ? "s3" : was ? "bad" : "ink2", text: W[w], size: 11.5, bold: !ok && was });
+            g.text(x + cw / 2, y + 40, pc(pw), { size: 10.5, color: "ink2" }); });
+          if (k < q.length && k > 0) g.text(12 + k * cw + 6, y + 14, "…", { size: 14, align: "left" });
+          if (k >= q.length) g.text(12, y + 72, q.every((x) => x[1]) ? "correct sentence" : "no teacher fixes the red word: everything after it is built on it", { size: 11.5, align: "left", color: q.every((x) => x[1]) ? "good" : "bad", bold: true }); }); } },
+  ];
+  L.flow({ title: "Watch next-token prediction run: one sentence, eight guesses, then writing alone", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>
