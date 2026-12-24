@@ -118,5 +118,71 @@ function draw() {
 }
 build(); draw();
 L.preview(ui.els.play, () => { let a = 0, b = 0; for (let i = 0; i < 4; i++) { const [r, f] = trainStep(); a += r; b += f; } hist.push([a / 4, b / 4]); return step < 1200; }, build, { draw, text: "The charts show an example run of 1,200 generator steps. ▶ starts from the beginning and goes on to 20,000." });
+
+// ---- mechanism flow: noise to fakes, the detective's score, one D turn, one G turn, alternating, the clump that hops ----
+(() => {
+  // own smaller networks (48 units per layer instead of 64) on the 8-Gaussian ring, own seed, so the lab's run is not touched
+  const H = 48, LR = 0.002, B = 32, RG = L.Random(11), G1 = new NN.Net([2, H, H, 2], ["leaky", "leaky", "linear"], RG), D1 = new NN.Net([2, H, H, 1], ["leaky", "leaky", "linear"], RG);
+  const mode = (k) => [0.8 * Math.cos((k * Math.PI) / 4), 0.8 * Math.sin((k * Math.PI) / 4)], realPt = (R) => { const m = mode(R.int(8)); return [m[0] + R.n(0, 0.05), m[1] + R.n(0, 0.05)]; };
+  const RZ = L.Random(3), Z = L.range(200).map(() => [RZ.n(), RZ.n()]), RD = L.Random(4), REAL = L.range(200).map(() => realPt(RD));
+  const gen = (G) => Z.map((z) => G.forward(z).slice()), sc = (D, x) => L.sigmoid(D.forward(x)[0]);
+  const turnD = (D, G, R) => { for (let b = 0; b < B; b++) { D.backward([sc(D, realPt(R)) - 1]); const x = G.forward([R.n(), R.n()]).slice(); D.backward([sc(D, x)]); } D.step(LR, { b1: 0.5 }); };
+  const turnG = (D, G, R) => { for (let b = 0; b < B; b++) { const x = G.forward([R.n(), R.n()]).slice(), A = G.A, gx = D.backward([sc(D, x) - 1], false); G.A = A; G.backward(gx); } G.step(LR, { b1: 0.5 }); };
+  const RES = 40, LIM = 1.4, grid = L.range(RES * RES).map((i) => [-LIM + ((i % RES) + 0.5) * 2 * LIM / RES, LIM - (Math.floor(i / RES) + 0.5) * 2 * LIM / RES]), heatOf = (D) => grid.map((q) => sc(D, q));
+  const copy = (N) => { const M = Object.create(NN.Net.prototype); Object.entries(N).forEach(([k, v]) => (M[k] = Array.isArray(v) && k !== "A" ? JSON.parse(JSON.stringify(v)) : v)); return M; };
+  const F0 = gen(G1), ZI = 7;
+  let st = 0, api = null, DEMO = null, busy = false; const SN = [], PATH = [], AT = [80, 200, 300, 600, 1000];
+  const adv = () => { turnD(D1, G1, RG); turnG(D1, G1, RG); st++; if (st % 5 === 0 && st <= 400) { const F = gen(G1); PATH.push([L.mean(F.map((x) => x[0])), L.mean(F.map((x) => x[1]))]); } if (AT.includes(st)) { const F = gen(G1); SN.push({ st, F, heat: heatOf(D1), n: L.range(8).map((k) => { const m = mode(k); return F.filter((x) => Math.hypot(x[0] - m[0], x[1] - m[1]) < 0.2).length; }), dr: L.mean(REAL.map((x) => sc(D1, x))), df: L.mean(F.map((x) => sc(D1, x))) }); } };
+  // turns of both players in slow motion, on copies, from the state after 80 rounds
+  const demo = () => (DEMO ??= (() => { while (st < 80) adv(); const G = copy(G1), D = copy(D1), R = L.Random(9), F = gen(G), h0 = heatOf(D), avg = (P) => L.mean(P.map((x) => sc(D, x))), o = { F, h0, r0: avg(REAL), f0: avg(F) };
+    for (let i = 0; i < 20; i++) turnD(D, G, R); o.h1 = heatOf(D); o.r1 = avg(REAL); o.f1 = avg(F); o.s1 = F.map((x) => sc(D, x));
+    o.g = F.map((x) => { D.forward(x); return D.backward([1], false).slice(); }); for (let i = 0; i < 20; i++) turnG(D, G, R); o.F2 = gen(G); o.f2 = avg(o.F2); return o; })());
+  const more = () => { if (busy || st >= 1000) return; demo(); busy = true; const go = () => { const t0 = performance.now(); while (st < 1000 && performance.now() - t0 < 25) adv(); if (api && api.step >= 4) api.redraw(); if (st < 1000) setTimeout(go, 0); else busy = false; }; go(); };
+  // drawing
+  const V = (g) => { const s = Math.min(g.H - 16, g.W * 0.54); return { x0: 8, y0: 8, s, rx: 8 + s + 16, k: s / (2 * LIM), P: ([x, y]) => [8 + ((x + LIM) / (2 * LIM)) * s, 8 + ((LIM - y) / (2 * LIM)) * s] }; };
+  const frame = (g, v) => g.box(v.x0, v.y0, v.s, v.s, { fill: "surface", stroke: "grid", r: 0, lw: 1 });
+  const heat = (g, v, h, h2, u = 0) => { const c = v.s / RES; h.forEach((q, i) => { g.ctx.fillStyle = L.rgbStr(L.div(((h2 ? q + (h2[i] - q) * u : q) - 0.5) * 1.6)); g.ctx.fillRect(v.x0 + (i % RES) * c, v.y0 + Math.floor(i / RES) * c, c + 0.6, c + 0.6); }); };
+  const clipIn = (g, v, f) => { g.ctx.save(); g.ctx.beginPath(); g.ctx.rect(v.x0, v.y0, v.s, v.s); g.ctx.clip(); f(); g.ctx.restore(); };
+  const reals = (g, v, a = 0.7) => REAL.forEach((x) => g.dot(...v.P(x), 1.9, { tone: "ink", alpha: a })), fakes = (g, v, F, a = 1) => clipIn(g, v, () => F.forEach((x) => g.dot(...v.P(x), 2.9, { tone: "s2", stroke: "surface", lw: 0.7, alpha: a })));
+  const f2 = (x) => x.toFixed(2).replace("-", "−"), vec = (p) => `(${f2(p[0])}, ${f2(p[1])})`;
+  const side = (g, v, rows) => { let y = 20; rows.forEach(([s, o = {}]) => { y += (o.dy || 0) + g.wrap(v.rx, y, s, g.W - v.rx - 8, { size: 12, ...o }) + 8; }); return y; };
+
+  const steps = [
+    { how: 0, title: "The forger turns noise into fakes", dur: 5,
+      text: `Each fake starts as two random numbers $\\mathbf z$ (left). The generator network maps them to a point (right). Untrained, it lays the fakes (orange) in a random streak that ignores the eight real clusters (small dots). Smaller networks than in the lab (48 units per layer), own random start.`,
+      draw(g, p) { const s = Math.min(g.H - 40, (g.W - 130) / 2), y0 = 26, xa = 10, xb = g.W - s - 10, u = g.seg(p, 0.15, 0.85), A = ([x, y]) => [xa + ((x + 3) / 6) * s, y0 + ((3 - y) / 6) * s], S1 = 2.8, Bp = ([x, y]) => [xb + (L.clamp(x + S1, 0.05, 2 * S1 - 0.05) / (2 * S1)) * s, y0 + (L.clamp(S1 - y, 0.05, 2 * S1 - 0.05) / (2 * S1)) * s];
+        [xa, xb].forEach((x) => g.box(x, y0, s, s, { fill: "surface", stroke: "grid", r: 0, lw: 1 })); g.text(xa + s / 2, 13, "noise z", { size: 12.5, bold: true }); g.text(xb + s / 2, 13, "sample G(z)", { size: 12.5, bold: true });
+        const mx = (xa + s + xb) / 2; g.box(mx - 38, y0 + s / 2 - 24, 76, 48, { tone: "s2", text: "G", sub: "network", size: 14, glow: u > 0 && u < 1 ? 0.7 : 0 });
+        REAL.forEach((x) => g.dot(...Bp(x), 1.8, { tone: "ink", alpha: 0.6 }));
+        const n = Math.floor(u * 200); Z.forEach((z, i) => { g.dot(...A(z), 2.2, { tone: "s1", alpha: i < n ? 0.35 : 0.9 }); if (i < n) g.dot(...Bp(F0[i]), 2.6, { tone: "s2", stroke: "surface", lw: 0.7 }); });
+        const a = A(Z[ZI]), b = Bp(F0[ZI]); g.ring(...a, 7, { tone: "ink" }); if (u > 0.05) g.ring(...b, 7, { tone: "ink" });
+        g.text(xa + s / 2, y0 + s + 9, `z = ${vec(Z[ZI])}`, { size: 11, mono: true, max: s }); g.text(xb + s / 2, y0 + s + 9, `G(z) = ${vec(F0[ZI])}`, { size: 11, mono: true, alpha: g.seg(p, 0.2, 0.3), max: s }); } },
+    { how: 1, title: "The detective scores every place", dur: 4.5,
+      text: "The discriminator turns any point into a number between 0 (surely fake, blue) and 1 (surely real, red). Here both networks have had 80 short training rounds. The fakes have gathered around a single real cluster, and the detective is still unsure everywhere (about 0.5).",
+      draw(g, p) { const d = demo(), v = V(g); frame(g, v); g.ctx.save(); g.ctx.globalAlpha = g.seg(p, 0, 0.35); heat(g, v, d.h0); g.ctx.restore(); reals(g, v); fakes(g, v, d.F, g.seg(p, 0.3, 0.5));
+        const a = g.seg(p, 0.55, 0.7); side(g, v, [["background: D(x)", { bold: true }], ["blue 0, neutral 0.5, red 1", { color: "ink2" }], [`real samples: mean D = ${f2(d.r0)}`, { alpha: a, dy: 8 }], [`fakes (orange): mean D = ${f2(d.f0)}`, { alpha: a }]]); } },
+    { how: 2, title: "Detective's turn: real up, fake down", dur: 5,
+      text: "The forger is frozen. The detective gets 32 real points with the answer 1 and 32 fakes with the answer 0, and lowers its loss $-\\log D(\\text{real})-\\log(1-D(\\text{fake}))$. Shown: twenty such updates in a row, so that the change is visible. The clump's place turns blue.",
+      draw(g, p) { const d = demo(), v = V(g), u = g.seg(p, 0.15, 0.8); frame(g, v); heat(g, v, d.h0, d.h1, u); reals(g, v); fakes(g, v, d.F);
+        side(g, v, [[`D update ${Math.round(u * 20)} of 20`, { bold: true, size: 13.5 }], [`mean D(real): ${f2(d.r0)} → ${f2(d.r1)}`, { alpha: g.seg(p, 0.75, 0.9), dy: 6 }], [`mean D(fake): ${f2(d.f0)} → ${f2(d.f1)}`, { alpha: g.seg(p, 0.75, 0.9) }]]); } },
+    { how: 2, title: "Forger's turn: follow the detective's gradient", dur: 5.5,
+      text: "Now the detective is frozen. Its gradient says, for each fake, in which direction $D$ grows (arrows). These arrows are passed back into the generator's weights, which lowers $-\\log D(G(\\mathbf z))$. After twenty updates the clump has fled to the red side. The forger never sees a real point.",
+      draw(g, p) { const d = demo(), v = V(g), a = g.seg(p, 0.05, 0.35), u = g.seg(p, 0.5, 0.92); frame(g, v); heat(g, v, d.h1); reals(g, v);
+        clipIn(g, v, () => { if (u > 0) d.F.forEach((x) => g.dot(...v.P(x), 2, { tone: "ink2", alpha: 0.35 })); }); fakes(g, v, d.F.map((x, i) => [g.lerp(x[0], d.F2[i][0], u), g.lerp(x[1], d.F2[i][1], u)]));
+        clipIn(g, v, () => d.F.forEach((x, i) => { if (i % 6) return; const q = d.g[i], n = Math.hypot(...q) + 1e-9, A = v.P(x); g.arrow(...A, A[0] + (q[0] / n) * 0.26 * v.k, A[1] - (q[1] / n) * 0.26 * v.k, { color: "ink", lw: 1.5, head: 6, p: a, alpha: 1 - 0.75 * u }); }));
+        side(g, v, [[`G update ${Math.round(u * 20)} of 20`, { bold: true, size: 13.5 }], ["arrows: direction in which D rises (all drawn equally long)", { color: "ink2" }], [`mean D(fake): ${f2(d.f1)} → ${f2(d.f2)}`, { alpha: g.seg(p, 0.85, 1), dy: 6 }]]); } },
+    { how: 3, title: "Alternate: one turn each, a thousand times", dur: 7,
+      text: "In training the players take turns after every single update. The clump is chased away from each place where it settles, then spreads, until all eight clusters get a share of the fakes (bars). Both mean scores stay near 0.5: the detective can no longer be sure. Trained while you watch.",
+      draw(g, p) { more(); const v = V(g), k = Math.min(SN.length - 1, Math.floor(g.seg(p, 0, 0.92) * AT.length)), S = SN[k]; frame(g, v); heat(g, v, S.heat); reals(g, v); fakes(g, v, S.F);
+        const w = Math.min(230, g.W - v.rx - 12), y = side(g, v, [[`round ${S.st}`, { bold: true, size: 13.5 }], [`mean D(real) = ${f2(S.dr)}`, {}], [`mean D(fake) = ${f2(S.df)}`, {}], ...(st < 1000 ? [[`training… ${st} of 1000`, { color: "ink2" }]] : [])]);
+        const y0 = Math.max(y + 24, v.y0 + v.s * 0.52), h = v.y0 + v.s - y0 - 34; g.text(v.rx, y0 - 14, "fakes per real cluster (of 200)", { size: 11.5, align: "left", color: "ink2", max: w }); if (h > 20) { g.bars(v.rx, y0, w, h, S.n, { tone: "s2", max: 40, labels: L.range(8).map((i) => i + 1) }); g.line([[v.rx, y0 + h], [v.rx + w, y0 + h]], { color: "axis", lw: 1 }); g.text(v.rx + w / 2, y0 + h + 25, "cluster, counted from the right", { size: 10.5, color: "ink2", max: w }); } } },
+    { how: 3, title: "Why it is shaky: the clump hops", dur: 6,
+      text: "The centre of all fakes during the first 400 rounds. As soon as the detective learns that one place is fake, the forger moves to the next: mode collapse with oscillation. Here the hopping dies out as the fakes spread; with a too strong detective some clusters can stay empty.",
+      draw(g, p) { more(); const v = V(g), n = Math.max(1, Math.min(PATH.length, Math.round(g.seg(p, 0, 0.92) * 80))), T = PATH.slice(0, n).map(v.P); frame(g, v); reals(g, v, 0.5);
+        clipIn(g, v, () => { for (let i = 1; i < T.length; i++) g.line([T[i - 1], T[i]], { color: "s2", lw: 2.2, alpha: 0.25 + 0.75 * (i / T.length) }); T.forEach((q, i) => { if (i % 8 === 7 && i < 40) g.dot(...q, 3, { tone: "ink" }); if (i % 8 === 7 && i < 40) g.text(q[0] + 7, q[1] - 7, String((i + 1) * 5), { size: 10.5, align: "left", bold: true }); }); g.dot(...T[T.length - 1], 6, { tone: "s2", stroke: "ink" }); });
+        side(g, v, [[`round ${n * 5}`, { bold: true, size: 13.5 }], ["orange line: centre of the 200 fakes", {}], ["small numbers: the round", { color: "ink2" }], ["the middle of the ring is the right centre", { color: "ink2", dy: 8 }]]); } },
+  ];
+  api = L.flow({ title: "Watch a GAN train: forger and detective take turns", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>

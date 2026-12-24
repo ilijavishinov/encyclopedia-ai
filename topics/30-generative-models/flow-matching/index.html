@@ -89,5 +89,72 @@ function draw() {
 }
 gen(); init(); draw();
 L.preview(ui.els.play, () => { const l = trainStep(); sm = sm ? 0.97 * sm + 0.03 * l : l; samples = null; if (step % 16 === 0) hist.push([step, sm]); return step < 2500; }, () => { init(); sm = 0; }, { draw, text: "The charts show an example run of 2,500 training steps. ▶ starts from the beginning and goes on to 4,000." });
+
+// ---- mechanism flow: lines from noise to data, the velocity target, the average velocity, Euler steps, reflow ----
+(() => {
+  // own fixed sample of the lab's eight blobs. The network is replaced by the exact answer of the regression: the average velocity of all lines through (x, t)
+  const RF = L.Random(12), CB = L.range(8).map((i) => [2.2 * Math.cos((Math.PI * i) / 4), 2.2 * Math.sin((Math.PI * i) / 4)]);
+  const D = L.range(160).map((i) => [CB[i % 8][0] + RF.n(0, 0.18), CB[i % 8][1] + RF.n(0, 0.18)]);
+  const vel = (x, t) => { const s = 1 - t, w = D.map((d) => -((x[0] - t * d[0]) ** 2 + (x[1] - t * d[1]) ** 2) / (2 * s * s)), m = Math.max(...w); let z = 0, a = 0, b = 0; w.forEach((q, i) => { const e = Math.exp(q - m); z += e; a += e * D[i][0]; b += e * D[i][1]; }); return [(a / z - x[0]) / s, (b / z - x[1]) / s]; };
+  const euler = (x0, N) => { let x = x0; const p = [x]; for (let k = 0; k < N; k++) { const d = vel(x, k / N); x = [x[0] + d[0] / N, x[1] + d[1] / N]; p.push(x); } return p; };
+  // one training example
+  const X0 = [-0.9, 0.7], X1 = D[24], T1 = 0.4, mixp = (a, b, t) => [(1 - t) * a[0] + t * b[0], (1 - t) * a[1] + t * b[1]], XT = mixp(X0, X1, T1), U = [X1[0] - X0[0], X1[1] - X0[1]];
+  // all lines through one place Q at time TQ: one per blob centre; weight = how likely their starting noise is
+  const Q = [0.7, 0.35], TQ = 0.4, LN = CB.map((c) => { const x0 = [(Q[0] - TQ * c[0]) / (1 - TQ), (Q[1] - TQ * c[1]) / (1 - TQ)]; return { c, x0, u: [c[0] - x0[0], c[1] - x0[1]], w: Math.exp(-(x0[0] ** 2 + x0[1] ** 2) / 2) }; });
+  const ZW = L.sum(LN.map((l) => l.w)); LN.forEach((l) => (l.w /= ZW)); const AV = [0, 1].map((k) => L.sum(LN.map((l) => l.w * l.u[k])));
+  let SIM = null; const sim = () => (SIM ??= (() => { const R = L.Random(7), Z = L.range(90).map(() => [R.n(), R.n()]), o = { Z }; [1, 2, 8, 20].forEach((N) => (o[N] = Z.map((z) => euler(z, N)))); const fine = Z.map((z) => euler(z, 40)); o.end = fine.map((p) => p[40]);
+    const near = (q) => Math.min(...D.map((d) => Math.hypot(d[0] - q[0], d[1] - q[1]))); o.err = Object.fromEntries([1, 2, 8, 20].map((N) => [N, L.mean(o[N].map((p) => near(p[N])))]));
+    const len = (P, E) => L.mean(P.map((p, i) => Math.hypot(p[0] - E[i][0], p[1] - E[i][1]))); o.rnd = Z.map(() => D[R.int(D.length)]); o.l0 = len(Z, o.rnd); o.l1 = len(Z, o.end); return o; })());
+  // drawing
+  const V = (g) => { const h = g.H - 16, s = Math.min(h, g.W * 0.56); return { x0: 8, y0: 8, s, rx: 8 + s + 16, k: s / 6.4, P: ([x, y]) => [8 + ((x + 3.2) / 6.4) * s, 8 + ((3.2 - y) / 6.4) * s] }; };
+  const plane = (g, v, a = 0.55) => { g.box(v.x0, v.y0, v.s, v.s, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); D.forEach((d) => g.dot(...v.P(d), 1.8, { tone: "ink2", alpha: a })); };
+  const clipIn = (g, v, f) => { g.ctx.save(); g.rrect(v.x0, v.y0, v.s, v.s, 6); g.ctx.clip(); f(); g.ctx.restore(); };
+  const f2 = (x) => x.toFixed(2).replace("-", "−"), vec = (p) => `(${f2(p[0])}, ${f2(p[1])})`;
+  const side = (g, v, rows) => { let y = 20; rows.forEach(([s, o = {}]) => { y += (o.dy || 0) + g.wrap(v.rx, y, s, g.W - v.rx - 8, { size: 12, ...o }) + 8; }); };
+
+  const steps = [
+    { how: 0, title: "Draw a noise point, a data point and a time", dur: 4,
+      text: `One training example: a random noise point $\\mathbf x_0$ (blue), a random data point $\\mathbf x_1$ (orange) from the lab's eight blobs (grey) and a random time $t = ${T1}$. The two points are paired blindly; nothing says that they belong together.`,
+      draw(g, p) { const v = V(g), a = g.seg(p, 0.05, 0.3), b = g.seg(p, 0.35, 0.6), c = g.seg(p, 0.65, 0.9); plane(g, v); [1, 2].forEach((r) => g.ring(...v.P([0, 0]), r * v.k, { tone: "s1", lw: 1, dash: [3, 4], alpha: 0.5 }));
+        const A = v.P(X0), B = v.P(X1); g.dot(...A, 6, { tone: "s1", alpha: a }); g.text(A[0] - 10, A[1] - 12, "x₀", { size: 13, bold: true, alpha: a }); g.dot(...B, 6, { tone: "s2", stroke: "ink", alpha: b }); g.text(B[0] - 4, B[1] + 18, "x₁", { size: 13, bold: true, alpha: b });
+        side(g, v, [["noise x₀ = " + vec(X0), { alpha: a, mono: true }], ["data x₁ = " + vec(X1), { alpha: b, mono: true }], [`time t = ${T1}`, { alpha: c, mono: true }], ["dashed circles: 1 and 2 standard deviations of the noise", { color: "ink2", dy: 10 }]]);
+        g.box(v.rx, v.y0 + v.s - 34, Math.min(180, g.W - v.rx - 14), 8, { fill: "surface", stroke: "axis", r: 4, alpha: c }); g.dot(v.rx + T1 * c * Math.min(180, g.W - v.rx - 14), v.y0 + v.s - 30, 6, { tone: "s4", alpha: c }); g.text(v.rx, v.y0 + v.s - 14, "0", { size: 11, color: "ink2", alpha: c }); g.text(v.rx + Math.min(180, g.W - v.rx - 14), v.y0 + v.s - 14, "1", { size: 11, color: "ink2", alpha: c }); } },
+    { how: 1, title: "The point on the line, and its velocity", dur: 4.5,
+      text: `Walk the straight line for ${T1 * 100}% of the time: $\\mathbf x_t = 0.6\\,\\mathbf x_0 + 0.4\\,\\mathbf x_1$. The speed along the line is constant, $\\mathbf u = \\mathbf x_1-\\mathbf x_0$. The network will see only $\\mathbf x_t$ and $t$ and must answer with $\\mathbf u$.`,
+      draw(g, p) { const v = V(g), t = T1 * g.seg(p, 0.05, 0.5), u = g.seg(p, 0.55, 0.8), A = v.P(X0), B = v.P(X1), X = v.P(mixp(X0, X1, t)), E = v.P([XT[0] + U[0] * 0.4, XT[1] + U[1] * 0.4]); plane(g, v);
+        g.line([A, B], { color: "axis", lw: 1.5, dash: [5, 4] }); g.line([A, X], { color: "s1", lw: 2.5 }); g.dot(...A, 5, { tone: "s1" }); g.dot(...B, 5, { tone: "s2", stroke: "ink" }); g.text(A[0] - 10, A[1] - 12, "x₀", { size: 13, bold: true }); g.text(B[0] - 4, B[1] + 18, "x₁", { size: 13, bold: true });
+        g.arrow(...X, ...E, { color: "s3", lw: 3, head: 10, p: u }); g.dot(...X, 6.5, { tone: "s4", stroke: "ink" }); g.text(X[0] + 12, X[1] - 12, "xₜ", { size: 13, bold: true });
+        side(g, v, [[`t = ${t.toFixed(2)}`, { bold: true, size: 14 }], ["xₜ = " + vec(mixp(X0, X1, t)), { mono: true }], ["target u = " + vec(U), { mono: true, alpha: u }], ["green arrow: u, drawn at 0.4 of its length", { color: "ink2", alpha: u, dy: 10 }]]); } },
+    { how: 2, title: "Many lines cross: the network learns their average", dur: 5.5,
+      text: `At one place and time ($t = ${TQ}$) lines to all eight blobs pass through, each with its own velocity. Lines from likely noise pass more often (thick). The squared loss is smallest at the <b>weighted average</b> of these velocities (thickest arrow): that is what $v_\\theta(\\mathbf x,t)$ becomes.`,
+      draw(g, p) { const v = V(g), X = v.P(Q), u = g.seg(p, 0.7, 0.9); plane(g, v);
+        clipIn(g, v, () => LN.forEach((l, k) => { const a = g.seg(p, 0.05 + 0.06 * k, 0.2 + 0.06 * k); g.line([v.P(l.x0), v.P(l.c)], { color: "s1", lw: 0.8 + 6 * l.w, alpha: a * (0.25 + 0.5 * Math.min(1, l.w * 3)) }); g.dot(...v.P(l.x0), 3.2, { tone: "s1", alpha: a }); g.arrow(...X, X[0] + l.u[0] * 0.3 * v.k, X[1] - l.u[1] * 0.3 * v.k, { color: "s3", lw: 1 + 6 * l.w, p: a, head: 6 + 6 * l.w }); }));
+        g.arrow(...X, X[0] + AV[0] * 0.5 * v.k, X[1] - AV[1] * 0.5 * v.k, { color: "ink", lw: 3.4, head: 11, p: u }); g.dot(...X, 6, { tone: "s4", stroke: "ink" });
+        const S = [...LN].sort((a, b) => b.w - a.w).slice(0, 4);
+        side(g, v, [["share of the lines × velocity", { bold: true }], ...S.map((l, k) => [`${Math.round(l.w * 100).toString().padStart(2, "\u2007")}% × ${vec(l.u)}`, { mono: true, alpha: g.seg(p, 0.3 + 0.08 * k, 0.4 + 0.08 * k) }]), ["+ 4 rarer ones", { color: "ink2", alpha: g.seg(p, 0.6, 0.7) }], ["average = " + vec(AV), { mono: true, bold: true, alpha: u, dy: 6 }]]); } },
+    { how: 2, title: "After training: a velocity for every place and time", dur: 5,
+      text: "The averages form a field of arrows that changes with time. Near $t = 0$ every arrow points to the middle of the data; later each region points to its own blob. (This animation uses the exact average for its own 160 data points, the best a network could learn; the lab trains a real one.)",
+      draw(g, p) { const v = V(g), t = 0.9 * g.seg(p, 0.05, 0.92); plane(g, v);
+        clipIn(g, v, () => { for (let x = -2.8; x <= 2.81; x += 0.7) for (let y = -2.8; y <= 2.81; y += 0.7) { const d = vel([x, y], t), n = Math.hypot(...d), s = (0.52 * Math.min(1, n / 2.5)) / (n + 1e-9), A = v.P([x, y]); g.arrow(...A, A[0] + d[0] * s * v.k, A[1] - d[1] * s * v.k, { color: "s3", lw: 1.6, head: 5.5 }); } });
+        side(g, v, [[`t = ${t.toFixed(2)}`, { bold: true, size: 14 }], ["arrow length: speed, capped so that arrows do not overlap", { color: "ink2" }]]); } },
+    { how: 3, title: "Generate: follow the arrows from noise", dur: 6,
+      text: "Drop 90 new noise points and take 8 Euler steps of $\\Delta t = 1/8$: ask for the velocity, move, ask again. The highlighted point turns on its way, because the average it follows changes. That is why the paths are curved although every training line was straight.",
+      draw(g, p) { const S = sim(), v = V(g), pos = 8 * g.seg(p, 0.04, 0.94), k = Math.min(7, Math.floor(pos)), f = pos - k, at = (P) => [g.lerp(P[k][0], P[k + 1][0], f), g.lerp(P[k][1], P[k + 1][1], f)], H0 = S[8][5]; plane(g, v, 0.4);
+        clipIn(g, v, () => { S[8].forEach((P, i) => { const q = at(P); if (i % 4 === 1) g.line([...P.slice(0, k + 1), q].map(v.P), { color: "s1", lw: 1, alpha: 0.45 }); g.dot(...v.P(q), 2.6, { tone: "s2" }); }); const q = at(H0); g.line([...H0.slice(0, k + 1), q].map(v.P), { color: "ink", lw: 2.2 }); H0.slice(0, k + 1).forEach((r) => g.dot(...v.P(r), 2.6, { tone: "ink" })); g.dot(...v.P(q), 5.5, { tone: "s2", stroke: "ink" }); });
+        const d = vel(H0[k], k / 8); side(g, v, [[`Euler step ${k + 1} of 8`, { bold: true, size: 14 }], ["highlighted point:", { color: "ink2" }], ["x = " + vec(H0[k]), { mono: true }], ["v = " + vec(d), { mono: true }], ["x + v/8 = " + vec(H0[k + 1]), { mono: true, bold: true }]]); } },
+    { how: 3, title: "Fewer steps: cheaper, but the curve is cut short", dur: 5.5,
+      text: "The same 90 noise points with 1, 2 and 20 Euler steps. One step uses only the arrow at $t = 0$, which points to the average of all data, so every point lands in the empty middle. Two steps already turn; twenty follow the curve.",
+      draw(g, p) { const S = sim(), Ns = [1, 2, 20], n = 3, gap = 12, s = Math.min((g.W - 16 - gap * 2) / 3, g.H - 62), x00 = (g.W - 3 * s - 2 * gap) / 2; Ns.forEach((N, j) => { const x0 = x00 + j * (s + gap), y0 = 30, k = s / 6.4, P = ([x, y]) => [x0 + (x + 3.2) * k, y0 + (3.2 - y) * k], u = g.seg(p, 0.05 + 0.3 * j, 0.33 + 0.3 * j), pos = N * u, q = Math.min(N - 1, Math.floor(pos)), f = pos - q;
+        g.text(x0 + s / 2, 15, N === 1 ? "1 step" : N + " steps", { size: 13, bold: true }); g.box(x0, y0, s, s, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); D.forEach((d) => g.dot(...P(d), 1.3, { tone: "ink2", alpha: 0.5 }));
+        g.ctx.save(); g.rrect(x0, y0, s, s, 6); g.ctx.clip(); S[N].forEach((T, i) => { const e = [g.lerp(T[q][0], T[q + 1][0], f), g.lerp(T[q][1], T[q + 1][1], f)]; if (i % 5 === 0) g.line([...T.slice(0, q + 1), e].map(P), { color: "s1", lw: 0.9, alpha: 0.5 }); g.dot(...P(e), 2.2, { tone: "s2" }); }); g.ctx.restore();
+        g.text(x0 + s / 2, y0 + s + 16, `distance to the data: ${S.err[N].toFixed(2)}`, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.3 + 0.3 * j, 0.38 + 0.3 * j), max: s + 10 }); }); } },
+    { title: "Reflow: pair each noise point with its own result", dur: 5,
+      text: "Rectified flow repeats the training with new pairs: each noise point is now joined to the sample it produced itself. The lines hardly get in each other's way any more, so the average velocity is close to each line's own, the paths become straight, and one or two steps are enough.",
+      draw(g, p) { const S = sim(), v = V(g), u = g.seg(p, 0.35, 0.75); plane(g, v, 0.4);
+        clipIn(g, v, () => S.Z.slice(0, 45).forEach((z, i) => { const e = [g.lerp(S.rnd[i][0], S.end[i][0], u), g.lerp(S.rnd[i][1], S.end[i][1], u)]; g.line([z, e].map(v.P), { color: "s1", lw: 1.1, alpha: 0.6 }); g.dot(...v.P(z), 2.4, { tone: "s1" }); g.dot(...v.P(e), 2.6, { tone: "s2" }); }));
+        side(g, v, [[u < 0.5 ? "random pairs (first training)" : "own pairs (reflow)", { bold: true, size: 13 }], [`mean length, random pairs: ${S.l0.toFixed(2)}`, {}], [`mean length, own pairs: ${S.l1.toFixed(2)}`, { alpha: g.seg(p, 0.7, 0.85) }], ["blue: noise, orange: the other end of its line", { color: "ink2", dy: 10 }]]); } },
+  ];
+  L.flow({ title: "Watch flow matching run: straight lines, average velocity, Euler steps", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
 </script>
 </body></html>
