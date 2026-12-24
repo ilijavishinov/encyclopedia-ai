@@ -115,5 +115,55 @@ function draw() {
   const a = average(ui.v.N, ui.v.m, ui.v.shape); L.readout("#ro", { "tokens per pass (average)": L.fmt(a.g, 2), "speed-up": L.fmt(now, 2) + "×", "this pass": `${hit.size - 1} guess${hit.size === 2 ? "" : "es"} accepted + 1`, "expected for this tree": L.fmt(gain(t), 2), "probability of the model's favourite word": L.pct(L.sum(P.map((r, i) => stat[i] * Math.max(...r))), 0) });
 }
 model(); reset(); draw();
+// ---- mechanism flow: Medusa heads guess, tree of 12, one pass with a tree mask, walk and accept, repeat (the lab's own first passes, seed 8) ----
+(() => {
+  const N = 12, root = 0, TR = build(root, N, "medusa", "tree");
+  // replay the lab's first passes exactly (same seed and rules as pass())
+  const R2 = L.Random(8), PS = []; let cur = root;
+  for (let k = 0; k < 6; k++) { const t = build(cur, N, "medusa", "tree"); let i = 0; const path = [0]; let w; for (;;) { w = R2.categorical(P[t[i].w]); const kk = t.findIndex((n) => n.up === i && n.w === w); if (kk < 0) break; i = kk; path.push(kk); } PS.push({ t, path, own: w, from: cur }); cur = w; }
+  const F = PS[0], acc = F.path.length - 1, A = average(N, "medusa", "tree").g, Ac = average(N, "medusa", "chain").g;
+  const kidsOf = (t) => { const k = t.map(() => []); t.forEach((n, i) => { if (i) k[n.up].push(i); }); return k; };
+  const layout = (t) => { const kids = kidsOf(t), leaves = t.map(() => 0); for (let i = t.length - 1; i >= 0; i--) leaves[i] = kids[i].length ? L.sum(kids[i].map((k) => leaves[k])) : 1;
+    const y = []; (function place(i, a) { y[i] = a + leaves[i] / 2; let b = a; kids[i].sort((u, v) => t[v].p - t[u].p).forEach((k) => { place(k, b); b += leaves[k]; }); })(0, 0); return { y, rows: leaves[0], lev: Math.max(...t.map((n) => n.lev)) }; };
+  const LY = layout(TR);
+  const tree = (g, t, ly, x0, y0, w, h, { upto = t.length, path = [], miss = null, score = "p", alpha = 1 } = {}) => { const cw = w / (ly.lev + 1.2), rh = h / ly.rows, X = (lv) => x0 + lv * cw + 6, Y = (i) => y0 + ly.y[i] * rh, bw = Math.min(cw - 18, 92), bh = Math.min(rh - 4, 22);
+    t.forEach((n, i) => { if (!i || i >= upto) return; const on = path.includes(i); g.line([[X(n.lev - 1) + bw, Y(n.up)], [X(n.lev), Y(i)]], { color: on ? "s3" : "ink2", lw: on ? 3 : 1, alpha: (on ? 1 : 0.45) * alpha }); });
+    t.forEach((n, i) => { if (i >= upto) return; const on = path.includes(i); g.box(X(n.lev), Y(i) - bh / 2, bw, bh, { tone: i === 0 ? "ink2" : on ? "s3" : "s1", text: V[n.w] + (i && bw > 60 ? `  ${L.pct(n[score], 0)}` : ""), size: 11, r: 4, lw: on ? 2 : 1, alpha }); });
+    if (miss) { const n = t[miss.at]; g.arrow(X(n.lev) + bw + 2, Y(miss.at), X(n.lev + 1) - 4, Y(miss.at), { color: "s2", p: miss.u }); g.box(X(n.lev + 1), Y(miss.at) - bh / 2, bw, bh, { tone: "s2", text: `${V[miss.w]} (model)`, size: 11, r: 4, alpha: miss.u, lw: 2 }); }
+    return { X, Y, bw }; };
+  const heads = L.range(1, 4).map((j) => V.map((_, w) => [w, marg[j][root][w]]).sort((a, b) => b[1] - a[1]).slice(0, 4));
+  const steps = [
+    { how: 0, title: "Root: the last confirmed word; the heads guess ahead", dur: 4,
+      text: `The last confirmed word is \u201c${V[root]}\u201d. Medusa adds small heads to the big model: head $j$ guesses the word $j$ positions ahead, from the root alone. Each head lists its likeliest words (the lab's toy word model at temperature ${ui.v.T}).`,
+      draw(g, p) { const x = 20, cw = (g.W - 40 - 100) / 3; g.box(x, g.H / 2 - 18, 80, 36, { tone: "ink2", text: V[root], sub: "root", size: 13 });
+        heads.forEach((list, j) => { const u = g.seg(p, 0.15 + 0.25 * j, 0.4 + 0.25 * j), hx = x + 110 + j * cw; g.text(hx, 20, `head ${j + 1}: word +${j + 1}`, { size: 11.5, align: "left", bold: true, alpha: u });
+          list.forEach(([w, q], k) => { const y = 36 + k * 34; g.box(hx, y, cw - 14, 28, { tone: "s1", r: 4, alpha: u }); g.box(hx, y, (cw - 14) * q, 28, { fill: g.a("s1", 0.35), stroke: "s1", r: 4, alpha: u, lw: 0.6 });
+            g.text(hx + 8, y + 14, V[w], { size: 12, align: "left", bold: true, alpha: u }); g.text(hx + cw - 22, y + 14, L.pct(q, 0), { size: 11.5, align: "right", alpha: u }); }); });
+        g.text(g.W / 2, g.H - 14, "the heads do not see each other's guesses", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: `Join the guesses into a tree, keep the ${N} best`, dur: 4.5,
+      text: `Every path of head guesses is a candidate branch, scored by the product of the head probabilities. The ${N} best nodes are added one by one. The percentages show the true chance that the model will walk to each node: ${A.toFixed(1)} tokens per pass on average with this tree.`,
+      draw(g, p) { tree(g, TR, LY, 14, 10, g.W - 28, g.H - 20, { upto: 1 + Math.ceil(g.seg(p, 0, 0.9) * N) }); } },
+    { how: 2, title: "One pass checks every node, with a tree mask", dur: 4,
+      text: `All ${N} guesses go through the big model in a single pass. In the attention mask each row (a node) may look only at its own ancestors (blue), so a word on one branch never sees a word of another branch.`,
+      draw(g, p) { const n = TR.length, order = []; (function go(i) { order.push(i); kidsOf(TR)[i].forEach(go); })(0); const sz = Math.min(g.H - 50, g.W * 0.5), cs = sz / n, x = g.W - sz - 20, y = 30, u = g.seg(p, 0.05, 0.85);
+        tree(g, TR, LY, 10, 10, x - 60, g.H - 20, { alpha: 0.9 });
+        order.forEach((i, r) => { if (r / n > u) return; let anc = new Set(), k = i; while (k >= 0) { anc.add(k); k = TR[k].up; }
+          order.forEach((j, c) => g.box(x + c * cs + 0.5, y + r * cs + 0.5, cs - 1, cs - 1, { fill: anc.has(j) ? g.a("s1", 0.75) : g.a("ink2", 0.08), stroke: "grid", r: 1, lw: 0.4 }));
+          g.text(x - 4, y + (r + 0.5) * cs, V[TR[i].w], { size: 10.5, align: "right", max: 54 }); });
+        g.text(x + sz / 2, y - 12, "row sees column?", { size: 11, color: "ink2" }); } },
+    { how: 3, title: "Walk from the root, following the model's own choices", dur: 4.5,
+      text: `At the root the model draws its own next word; the tree contains it, so we step there for free, and again from that node. In the lab's first pass ${acc} guesses are accepted along the green path: \u201c${F.path.slice(1).map((i) => V[F.t[i].w]).join(" ")}\u201d.`,
+      draw(g, p) { const k = Math.ceil(g.seg(p, 0, 0.9) * F.path.length); tree(g, TR, LY, 14, 10, g.W - 28, g.H - 20, { path: F.path.slice(0, k) }); } },
+    { how: 4, title: "First miss: keep the model's own word", dur: 4,
+      text: `At the next node the model draws \u201c${V[F.own]}\u201d, which the tree lacks. That word is kept as well: this pass yields ${acc + 1} words instead of 1, exactly what the model would have written anyway.`,
+      draw(g, p) { const at = F.path[F.path.length - 1]; tree(g, TR, LY, 14, 10, g.W - 120, g.H - 20, { path: F.path, miss: { at, w: F.own, u: g.seg(p, 0.2, 0.7) } }); } },
+    { how: 4, title: "Start again from the new word, pass after pass", dur: 5,
+      text: `The model's word becomes the next root and a new tree is built. Six passes of the lab: green words came for free. On average this tree yields ${A.toFixed(1)} tokens per pass; the same 12 guesses in one line only ${Ac.toFixed(1)}, because the first wrong guess ends the line.`,
+      draw(g, p) { const n = Math.max(1, Math.ceil(g.seg(p, 0, 0.9) * PS.length)), rh = Math.min(44, (g.H - 30) / PS.length);
+        PS.slice(0, n).forEach((s, r) => { const y = 14 + r * rh; let x = 110; g.text(100, y + 11, `pass ${r + 1}: ${s.path.length} word${s.path.length > 1 ? "s" : ""}`, { size: 11.5, align: "right", bold: true });
+          const ws = [...s.path.slice(1).map((i) => [s.t[i].w, "s3"]), [s.own, "ink2"]]; ws.forEach(([w, t]) => { g.font(12); const bw = g.ctx.measureText(V[w]).width + 14; g.box(x, y, bw, 22, { tone: t, text: V[w], size: 12, r: 4 }); x += bw + 4; }); }); } },
+  ];
+  L.flow({ title: "Watch Medusa guess a tree of tokens and check it in one pass", steps, height: (w) => Math.max(300, Math.min(340, w * 0.52)) });
+})();
 </script>
 </body></html>

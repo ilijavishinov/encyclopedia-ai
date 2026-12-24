@@ -132,5 +132,73 @@ function drawMoe() {
   L.readout("#ro2", { "efficiency (average / largest load)": L.pct(r.eff, 0), "busiest GPU": L.fmt(1 / r.eff, 2) + "× the average", "most popular expert gets": L.pct(Math.max(...r.a), 0) + " of the tokens", "extra memory for copies": L.pct(u2.v.extra * NG / NE, 0) });
 }
 draw(); drawMoe();
+// ---- mechanism flow: prefill, cache copy, decode batch, why split, sizing, then expert copies (the lab's cost model and expert popularity) ----
+(() => {
+  const P = ui.v.P, O = 200, RATE = ui.v.rate, net = 10 ** ui.v.net * 1e9, tP = pass(P, 0), cache = P * KV, tCopy = cache / net;
+  const NB = 24, tD = pass(NB, NB * (P + O / 2)), tokS = NB / tD, need = RATE * O, preWork = RATE * tP;
+  const ms = (s) => (s * 1e3 < 10 ? (s * 1e3).toFixed(1) : Math.round(s * 1e3)) + " ms";
+  // expert placement with explicit settings (same rules as the lower lab)
+  function place(skew, extra, mode) {
+    const w = L.range(NE).map((e) => 1 / (perm[e] + 1) ** skew), s = L.sum(w), a = w.map((v) => v / s), copies = new Array(NE).fill(1), slots = NE / NG + extra;
+    for (let k = 0; k < extra * NG; k++) { const c = L.range(NE).filter((e) => copies[e] < NG), e = c.reduce((x, y) => (a[y] / copies[y] > a[x] / copies[x] ? y : x)); copies[e]++; }
+    const gpu = L.range(NG).map(() => []), load = new Array(NG).fill(0), put = (g, e) => { gpu[g].push({ e, w: a[e] / copies[e] }); load[g] += a[e] / copies[e]; };
+    let items = L.range(NE).flatMap((e) => L.range(copies[e]).map((k) => ({ e, k }))); if (mode === "fixed") { L.range(NE).forEach((e) => put(Math.floor(e / (NE / NG)), e)); items = items.filter((x) => x.k > 0); }
+    items.sort((x, y) => a[y.e] / copies[y.e] - a[x.e] / copies[x.e]).forEach(({ e }) => { const free = L.range(NG).filter((g) => gpu[g].length < slots), ok = free.filter((g) => !gpu[g].some((x) => x.e === e)), c = ok.length ? ok : free; put(c.reduce((p, q) => (load[q] < load[p] ? q : p)), e); });
+    return { gpu, load, a, copies, eff: L.mean(load) / Math.max(...load) };
+  }
+  const M0 = place(u2.v.skew, 0, "fixed"), M1 = place(u2.v.skew, 1, "smart"), top = L.argmax(M0.a);
+  const gpuBox = (g, x, y, w, h, title, tone, sub) => g.box(x, y, w, h, { tone, text: title, sub, size: 13 });
+  const blocks = (g, x, y, w, h, n, u, tone) => { const k = Math.round(n * u), bw = w / n; for (let i = 0; i < k; i++) g.box(x + i * bw + 1, y, bw - 2, h, { tone, r: 2, lw: 0.8 }); };
+  const moe = (g, M, p, title) => { const x = 60, w = g.W - x - 74, y = 34, h = g.H - 80, mx = Math.max(...M0.load) * 1.08, cw = w / NG, Y = (v) => y + h - (v / mx) * h, u = g.seg(p, 0.05, 0.6);
+    g.text(x, 16, title, { size: 12, align: "left", bold: true });
+    M.gpu.forEach((list, k) => { let b = 0; list.slice().sort((p1, q) => q.w - p1.w).forEach((it) => { const many = M.copies[it.e] > 1, hh = (it.w / mx) * h * u;
+        g.box(x + k * cw + 6, Y(b) - hh + (1 - u) * 0, cw - 12, hh, { tone: many ? "s3" : "s1", r: 2, lw: 0.8 }); if (hh > 13) g.text(x + (k + 0.5) * cw, Y(b) - hh / 2, `e${it.e + 1}`, { size: 10.5 }); b += it.w * u; });
+      g.text(x + (k + 0.5) * cw, y + h + 11, `GPU ${k + 1}`, { size: 10.5, color: "ink2" }); });
+    [0, 0.1, 0.2, 0.3].filter((v) => v < mx).forEach((v) => g.text(x - 6, Y(v), L.pct(v, 0), { size: 10.5, align: "right", color: "ink2" }));
+    const a = g.seg(p, 0.6, 0.85); g.line([[x, Y(1 / NG)], [x + w, Y(1 / NG)]], { color: "ink", dash: [5, 4], lw: 1.3, alpha: a }); g.text(x + w + 6, Y(1 / NG) + 8, "average", { size: 10.5, align: "left", alpha: a }); g.text(x + w + 6, Y(1 / NG) + 21, "12.5%", { size: 10.5, align: "left", alpha: a });
+    const L1 = Math.max(...M.load); g.line([[x, Y(L1)], [x + w, Y(L1)]], { color: "s8", lw: 1.8, alpha: a }); g.text(x + 4, Y(L1) - 9, `busiest GPU ${L.pct(L1, 0)} → efficiency ${L.pct(M.eff, 0)}`, { size: 11.5, align: "left", bold: true, color: "s8", alpha: a }); };
+  const steps = [
+    { how: 0, title: "A prefill GPU reads the prompt", dur: 4,
+      text: `The scheduler sends a new request (a ${P.toLocaleString("en")}-token prompt, the lab's setting) to a prefill GPU. Reading it is one big pass limited by computation: about ${ms(tP)} for this 8-billion-parameter model. It ends with the first answer token.`,
+      draw(g, p) { const y = g.H / 2 - 40; g.box(14, y + 20, 110, 40, { tone: "ink2", text: "request", sub: `${P.toLocaleString("en")} tokens`, size: 12 });
+        g.arrow(126, y + 40, g.W * 0.3 - 4, y + 40, { p: g.seg(p, 0, 0.2) }); gpuBox(g, g.W * 0.3, y, g.W * 0.34, 80, "prefill GPU", "s2", "reads all tokens at once");
+        blocks(g, g.W * 0.3 + 10, y + 88, g.W * 0.34 - 20, 14, 20, g.seg(p, 0.2, 0.8), "s2"); g.text(g.W * 0.47, y + 118, `KV cache filled: ${Math.round(g.seg(p, 0.2, 0.8) * P).toLocaleString("en")} of ${P.toLocaleString("en")} tokens`, { size: 11.5, color: "ink2" });
+        const u = g.seg(p, 0.8, 1); g.arrow(g.W * 0.64 + 4, y + 40, g.W * 0.76, y + 40, { p: u }); g.box(g.W * 0.77, y + 22, g.W * 0.2, 36, { tone: "s1", text: "first token", sub: `after ${ms(tP)}`, size: 12, alpha: u }); } },
+    { how: 1, title: "Copy the KV cache to a decode GPU", dur: 3.5,
+      text: `The prompt's notes, ${Math.round(cache / 1e6)} MB of keys and values (131 kB per token), travel over the network at ${Math.round(net / 1e9)} GB/s: ${ms(tCopy)}. That is small next to the ${ms(tP)} of prefill, so the copy is cheap.`,
+      draw(g, p) { const y = g.H / 2 - 40, x1 = g.W * 0.08, x2 = g.W * 0.62, w = g.W * 0.3; gpuBox(g, x1, y, w, 80, "prefill GPU", "s2"); gpuBox(g, x2, y, w, 80, "decode GPU", "s1");
+        g.line([[x1 + w, y + 40], [x2, y + 40]], { color: "axis", lw: 6, alpha: 0.4 }); g.text((x1 + w + x2) / 2, y + 26, `${Math.round(net / 1e9)} GB/s`, { size: 11.5, color: "ink2" });
+        for (let i = 0; i < 6; i++) { const u = L.clamp(g.seg(p, 0.1, 0.9) * 1.5 - i * 0.1, 0, 1); if (u > 0 && u < 1) { const [px, py] = g.along([[x1 + w - 10, y + 40], [x2 + 10, y + 40]], u); g.box(px - 9, py - 7, 18, 14, { tone: "s2", r: 2, lw: 0.8 }); } }
+        g.text((x1 + w + x2) / 2, y + 66, `${Math.round(cache / 1e6)} MB · ${ms(tCopy)}`, { size: 12.5, bold: true, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 2, title: "The decode GPU adds it to its running batch", dur: 4.5,
+      text: `The decode GPU writes one token for every user per pass. With ${NB} users a pass takes ${ms(tD)}, mostly reading the weights and all caches from memory, so it makes about ${Math.round(tokS).toLocaleString("en")} tokens per second. The new request just joins the next pass.`,
+      draw(g, p) { const x = 20, y = 30, w = g.W - 40, rh = Math.min(9, (g.H - 90) / NB), n = 10, pw = w / n, k = g.seg(p, 0, 0.95) * n;
+        g.text(x, 16, `decode GPU: ${NB} users, one column = one pass (${ms(tD)})`, { size: 12, align: "left", bold: true });
+        for (let u = 0; u < NB; u++) for (let c = 0; c < n; c++) { const join = u === NB - 1 ? 3 : 0; if (c < k && c >= join) g.box(x + c * pw + 2, y + u * rh, pw - 4, rh - 1, { tone: u === NB - 1 ? "s2" : "s1", r: 1, lw: 0.5 }); }
+        g.text(x + 3 * pw, y + NB * rh + 14, "↑ the new request joins at pass 4; nobody waits", { size: 11.5, align: "left", color: "s2", bold: true, alpha: k > 3 ? 1 : 0 }); } },
+    { how: 2, title: "Why split: a prompt on a shared GPU stalls every user", dur: 4.5,
+      text: `On a shared GPU a prompt of ${ms(tP)} sits between two decode passes, and all ${NB} users wait for it: their token takes ${ms(tP + tD)} instead of ${ms(tD)}. On the split GPUs the decode stream never stops; the prompt runs elsewhere.`,
+      draw(g, p) { const x = 90, w = g.W - x - 20, T = 0.32, X = (t) => x + (t / T) * w, sh = g.seg(p, 0, 0.9) * T, rows = [["shared GPU", [0.05]], ["prefill GPU", null], ["decode GPU", []]];
+        rows.forEach(([name, pre], r) => { const y = 30 + r * 52; g.text(x - 8, y + 16, name, { size: 11.5, align: "right", bold: true }); g.box(x, y, w, 32, { fill: g.a("ink2", 0.06), stroke: "grid", r: 3, lw: 0.6 });
+          if (pre === null) { if (sh > 0.05) g.box(X(0.05), y + 2, X(Math.min(sh, 0.05 + tP)) - X(0.05), 28, { tone: "s2", r: 2, text: sh > 0.1 ? "prompt" : null, size: 11 }); return; }
+          let t = 0; while (t < sh) { if (pre.length && t >= pre[0] && t < pre[0] + tP) { const e = Math.min(sh, pre[0] + tP); g.box(X(t), y + 2, X(e) - X(t), 28, { tone: "s2", r: 2, text: e - t > 0.04 ? "prompt: everyone waits" : null, size: 11 }); t = pre[0] + tP; pre = []; continue; }
+            const e = Math.min(sh, t + tD); g.box(X(t) + 0.5, y + 2, Math.max(0.5, X(e) - X(t) - 1), 28, { tone: "s1", r: 1, lw: 0.6 }); t += tD; if (r === 0 && pre.length && t > pre[0]) t = Math.max(t, pre[0]); } });
+        [0, 0.1, 0.2, 0.3].forEach((t) => g.text(X(t), 30 + 3 * 52, Math.round(t * 1e3) + " ms", { size: 10.5, color: "ink2" })); } },
+    { how: 3, title: "Size each phase to the traffic", dur: 4.5,
+      text: `At ${RATE} requests per second the prompts need ${RATE} × ${ms(tP)} = ${preWork.toFixed(2)} GPU-seconds per second, so 3 prefill GPUs are about ${L.pct(preWork / 3, 0)} busy. The answers need ${need.toLocaleString("en")} tokens/s, and one decode GPU makes about ${Math.round(tokS).toLocaleString("en")}: hence the lab's good split, 3 + 1.`,
+      draw(g, p) { const x = 150, w = g.W - x - 80, u = g.seg(p, 0.1, 0.7);
+        [["prefill work", preWork, 4, "s2", (v) => `${v.toFixed(2)} of 4 GPUs`], ["decode tokens / s", need / tokS, 4, "s1", () => `${need.toLocaleString("en")} of ${Math.round(tokS).toLocaleString("en")} per GPU`]].forEach(([nm, v, mx, t, f], r) => { const y = 40 + r * 90;
+          g.text(x - 10, y + 16, nm, { size: 12, align: "right", bold: true }); for (let k = 0; k < mx; k++) { g.box(x + (k * w) / mx + 2, y, w / mx - 4, 32, { fill: "surface", stroke: "grid", r: 3, lw: 1 }); g.text(x + ((k + 0.5) * w) / mx, y - 8, `GPU ${k + 1}`, { size: 10.5, color: "ink2" }); }
+          g.box(x + 2, y + 6, Math.max(1, (v / mx) * w * u - 4), 20, { tone: t, r: 3 }); g.text(x, y + 48, f(v), { size: 11.5, align: "left", alpha: g.seg(p, 0.6, 0.8) }); });
+        g.text(x, 40 + 2 * 90, `→ 3 prefill GPUs + 1 decode GPU`, { size: 13, align: "left", bold: true, alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 4, title: "Experts: the busiest GPU sets the pace", dur: 4,
+      text: `Lower part of the lab: 32 experts on 8 GPUs, 4 each, in order. Expert ${top + 1} alone gets ${L.pct(M0.a[top], 0)} of the tokens. A step ends when the busiest GPU is done, so the efficiency is average load / largest load = ${L.pct(M0.eff, 0)}.`,
+      draw(g, p) { moe(g, M0, p, "fixed placement: share of tokens per GPU"); } },
+    { how: 4, title: "Copy the busiest experts, then balance", dur: 4.5,
+      text: `With one spare slot per GPU the 8 extra slots go to copies of the busiest experts (green); each copy takes an equal part of its traffic. Placing the biggest pieces first on the least-loaded GPU brings the efficiency to ${L.pct(M1.eff, 0)}.`,
+      draw(g, p) { moe(g, M1, p, "8 copies, balanced by load"); } },
+  ];
+  L.flow({ title: "Watch disaggregated serving: prefill, hand-over, decode, experts", steps, height: (w) => Math.max(290, Math.min(330, w * 0.5)) });
+})();
 </script>
 </body></html>

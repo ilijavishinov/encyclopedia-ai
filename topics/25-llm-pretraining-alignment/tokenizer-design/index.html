@@ -118,5 +118,70 @@ function draw() {
   L.readout("#ro", { "vocabulary": `${V} (${BPE.v0} + ${n} learned)`, "tokens per test sentence, English": L.fmt(now[0], 1), "highest token tax": `${LANG[w]} ${L.fmt(now[w] / now[0], 1)}×`, "average tax, 5 other languages": L.fmt(L.mean(now.slice(1)) / now[0], 1) + "×", "sentences in a 1,000-token context": LANG.map((l, k) => (k === 0 || k === w ? `${l} ${Math.floor(1000 / now[k])}` : "")).filter(Boolean).join(", "), "learned entries only English uses": n ? L.pct(en / n, 0) : "–" });
 }
 learn(); draw();
+// ---- mechanism flow: bytes, weighted training text, count pairs, merge, stop, test (the lab's own BPE at its start settings) ----
+(() => {
+  const B0 = BPE, N0 = L.clamp(500 - B0.v0, 0, B0.merges.length), Wt = [Math.round(1000 * ui.v.share), ...new Array(5).fill(Math.round(200 * (1 - ui.v.share)))];
+  const show = (q) => { try { return dec.decode(Uint8Array.from(B0.piece[q])).replace(/ /g, "·"); } catch (e) { return B0.piece[q].map((b) => b.toString(16).toUpperCase()).join(" "); } };
+  const hex = (b) => b.toString(16).toUpperCase().padStart(2, "0");
+  const W1 = [" garden", " κήπο"].map((w) => Array.from(w).map((c) => ({ c: c === " " ? "·" : c, b: Array.from(enc.encode(c)) })));
+  // pair counts before the first merge (same weighting as the lab)
+  const pc = new Map(); TRAIN.forEach((t, k) => t.split(" ").forEach((w) => { const s = Array.from(enc.encode(" " + w)); for (let j = 0; j + 1 < s.length; j++) { const p = s[j] * 256 + s[j + 1]; pc.set(p, (pc.get(p) || 0) + Wt[k]); } }));
+  const TOPP = [...pc].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([p, c]) => ({ a: Math.floor(p / 256), b: p % 256, c }));
+  const pairS = (a, b) => (String.fromCharCode(a) + String.fromCharCode(b)).replace(/ /g, "·");
+  const tk = (text, n) => tokenize(text, n);   // uses the lab's BPE, still the start one while this runs
+  const STAGES = [0, 10, 40, N0], WORD = ["garden", "κήπο"], SEG = WORD.map((w) => STAGES.map((n) => tk(w, n)));
+  const SENT = LANG.map((_, k) => tk(TEST[k][0], N0)), TAX = LANG.map((_, k) => B0.hist[N0][k] / B0.hist[N0][0]);
+  const chips = (g, x, y, toks, { maxW, size = 11.5, alpha = 1, h = 22 } = {}) => { let xx = x, yy = y; toks.forEach((q, i) => { const s = show(q); g.font(size, false, true); const w = Math.min(120, g.ctx.measureText(s).width + 10);
+      if (maxW && xx + w > x + maxW) { xx = x; yy += h + 4; } g.box(xx, yy, w, h, { tone: i % 2 ? "s2" : "s1", r: 4, alpha, lw: 1 }); g.text(xx + w / 2, yy + h / 2, s, { size, mono: true, alpha, max: w - 4 }); xx += w + 3; }); return yy + h; };
+  const steps = [
+    { how: 0, title: "Start from the 256 bytes", dur: 4,
+      text: "Every text is first written as UTF-8 bytes, so nothing is ever unknown. A Latin letter is one byte, a Greek letter two: \u201c garden\u201d (7 characters) is 7 bytes, \u201c κήπο\u201d (5 characters) is 9. Before any merge, a byte is a token.",
+      draw(g, p) { W1.forEach((wd, r) => { const y = 40 + r * 120; let x = 20; g.text(20, y - 16, r ? "Greek “ κήπο” (garden)" : "English “ garden”", { size: 12, align: "left", bold: true });
+        wd.forEach((ch, i) => { const u = g.seg(p, 0.1 + 0.4 * r + 0.05 * i, 0.3 + 0.4 * r + 0.05 * i), bw = 40 * ch.b.length + 4 * (ch.b.length - 1);
+          g.box(x, y, bw, 26, { fill: "surface", stroke: "axis", text: ch.c, size: 14, r: 5 });
+          ch.b.forEach((b, j) => g.box(x + j * 44, y + 36, 40, 24, { tone: r ? "s7" : "s1", text: hex(b), size: 11.5, r: 4, alpha: u }));
+          x += bw + 8; });
+        g.text(x + 6, y + 48, `${wd.reduce((s, c) => s + c.b.length, 0)} bytes`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.45 + 0.4 * r, 0.6 + 0.4 * r) }); }); } },
+    { how: 1, title: "Weight the training text", dur: 3.5,
+      text: `The same 24 sentences exist in six languages. With 90% English, every English word is counted with weight ${Wt[0]} and every word of the five other languages with weight ${Wt[1]}. The merges that follow only see these weighted counts.`,
+      draw(g, p) { const x = 100, w = g.W - x - 70, rh = (g.H - 30) / 6; LANG.forEach((l, k) => { const y = 16 + k * rh, u = g.seg(p, 0.05 * k, 0.5 + 0.05 * k);
+        g.text(x - 8, y + rh / 2 - 7, l, { size: 12, align: "right", bold: true });
+        g.box(x, y + 2, Math.max(2, (w * Wt[k] / Wt[0]) * u), rh * 0.34, { tone: COLS[k], r: 3 });
+        g.text(x + Math.max(2, (w * Wt[k] / Wt[0]) * u) + 6, y + 2 + rh * 0.17, "× " + Wt[k], { size: 12, align: "left", bold: true, mono: true });
+        g.text(x, y + rh * 0.62, TRAIN[k].split(". ")[0] + ".", { size: 11, align: "left", color: "ink2", max: w + 60 }); }); } },
+    { how: 2, title: "Count neighbouring pairs, merge the most frequent", dur: 4.5,
+      text: `Every pair of neighbouring tokens is counted, weighted. The winner, \u201c${pairS(TOPP[0].a, TOPP[0].b)}\u201d with ${TOPP[0].c.toLocaleString("en")}, becomes entry 256 and replaces the pair everywhere. Then the counts are redone and the next winner is merged.`,
+      draw(g, p) { const x = 70, w = g.W * 0.5, rh = Math.min(34, (g.H - 40) / 6); g.text(20, 16, "most frequent pairs before the first merge", { size: 12, align: "left", bold: true });
+        TOPP.forEach((q, i) => { const y = 30 + i * rh, u = g.seg(p, 0.05 * i, 0.4 + 0.05 * i), on = i === 0 && p > 0.5;
+          g.text(x - 10, y + rh / 2, `“${pairS(q.a, q.b)}”`, { size: 13, align: "right", mono: true, bold: on });
+          g.box(x, y + 5, (w * q.c / TOPP[0].c) * u, rh - 10, { tone: on ? "accent" : "s1", r: 3, glow: on ? 0.6 : 0 });
+          g.text(x + (w * q.c / TOPP[0].c) * u + 6, y + rh / 2, q.c.toLocaleString("en"), { size: 11.5, align: "left", mono: true }); });
+        const rx = g.W - 60, v = g.seg(p, 0.55, 0.9); g.text(rx, 40, "new entry", { size: 12, bold: true, alpha: v });
+        g.box(rx - 40, 54, 80, 34, { tone: "accent", text: `“${pairS(TOPP[0].a, TOPP[0].b)}”`, sub: "id 256", size: 13, alpha: v });
+        g.arrow(x + w + 58, 30 + rh / 2, rx - 44, 70, { p: v, bend: -0.1 }); } },
+    { how: 2, title: "Keep merging: words turn into fewer, longer tokens", dur: 5,
+      text: `As merges pile up, frequent words become single entries. After ${STAGES[1]}, ${STAGES[2]} and ${N0} merges \u201cgarden\u201d needs ${SEG[0].map((s) => s.length).slice(1).join(", ")} tokens. Greek words are rare in this text, so \u201cκήπο\u201d still needs ${SEG[1][3].length} tokens at the end.`,
+      draw(g, p) { const k = Math.min(3, Math.floor(g.seg(p, 0, 0.92) * 4)), x = 130, mx = x + (g.W - x) * 0.5;
+        g.text(x, 12, "English “garden”", { size: 11.5, align: "left", bold: true }); g.text(mx + 8, 12, "Greek “κήπο”", { size: 11.5, align: "left", bold: true });
+        STAGES.forEach((n, s) => { const y = 30 + s * ((g.H - 36) / 4), on = s <= k; g.text(x - 10, y + 11, `${n} merges`, { size: 12, align: "right", bold: s === k, alpha: on ? 1 : 0.3 });
+          if (!on) return; const e = chips(g, x, y, SEG[0][s], { size: 11.5 }); chips(g, mx + 8, y, SEG[1][s], { size: 11.5 });
+          g.text(mx - 10, y + 34, `${SEG[0][s].length} tokens`, { size: 11, align: "right", color: "ink2" });
+          g.text(g.W - 6, y + 34, `${SEG[1][s].length} tokens`, { size: 11, align: "right", color: "ink2" }); });
+        g.line([[mx, 22], [mx, g.H - 8]], { color: "grid", lw: 1 }); } },
+    { how: 3, title: `Stop at ${500} entries`, dur: 4.5,
+      text: `The lab stops at 500 = 256 bytes + ${N0} merges. Now the first test sentence costs ${SENT[0].length} tokens in English, ${SENT[1].length} in Spanish and ${SENT[4].length} in Greek, much of it still raw bytes (hex codes such as CE B1).`,
+      draw(g, p) { let y = 14; [0, 1, 4].forEach((k, r) => { const u = g.seg(p, r * 0.25, r * 0.25 + 0.3);
+        g.text(14, y + 11, `${LANG[k]} · ${SENT[k].length}`, { size: 12, align: "left", bold: true, alpha: u });
+        y = chips(g, 120, y, SENT[k], { maxW: g.W - 134, size: 10.5, alpha: u, h: 20 }) + 12; }); } },
+    { how: 4, title: "Test: the token tax of each language", dur: 4,
+      text: `On all four translated test sentences, each language's token count is divided by the English one. At 500 entries learned from 90% English text, ${LANG[L.argmax(TAX)]} pays ${TAX[L.argmax(TAX)].toFixed(1)} times the English price.`,
+      draw(g, p) { const x = 90, w = g.W - x - 70, rh = (g.H - 30) / 6, mx = Math.max(...TAX), u = g.seg(p, 0.05, 0.7);
+        LANG.forEach((l, k) => { const y = 16 + k * rh; g.text(x - 8, y + rh / 2, l, { size: 12, align: "right", bold: true });
+          g.box(x, y + 6, (w * TAX[k] / mx) * u, rh - 12, { tone: COLS[k], r: 3 });
+          g.text(x + (w * TAX[k] / mx) * u + 6, y + rh / 2, TAX[k].toFixed(1) + "×", { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.6, 0.9) }); });
+        g.line([[x + w / mx, 10], [x + w / mx, g.H - 8]], { color: "ink2", dash: [3, 3], lw: 1 }); } },
+  ];
+  L.flow({ title: "Watch a byte-pair tokenizer being learned and tested", steps, height: (w) => Math.max(300, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>

@@ -112,5 +112,76 @@ function draw() {
   L.readout("#ro", { "passes for all 60 requests": r.T.toLocaleString("en"), "requests writing at once (average)": L.fmt(r.avg, 1), "reserved memory that holds tokens": L.pct(r.memUse, 0), "average time until a request is done": Math.round(r.meanEnd) + " passes", "requests paused for lack of memory": r.pre, "speed compared with static": L.fmt(runs.static.T / r.T, 1) + "×" });
 }
 build(); draw();
+// ---- mechanism flow: a toy server with 3 seats and 8 pages of 4 tokens, pass by pass (own small example, same rules as the lab's paged simulator) ----
+(() => {
+  const RQ = [[5, 4], [6, 9], [4, 3], [7, 6], [3, 5], [5, 4]], NAME = "ABCDEF", G = 4, NB = 8, SE = 3, HU = ["s1", "s2", "s3", "s4", "s5", "s7"];
+  function run(stat) {
+    const q = RQ.map(([p, o], id) => ({ id, p, o, out: 0, pages: [] })), owner = new Array(NB).fill(-1), sit = new Array(SE).fill(null), snaps = [], bars = [];
+    const free = () => owner.filter((x) => x < 0).length, take = (r, n) => { for (let b = 0; b < NB && n > 0; b++) if (owner[b] < 0) { owner[b] = r.id; r.pages.push(b); n--; } }, give = (r) => { r.pages.forEach((b) => (owner[b] = -1)); r.pages = []; };
+    const snap = (t, ev) => snaps.push({ t, ev, owner: owner.slice(), queue: q.map((r) => r.id), seats: sit.map((r) => (r ? { id: r.id, p: r.p, o: r.o, out: r.out, pages: r.pages.slice() } : null)) });
+    let t = 0; snap(0, []);
+    while ((q.length || sit.some(Boolean)) && t < 60) { const ev = [];
+      if (!stat || !sit.some(Boolean)) for (let s = 0; s < SE && q.length; s++) if (!sit[s]) { const r = q[0], need = stat ? 0 : Math.ceil((r.p + r.out + 1) / G); if (need > free()) break; q.shift(); r.seat = s; r.t0 = t; sit[s] = r; take(r, need); ev.push(["in", r.id]); }
+      if (!stat) sit.filter(Boolean).sort((a, b) => a.id - b.id).forEach((r) => { while (sit[r.seat] === r && r.pages.length * G < r.p + r.out + 1) { if (free()) take(r, 1); else { const v = sit.filter(Boolean).sort((a, b) => b.id - a.id)[0]; give(v); sit[v.seat] = null; bars.push([v.id, v.seat, v.t0, t, 1]); q.unshift(v); ev.push(["pause", v.id]); } } });
+      t++; sit.forEach((r) => { if (r && r.out < r.o) { r.out++; if (r.out === r.o) r.end = t; } });
+      sit.forEach((r) => { if (r && r.out >= r.o && (!stat || sit.every((x) => !x || x.out >= x.o))) ev.push(["done", r.id]); });
+      snap(t, ev);
+      ev.filter((e) => e[0] === "done").forEach(([, id]) => { const r = sit.find((x) => x && x.id === id); give(r); sit[r.seat] = null; bars.push([r.id, r.seat, r.t0, t, 0, r.end]); }); }
+    return { snaps, bars, T: t };
+  }
+  const C = run(false), S = run(true), SN = C.snaps, at = (k) => SN[Math.min(k, SN.length - 1)];
+  const evT = (kind) => SN.find((s) => s.ev.some((e) => e[0] === kind)), fD = evT("done"), fP = evT("pause"), pId = fP.ev.find((e) => e[0] === "pause")[1];
+  const name = (id) => NAME[id], lab = (id) => `${NAME[id]} ${RQ[id][0]}+${RQ[id][1]}`;
+  const B = 1;   // request B: its page table is shown
+  const scene = (g, s, { hl = [], ghost = null, faded = [] } = {}) => {
+    const qx = 12, qw = 78, sx = qx + qw + 26, sw = g.W * 0.4, mx = sx + sw + 26, mw = g.W - mx - 12, cs = Math.min(mw / 4, 46), rh = 44;
+    g.text(qx, 14, "queue", { size: 11.5, align: "left", bold: true, color: "ink2" }); g.text(sx, 14, `seats · after pass ${s.t}`, { size: 11.5, align: "left", bold: true, color: "ink2" }); g.text(mx, 14, `memory: ${NB} pages × ${G} tokens`, { size: 11.5, align: "left", bold: true, color: "ink2", max: g.W - mx - 4 });
+    s.queue.forEach((id, i) => g.box(qx, 26 + i * 28, qw, 24, { tone: HU[id], text: lab(id), size: 11.5, r: 5, glow: hl.includes(id) ? 0.7 : 0 }));
+    s.seats.forEach((r, k) => { const y = 26 + k * (rh + 8); g.box(sx, y, sw, rh, { fill: "surface", stroke: "grid", r: 6, lw: 1 }); g.text(sx + 6, y + 10, `seat ${k + 1}`, { size: 10.5, align: "left", color: "ink2" });
+      if (!r) { g.text(sx + sw / 2, y + rh / 2 + 4, "empty", { size: 11.5, color: "ink2" }); return; }
+      const fin = r.out >= r.o, n = r.p + r.o, cw = Math.min(14, (sw - 50) / 15);
+      g.text(sx + 6, y + rh / 2 + 6, name(r.id), { size: 14, align: "left", bold: true, color: HU[r.id] });
+      for (let j = 0; j < n; j++) { const on = j < r.p + r.out; g.box(sx + 28 + j * cw, y + rh / 2 - 2, cw - 2, 14, { fill: on ? g.a(HU[r.id], j < r.p ? 0.4 : 0.85) : "surface", stroke: on ? HU[r.id] : "grid", r: 2, lw: 0.8, alpha: faded.includes(r.id) ? 0.35 : 1 }); }
+      if (fin) g.text(sx + sw - 6, y + 10, "done ■", { size: 10.5, align: "right", bold: true, color: "good" });
+      if (hl.includes(r.id)) g.box(sx, y, sw, rh, { fill: g.a("accent", 0.04), stroke: "accent", lw: 2.2, r: 6 }); });
+    const cnt = {}; s.owner.forEach((id, b) => { const x = mx + (b % 4) * cs, y = 26 + Math.floor(b / 4) * (cs + 6); g.box(x + 2, y, cs - 4, cs, { fill: id < 0 ? "surface" : g.a(HU[id], 0.18), stroke: id < 0 ? "grid" : HU[id], r: 4, lw: id === ghost ? 2.4 : 1 });
+      g.text(x + cs / 2, y + 9, `p${b}`, { size: 10.5, color: "ink2" });
+      if (id >= 0) { const r = s.seats.find((q) => q && q.id === id), k = (cnt[id] = (cnt[id] || 0) + 1) - 1, used = r ? L.clamp(r.p + r.out - r.pages.indexOf(b) * G, 0, G) : 0;
+        for (let j = 0; j < G; j++) g.box(x + 6 + j * ((cs - 12) / G), y + cs - 14, (cs - 12) / G - 2, 9, { fill: j < used ? g.a(HU[id], 0.85) : "surface", stroke: HU[id], r: 1, lw: 0.6 });
+        g.text(x + cs / 2, y + cs / 2, name(id), { size: 12, bold: true }); } });
+    const tb = s.seats.find((q) => q && q.id === B), ty = 26 + 2 * (cs + 6) + 16;
+    if (tb) { g.text(mx, ty, "page table of B", { size: 11, align: "left", bold: true }); tb.pages.forEach((b, i) => g.text(mx, ty + 16 + i * 14, `part ${i} → p${b}`, { size: 10.5, align: "left", mono: true })); }
+    return { sx, sw, mx };
+  };
+  const steps = [
+    { how: 0, title: "A queue of requests and three empty seats", dur: 3,
+      text: `Six requests wait, written as prompt + answer length (e.g. A 5+4). The server has 3 seats and ${NB} memory pages of ${G} tokens. Nobody knows the answer lengths in advance. (A toy example with the lab's rules; the lab uses 32 seats and 60 requests.)`,
+      draw(g, p) { scene(g, SN[0]); } },
+    { how: 2, title: "Admit while seats and pages are free", dur: 3.5,
+      text: `Before pass 1, A, B and C get a seat and only the pages their prompt needs: A has 5 + 1 tokens, so 2 pages. Pale cells are prompt, full cells are written tokens.`,
+      draw(g, p) { scene(g, SN[1], { hl: [0, 1, 2] }); } },
+    { how: 3, title: "Every pass writes one token per seat; pages come when needed", dur: 4.5,
+      text: `Each pass through the model adds one token to every running request. A request gets a new page only when its last one is full, wherever a free page is. B's page table lists its parts in order, even if they are scattered.`,
+      draw(g, p) { scene(g, at(1 + Math.floor(g.seg(p, 0, 0.9) * (fD.t - 1.01)) )); } },
+    { how: 1, title: `Pass ${fD.t}: a request finishes, the next one boards`, dur: 4.5,
+      text: `C writes its end token after pass ${fD.t}; its seat and pages are freed at once. Before pass ${fD.t + 1}, D boards into the free seat. Static batching would leave the seat empty until A and B were finished too.`,
+      draw(g, p) { const u = g.seg(p, 0.45, 0.6); scene(g, u < 0.5 ? fD : at(fD.t + 1), { hl: u < 0.5 ? [2] : [3] }); } },
+    { how: 4, title: `Pass ${fP.t}: no page left, the newest request pauses`, dur: 4.5,
+      text: `Before pass ${fP.t} the older requests need new pages and none is free. The newest running request, ${name(pId)}, is paused: its pages are taken and it goes back to the front of the queue, to be redone later.`,
+      draw(g, p) { const u = g.seg(p, 0.4, 0.6); scene(g, u < 0.5 ? at(fP.t - 1) : fP, { hl: [pId], ghost: u < 0.5 ? pId : null }); } },
+    { how: 1, title: "Until all are done: continuous versus static", dur: 5,
+      text: `The loop goes on until the queue is empty: ${C.T} passes. Static batching seats A, B, C, waits for the slowest (B, ${RQ[1][1]} tokens) and only then seats D, E, F: ${S.T} passes. Grey: a finished request still blocking its seat; × marks the pause.`,
+      draw(g, p) { const x = 70, w = g.W - x - 20, T = Math.max(C.T, S.T), X = (t) => x + (t / T) * w, sh = g.seg(p, 0, 0.85) * T, rh = 20;
+        [[C, "continuous batching, pages"], [S, "static batching"]].forEach(([R, title], k) => { const y0 = 26 + k * (SE * rh + 46);
+          g.text(x, y0 - 8, `${title}: ${R.T} passes`, { size: 12, align: "left", bold: true });
+          for (let s = 0; s < SE; s++) { g.text(x - 8, y0 + s * rh + rh / 2, `seat ${s + 1}`, { size: 10.5, align: "right", color: "ink2" }); g.box(x, y0 + s * rh + 2, w, rh - 4, { fill: g.a("ink2", 0.08), stroke: "grid", r: 2, lw: 0.6 }); }
+          R.bars.forEach(([id, seat, t0, t1, paused, end]) => { if (t0 >= sh) return; const e = Math.min(end ?? t1, sh), y = y0 + seat * rh + 2;
+            g.box(X(t0), y, Math.max(1, X(e) - X(t0)), rh - 4, { tone: HU[id], r: 2, lw: 1, text: X(e) - X(t0) > 16 ? name(id) : null, size: 11 });
+            if (end != null && end < t1 && sh > end) g.box(X(end), y, X(Math.min(t1, sh)) - X(end), rh - 4, { fill: g.a("ink2", 0.4), stroke: "ink2", r: 2, lw: 0.6 });
+            if (paused && sh >= t1) g.text(X(t1), y + (rh - 4) / 2, "×", { size: 14, bold: true }); }); });
+        const ay = 26 + 2 * (SE * rh + 46) - 22; [0, 5, 10, 15].filter((t) => t <= T).forEach((t) => g.text(X(t), ay, String(t), { size: 10.5, color: "ink2" })); g.text(x + w, ay + 14, "passes", { size: 10.5, color: "ink2", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch continuous batching with pages, pass by pass", steps, height: (w) => Math.max(265, Math.min(285, w * 0.42)) });
+})();
 </script>
 </body></html>

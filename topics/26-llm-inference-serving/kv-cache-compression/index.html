@@ -122,5 +122,64 @@ function draw() {
   L.readout("#ro", { "memory used": L.pct(mem, 1), "error of the attention output": L.pct(e, 0), "attention on the needle (full cache)": `${L.pct(g[2], 1)} (${L.pct(f[2], 1)})`, "a 40 GB cache would shrink to": L.fmt(40 * mem, 1) + " GB" });
 }
 build(); draw();
+// ---- mechanism flow: budget, scores, H2O eviction over time, sinks, SnapKV, then rounding to few bits (the lab's own sequence no. 1) ----
+(() => {
+  const B = 40, memo = {}, get = (k, f) => (k in memo ? memo[k] : (memo[k] = f()));   // each run is computed once (a few ms)
+  const run = (pol, b = B, bits = 16) => get(pol + b + "/" + bits, () => attend(pol, b, bits));
+  const err = (pol, b = B, bits = 16) => get("e" + pol + b + bits, () => error(run(pol, b, bits)));
+  const kept = (r, t) => L.range(T).map((i) => (i > t ? 0 : r.A[t][i] >= 0 ? 1 : -1));
+  const isNeed = (i) => i >= NEED[0] && i < NEED[1];
+  const gone = (r) => { for (let t = NEED[1]; t < T; t++) if (L.range(NEED[0], NEED[1]).every((i) => r.A[t][i] < 0)) return t; return -1; };
+  // a strip of all 240 positions at time t
+  const strip = (g, x, y, w, h, st, { label, t } = {}) => { const cw = w / T;
+    for (let i = 0; i < T; i++) { const s = st[i]; if (!s) continue; const tone = isNeed(i) ? "s2" : i < SINKS ? "ink" : W.popular.has(i) ? "s1" : s > 0 ? "s1" : "s8";
+      g.ctx.fillStyle = s > 0 ? g.a(tone, isNeed(i) || i < SINKS || W.popular.has(i) ? 0.95 : 0.4) : g.a("s8", 0.13); g.ctx.fillRect(x + i * cw, y, Math.max(1, cw - 0.4), h); }
+    g.ctx.strokeStyle = g.c("grid"); g.ctx.lineWidth = 1; g.ctx.strokeRect(x, y, w, h);
+    if (label) g.text(x - 6, y + h / 2, label, { size: 10.5, align: "right", color: "ink2" });
+    if (t != null && t >= NEED[1]) { const k = L.range(NEED[0], NEED[1]).some((i) => st[i] > 0); g.text(x + w + 6, y + h / 2, k ? "needle ✓" : "needle ✗", { size: 10.5, align: "left", bold: true, color: k ? "s2" : "s8" }); } };
+  const legend = (g, x, y, items) => items.reduce((xx, [s, t, a]) => { g.box(xx, y - 5, 10, 10, { fill: g.a(t, a), stroke: t, r: 2, lw: 0.8 }); g.text(xx + 14, y, s, { size: 10.5, align: "left" }); g.font(10.5); return xx + g.ctx.measureText(s).width + 26; }, x);
+  const LEG = [["first tokens", "ink", 0.95], ["popular", "s1", 0.95], ["needle", "s2", 0.95], ["kept", "s1", 0.4], ["deleted", "s8", 0.13]];
+  const steps = [
+    { how: 0, title: "Set a budget: 40 of 240 tokens", dur: 3.5,
+      text: `The lab's sequence has a 160-token prompt (the last 10 are the question) and 80 answer tokens. The cache may hold 40 tokens, 17% of the full cache. Somewhere in the prompt sits a 4-token needle the question will ask for.`,
+      draw(g, p) { const x = 60, w = g.W - 80, u = g.seg(p, 0, 0.6); legend(g, x, 16, LEG.slice(0, 3));
+        strip(g, x, 40, w * u, 30, L.range(T).map((i) => (i < T * u ? 1 : 0)), { label: "tokens" });
+        const cw = w / T; g.text(x + PR * cw, 84, "↑ prompt ends", { size: 10.5, align: "center", color: "ink2", alpha: u });
+        g.text(x + (PR - ASK / 2) * cw, 32, "question", { size: 10.5, color: "ink2", alpha: u }); g.text(x + 52 * cw, 32, "needle", { size: 10.5, bold: true, color: "s2", alpha: u });
+        const v = g.seg(p, 0.6, 1); g.box(x, 110, w * (B / T), 30, { fill: g.a("accent", 0.15), stroke: "accent", lw: 2, alpha: v }); g.text(x + w * (B / T) + 8, 125, `cache budget: ${B} slots`, { size: 12, align: "left", bold: true, alpha: v }); } },
+    { how: 1, title: "Score every cached token (H2O: attention so far)", dur: 4.5,
+      text: `H2O adds up how much attention each cached token has received. Popular tokens (blue) collect a lot; the needle, which nobody has needed yet, collects little. Shown: the scores of the cached tokens at time 70.`,
+      draw(g, p) { const r = run("h2o"), t = 70, sum = new Float64Array(T); for (let s = 0; s <= t; s++) for (let i = 0; i <= s; i++) if (r.A[s][i] > 0) sum[i] += r.A[s][i];
+        const ks = L.range(t + 1).filter((i) => r.A[t][i] >= 0), x = 40, w = g.W - 60, h = g.H - 90, mx = Math.max(...ks.filter((i) => i >= SINKS).map((i) => sum[i])) * 1.1, bw = w / ks.length, u = g.seg(p, 0.1, 0.7);
+        g.text(x, 16, `cached at time ${t}: ${ks.length} tokens (sinks clipped)`, { size: 12, align: "left", bold: true });
+        ks.forEach((i, k) => { const v = Math.min(sum[i], mx) * u, bh = (v / mx) * h, tone = isNeed(i) ? "s2" : i < SINKS ? "ink" : W.popular.has(i) ? "s1" : "ink2";
+          g.box(x + k * bw + 1, 30 + h - bh, Math.max(1, bw - 2), bh, { tone, r: 1, lw: 0.6 }); if (isNeed(i) || i < SINKS || k % 8 === 0) g.text(x + (k + 0.5) * bw, 30 + h + 10, String(i), { size: 10.5, color: isNeed(i) ? "s2" : "ink2", bold: isNeed(i) }); });
+        g.text(x, g.H - 18, "the lowest-scoring old token is deleted next", { size: 11.5, align: "left", color: "s8", bold: true, alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 2, title: "Delete the lowest score, again and again", dur: 5,
+      text: `Each new token pushes out the lowest-scoring older one; the last 20 stay protected. Rows show the cache at five times. The needle is gone at time ${gone(run("h2o"))}, long before the question, and a deleted token can never come back.`,
+      draw(g, p) { const r = run("h2o"), x = 70, w = g.W - 90, TS = [45, 70, 110, 159, 239], rh = (g.H - 60) / TS.length, n = Math.max(1, Math.ceil(g.seg(p, 0, 0.85) * TS.length)); legend(g, x, 14, LEG);
+        TS.slice(0, n).forEach((t, k) => strip(g, x, 32 + k * rh, w - 64, rh - 10, kept(r, t), { label: `time ${t}`, t })); } },
+    { how: 3, title: "Always keep the first tokens: attention sinks", dur: 4.5,
+      text: `With the full cache the answer puts ${L.pct(shares(W.full)[0], 0)} of its attention on the first 2 tokens, a resting place. Keeping only the last 40 removes them and the error is ${L.pct(err("window"), 0)}; keeping the first 4 too (StreamingLLM) brings it to ${L.pct(err("stream"), 0)}. Content is still lost.`,
+      draw(g, p) { const x = 70, w = g.W - 90, u = g.seg(p, 0.1, 0.5); legend(g, x, 14, LEG);
+        [["last only", "window"], ["first + last", "stream"]].forEach(([nm, pol], k) => { const y = 40 + k * 70; strip(g, x, y, w - 64, 26, kept(run(pol), 239).map((s, i) => (k === 0 || u > 0.5 ? s : i < 4 ? 0 : s)), { label: nm, t: 239 });
+          g.text(x + w, y + 42, `error ${L.pct(err(pol), 0)}`, { size: 12, align: "right", bold: true, alpha: k ? u : 1 }); });
+        const f = shares(W.full); g.text(x, g.H - 36, `full cache, answer's attention: first tokens ${L.pct(f[0], 0)}, needle ${L.pct(f[2], 0)}, popular ${L.pct(f[1], 0)}, last 16 ${L.pct(f[3], 0)}`, { size: 11.5, align: "left", max: w }); } },
+    { how: 2, title: "SnapKV: let the question choose", dur: 4.5,
+      text: `SnapKV keeps everything while the prompt is read, then scores the prompt by how much the 10 question tokens look at it and keeps the best ${B - B / 2} plus the newest ${B / 2}. The needle survives, and the error falls from ${L.pct(err("h2o"), 0)} (H2O) to ${L.pct(err("snap"), 0)}.`,
+      draw(g, p) { const x = 70, w = g.W - 90, r = run("snap"), TS = [110, 159, 160, 239], rh = (g.H - 60) / TS.length, n = Math.max(1, Math.ceil(g.seg(p, 0, 0.85) * TS.length)); legend(g, x, 14, LEG);
+        TS.slice(0, n).forEach((t, k) => strip(g, x, 32 + k * rh, w - 64, rh - 12, kept(r, t), { label: `time ${t}`, t })); } },
+    { how: 4, title: "Or keep every token, with fewer bits", dur: 4.5,
+      text: `Rounding instead of deleting: each row of values is stored with 2 or 4 bits plus its own minimum and step. Shown: one cached value vector (16 numbers) of the lab. All 240 tokens stay; the error is ${L.pct(err("full", T, 4), 0)} at 4 bits (25% of the memory) and ${L.pct(err("full", T, 2), 0)} at 2 bits.`,
+      draw(g, p) { const v = W.V[60], x = 50, w = g.W - 70, y = 30, h = g.H - 80, mx = Math.max(...v.map(Math.abs)) * 1.1, Y = (z) => y + h / 2 - (z / mx) * (h / 2), cw = w / DV, lvl = g.seg(p, 0.15, 0.5) > 0.5 ? (g.seg(p, 0.55, 0.85) > 0.5 ? 2 : 4) : 16, q = rounded([v], lvl, false)[0];
+        g.text(x, 14, lvl === 16 ? "16 bits: exact" : `${lvl} bits: ${2 ** lvl} levels between this row's min and max`, { size: 12, align: "left", bold: true });
+        if (lvl < 16) { const lo = Math.min(...v), hi = Math.max(...v); L.range(2 ** lvl).forEach((k) => { const z = lo + (k * (hi - lo)) / (2 ** lvl - 1); g.line([[x, Y(z)], [x + w, Y(z)]], { color: "grid", lw: 1 }); }); }
+        g.line([[x, Y(0)], [x + w, Y(0)]], { color: "axis", lw: 1 });
+        v.forEach((z, j) => { g.box(x + j * cw + 3, Math.min(Y(0), Y(z)), cw / 2 - 4, Math.abs(Y(z) - Y(0)), { fill: g.a("ink2", 0.35), stroke: "ink2", r: 1, lw: 0.6 });
+          g.box(x + j * cw + cw / 2, Math.min(Y(0), Y(q[j])), cw / 2 - 4, Math.max(1, Math.abs(Y(q[j]) - Y(0))), { tone: "s7", r: 1, lw: 0.8 }); });
+        legend(g, x, g.H - 14, [["exact value", "ink2", 0.35], ["stored value", "s7", 0.3]]); } },
+  ];
+  L.flow({ title: "Watch a KV cache being compressed: delete tokens, or round them", steps, height: (w) => Math.max(290, Math.min(330, w * 0.5)) });
+})();
 </script>
 </body></html>

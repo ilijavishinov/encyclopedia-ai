@@ -162,5 +162,63 @@ function draw() {
   L.readout("#ro", { "valid without any mask": L.pct(res.valid, 2), "tokens allowed now": dead ? "0" : `${Object.keys(p).filter(ok).length} of ${NV}`, "machine states": D.length, "distortion (share of outputs that differ)": L.pct(res.tv, 0) });
 }
 build(); draw();
+// ---- mechanism flow: pattern, machine, mask table, then three masked decoding steps on the lab's yes/no question ----
+(() => {
+  const RE = CASES.yesno.re, D0 = compile(RE), ok = (s, k) => (k === EOS ? D0[s].acc : walk(D0, s, k) >= 0);
+  const nAllowed = D0.map((st, s) => VOCAB.filter((v) => walk(D0, s, v) >= 0).length + (st.acc ? 1 : 0));
+  const PATHS = [["Y", "Ye", "Yes"], ["N", "No", "Not", "Not ", "Not s", "Not su", "Not sur", "Not sure"]];
+  // decode by always taking the most likely allowed token (the lab samples instead)
+  const TR = []; let t = "", s = 0;
+  for (let i = 0; i < 8; i++) { const p = lm(t), ks = Object.keys(p), Z = L.sum(ks.map((k) => (ok(s, k) ? p[k] : 0))), best = ks.filter((k) => ok(s, k)).sort((a, b) => p[b] - p[a])[0];
+    const top = ks.slice().sort((a, b) => Math.max(p[b], ok(s, b) ? p[b] / Z : 0) - Math.max(p[a], ok(s, a) ? p[a] / Z : 0)).slice(0, 7);
+    TR.push({ t, s, p, Z, best, top }); if (best === EOS) break; t += best; s = walk(D0, s, best); }
+  const vis = (k) => (k === EOS ? "end" : k.replace(/ /g, "␣"));
+  const machine = (g, x, y, w, h, { cur = -1, alpha = 1, counts = false } = {}) => {
+    const sx = (j) => x + 18 + (j + 1) * ((w - 36) / 8.6), ys = [y + h * 0.28, y + h * 0.75], pos = { 0: [x + 18, y + h * 0.52] };
+    PATHS.forEach((P, r) => P.forEach((pre, j) => { pos[walk(D0, 0, pre)] = [sx(j), ys[r]]; }));
+    PATHS.forEach((P, r) => P.forEach((pre, j) => { const a = pos[j ? walk(D0, 0, P[j - 1]) : 0], b = pos[walk(D0, 0, pre)];
+      g.arrow(a[0] + 12, a[1], b[0] - 12, b[1], { color: "ink2", lw: 1.2, alpha, head: 5 }); g.text((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 10, vis(pre.slice(-1)), { size: 11.5, mono: true, bold: true, alpha }); }));
+    Object.entries(pos).forEach(([st, [px, py]]) => { const on = +st === cur, acc = D0[st].acc, tone = on ? "s2" : acc ? "s3" : "ink2";
+      g.dot(px, py, 12, { fill: g.a(tone, on ? 0.55 : 0.22), stroke: tone, lw: on ? 2.5 : 1.4, alpha });
+      if (counts) g.text(px, py, String(nAllowed[st]), { size: 10.5, bold: true, alpha }); });
+    return pos; };
+  const bars = (g, x, y, w, h, T, u) => { const cw = w / T.top.length, mx = 1;
+    T.top.forEach((k, i) => { const a = ok(T.s, k), pm = T.p[k], pa = a ? pm / T.Z : 0, bx = x + i * cw;
+      g.box(bx + 4, y + h - pm * h, cw / 2 - 5, Math.max(1, pm * h), { tone: a ? "s3" : "s8", r: 2, lw: 1 });
+      if (u > 0 && a) g.box(bx + cw / 2 + 1, y + h - pa * h * u, cw / 2 - 5, Math.max(1, pa * h * u), { tone: "s1", r: 2, lw: k === T.best ? 2.4 : 1 });
+      g.text(bx + cw / 2, y + h + 11, vis(k), { size: 11, mono: true, bold: k === T.best && u > 0.9, max: cw - 2 });
+      g.text(bx + cw / 4, y + h - pm * h - 8, L.pct(pm, 0), { size: 10.5, color: "ink2" });
+      if (a && u > 0.9) g.text(bx + 3 * cw / 4, y + h - pa * h - 8, L.pct(pa, 0), { size: 10.5, color: "s1", bold: true }); }); };
+  const legend = (g, x, y) => [["model: allowed", "s3"], ["would break the pattern", "s8"], ["after the mask", "s1"]].reduce((xx, [s, t]) => { g.box(xx, y - 5, 10, 10, { tone: t, r: 2, lw: 1 }); g.text(xx + 14, y, s, { size: 11, align: "left" }); g.font(11); return xx + g.ctx.measureText(s).width + 30; }, x);
+  const genStep = (i) => (g, p) => { const T = TR[i], mh = 92; machine(g, 10, 6, g.W - 20, mh, { cur: T.s, counts: true });
+    g.text(14, mh + 20, `text so far: “${T.t}”   ·   allowed share Z = ${L.pct(T.Z, 1)}`, { size: 12, align: "left", bold: true });
+    legend(g, 14, mh + 42); bars(g, 20, mh + 64, g.W - 40, g.H - mh - 88, T, g.seg(p, 0.3, 0.7)); };
+  const steps = [
+    { how: 0, title: "Write the format as a pattern", dur: 3,
+      text: `The question is \u201c${CASES.yesno.q}\u201d and the allowed answers are given by the regular expression <code>${RE}</code>: exactly \u201cYes\u201d or exactly \u201cNot sure\u201d. Note that a plain \u201cNo\u201d is not allowed.`,
+      draw(g, p) { g.box(g.W / 2 - 120, 30, 240, 50, { fill: "surface", stroke: "accent", text: RE, size: 18, lw: 2 });
+        [["Yes", "good"], ["Not sure", "good"], ["No", "bad"], ["No, it was not.", "bad"]].forEach(([s, t], i) => { const u = g.seg(p, 0.2 + 0.15 * i, 0.4 + 0.15 * i), x = 30 + (i % 2) * (g.W / 2), y = 130 + Math.floor(i / 2) * 60;
+          g.box(x, y, g.W / 2 - 60, 40, { tone: t, text: `“${s}”  ${t === "good" ? "✓ matches" : "✗ no match"}`, size: 13, alpha: u }); }); } },
+    { how: 1, title: "Compile it into a machine", dur: 3.5,
+      text: `The pattern becomes a machine with ${D0.length} states, one per \u201chow much of the pattern is done\u201d. Each character moves it along an arrow. The two green states are finished: \u201cYes\u201d and \u201cNot sure\u201d.`,
+      draw(g, p) { machine(g, 10, 20, g.W - 20, g.H - 60, { alpha: g.seg(p, 0, 0.6) }); g.text(g.W / 2, g.H - 16, "start on the left; orange will mark where we are", { size: 11.5, color: "ink2" }); } },
+    { how: 2, title: "Precompute the mask of every state", dur: 3.5,
+      text: `For every state the decoder checks all ${NV} vocabulary tokens (pieces like \u201cNot\u201d or \u201c sure\u201d, single characters, the end token) and stores which ones keep the pattern alive. The number in each state is that count.`,
+      draw(g, p) { machine(g, 10, 20, g.W - 20, g.H - 110, { counts: g.seg(p, 0.2, 0.5) > 0.5 });
+        const u = g.seg(p, 0.5, 0.9), at0 = VOCAB.filter((v) => walk(D0, 0, v) >= 0), atNo = VOCAB.filter((v) => walk(D0, walk(D0, 0, "No"), v) >= 0);
+        g.text(14, g.H - 70, `at the start: ${at0.map((k) => "“" + vis(k) + "”").join(", ")}`, { size: 12, align: "left", alpha: u, max: g.W - 28 });
+        g.text(14, g.H - 46, `after “No”: ${atNo.map((k) => "“" + vis(k) + "”").join(", ")} (no end token, no comma)`, { size: 12, align: "left", alpha: u, max: g.W - 28 }); } },
+    { how: 3, title: "Token 1: mask, softmax, choose", dur: 4.5,
+      text: `At the start almost everything the model likes is allowed (Z = ${L.pct(TR[0].Z, 0)}). Its top choice \u201c${TR[0].best}\u201d passes because \u201cNot sure\u201d starts with it. (Here the most likely allowed token is taken; the lab samples.)`,
+      draw: genStep(0) },
+    { how: 3, title: "Token 2: the mask blocks what the model wants", dur: 4.5,
+      text: `After \u201cNo\u201d the model wants a comma or to stop. Both break the pattern. Only ${L.pct(TR[1].Z, 1)} of its probability is allowed, and rescaling forces it into \u201c${TR[1].best}\u201d.`,
+      draw: genStep(1) },
+    { how: 4, title: "Move along until a finished state allows the end", dur: 4.5,
+      text: `The machine follows each token. Once it reaches \u201cNot sure\u201d the end token is allowed and chosen: the text is ${TR.length - 1} tokens long. Over many runs the mask answers \u201cNot sure\u201d ${L.pct(res.rows.find((r) => r.k === "Not sure").m, 0)} of the time, though the model prefers \u201cYes\u201d.`,
+      draw: (g, p) => { const k = Math.min(TR.length - 1, 2 + Math.floor(g.seg(p, 0, 0.8) * (TR.length - 2))); genStep(k)(g, 1); } },
+  ];
+  L.flow({ title: "Watch constrained decoding: pattern → machine → mask, one token at a time", steps, height: (w) => Math.max(320, Math.min(370, w * 0.56)) });
+})();
 </script>
 </body></html>
