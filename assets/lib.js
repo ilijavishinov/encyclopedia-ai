@@ -1257,11 +1257,17 @@
       if (text != null) g.text(x + w / 2, y + h / 2 - (sub ? size * 0.55 : 0), text, { size, bold, alpha, color, max: w - 8 });
       if (sub != null) g.text(x + w / 2, y + h / 2 + size * 0.7, sub, { size: size - 2, color: "ink2", alpha, max: w - 8 });
     };
+    // text colour on a solid fill: white, or near-black where white would be too faint (amber, light green, ...)
+    g.on = (hex) => {
+      if (!/^#[0-9a-f]{6}$/i.test(hex)) return "#ffffff";
+      const [r, gr, b] = [1, 3, 5].map((k) => { const v = parseInt(hex.slice(k, k + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+      return 1.05 / (0.2126 * r + 0.7152 * gr + 0.0722 * b + 0.05) < 2.8 ? "#111111" : "#ffffff";
+    };
     g.chip = (x, y, s, { tone = "accent", size = 11.5, alpha = 1, align = "center", mono = false } = {}) => {
       if (alpha <= 0) return; g.font(size, true, mono); const w = ctx.measureText(s).width + 12, h = size + 8;
       const x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
       ctx.save(); ctx.globalAlpha = alpha; g.rrect(x0, y - h / 2, w, h, h / 2); ctx.fillStyle = C(tone); ctx.fill(); ctx.restore();
-      g.text(x0 + w / 2, y + 0.5, s, { size, bold: true, color: "#ffffff", alpha, mono }); return w;
+      g.text(x0 + w / 2, y + 0.5, s, { size, bold: true, color: g.on(C(tone)), alpha, mono }); return w;
     };
     g.dot = (x, y, r, { tone = "s1", fill, stroke, alpha = 1, lw = 1.5, label, lsize = 11, lcolor = "ink" } = {}) => {
       if (alpha <= 0) return; ctx.save(); ctx.globalAlpha = alpha; ctx.beginPath(); ctx.arc(x, y, Math.max(0.5, r), 0, 2 * Math.PI);
