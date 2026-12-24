@@ -297,7 +297,7 @@
   G("loss function|loss|objective function|cost function", "A number measuring how wrong the model is; training minimizes it.", "gradient-descent");
   G("mean squared error|MSE", "Average of squared prediction errors.", "linear-regression");
   G("gradient", "The vector of partial derivatives: the direction of steepest increase of a function.", "gradient-descent");
-  G("derivative|partial derivative", "Rate of change of a function with respect to one input.", "gradient-descent");
+  G("derivative|partial derivative", "Rate of change of a function with respect to one input.", "multivariable-calculus");
   G("gradient descent", "Repeatedly step parameters a little against the gradient to reduce the loss.", "gradient-descent");
   G("stochastic gradient descent|SGD", "Gradient descent using noisy gradient estimates from small random batches.", "gradient-descent");
   G("mini-batch|batch size|batch", "The small subset of examples used to compute one gradient step.", "gradient-descent");
@@ -469,7 +469,7 @@
   G("convex", "Bowl-shaped: any local minimum is the global minimum.", "gradient-descent");
   G("local minimum|global minimum", "A point lower than its neighbours vs. the lowest point overall.", "gradient-descent");
   G("saddle point", "A point that is a minimum in one direction and a maximum in another; gradient is zero there.", "gradient-descent");
-  G("Hessian|curvature", "Matrix of second derivatives describing how a function curves.", "gradient-descent");
+  G("Hessian|curvature", "Matrix of second derivatives describing how a function curves.", "multivariable-calculus");
   G("O(n²)|big-O|complexity", "How cost grows with input size n; O(n²) means doubling n quadruples cost.", "attention");
   G("parallel scan", "Computing all prefix results of an associative operation in O(log n) parallel steps.", "ssm");
   G("ODE|ordinary differential equation", "An equation describing how a quantity changes continuously over time, dx/dt = f(x, t).", "flow-matching");
@@ -1494,7 +1494,7 @@
   G("Welch's method", "Estimating a spectrum by averaging the windowed periodograms of overlapping segments, which reduces random scatter.", "periodogram-spectral-analysis");
   G("spectral leakage", "Power of one frequency spilling over to others because the recording starts and stops abruptly.", "periodogram-spectral-analysis");
   G("Hann window|taper", "Weights that fade to zero at both ends of a segment to suppress spectral leakage.", "periodogram-spectral-analysis");
-  G("aliasing", "When sampling is too slow, a fast cycle looks like a slower one; frequencies above half the sampling rate cannot be told apart.", "periodogram-spectral-analysis");
+  G("aliasing", "When sampling is too slow, a fast cycle looks like a slower one; frequencies above half the sampling rate cannot be told apart.", "nyquist-aliasing");
   G("red noise", "Noise with more power at low frequencies, such as an AR(1) process with positive memory; it can look like a slow cycle.", "periodogram-spectral-analysis");
   G("Lomb–Scargle periodogram", "Periodogram for unevenly spaced observations, popular in astronomy.", "periodogram-spectral-analysis");
 
@@ -3670,6 +3670,7 @@
   G("Coxnet|penalised Cox|penalized Cox", "A Cox model fitted with a lasso, ridge or elastic-net penalty on the coefficients, usually along a whole path of penalty strengths.", "cox-proportional-hazards");
   G("log-minus-log plot|log(−log S) plot", "log(−log S(t)) of two survival curves against log time; parallel curves suggest proportional hazards.", "cox-proportional-hazards");
   G("Wald interval", "A confidence interval of estimate ± 1.96 standard errors; for hazard ratios it is built on the log scale and then exponentiated.", "lr-wald-score");
+
   G("Kaplan–Meier estimator|Kaplan–Meier|Kaplan-Meier", "A survival curve estimated from censored data: at every death, multiply by the fraction of the patients still at risk who survived it. Censored patients count as at risk until they leave.", "survival-analysis");
   G("IPCW|inverse probability of censoring weighting|IPC weights", "Let each observed event count 1/Ĝ(t) times, where Ĝ(t) is the probability of still being under observation at t, so that the events stand in for similar patients who were censored.", "scikit-survival-models");
   G("integrated Brier score|IBS", "The Brier score of predicted survival probabilities, with censoring weights, averaged over a range of times. Lower is better; a covariate-free Kaplan–Meier curve sets the bar to beat.", "scikit-survival-models");
@@ -3679,8 +3680,10 @@
   G("MINLIP|minimal Lipschitz survival model", "A ranking model for survival in which the gap between two patients' scores must be at least the gap between their survival times; it learns a monotone transform of time with the smallest slope.", "scikit-survival-models");
   G("martingale residual", "For a survival model: observed events minus the expected number so far, δ − Ĥ(t)·e^f. It is the negative gradient of the Cox partial likelihood, which boosting fits its trees to.", "scikit-survival-models");
   G("comparable pair|comparable pairs", "Two patients whose order of death is known: the one with the shorter time died (was not censored). The C-index and the survival SVMs work on these pairs.", "scikit-survival-models");
+
   G("intrinsic dimension|intrinsic dimensionality", "The number of coordinates really needed to describe the data: points on a curved 2-D sheet inside 100-D space have intrinsic dimension 2, and that is the dimension that drives the curse of dimensionality.", "curse-of-dimensionality");
   G("distance concentration|concentration of distances", "In high dimensions the distances from a point to all others become nearly equal relative to their size, so the nearest and the farthest neighbour are hard to tell apart.", "curse-of-dimensionality");
+
   G("meta-analysis|meta-analyses", "A statistical combination of several studies of the same question: each study's estimate is weighted by its precision to get one overall estimate, and the spread between studies is measured.", "meta-analysis");
   G("forest plot|forest plots", "The standard picture of a meta-analysis: one row per study with its estimate and confidence interval, and the pooled estimates drawn as diamonds at the bottom.", "meta-analysis");
   G("funnel plot|funnel plots", "A scatter of each study's effect against its standard error. Without bias it looks like a symmetric upside-down funnel; a missing corner hints that small null studies went unpublished.", "meta-analysis");
@@ -3689,28 +3692,34 @@
   G("DerSimonian–Laird|DerSimonian-Laird", "The classic moment estimator of the between-study variance τ² in a random-effects meta-analysis, computed from how much Cochran's Q exceeds its expected value.", "meta-analysis");
   G("inverse-variance weighting|inverse-variance weights|inverse-variance weighted", "Averaging estimates with weights 1/variance, so precise estimates count more; it gives the most precise unbiased combination of independent estimates.", "meta-analysis");
   G("prediction interval|prediction intervals", "An interval meant to contain a new observation (not the mean) with a given probability; it is wider than a confidence interval because it adds the new observation's own variability.", "prediction-interval-scoring");
+
   G("partial R²|partial R-squared|partial R2", "The share of what is left of one variable's variation, after removing what some other variables explain, that a further variable accounts for. Sensitivity analyses use it to describe how strong a hidden confounder would be.", "confounding-sensitivity");
   G("robustness value", "The strength, as the same partial R² with treatment and with outcome, that a hidden confounder would need to bring an estimate to zero (or to non-significance). Larger means harder to explain away.", "confounding-sensitivity");
   G("unmeasured confounding|unmeasured confounder|unmeasured confounders|hidden confounder|hidden confounders", "A common cause of treatment and outcome that was not recorded, so no adjustment can remove its bias. A sensitivity analysis asks how strong it would have to be to change the conclusion.", "confounding-sensitivity");
   G("Rosenbaum bounds", "Sensitivity analysis for matched studies: how much two matched units' odds of treatment could differ, through something unmeasured, before the test result would no longer hold.", "confounding-sensitivity");
+
   G("LQR|linear-quadratic regulator|linear quadratic regulator", "The optimal controller for linear dynamics and a quadratic cost: the best action is a fixed gain matrix times the state, u = −Kx, with K found from the Riccati equation.", "lqr-mpc");
   G("Riccati equation|Riccati recursion|algebraic Riccati equation", "The backward recursion that turns the cost-to-go matrix of a linear–quadratic control problem one step later into the one a step earlier; its fixed point gives the LQR gain.", "lqr-mpc");
   G("iLQR|iterative LQR", "LQR for nonlinear systems: linearise the dynamics around the current planned trajectory, solve the LQR problem there, roll out the improved plan, and repeat.", "lqr-mpc");
   G("receding horizon", "The MPC idea of optimising over a short window ahead, applying only the first action, then sliding the window forward and planning again from the new state.", "lqr-mpc");
   G("cart-pole|cartpole", "The classic control benchmark: a pole hinged on a cart that moves along a track; the controller pushes the cart to keep the pole upright.", "lqr-mpc");
   G("quadratic program|quadratic programming|QP", "An optimisation problem with a quadratic objective and linear constraints; convex when the quadratic is positive semidefinite, and solved fast enough to run inside a control loop.", "lqr-mpc");
+
   G("MMD|maximum mean discrepancy", "A distance between two distributions: the gap between their average kernel bumps (mean embeddings). Estimated from all pairs of points and tested by shuffling labels; zero only if the distributions are equal (for a Gaussian kernel).", "mmd-kernel-tests");
   G("kernel mean embedding|kernel mean embeddings|mean embedding|mean embeddings", "A whole distribution represented as one point: the average of the kernel bumps of its samples. For a Gaussian kernel it keeps every detail of the distribution.", "mmd-kernel-tests");
   G("witness function", "In a kernel two-sample test: the difference of the two average-bump landscapes, positive where one sample is denser and negative where the other is. It shows where two distributions differ.", "mmd-kernel-tests");
   G("HSIC|Hilbert–Schmidt independence criterion|Hilbert-Schmidt independence criterion", "A kernel measure of dependence: the MMD between the joint distribution of pairs and the product of their marginals. Zero only under independence (for Gaussian kernels), so it also catches dependence without correlation.", "mmd-kernel-tests");
   G("median heuristic", "Setting a kernel's bandwidth to the median distance between data points. A safe default, but not always the bandwidth with the most power.", "mmd-kernel-tests");
   G("kernel two-sample test|kernel two-sample tests", "A test of whether two multivariate samples come from the same distribution using the MMD and a permutation null.", "mmd-kernel-tests");
+
   G("spurious correlation|spurious correlations|spurious feature|spurious features", "A feature that tracks the label in the training data for reasons that will not hold where the model is used, like the water behind waterbirds; models that rely on it fail when the link breaks.", "spurious-correlations");
   G("group DRO|group distributionally robust optimization|group distributionally robust optimisation", "Training that minimises the loss of the worst group instead of the average, by keeping a weight per group and raising the weights of groups whose loss is high.", "spurious-correlations");
   G("JTT|Just Train Twice", "A fix for shortcuts without group labels: train a model briefly, upweight the training examples it got wrong, and train a second model from scratch on the reweighted data.", "spurious-correlations");
   G("deep feature reweighting|DFR|last-layer retraining", "Keep a trained network's features and retrain only its last layer on a small group-balanced dataset; often enough to remove reliance on a spurious feature.", "spurious-correlations");
+
   G("regression to the mean|regression toward the mean|regression towards the mean|regression towards mediocrity", "When a group is picked for an extreme first measurement, its next measurement is on average closer to the mean, because part of the extremeness was luck. It fakes treatment effects in before–after comparisons.", "regression-to-the-mean");
   G("test–retest reliability|test-retest reliability|test–retest correlation|test-retest correlation", "The correlation between two measurements of the same people taken a short time apart; the share of the variance that is stable rather than the luck of the day.", "regression-to-the-mean");
+
   G("martingale|martingales", "A random process that is a fair game: given its whole past, the expected next value equals the current value. Submartingales tend to rise, supermartingales to fall.", "martingales");
   G("optional stopping theorem|optional stopping theorem's", "For a martingale stopped by a rule that only looks at the past and stops in bounded time (or with bounded stakes), the expected value at the stop equals the start: no stopping rule beats a fair game.", "martingales");
   G("stopping time|stopping times", "A rule for when to stop that decides \"stop now?\" using only what has happened so far, never the future.", "martingales");
@@ -3718,10 +3727,12 @@
   G("Kelly criterion|Kelly betting|Kelly fraction", "Betting the fraction 2p − 1 of current wealth on an even-money bet won with probability p. It maximises the long-run growth rate; betting more lowers it.", "martingales");
   G("submartingale|supermartingale|submartingales|supermartingales", "A process whose expected next value, given the past, is at least (sub) or at most (super) the current value: a favourable or an unfavourable game.", "martingales");
   G("martingale convergence theorem", "A martingale that cannot fall below zero (or is bounded in a suitable sense) settles down to a limit with probability 1, even though its expected value never moves.", "martingales");
+
   G("survivorship bias", "Distortion from studying only the units that survived a filter (planes that came back, funds still open, firms still trading), which hides the failures and makes the survivors look typical.", "selection-bias");
   G("index-event bias|obesity paradox|birth-weight paradox", "Collider bias from studying only people who already had an event (a heart attack, a low birth weight): among them, a harmful factor can look protective because the others got there through other risk factors.", "selection-bias");
   G("inverse Mills ratio", "φ(α) ÷ (1 − Φ(α)) for a standard normal: the mean of a normal variable cut below at α, and the term that Heckman's selection correction adds to a regression.", "selection-bias");
   G("Heckman correction|Heckman selection model|Heckman model", "A two-step fix for sample selection (e.g. wages seen only for people who work): model who is selected, then add the inverse Mills ratio to the outcome regression. It relies on normal errors or on a variable that affects selection but not the outcome.", "selection-bias");
+
   G("structural causal model|structural causal models|SCM|SCMs", "A causal model with one assignment per variable: each is computed from its direct causes and its own noise term. It answers observational, interventional and counterfactual questions.", "scm-counterfactuals");
   G("abduction", "In counterfactual reasoning: the first step, inferring a unit's hidden noise terms (or their distribution) from what was observed about it.", "scm-counterfactuals");
   G("probability of necessity", "Among units that were treated and had the outcome, the share that would not have had it without treatment: the \"but-for\" question of law.", "scm-counterfactuals");
@@ -3729,10 +3740,12 @@
   G("probabilities of causation|probability of necessity and sufficiency", "Counterfactual probabilities that a treatment was necessary, sufficient, or both for an outcome; in general only bounds follow from experiments and observations.", "scm-counterfactuals");
   G("ladder of causation", "Three levels of causal questions: association (seeing), intervention (doing) and counterfactuals (imagining what would have happened); each needs more assumptions than the one below.", "scm-counterfactuals");
   G("twin network|twin networks", "A way to compute counterfactuals: one copy of the causal model for the actual world and one for the hypothetical world, sharing the same noise terms.", "scm-counterfactuals");
+
   G("prediction-powered inference|PPI", "Combining a few gold labels with many model predictions: average the predictions, then subtract the model's average error measured on the labelled items. Valid confidence intervals for any model.", "prediction-powered-inference");
   G("PPI++|power tuning", "Prediction-powered inference with a data-chosen weight on the predictions (a control-variate coefficient), so a poor model never widens the interval beyond what the labels alone give.", "prediction-powered-inference");
   G("gold label|gold labels", "A label from the most trusted source available (expert or careful human grading), used as the truth when checking or correcting cheaper labels or predictions.", "prediction-powered-inference");
   G("cross-prediction-powered inference|cross-PPI", "Prediction-powered inference when the model is trained on the labelled data itself: cross-fitting keeps each item's prediction from a model that never saw it.", "prediction-powered-inference");
+
   G("pinhole camera|pinhole model", "The simplest camera model: every point is projected through one centre onto the image, so its pixel position is its sideways offset divided by its depth, times the focal length.", "structure-from-motion");
   G("camera intrinsics|intrinsic matrix", "The camera's internal numbers, focal length in pixels, image centre and lens distortion, found once by calibration.", "structure-from-motion");
   G("camera extrinsics|camera pose", "Where a camera is and which way it points: a rotation and a translation relative to the world.", "structure-from-motion");
@@ -3747,9 +3760,11 @@
   G("VGGT|visual geometry grounded transformer", "A large transformer (CVPR 2025 best paper) that maps one to hundreds of images directly to camera poses, depth maps and point tracks in one forward pass.", "structure-from-motion");
   G("visual SLAM|SLAM", "Simultaneous localisation and mapping: estimating a moving camera's path and a map of its surroundings in real time, structure from motion for robots.", "structure-from-motion");
   G("loop closure", "Recognising that a moving camera has come back to a place it saw before, which lets the reconstruction remove the drift accumulated in between.", "structure-from-motion");
+
   G("tabular foundation model|tabular foundation models", "A network pre-trained once (usually on synthetic tables) that predicts on a new table from its rows given as input, with no fitting or tuning; TabPFN is the best-known example.", "tabular-foundation-models");
   G("prior-data fitted network|prior-fitted network|prior-fitted networks|PFN|PFNs", "A network trained only on datasets sampled from a prior, to predict held-out labels from the rest of each dataset; it learns to approximate the posterior predictive of that prior.", "tabular-foundation-models");
   G("TabPFN", "A prior-data fitted transformer for small tables: it reads the training rows and test rows together and outputs predictions in one forward pass.", "tabular-foundation-models");
+
   G("marketing mix modeling|marketing mix model|media mix modeling|MMM", "Explaining weekly sales as a baseline plus one saturating, carried-over effect per advertising channel, fitted on aggregate history and used to split the budget.", "marketing-mix-modeling");
   G("Hill curve|Hill function", "An S-shaped curve a^n / (a^n + K^n) that rises from 0 towards 1 and equals one half at K; used for doses, enzyme kinetics and advertising saturation.", "marketing-mix-modeling");
   G("half-saturation point", "The input at which a Hill curve reaches half of its maximum.", "marketing-mix-modeling");
@@ -3757,23 +3772,29 @@
   G("marginal ROI|marginal return", "What the next unit of spend would bring: the slope of the response curve at the current spend, not the average return so far.", "marketing-mix-modeling");
   G("lift test|conversion-lift test|geo experiment", "An experiment that switches ads off for a random group of users or regions and measures the difference in sales: a clean estimate of one channel's effect.", "marketing-mix-modeling");
   G("flighting", "Running a channel in bursts with pauses in between; besides saving money, the on/off weeks give a model the variation it needs to measure the channel.", "marketing-mix-modeling");
+
   G("adstock|adstock transform", "A channel's spend turned into a decaying memory, a_t = (1 − λ) x_t + λ a_(t−1), so an ad keeps working in the weeks after it ran.", "marketing-mix-modeling");
+
   G("score function estimator|score-function estimator|likelihood-ratio gradient|likelihood-ratio method", "A gradient of an expected value computed as the average of f(z) times the gradient of log p(z): works for any f, even a black box, and for discrete z, but is noisy. REINFORCE is its use in reinforcement learning.", "gradient-estimators");
   G("reparameterisation trick|pathwise gradient|pathwise estimator", "Writing a random sample as a smooth function of parameter-free noise (z = μ + σε) so that ordinary backpropagation gives the gradient of an expected value.", "gradient-estimators");
   G("Concrete distribution|binary Concrete", "The continuous relaxation of a categorical (or Bernoulli) sample: a softmax of logits plus Gumbel noise at temperature τ, the same idea as Gumbel-softmax.", "gradient-estimators");
+
   G("CKA|centered kernel alignment|centred kernel alignment", "A score from 0 to 1 for how similarly two representations of the same inputs arrange those inputs: it compares their input-by-input similarity matrices, so it ignores rotations and overall scale of the neurons.", "representation-similarity");
   G("SVCCA|singular vector canonical correlation analysis", "Comparing two layers by keeping each one's main principal components (99% of the variance) and then averaging the canonical correlations between them.", "representation-similarity");
   G("orthogonal Procrustes|Procrustes analysis|Procrustes distance", "Finding the rotation that best maps one set of points onto another; what is left after the best rotation measures how different the two shapes are.", "representation-similarity");
   G("representational similarity analysis", "Comparing a brain area and a model (or two models) through their input-by-input dissimilarity matrices instead of unit by unit.", "representation-similarity");
   G("platonic representation hypothesis", "The 2024 claim that large models trained on different data and modalities are converging towards one shared representation of the world.", "representation-similarity");
+
   G("e-process|e-processes", "A running measure of evidence, like a gambler's wealth when betting against the null hypothesis: its value at any stopping time is an e-value, so it may be monitored continuously.", "e-values");
   G("testing by betting", "Testing a hypothesis by betting against it at odds that are fair if it is true: the wealth multiplies with each bet, and large wealth is evidence against the hypothesis.", "e-values");
   G("confidence sequence|confidence sequences", "A sequence of intervals that contains the true value at all times simultaneously with the stated probability, so it can be watched as data arrive and stopped at any time.", "e-values");
   G("Ville's inequality", "A nonnegative martingale (or supermartingale) that starts at 1 ever reaches 1/α with probability at most α: the basis of anytime-valid tests.", "e-values");
   G("safe anytime-valid inference|SAVI", "Tests and intervals built from e-values and confidence sequences, valid under continuous monitoring, optional stopping and optional continuation.", "e-values");
+
   G("Bayesian additive regression trees", "A sum of many small regression trees with a prior that keeps each tree weak, fitted by MCMC; the posterior draws give predictions with credible bands (BART).", "bart");
   G("Bayesian backfitting", "The MCMC scheme of BART: update one tree at a time against the residual left by all the other trees, then the noise level, and repeat.", "bart");
   G("Bayesian CART", "A single decision tree with a prior over its structure, explored by Metropolis–Hastings moves that grow, prune or change the tree.", "bart");
+
   G("graphical lasso|glasso", "An estimator of a sparse precision (inverse covariance) matrix: maximise the Gaussian log-likelihood minus an L1 penalty on the off-diagonal entries, so weak partial correlations become exactly zero and the result is a network of direct dependencies.", "graphical-lasso");
   G("Gaussian graphical model|Gaussian graphical models|GGM", "A multivariate normal drawn as an undirected graph: an edge joins two variables exactly when their entry in the precision matrix is nonzero, that is, when they are dependent given all the others.", "graphical-lasso");
   G("EBIC|extended BIC", "Extended Bayesian information criterion: BIC plus an extra penalty that grows with the log of the number of candidate variables, so that searching through very many possible graphs or predictors does not select too many.", "graphical-lasso");
@@ -3781,6 +3802,7 @@
   G("covariance selection", "Dempster's 1972 idea of modelling a covariance matrix by setting chosen entries of its inverse to zero, the origin of Gaussian graphical models.", "graphical-lasso");
   G("stability selection", "Refit a sparse method on many random half-samples and keep only the variables or edges chosen in a large share of them; it gives a bound on the expected number of false selections.", "graphical-lasso");
   G("nonparanormal", "A Gaussian graphical model after unknown monotone transformations of each variable; in practice, rank correlations are fed to the graphical lasso instead of Pearson correlations.", "graphical-lasso");
+
   G("distributional RL|distributional reinforcement learning", "Reinforcement learning that learns the whole probability distribution of the return for each state and action, not only its average, so that risk can be seen and used.", "distributional-rl");
   G("return distribution", "The probability distribution of the total (discounted) reward an agent will collect from a state and action; its mean is the ordinary Q-value.", "distributional-rl");
   G("distributional Bellman equation|distributional Bellman operator", "The Bellman equation stated for random returns: the return from here has the same distribution as one reward plus the discounted return from the next state.", "distributional-rl");
@@ -3791,6 +3813,7 @@
   G("value at risk", "The α-quantile of a return or loss distribution: the outcome that is beaten (or exceeded) with probability 1 − α. Unlike CVaR it ignores how bad the tail beyond it is.", "distributional-rl");
   G("Rainbow DQN", "A DQN agent (2018) that combines six improvements: double Q-learning, prioritised replay, dueling networks, multi-step returns, distributional learning and noisy networks.", "distributional-rl");
   G("risk-sensitive RL|risk-averse RL", "Reinforcement learning that optimises a risk measure of the return, such as CVaR or a penalty on its variance, instead of the plain expected return.", "distributional-rl");
+
   G("Baird's counterexample|Baird's star", "A seven-state Markov chain (1995) on which off-policy TD with linear features drives the weights to infinity, although the features can represent the true values exactly.", "deadly-triad");
   G("semi-gradient TD|semi-gradient update|semi-gradient methods|semi-gradient method", "A TD update that treats the bootstrapped target as a constant: it follows the gradient of the current error but ignores how the target moves with the weights, so it is not the gradient of any fixed objective.", "deadly-triad");
   G("projected Bellman error|PBE", "The part of the expected TD errors that the features can represent, measured in the state-weighted norm; gradient-TD methods minimise it.", "deadly-triad");
@@ -3799,22 +3822,26 @@
   G("target policy", "The policy whose values or behaviour you want to learn, as opposed to the behaviour policy that collected the data.", "deadly-triad");
   G("on-policy distribution", "How often each state is visited when the target policy itself is followed; linear TD updates weighted this way are guaranteed to converge.", "deadly-triad");
   G("importance ratio|importance sampling ratio", "The probability of an action under the target policy divided by its probability under the behaviour policy; it reweights returns or TD errors to the target policy.", "importance-sampling");
+
   G("hindsight experience replay|HER", "Replaying failed episodes a second time with the goal replaced by a state the agent actually reached, so that sparse goal rewards still give a learning signal.", "goal-conditioned-rl");
   G("hindsight relabelling|hindsight relabeling|goal relabelling|goal relabeling", "Rewriting the goal of a stored transition to a state reached later in the same episode and recomputing its reward; valid because off-policy learning does not care which goal the agent was chasing.", "goal-conditioned-rl");
   G("goal-conditioned RL|goal-conditioned reinforcement learning|goal-conditioned policy|goal-conditioned policies|goal-conditioned value function", "Reinforcement learning in which the goal is an input to the policy and value function, so one model learns to reach many goals.", "goal-conditioned-rl");
   G("universal value function approximator|universal value function approximators|UVFA", "A value function Q(s, a, g) that takes the goal as an input and generalises across goals as well as states.", "goal-conditioned-rl");
   G("contrastive RL|contrastive reinforcement learning", "Goal-conditioned RL without rewards: encoders are trained so that a state–action pair scores high against states actually reached later in its trajectory, which estimates the goal-reaching value.", "goal-conditioned-rl");
+
   G("newsvendor problem|newsvendor model|newsboy problem", "Deciding how much stock to order once, before uncertain demand is known, when unsold units and lost sales both cost money; the best order is a quantile of demand set by the two costs.", "decision-focused-learning");
   G("critical ratio|critical fractile", "In the newsvendor problem, the cost of a lost sale divided by the sum of the costs of a lost sale and of an unsold unit; the best order is the demand quantile at this level.", "decision-focused-learning");
   G("decision-focused learning|predict-then-optimize|predict-and-optimize", "Training a predictive model on the cost of the decisions made with its predictions (their regret), instead of on prediction accuracy alone.", "decision-focused-learning");
   G("SPO+ loss|SPO+", "A convex surrogate for the regret of decisions made with predicted costs in a linear optimisation problem; its subgradient needs one call to the solver per training example.", "decision-focused-learning");
   G("safety stock", "Extra inventory held on top of the forecast mean to cover demand uncertainty; a constant cushion is only right when the uncertainty is the same every day.", "decision-focused-learning");
+
   G("interrupted time series|interrupted time-series design", "A quasi-experiment with one unit observed for a long time before and after an intervention; the effect is the departure from what the pre-period predicts.", "causal-impact");
   G("segmented regression", "Regression of a time series on time with a jump and a change of slope at the intervention date, usually with autocorrelated errors.", "causal-impact");
   G("CausalImpact", "Google's method and R package (2015) that estimates an intervention's effect on one series by forecasting a counterfactual from a Bayesian structural time-series model with control series.", "causal-impact");
   G("structural time-series model|structural time series|Bayesian structural time series|BSTS", "A state-space model that writes a series as interpretable parts (a drifting level, trend, seasonality, regression on other series) plus noise, fitted with the Kalman filter.", "causal-impact");
   G("local level model|local level", "A time-series model whose level drifts as a random walk and is observed with noise; the simplest structural time-series model.", "causal-impact");
   G("spike-and-slab prior|spike and slab", "A prior that puts some probability on a coefficient being exactly zero and spreads the rest, so the posterior selects a few variables out of many.", "causal-impact");
+
   G("g-methods|g-method", "Robins's methods for the effects of treatment plans over time when confounders are affected by earlier treatment: the g-formula, IP-weighted marginal structural models and g-estimation.", "g-methods");
   G("g-formula|g-computation|parametric g-formula|g-computation algorithm formula", "Estimates the mean outcome under a treatment plan by modelling each time-varying variable given its past and simulating the population forward under the plan.", "g-methods");
   G("marginal structural model|marginal structural models|MSM", "A model of the mean outcome under each treatment plan, fitted by weighting each person by the inverse probability of the treatments they received.", "g-methods");
@@ -3823,6 +3850,7 @@
   G("target trial emulation|target trial", "Analysing observational data as if it were a randomised trial of clearly defined treatment strategies, with eligibility, time zero and follow-up set the way the trial would set them.", "g-methods");
   G("g-estimation|structural nested model|structural nested models", "The third g-method: finds the treatment effect for which the outcome, with that effect removed, is unrelated to treatment given the history.", "g-methods");
   G("stabilised weights|stabilized weights|stabilised weight|stabilized weight", "Inverse probability weights multiplied by the probability of the treatment ignoring the confounders, which keeps them near 1 on average and less variable.", "g-methods");
+
   G("variogram|semivariogram|empirical variogram", "Half the average squared difference between two measurements as a function of the distance between them; it rises from the nugget to the sill and flattens at the range.", "spatial-statistics");
   G("kriging|ordinary kriging|universal kriging", "Predicting a spatial field at unmeasured places as the weighted average of nearby measurements whose weights, set by the variogram, give the smallest expected error; it is Gaussian-process regression under a geostatistics name.", "spatial-statistics");
   G("nugget effect", "The jump of a variogram at distance zero: variation on scales smaller than the closest pair of samples, mostly measurement noise.", "spatial-statistics");
@@ -3833,6 +3861,7 @@
   G("kriging variance|kriging standard error", "The expected squared error of a kriging prediction; it depends only on where the samples are and on the variogram, not on the measured values.", "spatial-statistics");
   G("geostatistics", "The branch of statistics for fields measured at scattered locations (ore grades, soil, pollution), built on the variogram and kriging.", "spatial-statistics");
   G("Matérn covariance|Matérn kernel", "A family of covariance functions with a smoothness parameter: 1/2 gives the rough exponential covariance, large values approach the very smooth Gaussian (RBF) one.", "gaussian-process");
+
   G("extended Kalman filter|EKF", "A Kalman filter for nonlinear systems that linearises the motion and sensor functions at the current estimate (their Jacobians) and then applies the ordinary update.", "nonlinear-kalman");
   G("unscented Kalman filter|UKF|unscented transform", "A Kalman filter for nonlinear systems that passes a few deterministically chosen sigma points through the true functions and reads the mean and covariance off the results; no derivatives needed.", "nonlinear-kalman");
   G("ensemble Kalman filter|EnKF", "A Kalman filter that represents the uncertainty by an ensemble of sample states; gains come from the ensemble's sample covariances, which makes it workable for huge models such as weather forecasts.", "nonlinear-kalman");
@@ -3840,12 +3869,14 @@
   G("data assimilation", "Combining a running physical model (weather, ocean, reservoir) with incoming observations to estimate its current state, usually with ensemble Kalman filters or variational methods.", "nonlinear-kalman");
   G("normalised estimation error squared|normalized estimation error squared|NEES", "The squared estimation error weighted by the filter's own inverse covariance; it averages the state dimension when the filter's stated uncertainty is honest.", "nonlinear-kalman");
   G("covariance inflation", "Multiplying an ensemble's spread by a factor slightly above 1 after each step, to counter the underestimated uncertainty of small ensembles.", "nonlinear-kalman");
+
   G("inducing inputs|inducing variables|pseudo-inputs", "In a sparse Gaussian process, a few chosen input locations whose function values summarise the whole function, so the data only interact through them and fitting costs n·m² instead of n³.", "sparse-gp");
   G("sparse Gaussian process|sparse GP|sparse GPs", "A Gaussian process approximated through m inducing points, which cuts the cost of fitting n points from n³ to n·m².", "sparse-gp");
   G("FITC|fully independent training conditional", "A sparse GP model that adds the variance the inducing points miss back as point-specific noise; fast and simple, but its likelihood can overfit and underestimate the noise.", "sparse-gp");
   G("variational free energy|VFE bound", "Variational free energy (VFE) for sparse GPs: a lower bound on the exact log marginal likelihood whose trace term penalises variance the inducing points leave unexplained; maximised to place them.", "sparse-gp");
   G("subset of regressors", "The crudest sparse GP: the function is a sum of kernel bumps at the inducing inputs only, so its error bars shrink wrongly to the noise level far from them.", "sparse-gp");
   G("SVGP|stochastic variational GP|stochastic variational Gaussian process", "A sparse variational GP whose inducing values are explicit parameters, so it can be trained with minibatches on millions of points.", "sparse-gp");
+
   G("Pareto front|Pareto frontier", "The set of trade-offs no other option beats in every objective at once: improving one objective along it always costs another.", "multi-objective-optimization");
   G("Pareto optimal|Pareto-optimal|Pareto optimality|Pareto efficient", "A design is Pareto optimal when no other design is at least as good in every objective and strictly better in one.", "multi-objective-optimization");
   G("Pareto dominance|non-dominated|nondominated", "Design a dominates design b when a is no worse in every objective and strictly better in at least one; non-dominated designs are those nothing dominates.", "multi-objective-optimization");
@@ -3856,57 +3887,114 @@
   G("ε-constraint method|epsilon-constraint method", "Turning a multi-objective problem into single-objective ones: minimise one objective subject to caps on the others, then vary the caps. It can reach every Pareto-optimal point.", "multi-objective-optimization");
   G("weighted-sum scalarization|weighted sum method|weighted-sum method|linear scalarization", "Minimising a weighted sum of the objectives. Each weight gives a Pareto-optimal point, but parts of a front that bend inwards (non-convex) are never found.", "multi-objective-optimization");
   G("multi-objective optimization|multiobjective optimization|multi-objective optimisation|multi-criteria optimization", "Optimising several conflicting objectives at once; the answer is a set of trade-offs (the Pareto front) instead of a single best point.", "multi-objective-optimization");
+
   G("neural collapse", "The end state of a classifier trained past zero training error: last-layer features shrink onto their class means, the means spread into a symmetric simplex and the class weights point at them.", "neural-collapse");
   G("unconstrained features model|unconstrained feature model|layer-peeled model", "A toy model of a deep classifier in which the last-layer features are free parameters trained together with the class weights, on the grounds that a big network can produce any features it wants.", "neural-collapse");
   G("simplex equiangular tight frame|simplex ETF", "K vectors of equal length, summing to zero, with every pair at the same angle (cosine −1/(K−1)): the most spread-out arrangement of K directions, e.g. an equilateral triangle or a regular tetrahedron.", "neural-collapse");
   G("terminal phase of training", "The stretch of training after the training error has reached zero, during which the loss keeps falling.", "neural-collapse");
   G("minority collapse", "With strongly imbalanced classes, the classifier vectors of the rare classes are squeezed toward each other, which hurts accuracy on exactly those classes.", "neural-collapse");
   G("nearest class mean|nearest-class-mean|nearest class centre", "A classifier that assigns an input to the class whose mean feature vector is closest.", "neural-collapse");
+
   G("submodular function|submodularity|submodular set function", "A score of sets with diminishing returns: adding an item to a set never helps more than adding it to a smaller subset. Coverage, facility location and mutual information of sensors are examples.", "submodular-optimization");
   G("lazy greedy|lazy greedy algorithm|accelerated greedy", "Greedy selection that keeps earlier marginal gains in a priority queue as upper bounds and re-evaluates only the top candidate; for submodular scores it picks the same set with far fewer evaluations (Minoux, 1978).", "submodular-optimization");
   G("marginal gain|marginal gains", "What adding one item to the current set increases the score by: f(S ∪ {s}) − f(S).", "submodular-optimization");
   G("facility location function|facility location objective|facility location problem", "Score of a set of sites: every demand point is served by its most similar chosen site, and the similarities are summed. It is monotone submodular.", "submodular-optimization");
   G("maximum coverage problem|maximum coverage|max coverage", "Choose k sets so that their union covers as many elements as possible. NP-hard; greedy reaches at least 1 − 1/e of the optimum, and nothing in polynomial time does better unless P = NP.", "submodular-optimization");
   G("greedy algorithm|greedy algorithms|greedy selection", "Building a solution one step at a time, always taking the choice that looks best right now and never undoing it. For monotone submodular scores under a size budget it is provably within 1 − 1/e of the optimum.", "submodular-optimization");
+
   G("progressive sharpening", "The rise of the largest Hessian eigenvalue (the sharpness) during full-batch training of a neural network, until it reaches 2 divided by the learning rate.", "edge-of-stability");
   G("self-stabilization|self-stabilisation", "The mechanism that keeps gradient descent at the edge of stability: oscillating along the sharpest direction pushes the weights toward lower curvature, so the sharpness falls back to about 2 divided by the learning rate.", "edge-of-stability");
   G("top Hessian eigenvalue|largest Hessian eigenvalue|largest eigenvalue of the Hessian", "The curvature of the loss along its steepest-curving direction (often called sharpness); gradient descent with learning rate η is stable along that direction only if it is below 2/η.", "edge-of-stability");
   G("catapult mechanism|catapult phase", "Early in training with a large learning rate, the loss first shoots up and then the network lands in a flatter region that tolerates that learning rate.", "edge-of-stability");
+
   G("shift-invariant kernel|stationary kernel|translation-invariant kernel", "A kernel that depends only on the difference of its two inputs, k(x − x′), such as the RBF kernel; by Bochner's theorem it is an average of waves.", "random-fourier-features");
   G("Fastfood", "A cheaper version of random Fourier features (2013) that replaces the dense random frequency matrix by products of structured matrices, so features cost D log d instead of D·d operations.", "random-fourier-features");
   G("landmark points|Nyström landmarks", "The few data points a Nyström approximation uses as references: every point is described by its kernel values to them.", "random-fourier-features");
+
   G("forecast combination|forecast combinations|combining forecasts|combined forecast", "A weighted average of forecasts of the same quantity from different methods; because their errors partly cancel, it is usually more accurate than the individual forecasts.", "forecast-combinations");
   G("Bates–Granger weights|Bates-Granger weights|Bates–Granger formula", "The weights that minimise the mean squared error of a combination of forecasts, computed from the forecasts' error variances and covariances.", "forecast-combinations");
   G("FFORMA", "Feature-based forecast model averaging (2020): a meta-model learns, from features of each time series, how to weight a set of standard forecasting methods; second in the M4 competition.", "forecast-combinations");
+
   G("dynamic regression|regression with ARIMA errors|ARIMAX", "A regression of a series on external drivers (prices, adverts, weather, possibly lagged) whose leftover error is modelled as an ARIMA process instead of being treated as independent noise.", "dynamic-regression");
   G("distributed lag|distributed lags|distributed lag model|Almon lag", "A regression in which a driver affects the target over several periods, with one coefficient (lag weight) for each delay; the Almon version forces the lag weights onto a smooth polynomial.", "dynamic-regression");
   G("quasi-differencing|quasi-differenced|quasi-difference", "Replacing each value by itself minus φ times the previous value, which turns errors that follow an AR(1) process with coefficient φ into independent ones (the trick behind Cochrane–Orcutt).", "dynamic-regression");
   G("transfer function model|transfer function models", "A time-series model in which a driver passes through a set of lag weights (a filter) into the target, with an ARIMA model for the remaining noise.", "dynamic-regression");
   G("dynamic harmonic regression|Fourier terms", "Seasonality captured by sine and cosine pairs at the seasonal frequency and its multiples, used as regressors next to ARMA errors; it handles long or several seasonal periods better than a seasonal ARIMA.", "dynamic-regression");
+
+  G("point cloud", "A 3-D shape or scene stored as a set of measured points (x, y, z), as lidar scanners and depth cameras deliver it, with no connections between the points and no natural order.", "point-clouds");
+  G("PointNet", "A 2017 network for point clouds: the same small MLP on every point, a max over the points for each feature, then a classifier; the points that set the maxima are its critical points.", "point-clouds");
+  G("Deep Sets", "A 2017 result and architecture: every permutation-invariant function of a set can be written as ρ(Σ φ(x)), a shared network φ on each element, a sum, and a network ρ on the sum.", "point-clouds");
+  G("critical point set", "In PointNet, the points that win at least one feature's maximum; any other point can be deleted without changing the network's output.", "point-clouds");
+  G("voxel grid|occupancy grid", "A 3-D grid of small cubes (voxels), each storing whether the cell is occupied; regular like an image, but its memory grows with the cube of the resolution.", "point-clouds");
+  G("signed distance function|SDF", "A function that gives, for every location, the distance to a shape's surface, negative inside and positive outside; the surface is where it is zero.", "point-clouds");
+  G("polygon mesh|triangle mesh", "A 3-D surface stored as vertices joined by small flat faces, usually triangles; the standard format of computer graphics.", "point-clouds");
+  G("ModelNet40", "A benchmark of CAD models in 40 object classes (chairs, planes, cars …), introduced in 2015 and used to compare 3-D shape classifiers.", "point-clouds");
+  G("lidar", "A sensor that measures distances by timing reflected laser pulses; a scan is a point cloud of the surroundings, used by self-driving cars and robots.", "point-clouds");
+
   G("LLM routing|LLM router|model routing", "Choosing for each query which language model should answer it, usually a cheap one for easy queries and an expensive one for hard ones, with a small classifier deciding before any model runs.", "llm-routing");
   G("model cascade|LLM cascade|model cascades", "Asking a cheap model first, scoring its answer, and passing the query on to a more expensive model only when the score is too low.", "llm-routing");
   G("performance gap recovered|PGR", "For a router between a weak and a strong model: how much of the quality difference between always-weak and always-strong the router keeps, from 0 (no better than always weak) to 1 (as good as always strong).", "llm-routing");
   G("call-performance threshold", "The smallest share of queries a router must send to the strong model to recover a given share of the quality gap, such as half of it.", "llm-routing");
   G("FrugalGPT", "A 2023 study of paid LLM APIs that chains cheap and expensive models in a cascade, with a small scorer deciding when an answer is good enough.", "llm-routing");
   G("RouteLLM", "A 2024 framework that trains routers between a strong and a weak LLM from human preference votes, so that only queries that need the strong model go to it.", "llm-routing");
+
+  G("optimal denoiser|exact denoiser|exact optimal denoiser", "The best possible denoiser for a finite training set: a softmax-weighted average of the training points. A diffusion model that used it exactly could only reproduce its training data.", "diffusion-memorization");
+  G("empirical score|exact empirical score", "The score (gradient of the log density) of the noised training set itself, a sum of Gaussian bumps around the training points; following it to zero noise ends on a training point.", "diffusion-memorization");
+  G("implicit dynamical regularization", "The 2025 explanation of why diffusion models generalize: copying the training set appears only after a training time that grows with the data size, so ordinary training stops long before it.", "diffusion-memorization");
+  G("data replication|training data replication", "A generative model producing outputs that are near-copies of training examples.", "diffusion-memorization");
+
   G("hyper-connections|hyper-connection", "A replacement for the residual connection that keeps several parallel copies of the hidden state and learns how each layer reads from them, writes to them and mixes them (2024).", "hyper-connections");
   G("manifold-constrained hyper-connections|mHC", "Hyper-connections whose stream-mixing matrices are forced to be doubly stochastic with Sinkhorn iterations, so the residual path cannot amplify the signal over depth (DeepSeek, 2025).", "hyper-connections");
   G("doubly stochastic matrix|doubly stochastic", "A square matrix with non-negative entries whose rows and columns all sum to 1. Multiplying by it averages and shuffles, and products of such matrices stay doubly stochastic.", "hyper-connections");
   G("Birkhoff polytope", "The set of all doubly stochastic matrices. Its corners are the permutation matrices, so every doubly stochastic matrix is an average of permutations.", "hyper-connections");
+
+  G("Nyquist frequency|Nyquist limit", "Half the sampling rate. Frequencies below it are recorded faithfully; anything above it folds back and appears as a false lower frequency (aliasing).", "nyquist-aliasing");
+  G("Nyquist rate", "Twice the highest frequency in a signal: the sampling rate that must be exceeded to record it without aliasing.", "nyquist-aliasing");
+  G("sampling theorem|Nyquist–Shannon sampling theorem|Nyquist-Shannon sampling theorem|Shannon sampling theorem|Kotelnikov theorem", "A signal with no frequencies at or above half the sampling rate is completely determined by its samples and can be rebuilt from them with sinc interpolation.", "nyquist-aliasing");
+  G("sampling rate|sample rate|sampling frequency", "How many samples per second a recording takes (in hertz); it sets the Nyquist frequency, half of it.", "nyquist-aliasing");
+  G("anti-aliasing filter|anti-alias filter", "A low-pass filter applied before sampling or downsampling, so that no frequency above the Nyquist frequency is left to fold back.", "nyquist-aliasing");
+  G("sinc interpolation|Whittaker–Shannon interpolation|Whittaker-Shannon interpolation", "Rebuilding a continuous signal from its samples by placing a sinc pulse, sin(πu)/(πu), on every sample and adding them up.", "nyquist-aliasing");
+  G("sinc function", "sinc(u) = sin(πu)/(πu): 1 at u = 0 and 0 at every other whole number; the ideal interpolation pulse and the impulse response of an ideal low-pass filter.", "nyquist-aliasing");
+  G("moiré pattern|moiré", "False coarse stripes or rings that appear when a fine regular pattern is sampled by a coarser grid: aliasing in two dimensions.", "nyquist-aliasing");
+  G("band-limited|bandlimited", "Containing no frequencies above some limit; a band-limited signal can be sampled without loss above twice that limit.", "nyquist-aliasing");
+  G("zone plate", "A test image of concentric rings that get finer away from the centre, used to see where a sampling or resizing method starts to alias.", "nyquist-aliasing");
+  G("Butterworth filter", "A classic analogue low-pass filter whose gain is as flat as possible below its cut-off and falls off smoothly above it, faster for a higher order.", "nyquist-aliasing");
+  G("BlurPool|anti-aliased CNN|anti-aliased CNNs", "CNN downsampling with a small blur before each stride or pooling step (2019), which makes the network's output more stable when the input shifts by a pixel.", "nyquist-aliasing");
+
   G("model-X knockoffs|knockoff filter|knockoff variables", "Fake copies of the features, built from the features alone so that they are null by construction; each real feature competes with its copy, and the share of copies that win sets a threshold with a guaranteed false discovery rate.", "knockoffs");
   G("knockoff+", "The knockoff selection rule with the extra +1 in the estimated false discovery proportion, which makes the FDR guarantee exact; it can only make zero or at least 1/q discoveries.", "knockoffs");
   G("false discovery proportion|FDP", "The share of the reported discoveries that are false in one particular experiment; its average over experiments is the false discovery rate.", "multiple-testing");
   G("lasso coefficient difference", "A knockoff statistic: the absolute lasso coefficient of a feature minus that of its knockoff, fitted on both sets of columns at once.", "knockoffs");
+
   G("random matrix theory", "The mathematics of the eigenvalues and eigenvectors of large matrices with random entries; in statistics it predicts how sample covariance matrices of pure noise look when there are many variables.", "random-matrix-theory");
   G("spiked covariance model|spiked model", "A covariance matrix equal to the identity plus a few strong directions (spikes): the standard model for asking when PCA can find a factor hidden in noise.", "random-matrix-theory");
   G("BBP transition|BBP threshold|BBP phase transition", "In the spiked covariance model, the factor strength (the square root of p/n) below which the top sample eigenvalue stays at the noise edge and its eigenvector is unrelated to the true factor.", "random-matrix-theory");
   G("eigenvalue clipping", "Cleaning a sample covariance matrix by keeping the eigenvalues beyond the Marchenko–Pastur edge and replacing all the others by their average.", "random-matrix-theory");
   G("Tracy–Widom distribution|Tracy–Widom law|Tracy-Widom", "The distribution of the largest eigenvalue of a large random matrix around the edge of the spectrum; it turns the edge into a test for \"is there any factor at all?\".", "random-matrix-theory");
+
+  G("Taylor approximation|Taylor approximations|Taylor expansion|Taylor model|Taylor polynomial", "Replacing a function near a point by a polynomial built from its value, slope and curvature there; the first-order version is the tangent plane, the second-order one a quadratic bowl, saddle or cap.", "multivariable-calculus");
+  G("tangent plane", "The flat surface that touches a function at a point and has the same slope in every direction: f(x) + gradient · (step). Close to the point it is the best linear approximation.", "multivariable-calculus");
+  G("directional derivative", "The slope of a function when you move from a point in a chosen unit direction u; it equals the gradient dotted with u, so it is largest along the gradient.", "multivariable-calculus");
+  G("Newton step|Newton direction", "The step that jumps to the bottom (or other stationary point) of the local quadratic model: solve H d = −gradient. Exact in one step for a quadratic bowl.", "multivariable-calculus");
+  G("stationary point|stationary points", "A point where the gradient is zero, so no direction goes up or down to first order; the Hessian then says whether it is a minimum, a maximum or a saddle.", "multivariable-calculus");
+  G("second-derivative test|second derivative test", "Classifying a stationary point by the signs of the Hessian's eigenvalues: all positive gives a minimum, all negative a maximum, mixed signs a saddle.", "multivariable-calculus");
+
   G("customer lifetime value|CLV|lifetime value", "The expected discounted margin a customer brings over their whole relationship with a business: margin per period times the discounted expected number of active periods.", "customer-lifetime-value");
   G("cohort table|cohort retention table|cohort analysis", "A table with one row per group of customers who joined in the same period and one column per period since joining, showing the share still active.", "customer-lifetime-value");
   G("shifted-beta-geometric|sBG model|sBG", "A model for subscription churn: each customer cancels each period with their own fixed probability, and these probabilities follow a beta distribution across customers, so cohort retention rises with tenure.", "customer-lifetime-value");
   G("BG/NBD", "The beta-geometric/negative binomial model for customers who buy without a contract: a personal Poisson purchase rate (gamma across customers) and a chance of silently leaving after each purchase (beta across customers).", "customer-lifetime-value");
   G("Pareto/NBD", "The 1987 \"buy till you die\" model: Poisson purchases with gamma-distributed rates and an unobserved exponential lifetime with gamma-distributed rates.", "customer-lifetime-value");
   G("P(alive)", "In buy-till-you-die models, the probability that a customer who has not bought for a while is still active, computed from how often and how recently they bought.", "customer-lifetime-value");
+
+  G("posterior expected loss|posterior risk", "The loss of an action averaged over the posterior of the unknown, ρ(a) = E[L(a, θ) | data]; the Bayes action minimises it.", "bayesian-decision-theory");
+  G("Bayes risk", "The loss of a decision rule averaged over both the prior and the data; the rule that takes the Bayes action for every dataset has the smallest Bayes risk.", "bayesian-decision-theory");
+  G("statistical decision theory|Bayesian decision theory", "The framework that turns inference into action: states, actions, a loss for each pair, and a rule for choosing (Bayes: minimise expected loss; minimax: minimise the worst case).", "bayesian-decision-theory");
+  G("maximin rule|maximin action|maximin", "Choosing the action whose worst possible payoff is the best; it needs no probabilities but ignores how unlikely the worst case is.", "bayesian-decision-theory");
+  G("expected value of perfect information|EVPI", "How much better you would do on average if you learned the true state before choosing: expected payoff of the best action state by state, minus that of the best action now. An upper bound on what any test is worth.", "bayesian-decision-theory");
+  G("expected value of sample information|EVSI", "How much an imperfect test or study is worth before you buy it: the average payoff of deciding after seeing its result, minus that of deciding now. Zero if no result would change the action.", "bayesian-decision-theory");
+  G("value of information|information value", "What new data are worth to a particular decision: the improvement in expected payoff from the better choices they allow, measured as EVPI or EVSI.", "bayesian-decision-theory");
+
+  G("Bayes action|Bayes actions", "The action with the smallest posterior expected loss (equivalently the largest expected payoff) given the data you have; which action that is depends on the loss as much as on the posterior.", "bayesian-decision-theory");
+
   window.GLOSSARY = out;
 })();
