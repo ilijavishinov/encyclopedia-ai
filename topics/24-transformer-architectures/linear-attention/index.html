@@ -84,5 +84,64 @@ function draw() {
   L.readout("#ro", { "features m": ui.v.map === "favor" ? m : d + " (= d)", "mean total-variation error": L.fmt(tv, 3), "attention entropy: exact / approx": `${L.fmt(ent(ex), 2)} / ${L.fmt(ent(ap), 2)} nats`, "state size per head (linear)": `${ui.v.map === "favor" ? m : d} × d`, "memory, softmax at N tokens": "N × d (grows)" });
 }
 gen(); draw();
+// ---- mechanism flow: linear attention as a running state (own toy: 3 tokens, d = 2, φ = elu + 1), then Performer features ----
+(() => {
+  const r1 = (x) => Math.round(x * 10) / 10, n = 3, ph = (x) => x.map((v) => (v > 0 ? v + 1 : Math.exp(v))); let Kt, Vt, q;
+  for (let sd = 1; sd < 500; sd++) { const R = L.Random(sd); Kt = L.range(n).map(() => [r1(R.n()), r1(R.n())]); Vt = L.range(n).map(() => [r1(R.n()), r1(R.n())]); q = [r1(R.n()), r1(R.n())];
+    const a = Kt.map((k) => L.dot(ph(q), ph(k))), wa = a.map((x) => x / L.sum(a)), wb = L.softmax(Kt.map((k) => L.dot(q, k)));
+    if (L.argmax(wa) === L.argmax(wb) && Math.max(...wb) > Math.max(...wa) + 0.15 && Math.max(...wb) < 0.85 && [...Kt.flat(), ...Vt.flat(), ...q].every((v) => Math.abs(v) < 1.6)) break; }
+  const PK = Kt.map(ph), PQ = ph(q), V1 = (v) => `(${v.map((x) => x.toFixed(1)).join(", ")})`;
+  const ST = [{ S: [[0, 0], [0, 0]], z: [0, 0] }]; PK.forEach((pk, t) => { const P = ST[t]; ST.push({ S: P.S.map((r, a) => r.map((x, b) => x + pk[a] * Vt[t][b])), z: P.z.map((x, a) => x + pk[a]) }); });
+  const F = ST[n], num = [0, 1].map((b) => L.sum([0, 1].map((a) => F.S[a][b] * PQ[a]))), den = L.dot(F.z, PQ), out = num.map((x) => x / den);
+  const wl = PK.map((pk) => L.dot(PQ, pk) / den), ws = L.softmax(Kt.map((k) => L.dot(q, k))), f2 = (v) => v.toFixed(2), V2 = (v) => `(${v.map(f2).join(", ")})`;
+  // Performer: estimate exp(q·k) for one pair with m random features
+  const pq = [0.6, 0.4], pk2 = [0.5, 0.7], exact = Math.exp(L.dot(pq, pk2)), FM = (x, W) => W.map((w) => Math.exp(L.dot(w, x) - L.dot(x, x) / 2) / Math.sqrt(W.length));
+  const est = [4, 16, 256].map((m) => { const Rr = L.Random(7), W = L.range(m).map(() => [Rr.n(), Rr.n()]); return { m, e: L.dot(FM(pq, W), FM(pk2, W)) }; });
+  function toks(g, cur, showPhi = true) { g.text(14, 16, "tokens", { size: 12, bold: true, align: "left" });
+    Kt.forEach((k, t) => { const y = 28 + t * 50, on = t === cur, al = cur < 0 || t <= cur ? 1 : 0.35; g.box(12, y, 252, 44, { tone: on ? "s1" : null, alpha: al, r: 6, lw: on ? 2 : 1 });
+      g.text(20, y + 13, `k${t + 1} = ${V1(k)}   v${t + 1} = ${V1(Vt[t])}`, { size: 10.5, align: "left", mono: true, alpha: al, max: 240 });
+      if (showPhi) g.text(20, y + 31, `φ(k${t + 1}) = ${V2(PK[t])}`, { size: 10.5, align: "left", mono: true, color: "ink2", alpha: al, max: 206 }); }); }
+  function state(g, S, z, { u = 1, glow = 0 } = {}) { const x = 282, y = 36; g.text(x + 60, y - 12, "state S (2 × 2)", { size: 12, bold: true });
+    g.matrix(x, y, 120, 70, S.map((r) => r.map((v) => v * u)), { tone: "s1", lo: 0, hi: 4, labels: true, digits: 2 });
+    if (glow) { g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.5; g.ctx.globalAlpha = glow; g.ctx.strokeRect(x - 2, y - 2, 124, 74); g.ctx.restore(); }
+    g.text(x + 60, y + 90, "normaliser z", { size: 12, bold: true }); g.matrix(x, y + 102, 120, 30, [z.map((v) => v * u)], { tone: "s3", lo: 0, hi: 6, labels: true, digits: 2 }); }
+  const RX = 428, lines = (g, p, y, arr) => arr.forEach(([s, o = {}], i) => g.text(RX, y + i * 22, s, Object.assign({ size: 12, align: "left", mono: true, alpha: g.seg(p, 0.15 + 0.15 * i, 0.3 + 0.15 * i), max: g.W - RX - 8 }, o)));
+  const steps = [
+    { how: 0, title: "Feature map: make every entry positive", dur: 3,
+      text: "Linear attention replaces $e^{q\\cdot k}$ by $\\phi(q)\\cdot\\phi(k)$. With $\\phi=\\text{elu}+1$, positive entries get +1 and negative ones become $e^x$, so all similarities stay positive. A toy with 3 tokens and $d=2$, its own numbers.",
+      draw(g, p) { toks(g, -1, false); Kt.forEach((k, t) => { const y = 28 + t * 50; g.text(20, y + 31, `φ(k${t + 1}) = ${V2(PK[t])}`, { size: 10.5, align: "left", mono: true, color: "ink2", alpha: g.seg(p, 0.2 + 0.2 * t, 0.4 + 0.2 * t), max: 206 }); });
+        lines(g, p, 46, [["elu(x)+1 = x + 1  if x > 0"], ["          = eˣ     if x ≤ 0"], [`φ(q) = ${V2(PQ)}`, { bold: true }]]); } },
+    { how: 1, title: "Token 1: write into the state", dur: 3.5,
+      text: "The token adds the outer product $\\phi(k_1)\\,v_1^\\top$ to $S$ and $\\phi(k_1)$ to $z$. After that, the token itself can be forgotten: everything later queries need is in $S$ and $z$.",
+      draw(g, p) { toks(g, 0); const u = g.seg(p, 0.2, 0.7); state(g, ST[1].S, ST[1].z, { u, glow: 1 - u });
+        lines(g, p, 46, [["S += φ(k₁) v₁ᵀ"], ["z += φ(k₁)"]]); } },
+    { how: 1, title: "Tokens 2 and 3: keep adding", dur: 4,
+      text: `Each new token adds its own outer product on top. After 3 tokens $S$ and $z$ hold the sum of all three, ${V2(F.z)} for $z$, still only 4 + 2 numbers.`,
+      draw(g, p) { const t = p < 0.5 ? 1 : 2, u = g.seg(p, t === 1 ? 0.1 : 0.55, t === 1 ? 0.4 : 0.85), A = ST[t], B = ST[t + 1]; toks(g, t);
+        state(g, A.S.map((r, a) => r.map((x, b) => g.lerp(x, B.S[a][b], u))), A.z.map((x, a) => g.lerp(x, B.z[a], u)), { glow: 1 - u });
+        lines(g, p, 46, [["S = Σⱼ φ(kⱼ) vⱼᵀ"], ["z = Σⱼ φ(kⱼ)"]]); } },
+    { how: 2, title: "Read: one query, two small products", dur: 4.5,
+      text: `The query at token 3 reads $o=S^\\top\\phi(q)/(z^\\top\\phi(q))=${V2(out)}$. That is the same as weighting the values by ${wl.map(f2).join(", ")}, without ever forming those weights. Exact softmax would weight them ${ws.map(f2).join(", ")}: sharper.`,
+      draw(g, p) { toks(g, 2); state(g, F.S, F.z, { glow: 0.6 });
+        lines(g, p, 40, [[`Sᵀφ(q) = ${V2(num)}`], [`zᵀφ(q) = ${f2(den)}`], [`o = ${V2(out)}`, { bold: true }]]);
+        const u = g.seg(p, 0.65, 0.95), by = 128, bw = 22; [["linear", wl, "s1"], ["softmax", ws, "s2"]].forEach(([nm, w, tone], r) => { const x0 = RX + r * 110; g.text(x0, by + 4, nm, { size: 11, align: "left", color: "ink2", alpha: u });
+          w.forEach((v, j) => { const h = 60 * v * u; g.box(x0 + j * (bw + 6), by + 76 - h, bw, Math.max(1, h), { tone, r: 2 }); g.text(x0 + j * (bw + 6) + bw / 2, by + 88, f2(v), { size: 10, mono: true, alpha: u }); }); }); } },
+    { how: 3, title: "Constant memory, however long the text", dur: 4,
+      text: "Softmax attention must keep every key and value: its cache grows by one row per token. Linear attention keeps only $S$ and $z$, the same $m\\times d$ numbers after 3 tokens or after a million. That is why it runs like a recurrent network.",
+      draw(g, p) { const T = Math.max(3, Math.round(g.lerp(3, 32, g.seg(p, 0.1, 0.9)))), hw = (g.W - 48) / 2;
+        g.text(16 + hw / 2, 18, "softmax: K, V cache", { size: 12.5, bold: true, color: "s2" }); g.text(32 + hw * 1.5, 18, "linear: state S, z", { size: 12.5, bold: true, color: "s1" });
+        const rh = Math.min(6, (g.H - 90) / 32); for (let t = 0; t < T; t++) g.box(16 + hw * 0.2, 34 + t * rh, hw * 0.6, rh - 1, { tone: "s2", r: 1, lw: 0.5 });
+        g.text(16 + hw / 2, 44 + 32 * rh, `${T} rows × 2 vectors`, { size: 12, color: "ink2" });
+        g.matrix(32 + hw + hw * 0.3, 34, hw * 0.4, 60, F.S, { tone: "s1", lo: 0, hi: 4 }); g.matrix(32 + hw + hw * 0.3, 104, hw * 0.4, 20, [F.z], { tone: "s3", lo: 0, hi: 6 });
+        g.text(32 + hw * 1.5, 146, `${T} tokens: still 2 × 2 + 2 numbers`, { size: 12, color: "ink2" }); } },
+    { how: 0, title: "Performer: random features for the softmax kernel", dur: 4,
+      text: `To imitate softmax itself, Performer uses $\\phi(x)=e^{w\\cdot x-|x|^2/2}/\\sqrt m$ with $m$ random vectors $w$. For one pair the target is $e^{q\\cdot k}=${f2(exact)}$; the estimate with ${est.map((e) => `$m=${e.m}$: ${f2(e.e)}`).join(", ")}. One draw each: more features, less noise.`,
+      draw(g, p) { g.text(16, 20, `q = ${V2(pq)},  k = ${V2(pk2)}`, { size: 12.5, align: "left", mono: true }); const x0 = 120, w = g.W - x0 - 80, mx = Math.max(exact, ...est.map((e) => e.e)) * 1.15;
+        const ex = x0 + w * exact / mx; g.line([[ex, 40], [ex, 44 + est.length * 46]], { color: "ink", lw: 2, dash: [5, 4] }); g.text(ex, 40, `exact ${f2(exact)}`, { size: 11.5, bold: true, base: "bottom" });
+        est.forEach((e, i) => { const y = 54 + i * 46, u = g.seg(p, 0.15 + 0.25 * i, 0.4 + 0.25 * i); g.text(x0 - 10, y + 14, `m = ${e.m}`, { size: 12, align: "right", bold: true });
+          g.box(x0, y, Math.max(2, w * e.e / mx * u), 28, { tone: "s1", r: 4 }); g.text(x0 + w * e.e / mx * u + 8, y + 14, f2(e.e), { size: 12, mono: true, align: "left", alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch linear attention keep a running state instead of a cache", steps, height: (w) => Math.max(260, Math.min(280, w * 0.42)) });
+})();
 </script>
 </body></html>

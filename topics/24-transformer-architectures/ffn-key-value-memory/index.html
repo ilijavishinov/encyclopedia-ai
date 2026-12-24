@@ -116,5 +116,93 @@ function draw() {
   L.readout("#ro", { "facts recalled": `${okb.filter(Boolean).length} of 36`, "cells active per prompt": `${L.fmt(L.mean(act.map((a) => a.filter((v) => v > 0).length)), 1)} of ${m}`, "selected prompt now answers": `${VOC[ans]} (${L.fmt(f1[row].p[ans], 2)})`, "other facts broken by the edit": kind === "none" ? "–" : broke.filter(Boolean).length });
 }
 init(); draw();
+// ---- mechanism flow: one prompt through the trained layer, then a ROME edit (snapshot of the lab's default model) ----
+(() => {
+  const m = ui.v.cells, r0 = 0, P = P36[r0], x = X[r0], Kf = K, Vf = V, Uf = U, a = act[r0], ord = order.slice(), str0 = str;
+  const pre = L.range(m).map((i) => b[i] + L.sum(x.map((v, d) => v * Kf[i * D + d])));
+  const vrow = (Vm, i) => Array.from(Vm.subarray(i * D, i * D + D)), vn = L.range(m).map((i) => L.norm(vrow(Vf, i)));
+  const onC = ord.filter((i) => a[i] > 0), contrib = onC.slice().sort((i, j) => a[j] * vn[j] - a[i] * vn[i]);
+  const f0 = forward(Vf), o = f0[r0].o, pr0 = f0[r0].p, top = L.range(NV).sort((i, j) => pr0[j] - pr0[i]).slice(0, 5);
+  const cs = contrib[0], cv = Uf.map((u) => L.dot(u, vrow(Vf, cs))), cw = L.range(NV).sort((i, j) => cv[j] - cv[i]).slice(0, 4);
+  const ck = L.range(NP).sort((i, j) => str0[j][cs] - str0[i][cs]).slice(0, 4);
+  const okb = f0.map((q, i) => L.argmax(q.p) === P36[i].y), NEW = newAns(P), nw = VOC.indexOf(NEW);
+  // step 7 needs a second copy of the layer trained with sparsity 0 (~60 ms): trained lazily, the lab's own model is restored afterwards
+  let E7 = null;
+  const run7 = () => { if (E7) return; const sv = { X, U, K, b, V, act, str, order, cell, row }, l1 = ui.v.l1; ui.v.l1 = 0;
+    try { init(); row = r0; const ok0 = forward(V).map((q, i) => L.argmax(q.p) === P36[i].y), p0 = forward(V)[r0].p;
+      E7 = { p0, res: ["plain", "rome"].map((k) => { const f1 = forward(edited(k)); return { p: f1[r0].p, broke: f1.map((q, i) => i !== r0 && ok0[i] && L.argmax(q.p) !== P36[i].y) }; }) };
+    } finally { ui.v.l1 = l1; ({ X, U, K, b, V, act, str, order, cell, row } = sv); } };
+  const fmt = (v) => v.toFixed(2);
+  const lab = (i) => `cell ${ord.indexOf(i) + 1}`;
+  // layout shared by steps 1-4: one row per cell (in the lab map's column order)
+  const G = (g, bot = 0) => { const x0 = 64, y0 = 52, w = Math.min(g.W * 0.5, 380), h = g.H - y0 - 16 - bot; return { x0, y0, w, h, rh: h / m, bx: x0 + w + 16 + (g.W - x0 - w - 32) / 2, bw: (g.W - x0 - w - 40) / 2 }; };
+  const hbar = (g, cx, y, v, mx, half, rh, tone, alpha = 1) => { const L2 = (v / mx) * half; g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = g.c(tone); g.ctx.fillRect(Math.min(cx, cx + L2), y + rh * 0.18, Math.abs(L2), rh * 0.64); g.ctx.restore(); };
+  const xstrip = (g, Q, y, label, tone, alpha = 1) => { g.matrix(Q.x0, y, Q.w, 20, [x.map((v) => v)].map((r) => (tone === "o" ? o : r)), { diverge: true, alpha }); g.text(Q.x0 - 8, y + 10, label, { size: 12, align: "right", bold: true, alpha }); };
+  const rows = (g, Q, M, { hlRow = -1, alpha = (i) => 1 } = {}) => ord.forEach((i, r) => {
+    g.matrix(Q.x0, Q.y0 + r * Q.rh, Q.w, Q.rh, [M(i)], { diverge: true, alpha: alpha(i), lo: -2.5, hi: 2.5 });
+    g.text(Q.x0 - 8, Q.y0 + (r + 0.5) * Q.rh, lab(i), { size: 10.5, align: "right", color: i === hlRow ? "ink" : "ink2", bold: i === hlRow, alpha: Math.max(0.4, alpha(i)) }); });
+  const kRow = (i) => L.range(D).map((d) => Kf[i * D + d]), mxp = Math.max(...pre.map(Math.abs));
+  const steps = [
+    { how: 0, title: "The token arrives with its context", dur: 3,
+      text: `The prompt "${P.name}, capital" is one vector $x$ of 24 numbers (blue = positive, red = negative). In the lab it is a random "${P.name}" vector plus a random "capital" vector, standing in for what attention gathered. The 16 rows below are the trained keys.`,
+      draw(g, p) { const Q = G(g); g.box(g.W - 200, 8, 190, 26, { tone: "s2", text: `${P.name}, capital → ?`, size: 12 });
+        xstrip(g, Q, 16, "x", "x", g.seg(p, 0, 0.4)); rows(g, Q, kRow, { alpha: () => 0.35 + 0.65 * g.seg(p, 0.4, 0.9) });
+        g.text(Q.x0 + Q.w / 2, Q.y0 + Q.h + 9, "keys k₁…k₁₆ (first weight matrix, one row per cell)", { size: 11, color: "ink2", alpha: g.seg(p, 0.5, 0.9) }); } },
+    { how: 1, title: "Compare x with every key", dur: 4.5,
+      text: `Each key row is multiplied with $x$ element by element and summed: $x\\cdot k_i+b_i$. A long bar to the right means a good match. The best match is ${lab(L.argmax(pre))} with ${fmt(Math.max(...pre))}.`,
+      draw(g, p) { const Q = G(g), k = Math.floor(g.seg(p, 0, 0.9) * m); xstrip(g, Q, 16, "x", "x");
+        rows(g, Q, kRow, { hlRow: ord[Math.min(k, m - 1)], alpha: (i) => (ord.indexOf(i) === k ? 1 : ord.indexOf(i) < k ? 0.55 : 0.3) });
+        g.line([[Q.bx, Q.y0 - 4], [Q.bx, Q.y0 + Q.h + 4]], { color: "axis" }); g.text(Q.bx, Q.y0 - 12, "x·kᵢ + bᵢ", { size: 11.5, bold: true });
+        ord.forEach((i, r) => { if (r < k || p >= 0.9) { hbar(g, Q.bx, Q.y0 + r * Q.rh, pre[i], mxp, Q.bw, Q.rh, pre[i] > 0 ? "s1" : "axis"); g.text(Q.bx + (pre[i] > 0 ? -4 : 4), Q.y0 + (r + 0.5) * Q.rh, fmt(pre[i]), { size: 10.5, align: pre[i] > 0 ? "right" : "left", mono: true, color: "ink2" }); } });
+        if (k < m && p < 0.9) { const y = Q.y0 + k * Q.rh; g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2; g.ctx.strokeRect(Q.x0, y, Q.w, Q.rh); g.ctx.restore(); g.arrow(Q.x0 + Q.w + 2, y + Q.rh / 2, Q.bx - 6, y + Q.rh / 2, { p: 1, alpha: 0.7 }); } } },
+    { how: 2, title: "ReLU closes the drawers that do not match", dur: 3.5,
+      text: `Every negative score is set to 0: $a_i=\\max(0,\\,x\\cdot k_i+b_i)$. Of the 16 cells, ${onC.length} stay open for this prompt; the others contribute nothing at all.`,
+      draw(g, p) { const Q = G(g), u = g.seg(p, 0.15, 0.7); xstrip(g, Q, 16, "x", "x", 0.5);
+        rows(g, Q, kRow, { alpha: (i) => (a[i] > 0 ? 1 : 1 - 0.75 * u) });
+        g.line([[Q.bx, Q.y0 - 4], [Q.bx, Q.y0 + Q.h + 4]], { color: "axis" }); g.text(Q.bx, Q.y0 - 12, "aᵢ = max(0, …)", { size: 11.5, bold: true });
+        ord.forEach((i, r) => { const v = pre[i] > 0 ? pre[i] : pre[i] * (1 - u); hbar(g, Q.bx, Q.y0 + r * Q.rh, v, mxp, Q.bw, Q.rh, pre[i] > 0 ? "s1" : "axis");
+          g.text(Q.bx + (pre[i] > 0 ? -4 : 4), Q.y0 + (r + 0.5) * Q.rh, pre[i] > 0 ? fmt(pre[i]) : u > 0.95 ? "0" : fmt(v), { size: 10.5, align: pre[i] > 0 ? "right" : "left", mono: true, color: "ink2" }); });
+        g.text(g.W - 12, 24, `${onC.length} of ${m} open`, { size: 13, bold: true, align: "right", alpha: g.seg(p, 0.7, 0.95) }); } },
+    { how: 3, title: "Open cells add their values", dur: 5,
+      text: `Now the second matrix: each row is a value $v_i$. Every open cell adds $a_i v_i$ to the output, from the largest contribution down; closed cells are skipped. The bottom strip is the running sum $\\sum_i a_i v_i$.`,
+      draw(g, p) { const Q = G(g, 46), k = Math.round(g.seg(p, 0.05, 0.9) * contrib.length), used = new Set(contrib.slice(0, k));
+        g.text(Q.x0 + Q.w / 2, 30, "values v₁…v₁₆ (second weight matrix)", { size: 11.5, bold: true });
+        rows(g, Q, (i) => vrow(Vf, i).map((v) => v * 2), { hlRow: contrib[Math.max(0, k - 1)], alpha: (i) => (a[i] <= 0 ? 0.12 : used.has(i) ? 1 : 0.4) });
+        ord.forEach((i, r) => { if (a[i] > 0) g.box(Q.x0 + Q.w + 12, Q.y0 + r * Q.rh + 1, 64, Q.rh - 2, { tone: used.has(i) ? "s1" : null, text: `a = ${fmt(a[i])}`, size: 10.5, alpha: used.has(i) ? 1 : 0.5, r: 4 }); });
+        const s = new Array(D).fill(0); contrib.slice(0, k).forEach((i) => { for (let d = 0; d < D; d++) s[d] += a[i] * Vf[i * D + d]; });
+        const yo = g.H - 40; g.matrix(Q.x0, yo, Q.w, 22, [s], { diverge: true, lo: -Math.max(...o.map(Math.abs)), hi: Math.max(...o.map(Math.abs)) });
+        g.text(Q.x0 - 8, yo + 11, "output", { size: 11.5, align: "right", bold: true });
+        g.text(Q.x0 + Q.w + 12, yo + 11, `${k} of ${contrib.length} added`, { size: 11.5, align: "left", color: "ink2" });
+        if (k > 0 && k < contrib.length) { const r = ord.indexOf(contrib[k - 1]); g.arrow(Q.x0 + Q.w * 0.5, Q.y0 + (r + 1) * Q.rh, Q.x0 + Q.w * 0.5, yo - 2, { alpha: 0.6 }); } } },
+    { how: 4, title: "Read the output as words", dur: 3.5,
+      text: `Multiplying by the output matrix $U$ gives one score per word, and softmax turns scores into probabilities. ${VOC[top[0]]} wins with ${fmt(pr0[top[0]])}: the layer has recalled the fact.`,
+      draw(g, p) { const w = Math.min(g.W * 0.5, 380), x0 = 64; g.matrix(x0, 20, w, 22, [o], { diverge: true }); g.text(x0 - 8, 31, "output", { size: 11.5, align: "right", bold: true });
+        g.arrow(x0 + w / 2, 46, x0 + w / 2, 86, { p: g.seg(p, 0, 0.3) }); g.text(x0 + w / 2 + 10, 66, "× U, softmax", { size: 12, align: "left", color: "ink2" });
+        const bw = g.W - 220, sp = Math.min(52, (g.H - 110) / 5); top.forEach((j, k) => { const y = 100 + k * sp, u = g.seg(p, 0.3 + 0.1 * k, 0.55 + 0.1 * k);
+          g.text(150, y + 14, VOC[j], { size: 12.5, align: "right", bold: k === 0 });
+          g.box(160, y + 2, Math.max(2, bw * pr0[j] * u), 24, { tone: k === 0 ? "s2" : "axis", r: 4 }); g.text(166 + bw * pr0[j] * u, y + 14, fmt(pr0[j]), { size: 11.5, align: "left", mono: true, alpha: u }); }); } },
+    { how: 4, title: "Read one cell: key and value", dur: 4,
+      text: `The same trick works on a single cell. ${lab(cs)}, the biggest contributor here, is switched on by the prompts on the left (its key) and pushes the words on the right (its value). Like most cells, it serves more than one fact.`,
+      draw(g, p) { const hw = (g.W - 60) / 2, mk = Math.max(...ck.map((i) => str0[i][cs])), mv = Math.max(...cw.map((j) => cv[j]));
+        g.text(20, 22, `${lab(cs)}, key: prompts that open it`, { size: 12.5, align: "left", bold: true }); g.text(40 + hw, 22, `${lab(cs)}, value: words it pushes up`, { size: 12.5, align: "left", bold: true });
+        const sp = Math.min(56, (g.H - 70) / 4); ck.forEach((i, k) => { const y = 48 + k * sp, u = g.seg(p, 0.1 + 0.12 * k, 0.4 + 0.12 * k); g.text(20, y + 12, `${P36[i].name}, ${REL[P36[i].r]}`, { size: 11.5, align: "left", max: hw * 0.45 });
+          g.box(20 + hw * 0.47, y + 1, Math.max(2, hw * 0.5 * (str0[i][cs] / mk) * u), 22, { tone: "s1", r: 4 }); });
+        cw.forEach((j, k) => { const y = 48 + k * sp, u = g.seg(p, 0.4 + 0.12 * k, 0.7 + 0.12 * k); g.text(40 + hw, y + 12, VOC[j], { size: 11.5, align: "left" });
+          g.box(40 + hw + hw * 0.35, y + 1, Math.max(2, hw * 0.6 * Math.max(0, cv[j] / mv) * u), 22, { tone: "s2", r: 4 }); }); } },
+    { how: 5, title: `Edit the fact: ${P.name} → ${NEW}`, dur: 5,
+      text: `The values get a rank-one change so that this activation pattern yields ${NEW}. Shown on a second copy of the layer trained with sparsity 0 (about 10 cells per prompt, as in the lab's comparison): the plain update breaks 9 of the other 35 facts, ROME none.`,
+      draw(g, p) { const cw2 = Math.min(26, (g.W - 160) / 12); if (!E7) run7(); const pr0 = E7.p0;
+        E7.res.forEach((R, q) => { const y0 = 26 + q * ((g.H - 30) / 2), u = g.seg(p, 0.1 + 0.4 * q, 0.45 + 0.4 * q);
+          g.text(16, y0, q ? "ROME update" : "plain update", { size: 12.5, bold: true, align: "left" });
+          g.text(16, y0 + 22, `${P.name}, capital: ${NEW} ${fmt(R.p[nw] * u + pr0[nw] * (1 - u))}`, { size: 11.5, align: "left", color: "ink2" });
+          REL.forEach((rl, j) => g.text(140, y0 + 50 + j * (cw2 + 4) + cw2 / 2, rl, { size: 10.5, align: "right", color: "ink2" }));
+          P36.forEach((f, i) => { const c = i % 12, rr = Math.floor(i / 12), tone = i === r0 ? "s2" : R.broke[i] && u > 0.5 ? "s8" : "s1";
+            g.box(148 + c * (cw2 + 3), y0 + 50 + rr * (cw2 + 4), cw2, cw2, { fill: g.a(tone, i === r0 || (R.broke[i] && u > 0.5) ? 0.85 : 0.3), stroke: tone, r: 3, lw: 1 }); });
+          g.text(148 + 12 * (cw2 + 3) + 8, y0 + 50 + 1.5 * (cw2 + 4), `${R.broke.filter(Boolean).length} broken`, { size: 12, bold: true, align: "left", alpha: u, color: R.broke.some(Boolean) ? "bad" : "good" }); }); } },
+  ];
+  if (/flow=/.test(location.hash)) run7();
+  const api = L.flow({ title: "Watch the feed-forward layer look up a fact, then rewrite it", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+  api.section.addEventListener("flowstep", run7);
+})();
 </script>
 </body></html>

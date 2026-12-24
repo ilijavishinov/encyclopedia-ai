@@ -97,5 +97,48 @@ function draw() {
   L.readout("#ro", { "toy layer": `${NH} heads × ${DH} dims, hidden ${D}`, "cache per token: full K/V": 2 * NH * DH, "cache per token: MLA latent": dc, "compression": L.fmt((2 * NH * DH) / dc, 1) + "×", "attention error at this d_c": L.pct(errs[dc - 1], 1) });
 }
 build(); draw();
+// ---- mechanism flow: the lab's toy layer (8 heads × 16, hidden 64) compressed to a latent of d_c = 16 ----
+(() => {
+  const r = 16, Vr = L.range(D).map((j) => L.range(r).map((k) => svd.V[j][k])), Cs = Hs.map((h) => L.matvec(L.T(Vr), h));
+  const WUK = L.matmul(Wk, Vr), WUV = L.matmul(Wv, Vr), head = (M, i) => M.slice(i * DH, (i + 1) * DH), E16 = errs[r - 1];
+  const t0 = 0, kH = L.range(NH).map((i) => L.matvec(head(WUK, i), Cs[t0])), vH = L.range(NH).map((i) => L.matvec(head(WUV, i), Cs[t0]));
+  const q = Q[0], qt = L.matvec(L.T(head(WUK, 0)), q), sUp = Cs.map((c) => L.dot(q, L.matvec(head(WUK, 0), c)) / 4), sAb = Cs.map((c) => L.dot(qt, c) / 4);
+  const sFull = Hs.map((h) => L.dot(q, L.matvec(head(Wk, 0), h)) / 4), wM = L.softmax(sAb), wF = L.softmax(sFull), mx = Math.max(...wM, ...wF);
+  const strip = (g, x, y, w, h, v, lab, o = {}) => { const lim = Math.max(...v.map(Math.abs)); g.matrix(x, y, w, h, [v], { diverge: true, lo: -lim, hi: lim, alpha: o.alpha ?? 1 }); if (lab) g.text(x - 8, y + h / 2, lab, { size: 12, bold: true, align: "right", alpha: o.alpha ?? 1 }); };
+  const steps = [
+    { how: 0, title: "Down-project: 64 numbers become 16", dur: 3.5,
+      text: `Token 1's hidden state $\\mathbf h$ (64 numbers) is multiplied by $W^{DKV}$ ($16\\times64$) to give the latent $\\mathbf c$. In the lab $W^{DKV}$ is the top 16 directions of the layer's stacked K/V weights; a real MLA model learns it in training.`,
+      draw(g, p) { const x0 = 70, w = g.W - x0 - 20; strip(g, x0, 30, w, 26, Hs[t0], "h"); g.text(x0 + w / 2, 18, "hidden state, 64 numbers", { size: 11.5, color: "ink2" });
+        const u = g.seg(p, 0.2, 0.6); g.arrow(x0 + w / 2, 60, x0 + w / 2, 112, { p: u }); g.text(x0 + w / 2 + 10, 86, "× W^DKV (16 × 64)", { size: 12, align: "left", alpha: u });
+        const cw = w * 0.4; strip(g, x0 + (w - cw) / 2, 118, cw, 30, Cs[t0], "c", { alpha: g.seg(p, 0.55, 0.9) }); g.text(x0 + w / 2, 162, "latent, 16 numbers", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.55, 0.9) }); } },
+    { how: 1, title: "Cache only the latent", dur: 4,
+      text: `Every token stores its 16-number latent instead of 8 heads × 16 dims × (key + value) = 256 numbers: ${2 * NH * DH / r}× less. For a DeepSeek-V3-sized layer it is 512 + 64 = 576 numbers instead of 32,768 (the 64 are a small shared RoPE key).`,
+      draw(g, p) { const n = Math.max(1, Math.round(g.seg(p, 0, 0.9) * T)), x0 = 20, hw = (g.W - 60) / 2, rh = (g.H - 60) / T;
+        g.text(x0 + hw / 2, 16, "full K/V cache: 256 per token", { size: 12, bold: true }); g.text(x0 + hw * 1.5 + 20, 16, "MLA cache: 16 per token", { size: 12, bold: true });
+        for (let t = 0; t < n; t++) { g.box(x0, 30 + t * rh, hw, Math.max(1, rh - 1), { tone: "s4", r: 1, lw: 0.4 }); g.box(x0 + hw + 40, 30 + t * rh, hw * r / (2 * NH * DH), Math.max(1, rh - 1), { tone: "s1", r: 1, lw: 0.4 }); }
+        g.text(x0 + hw + 40 + hw * 0.1, 30 + T * rh * 0.5, `${n} tokens: ${(n * r).toLocaleString("en")} numbers`, { size: 12, align: "left" }); g.text(x0 + hw / 2, g.H - 12, `${(n * 2 * NH * DH).toLocaleString("en")} numbers`, { size: 12 }); } },
+    { how: 2, title: "Up-project: every head gets its key and value back", dur: 4,
+      text: "When attention needs them, each head $i$ rebuilds its key $\\mathbf k^{(i)}=W^{UK}_i\\mathbf c$ and value $\\mathbf v^{(i)}=W^{UV}_i\\mathbf c$ from the same 16 numbers. The heads differ only through their small up-projection matrices.",
+      draw(g, p) { const x0 = 120, cw = Math.min(200, (g.W - x0 - 60) / 2); strip(g, 20 + 30, (g.H - 30) / 2, 50, 26, Cs[t0], "c"); const rh = (g.H - 30) / NH;
+        for (let i = 0; i < NH; i++) { const u = g.seg(p, 0.05 + 0.8 * i / NH, 0.2 + 0.8 * i / NH), y = 18 + i * rh; g.arrow(104, (g.H - 30) / 2 + 13, x0 - 4, y + rh / 2, { p: u, alpha: 0.4, head: 4 });
+          strip(g, x0 + 40, y + 3, cw, rh - 8, kH[i], "", { alpha: u }); strip(g, x0 + 60 + cw, y + 3, cw, rh - 8, vH[i], "", { alpha: u }); g.text(x0 + 32, y + rh / 2 - 2, `head ${i + 1}`, { size: 10.5, align: "right", color: "ink2", alpha: u }); }
+        g.text(x0 + 40 + cw / 2, 10, "key k⁽ⁱ⁾ (16)", { size: 11, bold: true }); g.text(x0 + 60 + 1.5 * cw, 10, "value v⁽ⁱ⁾ (16)", { size: 11, bold: true }); } },
+    { how: 3, title: "Absorb: score straight against the latent", dur: 4.5,
+      text: `Instead of rebuilding every cached key, head 1 turns its query once into latent space, $\\tilde{\\mathbf q}=W^{UK\\top}_1\\mathbf q$. Then $\\tilde{\\mathbf q}\\cdot\\mathbf c_t$ equals $\\mathbf q\\cdot\\mathbf k_t$ exactly: for token 1 both give ${(sUp[0]).toFixed(3)} (score scaled by $1/\\sqrt{16}$).`,
+      draw(g, p) { const x0 = 90, w = Math.min(260, g.W * 0.4); strip(g, x0, 30, w, 24, q, "q"); g.text(x0 + w / 2, 18, "query of head 1 (16)", { size: 11.5, color: "ink2" });
+        const u = g.seg(p, 0.15, 0.45); g.arrow(x0 + w / 2, 58, x0 + w / 2, 96, { p: u }); g.text(x0 + w / 2 + 8, 77, "× W^UKᵀ (once)", { size: 11.5, align: "left", alpha: u });
+        strip(g, x0, 100, w, 24, qt, "q̃", { alpha: u }); strip(g, x0, 150, w, 24, Cs[t0], "c₁", { alpha: g.seg(p, 0.4, 0.6) });
+        const rx = x0 + w + 40, u2 = g.seg(p, 0.6, 0.9);
+        g.box(rx, 40, g.W - rx - 16, 40, { fill: "surface", stroke: "axis", text: `q · (W^UK c₁) = ${sUp[0].toFixed(3)}`, size: 12.5, alpha: u2 });
+        g.box(rx, 120, g.W - rx - 16, 40, { tone: "s1", text: `q̃ · c₁ = ${sAb[0].toFixed(3)}`, size: 12.5, alpha: u2 }); g.text(rx + (g.W - rx - 16) / 2, 182, "same number, no key rebuilt", { size: 12, bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "Attention runs in latent space", dur: 4,
+      text: `Head 1's weights over all 40 cached tokens, from the latents (blue) and from the full uncompressed keys (grey). They differ a little because this lab squeezes a finished layer into 16 directions afterwards: the whole attention output is off by ${(100 * E16).toFixed(0)}%. A model trained with MLA has no such gap.`,
+      draw(g, p) { const x0 = 40, w = g.W - x0 - 16, bw = w / T, h = g.H - 70, u = g.seg(p, 0.1, 0.8);
+        for (let t = 0; t < T; t++) { const x = x0 + t * bw, hm = h * wM[t] / mx * u, hf = h * wF[t] / mx * u; g.box(x + 1, 24 + h - hf, bw / 2 - 1, Math.max(1, hf), { fill: g.a("ink2", 0.45), stroke: "ink2", r: 1, lw: 0.5 }); g.box(x + bw / 2, 24 + h - hm, bw / 2 - 1, Math.max(1, hm), { tone: "s1", r: 1, lw: 0.5 }); }
+        g.line([[x0, 24 + h], [x0 + w, 24 + h]], { color: "axis" }); g.text(x0 + w / 2, 24 + h + 14, "cached tokens 1 … 40", { size: 11, color: "ink2" });
+        g.text(x0 + w - 4, 14, "blue: MLA latent · grey: full K/V", { size: 11.5, align: "right", bold: true }); } },
+  ];
+  L.flow({ title: "Watch MLA cache a small latent and attend through it", steps, height: (w) => Math.max(260, Math.min(300, w * 0.45)) });
+})();
 </script>
 </body></html>

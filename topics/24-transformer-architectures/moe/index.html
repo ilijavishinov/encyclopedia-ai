@@ -134,5 +134,52 @@ function draw() {
 }
 init(4); draw();
 L.preview(ui.els.play, () => { let m = 0; for (let k = 0; k < 20; k++) m += trainStep(); hist.push(m / 20); return step < 8000; }, () => init(4), { draw, text: "The charts show an example run of 8,000 training steps. ▶ starts from the beginning and goes on to 40,000." });
+// ---- mechanism flow: one token through a hand-set 4-expert layer (top-2), then the load-balancing loss on a batch ----
+(() => {
+  const NE = 4, K2 = 2, CE = [-0.75, -0.25, 0.25, 0.75], BETA = 6, TC = ["s1", "s2", "s3", "s4"], X0 = 0.1;
+  const logit = (x, bias = [0, 0, 0, 0]) => CE.map((c, e) => BETA * (2 * c * x - c * c) + bias[e]);
+  const fit = (a, b) => { const xs = L.linspace(a, b, 40), ys = xs.map(target), mx = L.mean(xs), my = L.mean(ys), s = L.sum(xs.map((x, i) => (x - mx) * (ys[i] - my))) / L.sum(xs.map((x) => (x - mx) ** 2)); return [s, my - s * mx]; };
+  const EX = CE.map((c) => fit(c - 0.25, c + 0.25)), yOf = (e, x) => EX[e][0] * x + EX[e][1];
+  const rt = (x, bias) => { const g = L.softmax(logit(x, bias)), top = L.range(NE).sort((a, b) => g[b] - g[a]).slice(0, K2), s = L.sum(top.map((e) => g[e])); return { g, top, w: top.map((e) => g[e] / s) }; };
+  const R0 = rt(X0), outs = R0.top.map((e) => yOf(e, X0)), Y0 = L.sum(outs.map((o, i) => R0.w[i] * o));
+  const BX = L.range(16).map((i) => -1 + (i + 0.5) / 8), BIAS = [4, 0.5, 0, -2];
+  const bal = (bias) => { const f = new Array(NE).fill(0), P = new Array(NE).fill(0); BX.forEach((x) => { const r = rt(x, bias); f[r.top[0]] += 1 / 16; r.g.forEach((v, e) => (P[e] += v / 16)); }); return { f, P, aux: NE * L.sum(f.map((v, e) => v * P[e])) }; };
+  const BB = bal(), BC = bal(BIAS), f2 = (v) => v.toFixed(2), pf = (v) => (v < 0 ? `(${f2(v)})` : f2(v)), MXF = Math.max(...BB.f, ...BB.P, ...BC.f, ...BC.P);
+  const expBoxes = (g, y, on, alpha = (e) => 1) => { const w = (g.W - 40 - 3 * 12) / NE; CE.forEach((c, e) => g.box(20 + e * (w + 12), y, w, 40, { tone: on.includes(e) ? TC[e] : null, text: `expert ${e + 1}`, sub: on.includes(e) ? "runs" : "idle", size: 12, alpha: alpha(e), glow: on.includes(e) ? 0.5 : 0 })); return w; };
+  const probBars = (g, y, h, g0, u = 1, hl = []) => { const w = (g.W - 40 - 3 * 12) / NE; g0.forEach((v, e) => { const x = 20 + e * (w + 12), hh = h * v * u; g.box(x + w * 0.3, y + h - hh, w * 0.4, Math.max(1, hh), { tone: TC[e], alpha: !hl.length || hl.includes(e) ? 1 : 0.35, r: 3 }); g.text(x + w / 2, y + h - hh - 9, f2(v), { size: 11.5, mono: true, bold: hl.includes(e), alpha: u }); }); };
+  const tok = (g) => g.box(g.W / 2 - 60, 8, 120, 26, { fill: "surface", stroke: "ink", text: `token x = ${X0}`, size: 12.5 });
+  const steps = [
+    { how: 0, title: "The router scores every expert", dur: 3.5,
+      text: `A token arrives (here a single number, $x=${X0}$, as in the lab's 1-D task). The router computes one score per expert and a softmax turns them into probabilities. This toy has 4 hand-set experts, each the best straight line for one quarter of the range; the lab trains its own.`,
+      draw(g, p) { tok(g); probBars(g, 60, g.H - 170, R0.g, g.seg(p, 0.2, 0.8)); expBoxes(g, g.H - 70, [], () => 0.6); } },
+    { how: 1, title: "Keep the top 2", dur: 3,
+      text: `Only the $k=2$ highest probabilities count: experts ${R0.top[0] + 1} and ${R0.top[1] + 1} (${f2(R0.g[R0.top[0]])} and ${f2(R0.g[R0.top[1]])}). The other two are not computed at all for this token. (The lab starts with $k=1$, as in Switch.)`,
+      draw(g, p) { tok(g); probBars(g, 60, g.H - 170, R0.g, 1, g.seg(p, 0.2, 0.5) > 0 ? R0.top : []); expBoxes(g, g.H - 70, g.seg(p, 0.4, 0.7) > 0 ? R0.top : [], (e) => (R0.top.includes(e) ? 1 : 1 - 0.6 * g.seg(p, 0.4, 0.7))); } },
+    { how: 2, title: "Run the chosen experts and mix", dur: 4,
+      text: `The two weights are renormalised to sum to 1: ${R0.w.map(f2).join(" and ")}. Expert ${R0.top[0] + 1} says ${f2(outs[0])}, expert ${R0.top[1] + 1} says ${f2(outs[1])}, so the layer outputs $${f2(R0.w[0])}\\cdot${pf(outs[0])}+${f2(R0.w[1])}\\cdot${pf(outs[1])}=${f2(Y0)}$.`,
+      draw(g, p) { tok(g); const w = expBoxes(g, 56, R0.top, (e) => (R0.top.includes(e) ? 1 : 0.35)), u = g.seg(p, 0.2, 0.6);
+        R0.top.forEach((e, i) => { const x = 20 + e * (w + 12) + w / 2; g.arrow(g.W / 2, 36, x, 54, { p: 1, alpha: 0.5 }); g.text(x, 112, `says ${f2(outs[i])}`, { size: 12, mono: true, alpha: u }); g.text(x, 132, `× ${f2(R0.w[i])}`, { size: 12, mono: true, bold: true, alpha: u }); g.arrow(x, 142, g.W / 2, g.H - 50, { p: g.seg(p, 0.5, 0.8), color: TC[e], lw: 2 }); });
+        g.box(g.W / 2 - 90, g.H - 46, 180, 32, { tone: "s1", text: `output = ${f2(Y0)}`, size: 13, alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 2, title: "Every token takes its own route", dur: 4.5,
+      text: "Run this for every input: each $x$ gets its own pair of experts. The band colour shows the top-1 expert; the solid curve is the mixed output, which follows the wiggly target (grey) with only straight-line experts, each computing for just part of the tokens.",
+      draw(g, p) { const x0 = 40, w = g.W - x0 - 14, y0 = 14, h = g.H - 44, X = (x) => x0 + w * (x + 1) / 2, Y = (y) => y0 + h * (2 - y) / 4, xs = L.linspace(-1, 1, 160), k = Math.floor(g.seg(p, 0, 0.9) * xs.length);
+        for (let i = 0; i < xs.length - 1; i++) { const e = rt(xs[i]).top[0]; g.ctx.fillStyle = g.a(TC[e], 0.13); g.ctx.fillRect(X(xs[i]), y0, X(xs[i + 1]) - X(xs[i]) + 0.5, h); }
+        g.line(xs.map((x) => [X(x), Y(target(x))]), { color: "ink2", lw: 1.2, alpha: 0.6 });
+        g.line(xs.slice(0, k).map((x) => [X(x), Y(L.sum(rt(x).top.map((e, i) => rt(x).w[i] * yOf(e, x))))]), { color: "ink", lw: 2.4 });
+        if (k > 0 && k < xs.length) g.dot(X(xs[k - 1]), Y(L.sum(rt(xs[k - 1]).top.map((e, i) => rt(xs[k - 1]).w[i] * yOf(e, xs[k - 1])))), 5, { tone: "ink" });
+        g.text(x0 + w / 2, g.H - 10, "input x from −1 to 1", { size: 11, color: "ink2" }); } },
+    { how: 3, title: "Balance the load", dur: 5,
+      text: `On a batch of 16 evenly spread tokens, $f_e$ is the share each expert wins (top-1) and $P_e$ its average probability. The loss $E\\sum_e f_eP_e$ is ${f2(BB.aux)} for the balanced router (left), but ${f2(BC.aux)} when one expert is favoured (right). Its gradient lowers the scores of the overloaded expert.`,
+      draw(g, p) { const hw = (g.W - 50) / 2, h = g.H - 110;
+        [[BB, "balanced router"], [BC, "router favouring expert 1"]].forEach(([B, nm], c) => { const x0 = 16 + c * (hw + 18), bw = hw / NE, u = g.seg(p, 0.1 + 0.35 * c, 0.45 + 0.35 * c);
+          g.text(x0 + hw / 2, 14, nm, { size: 12.5, bold: true });
+          B.f.forEach((v, e) => { const hh = h * v / MXF * u, x = x0 + e * bw; g.box(x + bw * 0.12, 34 + h - hh, bw * 0.36, Math.max(1, hh), { tone: TC[e], r: 2 }); const hp = h * B.P[e] / MXF * u; g.box(x + bw * 0.52, 34 + h - hp, bw * 0.36, Math.max(1, hp), { fill: "surface", stroke: TC[e], r: 2, dash: [3, 2] });
+            g.text(x + bw / 2, 34 + h + 12, `E${e + 1}`, { size: 11, color: "ink2" }); });
+          g.text(x0 + hw / 2, 34 + h + 32, `E·Σ f·P = ${f2(B.aux)}`, { size: 12.5, bold: true, alpha: u });
+          if (c && u > 0.9) g.arrow(x0 + bw * 0.3, 34 + h - h * B.f[0] / MXF - 4, x0 + bw * 0.3, 34 + h - h * B.f[0] / MXF + 26, { color: "bad", lw: 2.5 }); });
+        g.text(g.W / 2, g.H - 8, "filled = f (share of tokens won), dashed = P (average probability)", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch the router send a token to two of four experts", steps, height: (w) => Math.max(280, Math.min(320, w * 0.48)) });
+})();
 </script>
 </body></html>

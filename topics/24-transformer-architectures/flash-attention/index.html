@@ -88,5 +88,85 @@ function draw() {
   L.readout("#ro", { "key blocks done": `${step} / ${nb}`, "max |flash − exact| (this Q block)": step === nb ? err().toExponential(1) : "finish all blocks", "HBM bytes, standard (this N)": stdT.toLocaleString(), "HBM bytes, Flash (this N, block)": flT.toLocaleString(), "N² score matrix at N = 128k (fp32)": L.fmt(big(131072), 0) + " GB, never stored by Flash" });
 }
 gen(); draw();
+// ---- mechanism flow: online softmax for one query row over 4 key blocks (own fixed sample: N = 16, block 4, d = 4) ----
+(() => {
+  const n = 16, B = 4, dd = 4, nb = 4; let q, Kx, Vx, s;
+  for (let seed = 1; seed < 200; seed++) { const R = L.Random(seed); q = L.range(dd).map(() => R.n()); Kx = L.range(n).map(() => L.range(dd).map(() => R.n())); Vx = L.range(n).map(() => L.range(dd).map(() => R.n()));
+    s = Kx.map((k) => L.dot(q, k) / Math.sqrt(dd)); const bm = L.range(nb).map((j) => Math.max(...s.slice(j * B, j * B + B)));
+    if (bm[1] > bm[0] + 0.6 && Math.max(bm[2], bm[3]) < bm[1] && Math.max(...s) < 3) break; }
+  const ST = [{ m: -Infinity, l: 0, o: new Array(dd).fill(0), sc: 1 }];
+  for (let j = 0; j < nb; j++) { const P = ST[j], row = s.slice(j * B, j * B + B), m2 = Math.max(P.m, ...row), sc = Math.exp(P.m - m2);
+    ST.push({ m: m2, sc, l: P.l * sc + L.sum(row.map((v) => Math.exp(v - m2))), o: P.o.map((v, c) => v * sc + L.sum(row.map((x, k) => Math.exp(x - m2) * Vx[j * B + k][c]))), lpart: P.l * sc, opart: P.o.map((v) => v * sc) }); }
+  const F = ST[nb], out = F.o.map((v) => v / F.l), mx = Math.max(...s), w = s.map((v) => Math.exp(v - mx)), z = L.sum(w), ex = L.range(dd).map((c) => L.sum(w.map((x, k) => (x / z) * Vx[k][c])));
+  const er = Math.max(...out.map((v, c) => Math.abs(v - ex[c]))), f2 = (v) => (v === -Infinity ? "−∞" : v.toFixed(2));
+  const lay = (g) => { const x0 = 70, cw = (g.W - x0 - 20) / n; const wh = Math.max(44, g.H * 0.24); return { x0, cw, y0: 36, ch: 30, wy: 76, wh, py: 76 + wh + 30 }; };
+  // the score row, the weights e^(s - m) under the current max, and the running state
+  function row(g, Lq, { upto = 0, cur = -1, m = -Infinity, curA = 1, wA = 1 }) {
+    g.text(Lq.x0 - 8, Lq.y0 + Lq.ch / 2, "s", { size: 13, bold: true, align: "right" });
+    for (let k = 0; k < n; k++) { const j = Math.floor(k / B), done = j < upto, on = j === cur, x = Lq.x0 + k * Lq.cw;
+      g.box(x + 1, Lq.y0, Lq.cw - 2, Lq.ch, { tone: done || on ? "s1" : null, alpha: done || on ? 1 : 0.45, r: 3, lw: 1, text: s[k].toFixed(1), size: Math.min(11.5, Lq.cw * 0.34), bold: false });
+      if ((done || on) && m > -Infinity) { const wv = Math.exp(s[k] - m), h = Lq.wh * wv * (on ? curA : wA); g.box(x + Lq.cw * 0.2, Lq.wy + Lq.wh - h, Lq.cw * 0.6, Math.max(1, h), { tone: "s1", r: 2, lw: 1 }); } }
+    for (let j = 0; j <= nb; j++) g.line([[Lq.x0 + j * B * Lq.cw, Lq.y0 - 6], [Lq.x0 + j * B * Lq.cw, Lq.wy + Lq.wh + 4]], { color: "ink2", lw: 1.5 });
+    if (cur >= 0) { g.ctx.save(); g.ctx.strokeStyle = g.c("ink"); g.ctx.lineWidth = 2.5; g.ctx.strokeRect(Lq.x0 + cur * B * Lq.cw, Lq.y0 - 3, B * Lq.cw, Lq.ch + 6); g.ctx.restore(); }
+    for (let j = 0; j < nb; j++) g.text(Lq.x0 + (j + 0.5) * B * Lq.cw, Lq.y0 - 12, `key block ${j + 1}`, { size: 11, color: j === cur ? "ink" : "ink2", bold: j === cur });
+    g.text(Lq.x0 - 8, Lq.wy + Lq.wh / 2, "e^(s−m)", { size: 11, align: "right", color: "ink2" });
+  }
+  function state(g, Lq, { m, l, o, mA = 1, lA = 1, oA = 1, note = "" }) {
+    const y = Lq.py, bw = Math.min(150, (g.W - 60) / 4);
+    g.box(16, y, bw, 52, { tone: "s4", text: `m = ${f2(m)}`, sub: "running max", size: 13, alpha: mA });
+    g.box(28 + bw, y, bw, 52, { tone: "s3", text: `ℓ = ${f2(l)}`, sub: "running sum", size: 13, alpha: lA });
+    const ox = 40 + 2 * bw, ow = g.W - ox - 16; g.box(ox, y, ow, 52, { fill: "surface", stroke: "axis", alpha: oA });
+    g.text(ox + 8, y + 12, "running output o (sum of weights × v)", { size: 11, align: "left", color: "ink2", alpha: oA, max: ow - 16 });
+    o.forEach((v, c) => { const cx = ox + 10 + (c + 0.5) * (ow - 20) / dd; g.text(cx, y + 34, (v >= 0 ? "+" : "") + v.toFixed(2), { size: 12.5, mono: true, alpha: oA }); });
+    if (note) g.wrap(16, y + 66, note, g.W - 32, { size: 12, color: "ink2", maxLines: 3 });
+  }
+  const lerp = (a, b, u) => a + (b - a) * u, mix = (a, b, u) => a.map((v, c) => lerp(v, b[c], u));
+  const blk = (j) => (g, p) => { const Lq = lay(g), P = ST[j], N2 = ST[j + 1], u1 = g.seg(p, 0, 0.25), u2 = g.seg(p, 0.3, 0.6), u3 = g.seg(p, 0.6, 0.95);
+    // old weights shrink from e^(s - m) to e^(s - m') while the new block's weights grow
+    row(g, Lq, { upto: j, cur: j, m: u2 > 0 || P.m === -Infinity ? N2.m : P.m, curA: u3, wA: 1 });
+    if (j > 0 && u2 > 0 && u2 < 1 && P.m !== N2.m) for (let k = 0; k < j * B; k++) { const x = Lq.x0 + k * Lq.cw, h = Lq.wh * lerp(Math.exp(s[k] - P.m), Math.exp(s[k] - N2.m), u2); if (h > 1) g.box(x + Lq.cw * 0.2, Lq.wy + Lq.wh - h, Lq.cw * 0.6, h, { stroke: "s1", fill: "surface", alpha: 0.5, r: 2, lw: 1, dash: [3, 2] }); }
+    const l = u2 < 1 ? lerp(P.l, N2.lpart, u2) : lerp(N2.lpart, N2.l, u3), o = u2 < 1 ? mix(P.o, N2.opart, u2) : mix(N2.opart, N2.o, u3);
+    const jump = N2.m > P.m;
+    state(g, Lq, { m: u1 > 0.5 ? N2.m : P.m, l, o, note: j === 0 ? "" : jump ? `new max ${f2(N2.m)} > old ${f2(P.m)}: old ℓ and o are multiplied by e^(m−m′) = ${N2.sc.toFixed(3)}, then this block is added` : `max stays ${f2(N2.m)}: factor e^(m−m′) = 1, the block is simply added` });
+  };
+  const steps = [
+    { how: 0, title: "Split into blocks that fit in SRAM", dur: 4,
+      text: "Queries, keys and values are cut into blocks of 4 tokens. One query block and one key/value block at a time are copied from the slow main memory (HBM) into the small fast SRAM. This flow uses its own small sample (16 tokens, d = 4), not the lab's random data.",
+      draw(g, p) { const hw = g.W * 0.48, hy = 40, rh = 30;
+        g.box(12, hy - 26, hw, 190, { fill: "surface", stroke: "axis" }); g.text(12 + hw / 2, hy - 12, "HBM: large, slow", { size: 12.5, bold: true });
+        const sx = 32 + hw, sw = g.W - sx - 12; g.box(sx, hy - 26, sw, 190, { tone: "s1", glow: 0.3 }); g.text(sx + sw / 2, hy - 12, "SRAM: small, fast", { size: 12.5, bold: true });
+        ["Q", "K", "V"].forEach((nm, r) => { const y = hy + 14 + r * (rh + 22); g.text(30, y + rh / 2, nm, { size: 13, bold: true });
+          for (let j = 0; j < nb; j++) { const x = 44 + j * (hw - 44) / nb, mv = (nm === "Q" && j === 1) || (nm !== "Q" && j === 0);
+            g.box(x + 2, y, (hw - 44) / nb - 6, rh, { tone: nm === "Q" ? "s2" : "s1", alpha: mv ? 1 : 0.5, text: `${nm}${j + 1}`, size: 11.5, r: 4 });
+            if (mv) { const u = g.seg(p, 0.2 + 0.15 * r, 0.55 + 0.15 * r), tx = sx + 16 + r * (sw - 32) / 3, ty = hy + 40;
+              const [ax, ay] = [g.lerp(x + 2, tx, u), g.lerp(y, ty, u)]; if (u > 0) g.box(ax, ay, Math.min((hw - 44) / nb - 6, (sw - 40) / 3), rh, { tone: nm === "Q" ? "s2" : "s1", text: `${nm}${j + 1}`, size: 11.5, r: 4 }); } } });
+        g.text(sx + sw / 2, hy + 110, "scores for this tile: 4 × 4", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+        g.text(sx + sw / 2, hy + 130, "(never written back to HBM)", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+        g.wrap(sx, hy + 180, "the full 16 × 16 score matrix is never stored anywhere", sw, { size: 12, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: "Start the running statistics", dur: 2.5,
+      text: "Follow one query row of the block. Its 16 scores $s=q\\cdot k_j/\\sqrt d$ are shown on top, but only the first block will be loaded next. The running max starts at $m=-\\infty$, the running sum at $\\ell=0$ and the output at $\\mathbf o=0$.",
+      draw(g, p) { const Lq = lay(g); row(g, Lq, {}); state(g, Lq, { m: -Infinity, l: 0, o: ST[0].o, mA: g.seg(p, 0.2, 0.5), lA: g.seg(p, 0.4, 0.7), oA: g.seg(p, 0.6, 0.9) }); } },
+    { how: 2, title: "Key block 1: max, weights, sums", dur: 4,
+      text: `Scores of block 1 give the max $m=${f2(ST[1].m)}$. Each key gets the weight $e^{s-m}$ (bars). $\\ell$ adds up the weights and $\\mathbf o$ adds the weighted value rows.`,
+      draw: blk(0) },
+    { how: 2, title: "Key block 2: the max jumps, so rescale", dur: 5,
+      text: `Block 2 holds a larger score, so the max rises to $${f2(ST[2].m)}$. The old weights were measured against the old max, so $\\ell$ and $\\mathbf o$ are multiplied by $e^{m-m'}=${ST[2].sc.toFixed(3)}$ (dashed bars shrink). Then block 2 is added as before.`,
+      draw: blk(1) },
+    { how: 2, title: "Key block 3", dur: 3.5,
+      text: `Block 3 has no larger score: the factor is $e^{m-m'}=${ST[3].sc.toFixed(0)}$, so nothing is rescaled and its weights are just added. $\\ell$ is now ${f2(ST[3].l)}.`,
+      draw: blk(2) },
+    { how: 2, title: "Key block 4", dur: 3.5,
+      text: `The last block: again no new max, so it is simply added, and $\\ell=${f2(ST[4].l)}$. Every score was computed exactly once, inside SRAM, and no tile is kept after use.`,
+      draw: blk(3) },
+    { how: 3, title: "Divide once and write O", dur: 4,
+      text: `Finally $\\mathbf o/\\ell$ gives the attention output for this row. It matches ordinary softmax attention over all 16 keys up to ${er.toExponential(0)}, rounding error only. Only this row of O goes back to HBM.`,
+      draw(g, p) { const Lq = lay(g); row(g, Lq, { upto: nb, m: F.m }); const y = Lq.py, u = g.seg(p, 0.1, 0.4), u2 = g.seg(p, 0.45, 0.8);
+        g.box(16, y, g.W - 32, 40, { tone: "s2", alpha: u }); g.text(28, y + 20, "flash:  o / ℓ =", { size: 12.5, bold: true, align: "left", alpha: u });
+        g.box(16, y + 50, g.W - 32, 40, { fill: "surface", stroke: "axis", alpha: u2 }); g.text(28, y + 70, "exact softmax · V =", { size: 12.5, bold: true, align: "left", alpha: u2 });
+        const ox = 190, ow = g.W - ox - 30; out.forEach((v, c) => { g.text(ox + (c + 0.5) * ow / dd, y + 20, (v >= 0 ? "+" : "") + v.toFixed(4), { size: 12.5, mono: true, alpha: u }); g.text(ox + (c + 0.5) * ow / dd, y + 70, (ex[c] >= 0 ? "+" : "") + ex[c].toFixed(4), { size: 12.5, mono: true, alpha: u2 }); });
+        g.text(g.W / 2, y + 112, `largest difference ${er.toExponential(1)} · written to HBM: 1 row of O (4 numbers), not 16 scores`, { size: 12, bold: true, alpha: g.seg(p, 0.8, 1), max: g.W - 24 }); } },
+  ];
+  L.flow({ title: "Watch FlashAttention stream key blocks with an online softmax", steps, height: (w) => Math.max(290, Math.min(330, w * 0.5)) });
+})();
 </script>
 </body></html>

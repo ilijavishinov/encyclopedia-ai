@@ -117,5 +117,69 @@ function draw() {
   L.readout("#ro", { "training step": `${net.t} / ${STEPS}`, "layers used on average": E.now[0].toFixed(2) + " of 6", "correct": L.pct(E.now[1]), "correct with all 6 layers (early-exit network)": curves ? L.pct(curves.fixed[LY - 1][1]) : "–", "circled point": mod ? `${L.sum(one.map((s) => s.on[0]))} layers` : `exit after layer ${ex + 1}` });
 }
 net = nets.exit = fresh("exit"); train(net, STEPS); evaluate(); draw();
+// ---- mechanism flow: early exit on the lab's trained network, then a 12.5%-seat MoD network (trained lazily, in chunks) ----
+(() => {
+  const TX = T, TAU = 0.9, conf = (st, l, i) => Math.max(st[l].p[i], 1 - st[l].p[i]), ex = L.range(NT).map((i) => exitAt(TX, i, TAU));
+  const easy = L.range(NT).filter((i) => ex[i] === 0).sort((a, b) => conf(TX, 0, b) - conf(TX, 0, a))[0], hard = L.range(NT).filter((i) => ex[i] === Math.max(...ex))[0];
+  const avgL = L.mean(ex) + 1, accE = L.mean(test.y.map((y, i) => ((TX[ex[i]].p[i] > 0.5 ? 1 : 0) === y ? 1 : 0)));
+  const MD = fresh("0.125"), GRP = test.X.slice(0, S), GY = test.y.slice(0, S); let MS = null, busy = false, api = null;
+  const chunk = () => { train(MD, 200); if (MD.t >= STEPS) { MS = forward(MD, GRP, L.Random(3)); busy = false; } else setTimeout(chunk, 0); if (api) api.redraw(); };
+  const start = () => { if (busy || MS) return; busy = true; setTimeout(chunk, 0); };
+  const prog = (g) => { g.text(g.W / 2, g.H / 2 - 16, `training a Mixture-of-Depths network (12.5% seats) … ${MD.t} / ${STEPS} steps`, { size: 13, bold: true, max: g.W - 20 });
+    g.box(g.W * 0.25, g.H / 2, g.W * 0.5, 12, { fill: "surface", stroke: "axis", r: 6 }); g.box(g.W * 0.25, g.H / 2, Math.max(4, g.W * 0.5 * MD.t / STEPS), 12, { tone: "s1", r: 6 }); if (!busy && !MS) start(); };
+  const spiral = (g, x0, y0, sz, mark = []) => { const X = (v) => x0 + sz * (v + 1.1) / 2.2, Y = (v) => y0 + sz * (1.1 - v) / 2.2; g.box(x0, y0, sz, sz, { fill: "surface", stroke: "grid", r: 4, lw: 1 });
+    for (let i = 0; i < 260; i++) g.dot(X(test.X[i][0]), Y(test.X[i][1]), 2, { tone: test.y[i] ? "s2" : "s3", alpha: 0.7 });
+    mark.forEach(([i, lab]) => { g.ring(X(test.X[i][0]), Y(test.X[i][1]), 8, { tone: "ink", lw: 2 }); g.text(X(test.X[i][0]) + 11, Y(test.X[i][1]) - 9, lab, { size: 11.5, bold: true, align: "left" }); }); };
+  const layers = (g, x0, y0, w, h, { heads = false, hl = -1 } = {}) => { const lh = (h - 10) / LY; for (let l = 0; l < LY; l++) { const y = y0 + h - (l + 1) * lh;
+      g.box(x0, y + 3, w * 0.55, lh - 6, { tone: l === hl ? "s1" : null, text: `layer ${l + 1}`, size: 11.5, r: 5 });
+      if (heads) { g.box(x0 + w * 0.68, y + 5, w * 0.32, lh - 10, { tone: "s4", text: `head ${l + 1}`, size: 10.5, r: 5 }); g.arrow(x0 + w * 0.56, y + lh / 2, x0 + w * 0.67, y + lh / 2, { head: 5 }); } } };
+  const steps = [
+    { how: 0, title: "The residual stream makes skipping safe", dur: 3.5,
+      text: "Every layer only adds to the token: $x\\leftarrow x+f(x)$. If a layer is left out, the token simply carries on unchanged, and the next layer still gets a sensible vector. Both methods below build on this.",
+      draw(g, p) { const x0 = 40, w = Math.min(320, g.W * 0.45), h = g.H - 40; layers(g, x0 + 40, 20, w, h);
+        const u = g.seg(p, 0.1, 0.9), [tx, ty] = g.along([[x0 + 10, g.H - 10], [x0 + 10, 10]], u); g.line([[x0 + 10, g.H - 10], [x0 + 10, 10]], { color: "s1", lw: 3, alpha: 0.6 }); g.dot(tx, ty, 7, { tone: "s1" });
+        g.text(x0 + 10, g.H - 4, "token", { size: 11, color: "ink2", base: "bottom" });
+        const rx = x0 + 70 + w; g.wrap(rx, 40, "residual stream: the token's vector runs past every layer", g.W - rx - 12, { size: 12.5, bold: true }); g.wrap(rx, 100, "each layer reads it and adds f(x)", g.W - rx - 12, { size: 12.5, alpha: g.seg(p, 0.3, 0.6) }); g.wrap(rx, 140, "skipped layer: nothing added, nothing broken", g.W - rx - 12, { size: 12.5, alpha: g.seg(p, 0.6, 0.9) }); } },
+    { how: 1, title: "Early exit: a head behind every layer", dur: 3,
+      text: "Each of the 6 layers gets its own small output head that predicts the class (the spiral arm). In training the losses of all 6 heads are averaged, so every head learns to answer as well as it can at its depth.",
+      draw(g, p) { const w = Math.min(360, g.W * 0.55); layers(g, 30, 14, w, g.H - 30, { heads: true }); g.wrap(50 + w, 50, "loss = mean of the 6 heads' losses", g.W - w - 62, { size: 12.5, bold: true, alpha: g.seg(p, 0.4, 0.8) }); } },
+    { how: 2, title: "Stop at the first confident head", dur: 4.5,
+      text: `While running, a point stops at the first head whose confidence reaches 0.90. The easy point, far inside an arm, stops after layer 1. The hard one, near a border, needs ${ex[hard] + 1}. Over 800 test points this lab network uses ${avgL.toFixed(2)} of 6 layers on average and gets ${(100 * accE).toFixed(1)}% right.`,
+      draw(g, p) { const sz = Math.min(g.H - 30, g.W * 0.4); spiral(g, 12, 16, sz, [[easy, "easy"], [hard, "hard"]]);
+        const x0 = sz + 40, w = g.W - x0 - 16, bh = g.H - 70, bw = w / 2 - 14;
+        [[easy, "easy"], [hard, "hard"]].forEach(([i, nm], c) => { const bx = x0 + c * (bw + 28), stop = ex[i], u = g.seg(p, 0.1 + 0.4 * c, 0.5 + 0.4 * c), Y = (v) => 30 + bh * (1 - (v - 0.5) / 0.5);
+          g.text(bx + bw / 2, 16, `${nm} point`, { size: 12, bold: true }); g.line([[bx, Y(TAU)], [bx + bw, Y(TAU)]], { color: "s2", dash: [5, 4], lw: 2 });
+          for (let l = 0; l < LY; l++) { const v = conf(TX, l, i), k = Math.floor(u * LY), on = l <= Math.min(stop, k), cw = bw / LY; if (l > k) continue;
+            g.box(bx + l * cw + 2, Y(v), cw - 4, Math.max(2, Y(0.5) - Y(v)), { tone: on ? "s1" : null, alpha: on ? 1 : 0.35, r: 2, lw: 1 }); g.text(bx + (l + 0.5) * cw, Y(0.5) + 10, l + 1, { size: 10.5, color: "ink2" }); }
+          if (u >= 1) g.text(bx + bw / 2, Y(0.5) + 26, `stops after layer ${stop + 1}`, { size: 11.5, bold: true }); });
+        g.text(x0 - 4, 30 + bh * 0.2 - 8, "0.90", { size: 10.5, color: "s2", align: "right" }); } },
+    { how: 3, title: "Mixture of Depths: 2 seats for 16 tokens", dur: 4.5,
+      text: "Now a second network, trained with Mixture of Depths and 12.5% seats. Before layer 2 the router scores each of 16 tokens. Only the 2 best get a seat and pass through the layer; the other 14 walk past it on the residual stream.",
+      draw(g, p) { if (!MS) return prog(g); const sc = Array.from(MS[1].sc), on = MS[1].on, x0 = 40, cw = (g.W - x0 - 16) / S, bh = g.H * 0.45, y0 = 36;
+        g.text(x0 - 6, y0 + bh / 2, "score", { size: 11, align: "right", color: "ink2" });
+        for (let i = 0; i < S; i++) { const u = g.seg(p, 0.05 + 0.4 * i / S, 0.2 + 0.4 * i / S), h = bh * sc[i] * u, sel2 = on[i] && p > 0.6, x = x0 + i * cw;
+          g.box(x + cw * 0.18, y0 + bh - h, cw * 0.64, Math.max(1, h), { tone: sel2 ? "s1" : null, r: 2, lw: 1 }); g.text(x + cw / 2, y0 + bh + 10, sc[i].toFixed(2), { size: 10, mono: true, alpha: u });
+          g.dot(x + cw / 2, y0 + bh + 30, 7, { tone: GY[i] ? "s2" : "s3" });
+          const ly = y0 + bh + 64; if (sel2) g.arrow(x + cw / 2, y0 + bh + 40, x + cw / 2, ly - 2, { p: g.seg(p, 0.6, 0.85), color: "s1", lw: 2 }); }
+        g.box(x0, y0 + bh + 64, g.W - x0 - 16, 30, { tone: "s1", text: "layer 2: only the 2 seated tokens are computed", size: 12, alpha: g.seg(p, 0.6, 0.85) }); } },
+    { how: 3, title: "Which token goes through which layer", dur: 4,
+      text: "The same 16 tokens through all 6 layers of the MoD network. Layer 1 has no router here; after it, every layer has exactly 2 filled cells. Rows have gaps: a token can skip a layer and be picked again later.",
+      draw(g, p) { if (!MS) return prog(g); const x0 = 70, cw = (g.W - x0 - 20) / LY, rh = (g.H - 40) / S;
+        for (let l = 0; l < LY; l++) { g.text(x0 + (l + 0.5) * cw, 14, `layer ${l + 1}`, { size: 11, color: "ink2" }); const u = g.seg(p, l / LY * 0.8, (l + 1) / LY * 0.8);
+          for (let i = 0; i < S; i++) g.box(x0 + l * cw + 3, 26 + i * rh + 1, cw - 6, rh - 2, { tone: MS[l].on[i] && u > 0.5 ? "s1" : null, alpha: MS[l].on[i] ? Math.max(0.25, u) : 0.25, r: 2, lw: 0.5 }); }
+        for (let i = 0; i < S; i++) g.text(x0 - 8, 26 + (i + 0.5) * rh, `token ${i + 1}`, { size: 10.5, align: "right", color: "ink2" }); } },
+    { how: 4, title: "The score also scales the layer's output", dur: 4,
+      text: "A seated token gets $x\\leftarrow x+g\\,f(x)$ with $g=2\\sigma(s)$ from its router score $s$. Because $g$ sits inside the computation, the loss sends a gradient to the router: if a token's update helped, its score goes up next time.",
+      draw(g, p) { if (!MS) return prog(g); const seat = L.range(S).filter((i) => MS[1].on[i]), w = (g.W - 60) / 2;
+        seat.forEach((i, c) => { const x = 20 + c * (w + 20), gt = MS[1].gate[i], u = g.seg(p, 0.15 + 0.3 * c, 0.5 + 0.3 * c);
+          g.text(x + w / 2, 20, `token ${i + 1}, layer 2`, { size: 12.5, bold: true });
+          g.box(x, 40, w, 34, { fill: "surface", stroke: "axis", text: `router score s → g = 2σ(s) = ${gt.toFixed(2)}`, size: 12, alpha: u });
+          g.box(x, 90, w, 34, { tone: "s1", text: `x ← x + ${gt.toFixed(2)} · f(x)`, size: 13, alpha: u }); });
+        const u = g.seg(p, 0.8, 1); g.arrow(g.W / 2, 200, g.W / 2, 132, { p: u, color: "s2", lw: 2 }); g.text(g.W / 2, 214, "gradient of the loss reaches the router through g", { size: 12, color: "s2", alpha: u, max: g.W - 20 }); } },
+  ];
+  api = L.flow({ title: "Watch tokens leave early or skip layers", steps, height: (w) => Math.max(300, Math.min(340, w * 0.5)) });
+  if (/flow=/.test(location.hash)) { train(MD, STEPS); MS = forward(MD, GRP, L.Random(3)); api.redraw(); }
+  api.section.addEventListener("flowstep", start); api.section.querySelector(".flow-play").addEventListener("click", start);
+})();
 </script>
 </body></html>

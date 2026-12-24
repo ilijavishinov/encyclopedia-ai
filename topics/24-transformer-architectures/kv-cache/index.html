@@ -86,5 +86,56 @@ function draw() {
   L.readout("#ro", { "KV cache @ context": L.fmt(GB(bytes(g, ctx)), 2) + " GB", "per token": L.fmt(bytes(g, 1) / ui.v.B / 1024, 1) + " KB", "vs MHA": L.fmt(h / g, 1) + "× smaller", "query heads per K/V head": L.fmt(hpg, 2), "model weights (FP16)": wP ? wP * 2 + " GB" : "—", "token-passes so far: recompute vs cached": `${L.sum(L.range(T - 3).map((t) => 4 + t))} vs ${T}` });
 }
 draw();
+// ---- mechanism flow: prefill, then decode steps that append to the cache (own toy: one head, vectors of length 2) ----
+(() => {
+  const W = ["The", "cat", "sat", "on", "the", "mat", "."], NP = 4, r1 = (x) => Math.round(x * 10) / 10; let Kc, Vc, Qc;
+  for (let sd = 11; sd < 300; sd++) { const R = L.Random(sd); Kc = W.map(() => [r1(R.n()), r1(R.n())]); Vc = W.map(() => [r1(R.n()), r1(R.n())]); Qc = W.map(() => [r1(1.6 * R.n()), r1(1.6 * R.n())]);
+    const w = L.softmax(L.range(NP + 1).map((j) => L.dot(Qc[NP], Kc[j]) / Math.SQRT2)); if (Math.max(...w) > 0.5 && Math.max(...w) < 0.75) break; }
+  const att = (t) => { const s = L.range(t + 1).map((j) => L.dot(Qc[t], Kc[j]) / Math.SQRT2), w = L.softmax(s); return { s, w, o: [0, 1].map((c) => L.sum(w.map((x, j) => x * Vc[j][c]))) }; };
+  const A4 = att(NP), fv = (v) => `${v[0].toFixed(1)}, ${v[1].toFixed(1)}`;
+  const perTok = 2 * 80 * 8 * 128 * 2, ctx = 2 ** 17, gb = (b) => (b / 1e9).toFixed(0);
+  const lay = (g) => { const x0 = 64, cw = Math.min(88, (g.W - x0 - 12) / W.length); return { x0, cw, ty: 24, ky: 62, vy: 98, ch: 30, wy: 150, wh: 48 }; };
+  function grid(g, Lq, n, { fresh = -1, u = 1, dimTok = -1 } = {}) {
+    g.text(Lq.x0 - 8, Lq.ky + Lq.ch / 2, "K", { size: 13, bold: true, align: "right" }); g.text(Lq.x0 - 8, Lq.vy + Lq.ch / 2, "V", { size: 13, bold: true, align: "right" });
+    W.forEach((t, j) => { const x = Lq.x0 + j * Lq.cw, gen = j >= NP; g.box(x + 3, Lq.ty - 13, Lq.cw - 6, 26, { tone: gen ? "s2" : null, text: t, size: 12.5, alpha: j < n || j === dimTok ? 1 : 0.25, r: 5 });
+      if (j < n) { const a = j === fresh ? u : 1; g.box(x + 3, Lq.ky, Lq.cw - 6, Lq.ch, { tone: "s1", text: fv(Kc[j]), size: 11, alpha: a, bold: false, glow: j === fresh ? 1 - u * 0.5 : 0, r: 4 });
+        g.box(x + 3, Lq.vy, Lq.cw - 6, Lq.ch, { tone: "s3", text: fv(Vc[j]), size: 11, alpha: a, bold: false, glow: j === fresh ? 1 - u * 0.5 : 0, r: 4 }); } });
+    g.text(g.W - 12, Lq.vy + Lq.ch + 16, `cache: ${n} tokens`, { size: 11.5, align: "right", color: "ink2", bold: true });
+  }
+  function attend(g, Lq, t, p) { const { w, o } = att(t), u1 = g.seg(p, 0.1, 0.45), u2 = g.seg(p, 0.5, 0.8), u3 = g.seg(p, 0.8, 1);
+    g.text(Lq.x0 - 8, Lq.wy + Lq.wh / 2, "weight", { size: 11, align: "right", color: "ink2" });
+    w.forEach((x, j) => { const cx = Lq.x0 + (j + 0.5) * Lq.cw, h = Lq.wh * x * u1; g.box(cx - Lq.cw * 0.25, Lq.wy + Lq.wh - h, Lq.cw * 0.5, Math.max(1, h), { tone: "s2", r: 3 }); g.text(cx, Lq.wy + Lq.wh + 10, x.toFixed(2), { size: 10.5, mono: true, alpha: u1 });
+      g.arrow(cx, Lq.vy + Lq.ch + 2, g.W / 2, Lq.wy + Lq.wh + 40, { p: u2, alpha: 0.15 + 0.6 * x, lw: 1 + 2 * x, head: 4 }); });
+    g.box(g.W / 2 - 110, Lq.wy + Lq.wh + 42, 220, 28, { tone: "s2", text: `output = Σ w·v = (${fv(o)})`, size: 12, alpha: u3, r: 6 }); }
+  const steps = [
+    { how: 0, title: "Prefill: the prompt in one parallel pass", dur: 3.5,
+      text: `The 4 prompt tokens go through the layer together. Each one gets a key and a value, and both are stored in the cache. (Toy: one head, vectors of length 2 instead of 128; a real model does this in every layer and every K/V head.)`,
+      draw(g, p) { const Lq = lay(g); grid(g, Lq, Math.min(NP, Math.floor(g.seg(p, 0.1, 0.7) * NP) + 1)); } },
+    { how: 1, title: "Decode: only the new token is computed", dur: 3.5,
+      text: `The model has produced "the". Only for this one token are $\\mathbf q$, $\\mathbf k$ and $\\mathbf v$ computed: $\\mathbf q=(${fv(Qc[NP])})$. Its key and value are appended; the 4 older columns are reused as they are.`,
+      draw(g, p) { const Lq = lay(g); grid(g, Lq, NP + 1, { fresh: NP, u: g.seg(p, 0.3, 0.8) });
+        const x = Lq.x0 + (NP + 0.5) * Lq.cw; g.box(x - 50, Lq.wy, 100, 28, { tone: "s2", text: `q = (${fv(Qc[NP])})`, size: 11.5, alpha: g.seg(p, 0.1, 0.3), r: 6 }); } },
+    { how: 1, title: "Attend over the whole cache", dur: 4.5,
+      text: `The new query is compared with all 5 cached keys, $q\\cdot k_j/\\sqrt d$, and softmax gives the weights below. The output is the weighted sum of the cached values, $(${fv(A4.o)})$. Then it goes on to the next layer and finally picks the next token.`,
+      draw(g, p) { const Lq = lay(g); grid(g, Lq, NP + 1); attend(g, Lq, NP, p); } },
+    { how: 2, title: "Next steps: the cache keeps growing", dur: 5,
+      text: "Steps for \"mat\" and \".\" work the same way: compute one token, append one column, read every column. So each step reads more memory than the last. Without the cache, step 7 would recompute keys and values for all 7 tokens: 4 + 5 + 6 + 7 = 22 token passes instead of 4 + 1 + 1 + 1 = 7.",
+      draw(g, p) { const Lq = lay(g), k = p < 0.5 ? NP + 2 : NP + 3, u = g.seg(p, p < 0.5 ? 0 : 0.5, p < 0.5 ? 0.3 : 0.8); grid(g, Lq, k, { fresh: k - 1, u });
+        const y = Lq.wy + 6, bw = 34; [NP + 1, NP + 2, NP + 3].forEach((n, i) => { if (n > k) return; const x = Lq.x0 + i * (bw + 50);
+          g.box(x, y + 60 - n * 7, bw, n * 7, { tone: "s1", r: 3 }); g.text(x + bw / 2, y + 72, `step ${i + 1}`, { size: 10.5, color: "ink2" }); g.text(x + bw / 2, y + 52 - n * 7, `${n} read`, { size: 10.5, bold: true }); });
+        g.text(Lq.x0 + 3 * (bw + 50) + 10, y + 30, "cache columns read per decode step", { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 3, title: "GQA: query heads share K/V heads", dur: 4.5,
+      text: `The Llama-3-70B-like preset has 64 query heads but only 8 K/V heads, so 8 query heads share each cached key and value. Per token that is ${(perTok / 1024).toFixed(0)} KB over 80 layers; at 131,072 tokens about ${gb(perTok * ctx)} GB instead of ${gb(perTok * 8 * ctx)} GB with one K/V head per query head (MHA).`,
+      draw(g, p) { const cols = ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"], nq = 16, ng = 2, hw = (g.W - 40) / 2, u = g.seg(p, 0.2, 0.7);
+        [["MHA: 16 query heads, 16 K/V heads", 16], ["GQA: 16 query heads, 2 K/V heads", ng]].forEach(([tt, kv], c) => { const x0 = 16 + c * (hw + 8), al = c ? u : 1;
+          g.text(x0 + hw / 2, 18, tt, { size: 12, bold: true, alpha: al, max: hw });
+          const qw = (hw - 10) / nq; for (let q = 0; q < nq; q++) { const grp = Math.floor(q / (nq / kv)); g.box(x0 + 5 + q * qw, 40, qw - 3, 26, { tone: cols[grp % 8], text: "q", size: 10.5, alpha: al, r: 3 }); }
+          const kw = (hw - 10) / kv; for (let k = 0; k < kv; k++) { g.box(x0 + 5 + k * kw, 120, kw - 3, 44, { tone: cols[k % 8], text: kv > 4 ? "" : "K,V", size: 11, alpha: al, r: 3 });
+            for (let q = k * (nq / kv); q < (k + 1) * (nq / kv); q++) g.line([[x0 + 5 + (q + 0.5) * qw, 68], [x0 + 5 + (k + 0.5) * kw, 118]], { color: cols[k % 8], lw: 1, alpha: 0.6 * al }); }
+          g.text(x0 + hw / 2, 184, `cache per token: ${kv} K/V heads`, { size: 11.5, alpha: al, color: "ink2" }); });
+        g.text(g.W / 2, 214, `${16 / ng}× smaller cache, the same number of query heads`, { size: 12.5, bold: true, alpha: g.seg(p, 0.75, 1) }); } },
+  ];
+  L.flow({ title: "Watch the KV cache fill up during generation", steps, height: (w) => Math.max(270, Math.min(300, w * 0.45)) });
+})();
 </script>
 </body></html>
