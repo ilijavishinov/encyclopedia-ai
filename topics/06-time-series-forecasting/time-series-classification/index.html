@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Time-series classification: ROCKET &amp; shapelets</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="time-series-classification" data-noterms="PPV">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Forecasting asks "what comes next?". Classification asks "what is this whole recording?": is this heartbeat trace normal or arrhythmic, is this accelerometer trace walking or climbing stairs, is this engine vibration healthy? Often the answer hides in a short pattern that can appear anywhere in the series, buried in drift and noise. Comparing two series point by point fails when the pattern sits at different times.</p>
+  <p>ROCKET's trick is to look at a series through thousands of random little windows of different widths. Each random filter lights up wherever the series resembles it; we keep only how strongly it lit up (its maximum) and how often (the share of positive outputs), not where. Most random filters are useless, a few happen to respond to the class's pattern, and a plain linear classifier learns which ones. It is like describing a song by asking a thousand random "does it contain something like this?" questions and letting a simple vote decide the genre.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Each training example is a whole series with one label; the classes differ by a pattern whose position, size and surroundings vary.</li>
+    <li>ROCKET draws thousands of random convolution kernels (random length, weights, bias and dilation, the spacing between taps) and slides each one along the series.</li>
+    <li>Each kernel's output series is reduced to two numbers: its maximum and the proportion of positive values (PPV). Positions are forgotten, so the features do not care where a pattern occurs.</li>
+    <li>A linear classifier (ridge regression) on these features learns which kernels' responses separate the classes.</li>
+    <li>Two classic alternatives: a shapelet is a short piece of a training series whose best-match distance to a new series separates the classes; the long-standing baseline is the nearest neighbour under dynamic time warping.</li>
+  </ol>
+</div>
+<h2>Nearest neighbour with DTW (2000s) → shapelets (2009) → ROCKET (2020) → MiniRocket and HIVE-COTE 2 (2021)</h2>
+<p>For years the baseline that was hard to beat was surprisingly simple: label a new series like its nearest training series, measured with <a href="../../06-time-series-forecasting/dynamic-time-warping/index.html">dynamic time warping</a>, which lets the two series stretch locally to line up. The UCR archive of benchmark datasets, collected by <r-n n="Eamonn Keogh">a researcher</r-n> and colleagues from 2002 onwards (128 datasets since 2018), made methods comparable. In 2009 <r-n n="Lexiang Ye and Eamonn Keogh">researchers</r-n> introduced <b>shapelets</b>: instead of comparing whole series, find the subsequence that is most typical of one class, and classify by how closely a series contains it. Shapelets are interpretable (you can look at the piece that decides) but slow to search for. Ensembles such as HIVE-COTE (2016 onwards) combined distance, shapelet, interval, dictionary and spectral classifiers and were the most accurate, at great computational cost. <r-n n="Angus Dempster, François Petitjean and Geoffrey Webb">Researchers</r-n> showed in 2020 that <b>ROCKET</b>, ten thousand random kernels and a linear classifier, matched the accuracy of the best methods on the UCR archive while training in minutes instead of days. Its successors MiniRocket (2021, almost deterministic and faster) and MultiRocket (2022, more summary statistics) are now standard first choices, and ROCKET features also serve as the fast component inside HIVE-COTE 2.</p>
+<h3>A random dilated kernel</h3>
+$$z_i=b+\sum_{j=0}^{\ell-1} w_j\,x_{\,i+j\cdot d},\qquad w_j\sim\mathcal N(0,1)\ \text{then centred},\quad b\sim U(-1,1),\quad d=\big\lfloor 2^{u}\big\rfloor,\ u\sim U\!\big(0,\log_2\tfrac{T-1}{\ell-1}\big)$$
+<span class="fx"><b>In words:</b> the output at position $i$ is a weighted sum of $\ell$ input values that are $d$ steps apart, plus a bias. The dilation $d$ is drawn on a logarithmic scale, so some kernels look at neighbouring points (fine detail) and others span most of the series (slow shapes) with the same few weights. The weights are random and never trained. Lengths are 7, 9 or 11, and half of the kernels pad the series with zeros so that they can respond at the edges. The same operation, with learned weights, is the core of a <a href="../../18-neural-networks/cnn/index.html">convolutional network</a>; ROCKET is like one wide random layer with a trained linear read-out, the same idea as <a href="../../11-classical-machine-learning/random-fourier-features/index.html">random features</a> and <a href="../../18-neural-networks/echo-state-networks/index.html">echo state networks</a>.<span class="sym">$x$ — the series of length $T$; $\ell$ — kernel length; $w$ — weights; $b$ — bias; $d$ — dilation; $z$ — the output series</span></span>
+<h3>Two features per kernel</h3>
+$$\mathrm{max}=\max_i z_i,\qquad \mathrm{PPV}=\frac{1}{n}\sum_{i=1}^{n}\mathbb 1[z_i>0]$$
+<span class="fx"><b>In words:</b> the maximum says how well the best-matching stretch of the series fits the kernel; PPV says what fraction of the series the kernel responds to at all, relative to the bias. Both ignore where the response happened, which is what makes the features robust to a pattern that moves. MiniRocket later kept only PPV, which carries most of the information. With $K$ kernels each series becomes a vector of $2K$ numbers.<span class="sym">$z_i$ — output at position $i$; $n$ — number of output positions</span></span>
+<h3>The classifier: ridge regression</h3>
+$$\hat{\mathbf w}=\arg\min_{\mathbf w}\ \sum_{m=1}^{N}\big(y_m-\mathbf w^\top \mathbf f_m\big)^2+\lambda\lVert\mathbf w\rVert^2,\qquad \text{class}=\operatorname{sign}\big(\hat{\mathbf w}^\top\mathbf f\big)$$
+<span class="fx"><b>In words:</b> fit a linear function of the standardised features to labels $\pm1$, with a penalty that keeps the weights small. With many more features than training series this is solved cheaply in its dual form (an $N\times N$ system), and the penalty $\lambda$ is chosen by leave-one-out error, which ridge gives almost for free. For large datasets a logistic regression trained by gradient descent is used instead. The weights also say which kernels matter: the lab shows the response of the kernel with the largest weights.<span class="sym">$\mathbf f_m$ — the $2K$ features of training series $m$; $y_m=\pm1$ — its class; $\lambda$ — ridge penalty</span></span>
+<h3>Shapelets</h3>
+$$\mathrm{dist}(S,x)=\min_{i}\ \sum_{j=0}^{L-1}\big(\tilde x_{i+j}-\tilde S_j\big)^2,\qquad \text{class}=\begin{cases}A & \mathrm{dist}(S,x)&lt;\theta\\ B&\text{otherwise}\end{cases}$$
+<span class="fx"><b>In words:</b> slide the candidate piece $S$ over the series, compute the squared distance at each position after removing both windows' means (so a shift in level does not matter), and keep the best match. A good shapelet has small distances for one class and large ones for the other, so one threshold splits them. The search tries many candidate pieces from the training series and keeps the one with the best split; the lab tries 280 candidates of length 12 and uses the single best one. Practical shapelet methods keep many shapelets and feed their distances to a classifier (the shapelet transform).<span class="sym">$S$ — shapelet of length $L$; $\tilde{\ }$ — window with its mean removed; $\theta$ — threshold</span></span>
+<h2>Choosing a method</h2>
+<ul>
+  <li><b>Start with a ROCKET-family model</b> (MiniRocket in sktime or aeon): fast, accurate on most benchmarks, almost no tuning. Its features are hard to interpret one by one.</li>
+  <li><b>1-NN with Euclidean distance</b> is fine when the series are aligned (events at the same time, such as segmented heartbeats). <b>1-NN DTW</b> handles local speed differences, but not a pattern that can sit anywhere, and its cost grows with the square of the length.</li>
+  <li><b>Shapelets</b> when you need to show a domain expert which piece of the signal decides. They are slow to search and fragile if the pattern varies in shape.</li>
+  <li><b>Deep networks</b> (InceptionTime, transformers) can do better on large datasets with many classes; on the typical small UCR dataset they rarely beat ROCKET.</li>
+  <li>Normalise each series if only the shape matters, keep the raw scale if the level is informative. Make sure the same subject never appears in both training and test series: many published accuracies are inflated by such leaks.</li>
+</ul>
+<p><b>About the data.</b> Everything is simulated. Each series has 64 steps: a slowly drifting background (an AR(1) process with coefficient 0.9, scaled by 0.5) plus white noise with the chosen SD. A motif of 12 steps is added at a random position (or always at step 26): one wide triangular bump of height 2.2 for class A, two narrow peaks of height 2.2 for class B. There are 60 training and 80 test series, half of each class. The DTW baseline uses a band of ±16 steps. "New data" draws new series and new kernels.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li><b>Random kernels work in numbers.</b> At the defaults ROCKET with 100 kernels classifies 96% of the test series correctly, against 73% for 1-NN DTW, 65% for 1-NN Euclidean and 90% for the best single shapelet. Slide the kernels down: 1 kernel gives 55% (a coin toss), 10 kernels 79%; 500 kernels give 99%. Over 5 data sets ("New data") 500 kernels reach 94–99%, DTW 68–79%.</li>
+  <li><b>Which kernels fire.</b> The middle plot shows one kernel's response on one test series. With 100 kernels, the kernels ranked 2 to 5 by classifier weight have their maximum (dot) inside the motif in 48 to 62 of the 80 test series; step through the test series and watch the peak follow the motif as it moves. The top-ranked kernel (dilation 4, spanning 33 steps) peaks there in only 19 of 80, no more often than chance: its weight comes from what its PPV and maximum say about the shape of the whole series, not from locating the motif. Random features are useful as a crowd, not one by one.</li>
+  <li><b>Fix the position.</b> Choose "always in the same place": now plain Euclidean 1-NN gets 99% (98–100% over 5 data sets), about as good as ROCKET (98% with 100 kernels). Point-by-point comparison only fails because the pattern moves.</li>
+  <li><b>Noise.</b> At noise 0.2 the patterns are clear and DTW reaches 99%. At noise 1.0 every method struggles: ROCKET with 500 kernels gets 68%, DTW 60%, the shapelet 53%. With a fixed position and noise 1.0, Euclidean 1-NN (89%) beats ROCKET (80%): when you know where to look, averaging over the exact positions uses the information best.</li>
+</ul></div>
+<div class="refs">References: <r-n n="L. Ye & E. Keogh">researchers</r-n>, "Time series shapelets: a new primitive for data mining" (KDD 2009); <r-n n="A. Bagnall, J. Lines, A. Bostrom, J. Large & E. Keogh">researchers</r-n>, "The great time series classification bake off", <i>Data Mining and Knowledge Discovery</i> 31 (2017); <r-n n="H. A. Dau et al.">researchers</r-n>, "The UCR time series archive", <i>IEEE/CAA Journal of Automatica Sinica</i> 6 (2019); <r-n n="A. Dempster, F. Petitjean & G. I. Webb">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1910.13051" target="_blank" rel="noopener">ROCKET: exceptionally fast and accurate time series classification using random convolutional kernels</a>", <i>Data Mining and Knowledge Discovery</i> 34 (2020); <r-n n="A. Dempster, D. F. Schmidt & G. I. Webb">researchers</r-n>, "MiniRocket: a very fast (almost) deterministic transform for time series classification" (KDD 2021); <r-n n="M. Middlehurst et al.">researchers</r-n>, "HIVE-COTE 2.0: a new meta ensemble for time series classification", <i>Machine Learning</i> 110 (2021).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c3"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- toy data: two classes of length-80 series that differ only by a hidden motif ----
+const TL = 64, NTR = 60, NTE = 80, ML = 12, KMAX = 500, KLIST = [1, 2, 5, 10, 20, 50, 100, 200, 500], WIN = 16;
+let seed = 1, D = null, F = null, RES = null;
+const ui = L.controls("#ctl", {
+  noise: { label: "noise SD", min: 0.1, max: 1.5, step: 0.05, value: 0.5 },
+  pos: { type: "select", label: "where the motif sits", value: "any", options: { any: "anywhere (random position)", fixed: "always in the same place" } },
+  k: { label: "random kernels", min: 0, max: KLIST.length - 1, step: 1, value: 6, fmt: (i) => KLIST[i] },
+  ex: { label: "test series shown", min: 1, max: NTE, step: 1, value: 1 },
+  rk: { label: "kernel shown (rank by classifier weight)", min: 1, max: 10, step: 1, value: 1 },
+  btns: { type: "buttons", items: [{ label: "New data", primary: true, onClick: () => { seed++; init(); draw(); } }] },
+}, (key) => { if (key === "noise" || key === "pos") init(); else if (key === "k") fit(); draw(); });
+
+const motif = (c, j) => (c === 0 ? 2.2 * (1 - Math.abs(j - 5.5) / 6)              // class A: one wide bump
+  : 2.2 * Math.max(0, 1 - Math.abs(j - 2) / 2.2) + 2.2 * Math.max(0, 1 - Math.abs(j - 9) / 2.2));   // class B: two narrow peaks
+function series(R, c, v) {
+  const x = new Float64Array(TL), at = v.pos === "fixed" ? 26 : R.int(TL - ML + 1); let ar = 0;
+  for (let t = 0; t < TL; t++) { ar = 0.9 * ar + 0.3 * R.n(); x[t] = 0.5 * ar + v.noise * R.n(); }
+  for (let j = 0; j < ML; j++) x[at + j] += motif(c, j);
+  return { x, c, at };
+}
+function makeData(sd, v) {
+  const R = L.Random(sd), mk = (n) => L.range(n).map((i) => series(R, i % 2, v));
+  return { tr: mk(NTR), te: mk(NTE) };
+}
+// ROCKET kernels: random length 7/9/11, centred normal weights, bias U(-1,1), exponential dilation, padding half the time
+function kernels(sd) {
+  const R = L.Random(sd + 4242);
+  return L.range(KMAX).map(() => { const len = [7, 9, 11][R.int(3)], w = L.range(len).map(() => R.n()), m = L.mean(w);
+    const dil = Math.floor(2 ** (R.u() * Math.log2((TL - 1) / (len - 1)))), pad = R.u() < 0.5 ? ((len - 1) * dil) >> 1 : 0;
+    return { len, w: w.map((a) => a - m), b: 2 * R.u() - 1, dil, pad }; });
+}
+function conv(x, k) {   // dilated convolution, the activation series
+  const n = x.length + 2 * k.pad - (k.len - 1) * k.dil, out = new Float64Array(Math.max(0, n));
+  for (let i = 0; i < n; i++) { let s = k.b; for (let j = 0; j < k.len; j++) { const t = i - k.pad + j * k.dil; if (t >= 0 && t < x.length) s += k.w[j] * x[t]; } out[i] = s; }
+  return out;
+}
+function feats(x, k) { const a = conv(x, k); let mx = -Infinity, pos = 0; for (const v of a) { if (v > mx) mx = v; if (v > 0) pos++; } return [pos / a.length, mx]; }
+// all features, then the ridge classifier for any number of kernels from the same Gram matrices
+function featurise() {
+  const ks = kernels(seed), ftr = D.tr.map((s) => ks.map((k) => feats(s.x, k)).flat()), fte = D.te.map((s) => ks.map((k) => feats(s.x, k)).flat());
+  for (let f = 0; f < 2 * KMAX; f++) {   // standardise each feature with the training mean and SD
+    let m = 0, q = 0; ftr.forEach((r) => { m += r[f]; }); m /= NTR; ftr.forEach((r) => { q += (r[f] - m) ** 2; }); const sd = Math.sqrt(q / NTR) || 1;
+    ftr.forEach((r) => { r[f] = (r[f] - m) / sd; }); fte.forEach((r) => { r[f] = (r[f] - m) / sd; });
+  }
+  return { ks, ftr, fte };
+}
+function ridge(nk) {   // dual ridge on the first nk kernels, λ by leave-one-out
+  const p = 2 * nk, y = D.tr.map((s) => (s.c ? 1 : -1)), ym = L.mean(y), yc = y.map((v) => v - ym);
+  const G = L.range(NTR).map((i) => L.range(NTR).map((j) => { let s = 0; const a = F.ftr[i], b = F.ftr[j]; for (let f = 0; f < p; f++) s += a[f] * b[f]; return s; }));
+  let best = null;
+  for (const lam of [0.01, 0.1, 1, 10, 100, 1000].map((l) => l * Math.max(1, p / 20))) {
+    const Lc = L.cholesky(G.map((r, i) => r.map((v, j) => v + (i === j ? lam : 0)))), Ai = L.range(NTR).map((i) => L.cholSolve(Lc, L.range(NTR).map((j) => (i === j ? 1 : 0))));
+    const al = L.matvec(Ai, yc), fit = L.matvec(G, al); let loo = 0;
+    for (let i = 0; i < NTR; i++) { const h = L.dot(G[i], Ai.map((r) => r[i])); const e = (yc[i] - fit[i]) / (1 - h); loo += e * e; }
+    if (!best || loo < best.loo) best = { lam, al, loo };
+  }
+  const w = L.range(p).map((f) => L.sum(best.al.map((a, i) => a * F.ftr[i][f])));   // primal weights, to see which kernels matter
+  const score = F.fte.map((r) => ym + L.dot(r.slice(0, p), w)), acc = L.mean(score.map((s, i) => ((s > 0 ? 1 : 0) === D.te[i].c ? 1 : 0)));
+  return { w, score, acc, lam: best.lam };
+}
+function dtw(a, b) {   // dynamic time warping with a Sakoe-Chiba band of ±WIN steps
+  const n = a.length; let prev = new Float64Array(n + 1).fill(Infinity), cur = new Float64Array(n + 1).fill(Infinity); prev[0] = 0;
+  for (let i = 1; i <= n; i++) { const lo = Math.max(1, i - WIN), hi = Math.min(n, i + WIN); cur[lo - 1] = Infinity;
+    for (let j = lo; j <= hi; j++) { const d = (a[i - 1] - b[j - 1]) ** 2, p = prev[j], q = cur[j - 1], r = prev[j - 1]; cur[j] = d + (p < q ? (p < r ? p : r) : (q < r ? q : r)); }
+    if (hi < n) cur[hi + 1] = Infinity; const t = prev; prev = cur; cur = t; }
+  return prev[n];
+}
+function nn1(dist) { return L.mean(D.te.map((s) => { let bi = 0, bd = Infinity; D.tr.forEach((t, i) => { const d = dist(s.x, t.x); if (d < bd) { bd = d; bi = i; } }); return D.tr[bi].c === s.c ? 1 : 0; })); }
+const eucl = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += (a[i] - b[i]) ** 2; return s; };
+function subDist(x, c) {   // smallest distance between candidate c and any window of x, both mean-centred
+  const m = c.length, cm = L.mean(c); let best = Infinity, bi = 0;
+  for (let i = 0; i + m <= x.length; i++) { let s = 0; for (let j = 0; j < m; j++) s += x[i + j]; s /= m; let d = 0;
+    for (let j = 0; j < m && d < best; j++) d += (x[i + j] - s - (c[j] - cm)) ** 2; if (d < best) { best = d; bi = i; } }
+  return [best, bi];
+}
+function shapelet() {   // best single shapelet + threshold, candidates from 20 training series
+  let best = null;
+  for (let s = 0; s < 20; s++) for (let i = 0; i + ML <= TL; i += 4) {
+    const c = Array.from(D.tr[s].x.slice(i, i + ML)), ds = D.tr.map((t) => subDist(t.x, c)[0]), ord = L.range(NTR).sort((a, b) => ds[a] - ds[b]);
+    let n1 = 0; for (let r = 0; r < NTR - 1; r++) { n1 += D.tr[ord[r]].c; const below = r + 1, n0 = below - n1;
+      const okA = n0 + (NTR / 2 - n1), okB = n1 + (NTR / 2 - n0), acc = Math.max(okA, okB) / NTR;   // nearest class A, or nearest class B
+      if (!best || acc > best.acc) best = { c, from: s, at: i, thr: (ds[ord[r]] + ds[ord[r + 1]]) / 2, acc, lowIs: okA >= okB ? 0 : 1 }; }
+  }
+  best.test = L.mean(D.te.map((t) => ((subDist(t.x, best.c)[0] < best.thr ? best.lowIs : 1 - best.lowIs) === t.c ? 1 : 0)));
+  return best;
+}
+function init() {
+  D = makeData(seed, ui.v); F = featurise();
+  RES = { curve: KLIST.map((nk) => ridge(nk).acc), eu: nn1(eucl), dt: nn1(dtw), sh: shapelet() };
+  fit();
+}
+let RD = null;
+function fit() { RD = ridge(KLIST[ui.v.k]); }
+
+const P1 = new L.Plot("#c", { height: 210, xlim: [0, TL - 1], ylim: [-1.6, 14.2], pad: { l: 40, b: 30 } });
+const P2 = new L.Plot("#c2", { height: 210, xlim: [0, TL - 1], ylim: [-3, 5], pad: { l: 40, b: 30 } });
+const P3 = new L.Plot("#c3", { height: 200, xlim: [0, Math.log10(500)], ylim: [0.4, 1.02], pad: { l: 46, b: 34 } });
+P1.ondraw = draw; P2.ondraw = draw; P3.ondraw = draw;
+const ts = L.range(TL);
+function draw() {
+  P1.clear().axes({ xlabel: "time", ylabel: "series (offset)", yticks: [], grid: false });
+  D.tr.slice(0, 6).forEach((s, r) => { const off = 2.5 * r; P1.rect(s.at, off - 1, s.at + ML - 1, off + 1.6, { color: L.col(s.c ? "s2" : "s1"), alpha: 0.12 });
+    P1.line(ts, Array.from(s.x, (v) => v * 0.5 + off), { color: L.col(s.c ? "s2" : "s1"), width: 1.4 }); });
+  L.legend("#leg", [{ label: "class A: one wide bump", color: L.col("s1"), kind: "line" }, { label: "class B: two narrow peaks", color: L.col("s2"), kind: "line" }, { label: "where the motif was put", color: L.col("ink2"), kind: "box" }]);
+  // the shown test series and the response of the kernel with the largest ridge weight
+  const s = D.te[ui.v.ex - 1], nk = KLIST[ui.v.k], imp = L.range(nk).map((k) => Math.abs(RD.w[2 * k]) + Math.abs(RD.w[2 * k + 1])), kb = L.range(nk).sort((a, b) => imp[b] - imp[a])[Math.min(nk, ui.v.rk) - 1], k = F.ks[kb];
+  const hits = D.te.filter((t) => { const z = conv(t.x, k), m = L.argmax(Array.from(z)) + Math.round((TL - z.length) / 2); return m >= t.at - 2 && m <= t.at + ML + 1; }).length;
+  const a = conv(s.x, k), off = Math.round((TL - a.length) / 2), am = L.argmax(Array.from(a)), sc = 1 / Math.max(1, Math.max(...Array.from(a, Math.abs)) / 3);
+  P2.clear().axes({ xlabel: "time", ylabel: "value", grid: true });
+  P2.rect(s.at, -3, s.at + ML - 1, 5, { color: L.col(s.c ? "s2" : "s1"), alpha: 0.12 });
+  P2.line(ts, Array.from(s.x), { color: L.col(s.c ? "s2" : "s1"), width: 1.6 });
+  P2.line(L.range(a.length).map((i) => i + off), Array.from(a, (v) => v * sc), { color: L.col("s7"), width: 1.6 });
+  P2.hline(0, { color: L.col("ink2"), width: 1, dash: [3, 3] });
+  P2.dot(am + off, a[am] * sc, { r: 5, color: L.col("s7") });
+  const pred = RD.score[ui.v.ex - 1] > 0 ? 1 : 0;
+  L.legend("#leg2", [{ label: `test series ${ui.v.ex} (class ${"AB"[s.c]}), predicted ${"AB"[pred]}`, color: L.col(s.c ? "s2" : "s1"), kind: "line" },
+    { label: `response of kernel ${kb + 1}, rank ${Math.min(nk, ui.v.rk)} (length ${k.len}, dilation ${k.dil}), scaled`, color: L.col("s7"), kind: "line" }, { label: "its maximum", color: L.col("s7"), kind: "dot" }]);
+  // accuracy against the number of kernels
+  const lx = (n) => Math.log10(n);
+  P3.clear().axes({ xlabel: "kernels (log)", ylabel: "test accuracy", xticks: [0, 1, 2], xfmt: (v) => String(Math.round(10 ** v)), yfmt: (v) => L.pct(v, 0), grid: true });
+  [[RES.eu, "s4", [6, 4]], [RES.dt, "s3", [2, 3]], [RES.sh.test, "s5", null]].forEach(([v, c, d]) => P3.hline(v, { color: L.col(c), width: 2, dash: d }));
+  P3.line(KLIST.map(lx), RES.curve, { color: L.col("s7"), width: 2.2 }); P3.points(KLIST.map((n, i) => [lx(n), RES.curve[i]]), { r: 3, color: L.col("s7") });
+  P3.marker(lx(nk), RD.acc, { r: 7 });
+  L.legend("#leg3", [{ label: "ROCKET (ridge on PPV + max)", color: L.col("s7"), kind: "line" }, { label: "1-NN, DTW", color: L.col("s3"), kind: "dash" }, { label: "1-NN, Euclidean", color: L.col("s4"), kind: "dash" }, { label: "best single shapelet", color: L.col("s5"), kind: "line" }]);
+  L.readout("#ro", { [`ROCKET, ${nk} kernels`]: L.pct(RD.acc, 0), "1-NN DTW": L.pct(RES.dt, 0), "1-NN Euclidean": L.pct(RES.eu, 0), "best shapelet": L.pct(RES.sh.test, 0), "features": 2 * nk, "shown kernel peaks on the motif": `${hits} of ${NTE} series` });
+}
+init(); draw();
+// ---- mechanism flow: the lab's data at load; ROCKET's most important kernel, then the best shapelet ----
+(() => {
+  const D0 = D, F0 = F, R0 = RD, SH = RES.sh, NK = KLIST[ui.v.k];
+  const A = D0.tr[0], B = D0.tr[1], imp = L.range(NK).map((k) => Math.abs(R0.w[2 * k]) + Math.abs(R0.w[2 * k + 1]));
+  const top = L.range(NK).sort((a, b) => imp[b] - imp[a]), K0 = F0.ks[top[0]];
+  const actA = conv(A.x, K0), actB = conv(B.x, K0), fA = feats(A.x, K0), fB = feats(B.x, K0);
+  const show6 = top.slice(0, 6), rawA = show6.map((k) => feats(A.x, F0.ks[k])), rawB = show6.map((k) => feats(B.x, F0.ks[k]));
+  const te = D0.te[0], zte = F0.fte[0].slice(0, 2 * NK), contrib = show6.map((k) => [zte[2 * k] * R0.w[2 * k], zte[2 * k + 1] * R0.w[2 * k + 1]]);
+  const score = R0.score[0], restC = score - L.sum(contrib.flat()) - L.mean(D0.tr.map((s) => (s.c ? 1 : -1)));
+  const profA = L.range(TL - ML + 1).map((i) => subDist(A.x.slice(i, i + ML), SH.c)[0]), profB = L.range(TL - ML + 1).map((i) => subDist(B.x.slice(i, i + ML), SH.c)[0]);
+  const mA = subDist(A.x, SH.c), mB = subDist(B.x, SH.c), f2 = (v) => v.toFixed(2), cls = (c) => (c ? "s2" : "s1");
+  // a series drawn in a box; returns coordinate helpers
+  function plot(g, s, x0, y0, w, h, { tone, hl = true, alpha = 1, upto = TL, lo = -3, hi = 4, label } = {}) {
+    const X = (t) => x0 + (t / (TL - 1)) * w, Y = (v) => y0 + h - ((L.clamp(v, lo, hi) - lo) / (hi - lo)) * h;
+    g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1, alpha });
+    if (hl) { g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = g.a(tone, 0.13); g.ctx.fillRect(X(s.at), y0 + 1, X(s.at + ML - 1) - X(s.at), h - 2); g.ctx.restore(); }
+    g.line(L.range(Math.max(2, Math.round(upto))).map((t) => [X(t), Y(s.x[t])]), { color: tone, lw: 1.6, alpha });
+    if (label) g.text(x0 + 6, y0 + 10, label, { size: 11, bold: true, align: "left", color: tone, alpha });
+    return { X, Y };
+  }
+  function act(g, a, k, x0, y0, w, h, { upto = a.length, alpha = 1, pos = false } = {}) {   // activation aligned with the series
+    const off = Math.round((TL - a.length) / 2), m = Math.max(...Array.from(a, Math.abs)) || 1, X = (i) => x0 + ((i + off) / (TL - 1)) * w, Y = (v) => y0 + h / 2 - (v / m) * (h / 2 - 3);
+    g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1, alpha });
+    g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "ink2", lw: 1, dash: [3, 3], alpha });
+    const n = Math.max(1, Math.round(upto));
+    if (pos) for (let i = 0; i < n; i++) if (a[i] > 0) { g.ctx.save(); g.ctx.globalAlpha = 0.35 * alpha; g.ctx.fillStyle = g.c("s7"); g.ctx.fillRect(X(i) - w / TL / 2, Y(a[i]), w / TL, Y(0) - Y(a[i])); g.ctx.restore(); }
+    g.line(L.range(n).map((i) => [X(i), Y(a[i])]), { color: "s7", lw: 1.6, alpha });
+    return { X, Y, off };
+  }
+  const W2 = (g) => g.W - 150, LX = 128;
+  const kdesc = `length ${K0.len}, dilation ${K0.dil}, bias ${f2(K0.b)}${K0.pad ? ", zero padding" : ""}`;
+  const steps = [
+    { how: 0, title: "One label per series", dur: 3.5,
+      text: `Two training series from the lab, ${TL} steps each. Each carries one label for the whole series: class A has a wide bump somewhere, class B two narrow peaks (shaded here, but the classifier is not told where). Around them: a drifting background and noise.`,
+      draw(g, p) { const h = (g.H - 60) / 2; plot(g, A, LX, 16, W2(g), h, { tone: "s1", upto: TL * g.seg(p, 0, 0.6), label: "class A" }); plot(g, B, LX, 30 + h, W2(g), h, { tone: "s2", upto: TL * g.seg(p, 0.2, 0.8), label: "class B" });
+        g.text(LX - 10, 16 + h / 2, "series 1", { size: 11, align: "right", color: "ink2" }); g.text(LX - 10, 30 + 1.5 * h, "series 2", { size: 11, align: "right", color: "ink2" }); } },
+    { how: 1, title: "Draw a random kernel", dur: 3.5,
+      text: `ROCKET draws ${KMAX} random kernels, nothing is trained. This one (${kdesc}) turned out to matter most to the lab's classifier. Its ${K0.len} weights are random normal numbers, centred to sum to zero.`,
+      draw(g, p) { const bw = Math.min(34, (W2(g) - 20) / K0.len), x0 = LX, y0 = 40, h = g.H - 120, m = Math.max(...K0.w.map(Math.abs));
+        g.line([[x0, y0 + h / 2], [x0 + bw * K0.len, y0 + h / 2]], { color: "ink2", lw: 1 });
+        K0.w.forEach((v, j) => { const u = g.seg(p, j / K0.len * 0.6, j / K0.len * 0.6 + 0.3), bh = (v / m) * (h / 2) * u; g.box(x0 + j * bw + 3, v > 0 ? y0 + h / 2 - bh : y0 + h / 2, bw - 6, Math.abs(bh) + 0.5, { tone: v > 0 ? "s7" : "s8", r: 2, lw: 1 });
+          g.text(x0 + (j + 0.5) * bw, y0 + h + 14, (v < 0 ? "−" : "") + Math.abs(v).toFixed(1), { size: 10.5, mono: true, color: "ink2", alpha: u }); });
+        g.wrap(x0 + bw * K0.len + 24, y0, `taps are ${K0.dil} time steps apart, so the kernel spans ${(K0.len - 1) * K0.dil + 1} steps`, Math.max(120, g.W - (x0 + bw * K0.len + 36)), { size: 12, maxLines: 5, alpha: g.seg(p, 0.6, 1) }); } },
+    { how: 1, title: "Slide it along the series", dur: 5,
+      text: `At every position the kernel multiplies ${K0.len} values that are ${K0.dil} steps apart by its weights, adds them and adds the bias: a dilated convolution. The purple line below is the output; it peaks where the series looks like the kernel.`,
+      draw(g, p) { const h = (g.H - 50) / 2, Sp = plot(g, A, LX, 14, W2(g), h, { tone: "s1", label: "class A" }), u = g.seg(p, 0, 0.9), n = actA.length * u, Ac = act(g, actA, K0, LX, 26 + h, W2(g), h, { upto: n });
+        const i = Math.min(actA.length - 1, Math.floor(n)); for (let j = 0; j < K0.len; j++) { const t = i - K0.pad + j * K0.dil; if (t >= 0 && t < TL) g.dot(Sp.X(t), Sp.Y(A.x[t]), 3.2, { tone: K0.w[j] > 0 ? "s7" : "s8" }); }
+        g.text(LX - 10, 26 + 1.5 * h, "output", { size: 11, align: "right", color: "s7" }); g.text(LX - 10, 14 + h / 2, "input", { size: 11, align: "right", color: "ink2" }); } },
+    { how: 2, title: "Keep two numbers: max and PPV", dur: 4.5,
+      text: `The output is summarised by its maximum and by the proportion of positive values (PPV, shaded). Series 1 (A): max ${f2(fA[1])}, PPV ${L.pct(fA[0], 0)}. Series 2 (B): max ${f2(fB[1])}, PPV ${L.pct(fB[0], 0)}. Where the pattern occurred is forgotten, so a motif can sit anywhere.`,
+      draw(g, p) { const h = (g.H - 50) / 2, s = g.seg(p, 0, 0.5);
+        [[actA, fA, "s1", "A"], [actB, fB, "s2", "B"]].forEach(([a, f, t, n], r) => { const y0 = 14 + r * (h + 12), C = act(g, a, K0, LX, y0, W2(g), h, { pos: s > 0 }), im = L.argmax(Array.from(a));
+          g.dot(C.X(im), C.Y(a[im]), 5, { tone: "s7", alpha: g.seg(p, 0.3, 0.6) }); g.text(LX - 10, y0 + h / 2 - 9, `series ${r + 1} (${n})`, { size: 11, align: "right", color: t });
+          g.text(LX - 10, y0 + h / 2 + 9, `max ${f2(f[1])} · PPV ${L.pct(f[0], 0)}`, { size: 10.5, align: "right", mono: true, alpha: g.seg(p, 0.5, 0.9) }); }); } },
+    { how: 2, title: "Many kernels, many features", dur: 4,
+      text: `Every kernel does the same, so ${NK} kernels give ${2 * NK} numbers per series. Here are the 6 kernels with the largest classifier weights; each column is a feature (standardised over the training set: blue above the mean, orange below). The two series differ in several of them.`,
+      draw(g, p) { const Z = [F0.ftr[0], F0.ftr[1]].map((r) => show6.map((k) => [r[2 * k], r[2 * k + 1]]).flat()), x0 = LX, w = W2(g), h = 64, u = g.seg(p, 0, 0.7);
+        const cols = Math.max(1, Math.round(12 * u)), M = Z.map((r) => r.slice(0, cols));
+        g.matrix(x0, 50, (w * cols) / 12, h, M, { diverge: true, lo: -2.5, hi: 2.5, labels: true, digits: 1 });
+        show6.forEach((k, j) => g.text(x0 + ((2 * j + 1) / 12) * w, 38, `kernel ${k + 1}`, { size: 10.5, color: "ink2" }));
+        L.range(12).forEach((c) => g.text(x0 + ((c + 0.5) / 12) * w, 50 + h + 12, c % 2 ? "max" : "PPV", { size: 10.5, color: "ink2" }));
+        g.text(x0 - 10, 50 + h / 4, "series 1 (A)", { size: 11, align: "right", color: "s1" }); g.text(x0 - 10, 50 + (3 * h) / 4, "series 2 (B)", { size: 11, align: "right", color: "s2" });
+        g.wrap(x0, 50 + h + 34, `raw values, kernel ${show6[0] + 1}: A max ${f2(rawA[0][1])}, PPV ${f2(rawA[0][0])}; B max ${f2(rawB[0][1])}, PPV ${f2(rawB[0][0])}`, w, { size: 11.5, mono: true, maxLines: 3, alpha: g.seg(p, 0.6, 1) }); } },
+    { how: 3, title: "A linear classifier on top", dur: 4.5,
+      text: `Ridge regression on the ${2 * NK} features (penalty chosen by leave-one-out) gives each feature a weight. For test series 1 the six features above contribute ${contrib.flat().map((v) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2)).slice(0, 4).join(", ")}, …; with the other ${2 * NK - 12} features the score is ${f2(score)}: class ${score > 0 ? "B" : "A"} (truth: ${"AB"[te.c]}).`,
+      draw(g, p) { const vals = contrib.flat().concat([restC]), x0 = LX, w = W2(g), h = g.H - 110, mx = Math.max(...vals.map(Math.abs), Math.abs(score)), Y0 = 40 + h / 2, bw = w / (vals.length + 1.5);
+        g.line([[x0, Y0], [x0 + w, Y0]], { color: "ink2", lw: 1 });
+        vals.forEach((v, j) => { const u = g.seg(p, (j / vals.length) * 0.6, (j / vals.length) * 0.6 + 0.25), bh = (v / mx) * (h / 2) * u; g.box(x0 + j * bw + 2, v > 0 ? Y0 - bh : Y0, bw - 4, Math.abs(bh) + 0.5, { tone: v > 0 ? "s2" : "s1", r: 2, lw: 1 });
+          g.text(x0 + (j + 0.5) * bw, 40 + h + 12, j < 12 ? `${j % 2 ? "mx" : "ppv"}${Math.floor(j / 2) + 1}` : "rest", { size: 10.5, color: "ink2" }); });
+        const u = g.seg(p, 0.75, 1), bh = (score / mx) * (h / 2) * u; g.box(x0 + (vals.length + 0.3) * bw, score > 0 ? Y0 - bh : Y0, bw * 1.1, Math.abs(bh) + 0.5, { tone: score > 0 ? "s2" : "s1", r: 2, lw: 2, glow: u });
+        g.text(x0 + (vals.length + 0.85) * bw, 40 + h + 12, "score", { size: 10.5, bold: true });
+        g.text(x0 - 10, 40 + h * 0.12, "→ B", { size: 11, align: "right", color: "s2" }); g.text(x0 - 10, 40 + h * 0.88, "→ A", { size: 11, align: "right", color: "s1" }); } },
+    { how: 4, title: "Shapelets: the subsequence that separates", dur: 5,
+      text: `A different idea. Try many short pieces of training series and keep the one whose best-match distance splits the classes: here ${ML} steps of training series ${SH.from + 1} from step ${SH.at}. Slide it over a series and take the smallest distance: ${f2(mA[0])} for series 1, ${f2(mB[0])} for series 2. Below the threshold ${f2(SH.thr)} means class ${"AB"[SH.lowIs]}.`,
+      draw(g, p) { const h = (g.H - 50) / 2, u = g.seg(p, 0, 0.8);
+        [[A, profA, mA, "s1"], [B, profB, mB, "s2"]].forEach(([s, pr, mm, t], r) => { const y0 = 14 + r * (h + 12), Sp = plot(g, s, LX, y0, W2(g), h, { tone: t, hl: false });
+          const i = Math.min(pr.length - 1, Math.floor(u * pr.length)), at = u >= 1 ? mm[1] : i, sm = L.mean(Array.from(s.x.slice(at, at + ML))), cm = L.mean(SH.c);
+          g.line(SH.c.map((v, j) => [Sp.X(at + j), Sp.Y(v - cm + sm)]), { color: "s5", lw: 3, alpha: 0.9 });
+          const best = Math.min(...pr.slice(0, i + 1));
+          g.text(LX - 10, y0 + h / 2 - 9, `series ${r + 1}`, { size: 11, align: "right", color: t });
+          g.text(LX - 10, y0 + h / 2 + 9, `min dist ${f2(best)}`, { size: 10.5, align: "right", mono: true }); }); } },
+  ];
+  L.flow({ title: "Watch ROCKET turn a series into features", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
+</script>
+</body></html>

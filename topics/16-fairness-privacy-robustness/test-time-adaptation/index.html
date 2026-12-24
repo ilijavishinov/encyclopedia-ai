@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test-time adaptation: BN statistics &amp; TENT</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="test-time-adaptation">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A model trained on sharp daytime photos is deployed on a camera that delivers foggy, noisy pictures. Nobody labels the new pictures, so the model cannot be retrained, but the pictures keep coming. Test-time adaptation uses the stream itself. The simplest idea: a network with batch normalisation centres and scales every hidden channel with statistics it remembered from the training data. Under fog those remembered statistics are wrong; recompute them on the incoming batch and many errors disappear. A more ambitious idea (TENT): additionally nudge a few parameters so that the model's predictions on the new data become more confident, because on familiar data a good model is confident.</p>
+  <p>It is like a singer who adjusts to the acoustics of a new hall by listening to their own echo: no one tells them the right answer, the adjustment comes from the signal. And like that singer, a test-time adapting model can talk itself into something wrong: the most confident answer of all is to give the same answer to everything.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Train a model with batch-normalisation layers on the source data; each layer stores the mean and SD of each channel.</li>
+    <li>At deployment, unlabelled test batches arrive whose inputs are shifted (corruption, a new sensor, other weather); with the stored statistics accuracy drops.</li>
+    <li>Recompute the normalisation statistics on each test batch instead of using the stored ones; no gradients, no labels.</li>
+    <li>TENT: compute the entropy of each prediction and take a gradient step on the batch-norm scale and shift only, to lower the average entropy.</li>
+    <li>Keep going online: the adapted parameters carry over to the next batch.</li>
+    <li>Watch for failure: small batches give noisy statistics, label shift skews them, and too large steps make all predictions collapse onto one class.</li>
+  </ol>
+</div>
+<h2>Entropy minimisation (2004) → batch-norm adaptation (2016–2020) → TENT (2021) → stable and continual TTA (2022–2023)</h2>
+<p>Using the confidence of predictions on unlabelled data as a training signal goes back to <r-n n="Yves Grandvalet and Yoshua Bengio">researchers</r-n>' entropy minimisation for semi-supervised learning (2004). For deep networks, the cheapest form of adaptation turned out to be <b>batch-norm adaptation</b>: <r-n n="Yanghao Li et al.">researchers</r-n> (AdaBN, 2016) replaced the stored statistics with those of the target domain, and in 2020 two groups (<r-n n="Steffen Schneider et al.">researchers</r-n>; <r-n n="Zachary Nado et al.">researchers</r-n>) showed that recomputing them on test batches alone recovers a large part of the accuracy lost on corrupted images such as ImageNet-C. <r-n n="Yu Sun et al.">Researchers</r-n> (test-time training, 2020) updated a network with a self-supervised task at test time. <r-n n="Dequan Wang et al.">Researchers</r-n> (ICLR 2021) proposed <b>TENT</b>: minimise the prediction entropy on each test batch, but update only the batch-norm scale and shift, which is cheap and keeps the model close to the source. Later work found the weak spots: <b>EATA</b> (2022) skips unreliable high-entropy samples and slows forgetting, <b>SAR</b> (2023) studies collapse under small batches, mixed shifts and label shift, <b>CoTTA</b> (2022) targets streams whose shift keeps changing, and a 2023 study showed that simply resetting the model regularly is a hard baseline to beat for long streams.</p>
+<p>Unlike <a href="../../16-fairness-privacy-robustness/domain-adaptation/index.html">domain adaptation</a>, which needs target data during training, test-time adaptation starts from a finished model and sees each test batch only once. It tackles <a href="../../14-data-science-mlops/dataset-shift/index.html">covariate shift</a> without labels; <a href="../../12-clustering-anomaly-detection/ood-detection/index.html">out-of-distribution detection</a> asks the complementary question of whether to trust a prediction at all.</p>
+<h3>Batch normalisation with test statistics</h3>
+$$\hat z_h=\gamma_h\,\frac{z_h-\mu_h}{\sigma_h}+\beta_h,\qquad \mu_h,\sigma_h=\begin{cases}\text{stored on the source data} & \text{no adaptation}\\ \text{mean, SD over the current test batch} & \text{test-time BN}\end{cases}$$
+<span class="fx"><b>In words:</b> every hidden channel $h$ is centred and scaled before the next layer. If a corruption shifts and stretches a channel's values, the stored mean and SD no longer centre them, and the next layer sees inputs it was never trained on. Using the batch's own statistics re-centres them, which undoes any shift and scaling of each channel, though not mixing between channels (a rotation, for example). The <a href="../../19-training-deep-networks/normalization/index.html">normalisation</a> page explains batch norm itself.<span class="sym">$z_h$ — pre-activation of channel $h$; $\mu_h,\sigma_h$ — its mean and SD; $\gamma_h,\beta_h$ — learned scale and shift</span></span>
+<h3>TENT: minimise the entropy of the predictions</h3>
+$$\min_{\gamma,\beta}\ \frac{1}{B}\sum_{i=1}^{B} H\big(p(x_i)\big),\qquad H(p)=-\sum_{k} p_k\log p_k$$
+<span class="fx"><b>In words:</b> on each unlabelled batch, measure how uncertain the predictions are and change the batch-norm scales and shifts (a few numbers per channel; all other weights stay frozen) to make them more certain. On the source data, confident predictions tend to be correct, so pushing towards confidence on the shifted data often pushes towards correctness. TENT uses the test-batch statistics at the same time, so it includes test-time BN.<span class="sym">$B$ — batch size; $p(x_i)$ — predicted class probabilities for test point $i$; $H$ — entropy (0 when certain, $\log K$ when uniform over $K$ classes)</span></span>
+$$\frac{\partial H}{\partial a_k}=-p_k\big(\log p_k+H(p)\big),\qquad \gamma\leftarrow\gamma-\eta\,\frac{\partial}{\partial\gamma}\frac1B\sum_i H\big(p(x_i)\big)$$
+<span class="fx"><b>In words:</b> the gradient with respect to a logit $a_k$ is negative for classes that are more likely than average (raise them further) and positive for the others: entropy minimisation sharpens whatever the model already leans towards. That is why it helps when the model is mostly right, and why it amplifies mistakes when it is not. With a large step size $\eta$, the quickest way to zero entropy is to predict one class for everything: <b>collapse</b>.<span class="sym">$a_k$ — logit of class $k$; $\eta$ — step size (the adaptation rate)</span></span>
+<h3>Why label shift breaks batch statistics</h3>
+$$\mu_h^{\text{batch}}\approx\sum_k \pi_k^{\text{test}}\,\mu_{h,k}$$
+<span class="fx"><b>In words:</b> the mean of a channel over a batch is a mixture of the class-wise means, weighted by how common each class is in the batch. If the test stream suddenly contains mostly one class, the batch mean moves towards that class, and normalising with it pushes that class's points towards the middle, where they are misclassified. Test-time BN assumes that batches have the same class mix as training; small batches violate this by chance, label-shifted or sorted streams systematically.<span class="sym">$\pi_k^{\text{test}}$ — share of class $k$ in the test batch; $\mu_{h,k}$ — mean of channel $h$ within class $k$</span></span>
+<h2>In practice</h2>
+<ul>
+  <li><b>Start with test-time BN.</b> It costs one forward pass and usually helps under corruptions; it needs batches of a reasonable size (tens of samples) with a typical class mix.</li>
+  <li><b>TENT and its successors</b> add a little on top, at the cost of a backward pass and a risk of collapse. Use a small step size, update only normalisation parameters, filter out high-entropy samples (EATA, SAR) and reset to the source weights now and then.</li>
+  <li><b>Monitor without labels:</b> the share of predictions per class and the average entropy. An entropy near zero together with one class dominating is a collapse warning.</li>
+  <li><b>Not a cure for label shift.</b> If the class proportions change, re-estimate them instead (see <a href="../../14-data-science-mlops/dataset-shift/index.html">dataset shift</a>), or use normalisation that does not depend on the batch.</li>
+</ul>
+<p><b>About the data.</b> Everything is simulated. Three classes are Gaussian blobs in two dimensions; a network with 12 hidden channels, one batch-norm layer and a ReLU is trained on 600 clean points. The test stream has 50 batches; the corruption rotates the inputs by up to 40°, stretches one axis, shifts them and adds noise, all growing with the level. Label shift moves the chosen share of the stream to class 1. TENT updates the 24 batch-norm parameters with plain gradient steps. The background regions use the statistics of 300 test points.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li><b>The default stream.</b> The source model is 95.8% correct on clean data but only 66.7% on the corrupted stream. Recomputing the BN statistics on each batch gives 79.4%, TENT 82.9%. Over 12 models and streams ("New model and stream") the statistics alone add 9 to 22 points every time. TENT's extra gain is small and not guaranteed: it adds 0.6 to 3.5 points in 9 of the 12 and loses 1.1 to 2.1 in the other 3.</li>
+  <li><b>Batch size matters.</b> With batches of 4 the statistics are so noisy that test-time BN (69.5%) is worse than not adapting (71.0%), and TENT drops to 60.5% with one class taking 63% of the predictions. With batches of 128, BN reaches 83.0% and TENT 84.1%.</li>
+  <li><b>Collapse.</b> Back to 32, raise the adaptation rate to 40: TENT falls to 68.3% overall and 60.6% in the last 10 batches, while one class takes 64% of the predictions and the mean entropy is 0.02: very confident, often wrong. Over 5 models a rate of 40 ends below plain test-time BN every time.</li>
+  <li><b>Label shift fools the statistics.</b> Set the corruption to 0, label shift to 80% and the adaptation rate to 0: the unadapted model is 96.6% correct, but normalising with batch statistics drops it to 55.2%, because the batch mean now sits on class 1. With the rate back at 5, TENT's scale and shift steps win part of it back (89.0% here, 59–89% over 5 models). Even with no shift at all, test-time BN costs a little: 94.0% against 95.3%.</li>
+</ul></div>
+<div class="refs">References: <r-n n="Y. Grandvalet & Y. Bengio">researchers</r-n>, "Semi-supervised learning by entropy minimization" (NeurIPS 2004); <r-n n="Y. Li, N. Wang, J. Shi, J. Liu & X. Hou">researchers</r-n>, "Revisiting batch normalization for practical domain adaptation" (arXiv 2016); <r-n n="D. Hendrycks & T. Dietterich">researchers</r-n>, "Benchmarking neural network robustness to common corruptions and perturbations" (ICLR 2019); <r-n n="S. Schneider et al.">researchers</r-n>, "Improving robustness against common corruptions by covariate shift adaptation" (NeurIPS 2020); <r-n n="Y. Sun et al.">researchers</r-n>, "Test-time training with self-supervision for generalization under distribution shifts" (ICML 2020); <r-n n="D. Wang, E. Shelhamer, S. Liu, B. Olshausen & T. Darrell">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2006.10726" target="_blank" rel="noopener">Tent: fully test-time adaptation by entropy minimization</a>" (ICLR 2021); <r-n n="Q. Wang, O. Fink, L. Van Gool & D. Dai">researchers</r-n>, "Continual test-time domain adaptation" (CVPR 2022); <r-n n="S. Niu et al.">researchers</r-n>, "Efficient test-time model adaptation without forgetting" (ICML 2022) and "Towards stable test-time adaptation in dynamic wild world" (ICLR 2023); <r-n n="O. Press et al.">researchers</r-n>, "RDumb: a simple approach that questions our progress in continual test-time adaptation" (NeurIPS 2023); <r-n n="K. P. Murphy">a researcher</r-n>, <i>Probabilistic Machine Learning: Advanced Topics</i>, section 19.5.5 (MIT Press, 2023).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="viz"><canvas id="c3"></canvas><div id="leg3"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- toy world: 3 classes in 2-D; a small network with one batch-norm layer, trained on clean source data ----
+const H = 12, NSRC = 600, NB = 50, BS = [4, 8, 16, 32, 64, 128], NEVAL = 300;
+const CEN = [90, 210, 330].map((d) => [1.3 * Math.cos((d * Math.PI) / 180), 1.3 * Math.sin((d * Math.PI) / 180)]);
+let seed = 1, NET = null, ST = null;
+const ui = L.controls("#ctl", {
+  corr: { label: "corruption level", min: 0, max: 1, step: 0.05, value: 0.7 },
+  lshift: { label: "label shift (share pushed to class 1)", min: 0, max: 0.9, step: 0.05, value: 0, fmt: (v) => L.pct(v, 0) },
+  bs: { label: "test batch size", min: 0, max: BS.length - 1, step: 1, value: 3, fmt: (i) => BS[i] },
+  lr: { label: "adaptation rate (TENT step size on γ, β)", min: 0, max: 40, step: 0.5, value: 5 },
+  show: { type: "select", label: "regions shown", value: "tent", options: { src: "source model, no adaptation", bn: "BN statistics from the test data", tent: "TENT, end of the stream" } },
+  btns: { type: "buttons", items: [{ label: "New model and stream", primary: true, onClick: () => { seed++; init(); draw(); } }] },
+}, (k) => { if (k !== "show") ST = stream(ui.v, seed); draw(); });
+
+function pt(R, c) { return [CEN[c][0] + 0.55 * R.n(), CEN[c][1] + 0.55 * R.n()]; }
+// the corruption: rotate, stretch, shift and add noise, all growing with the level κ
+function corrupt(x, k, R) {
+  const a = (40 * k * Math.PI) / 180, s1 = 1 + 0.8 * k, s2 = 1 - 0.35 * k, u = s1 * x[0], v = s2 * x[1];
+  return [Math.cos(a) * u - Math.sin(a) * v + 1.4 * k + 0.35 * k * R.n(), Math.sin(a) * u + Math.cos(a) * v - 0.9 * k + 0.35 * k * R.n()];
+}
+// forward pass; stats = {mu, sd} per hidden channel, or null to use the batch's own
+function forward(net, X, stats, gb = net) {
+  const Z = X.map((x) => L.range(H).map((h) => net.W1[h][0] * x[0] + net.W1[h][1] * x[1] + net.b1[h]));
+  const mu = stats ? stats.mu : L.range(H).map((h) => L.mean(Z.map((z) => z[h]))), sd = stats ? stats.sd : L.range(H).map((h) => Math.sqrt(L.mean(Z.map((z) => (z[h] - mu[h]) ** 2)) + 1e-5));
+  const Zh = Z.map((z) => z.map((v, h) => (v - mu[h]) / sd[h])), U = Zh.map((z) => z.map((v, h) => gb.g[h] * v + gb.b[h])), A = U.map((u) => u.map((v) => Math.max(0, v)));
+  const P = A.map((a) => L.softmax(L.range(3).map((c) => net.b2[c] + L.dot(net.W2[c], a))));
+  return { Z, Zh, U, A, P, mu, sd };
+}
+function train(sd) {   // the source model: full-batch Adam on cross-entropy, batch norm over the training set
+  const R = L.Random(sd), X = [], Y = [];
+  for (let i = 0; i < NSRC; i++) { const c = i % 3; X.push(pt(R, c)); Y.push(c); }
+  const net = { W1: L.range(H).map(() => [R.n(), R.n()]), b1: new Array(H).fill(0), g: new Array(H).fill(1), b: new Array(H).fill(0), W2: L.range(3).map(() => L.range(H).map(() => R.n() / Math.sqrt(H))), b2: [0, 0, 0] };
+  const keys = ["W1", "b1", "g", "b", "W2", "b2"], m = {}, v = {}, zero = (x) => (Array.isArray(x) ? x.map(zero) : 0);
+  keys.forEach((k) => { m[k] = zero(net[k]); v[k] = zero(net[k]); });
+  for (let it = 1; it <= 300; it++) {
+    const F = forward(net, X, null), gr = {}; keys.forEach((k) => { gr[k] = zero(net[k]); });
+    F.P.forEach((p, i) => { const da = p.map((q, c) => (q - (Y[i] === c ? 1 : 0)) / NSRC);
+      for (let c = 0; c < 3; c++) { gr.b2[c] += da[c]; for (let h = 0; h < H; h++) gr.W2[c][h] += da[c] * F.A[i][h]; }
+      for (let h = 0; h < H; h++) { if (F.U[i][h] <= 0) continue; let du = 0; for (let c = 0; c < 3; c++) du += da[c] * net.W2[c][h];
+        gr.g[h] += du * F.Zh[i][h]; gr.b[h] += du; const dz = (du * net.g[h]) / F.sd[h]; gr.W1[h][0] += dz * X[i][0]; gr.W1[h][1] += dz * X[i][1]; gr.b1[h] += dz; } });
+    const upd = (P, G, M, V) => P.forEach((_, j) => { if (Array.isArray(P[j])) return upd(P[j], G[j], M[j], V[j]);
+      M[j] = 0.9 * M[j] + 0.1 * G[j]; V[j] = 0.999 * V[j] + 0.001 * G[j] ** 2; P[j] -= (0.03 * M[j] / (1 - 0.9 ** it)) / (Math.sqrt(V[j] / (1 - 0.999 ** it)) + 1e-8); });
+    keys.forEach((k) => upd(net[k], gr[k], m[k], v[k]));
+  }
+  const F = forward(net, X, null); net.src = { mu: F.mu, sd: F.sd }; net.X = X; net.Y = Y;
+  net.srcAcc = L.mean(F.P.map((p, i) => (L.argmax(p) === Y[i] ? 1 : 0)));
+  return net;
+}
+const ent = (p) => -L.sum(p.map((q) => (q > 1e-12 ? q * Math.log(q) : 0)));
+// TENT step: gradient of the mean prediction entropy with respect to the batch-norm scale and shift only
+function tentStep(net, F, gb, lr) {
+  const n = F.P.length, dg = new Array(H).fill(0), db = new Array(H).fill(0);
+  F.P.forEach((p, i) => { const Hn = ent(p), da = p.map((q) => (-q * (Math.log(Math.max(q, 1e-12)) + Hn)) / n);
+    for (let h = 0; h < H; h++) { if (F.U[i][h] <= 0) continue; let du = 0; for (let c = 0; c < 3; c++) du += da[c] * net.W2[c][h]; dg[h] += du * F.Zh[i][h]; db[h] += du; } });
+  for (let h = 0; h < H; h++) { gb.g[h] -= lr * dg[h]; gb.b[h] -= lr * db[h]; }
+}
+function stream(v, sd) {
+  const R = L.Random(sd * 31 + 7), pc = [0, 1, 2].map((c) => (1 - v.lshift) / 3 + (c === 0 ? v.lshift : 0)), bs = BS[v.bs];
+  const gb = { g: NET.g.slice(), b: NET.b.slice() }, rows = [];
+  for (let t = 0; t < NB; t++) {
+    const Y = L.range(bs).map(() => R.categorical(pc)), X = Y.map((c) => corrupt(pt(R, c), v.corr, R));
+    const acc = (P) => L.mean(P.map((p, i) => (L.argmax(p) === Y[i] ? 1 : 0)));
+    const Fs = forward(NET, X, NET.src), Fb = forward(NET, X, null), Ft = forward(NET, X, null, gb);   // TENT predicts, then updates
+    const share = [0, 1, 2].map((c) => L.mean(Ft.P.map((p) => (L.argmax(p) === c ? 1 : 0))));
+    rows.push({ src: acc(Fs.P), bn: acc(Fb.P), tent: acc(Ft.P), share, ent: L.mean(Ft.P.map(ent)), entSrc: L.mean(Fs.P.map(ent)) });
+    if (v.lr > 0) tentStep(NET, Ft, gb, v.lr);
+  }
+  const Re = L.Random(sd * 17 + 3), Ye = L.range(NEVAL).map(() => Re.categorical(pc)), Xe = Ye.map((c) => corrupt(pt(Re, c), v.corr, Re));
+  const evalStats = forward(NET, Xe, null);
+  return { rows, gb, Xe, Ye, pc, stats: { mu: evalStats.mu, sd: evalStats.sd } };
+}
+function init() { NET = train(seed); ST = stream(ui.v, seed); }
+const avg = (k, from = 0) => L.mean(ST.rows.slice(from).map((r) => r[k]));
+
+const P1 = new L.Plot("#c", { height: 270, xlim: [-3, 4], ylim: [-3, 2.6], pad: { l: 36, b: 30 } });
+const P2 = new L.Plot("#c2", { height: 190, xlim: [1, NB], ylim: [0, 1], pad: { l: 46, b: 34 } });
+const P3 = new L.Plot("#c3", { height: 150, xlim: [1, NB], ylim: [0, 1], pad: { l: 46, b: 34 } });
+P1.ondraw = draw; P2.ondraw = draw; P3.ondraw = draw;
+const CC = ["s1", "s2", "s3"];
+function draw() {
+  const sh = ui.v.show, gb = sh === "tent" ? ST.gb : NET, stats = sh === "src" ? NET.src : ST.stats;
+  P1.clear().axes({ xlabel: "x₁", ylabel: "x₂", grid: false });
+  P1.field((a, b) => L.classTint(forward(NET, [[a, b]], stats, gb).P[0], 0.28), { res: 5 });
+  P1.points(NET.X.filter((_, i) => i % 3 === 0), { r: 1.8, color: L.col("ink2"), alpha: 0.4, ring: false });
+  P1.points(ST.Xe, { r: 3.2, colors: ST.Ye.map((c) => L.col(CC[c])), ring: true });
+  L.legend("#leg", [{ label: "class 1", color: L.col("s1"), kind: "dot" }, { label: "class 2", color: L.col("s2"), kind: "dot" }, { label: "class 3", color: L.col("s3"), kind: "dot" },
+    { label: "clean source data", color: L.col("ink2"), kind: "dot" }, { label: "background: predicted class", color: L.col("neutral"), kind: "box" }]);
+  const xs = L.range(NB).map((i) => i + 1), sm = (k) => ST.rows.map((_, i) => L.mean(ST.rows.slice(Math.max(0, i - 4), i + 1).map((r) => r[k])));
+  P2.clear().axes({ xlabel: "test batch (running mean of 5)", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0), grid: true });
+  P2.hline(1 / 3, { color: L.col("ink2"), width: 1, dash: [2, 3] });
+  P2.line(xs, sm("src"), { color: L.col("ink"), width: 2, dash: [6, 4] }); P2.line(xs, sm("bn"), { color: L.col("s4"), width: 2 }); P2.line(xs, sm("tent"), { color: L.col("s7"), width: 2.4 });
+  L.legend("#leg2", [{ label: "source model", color: L.col("ink"), kind: "dash" }, { label: "BN statistics from each batch", color: L.col("s4"), kind: "line" }, { label: "TENT (BN statistics + entropy steps)", color: L.col("s7"), kind: "line" }]);
+  // collapse monitor: TENT's predicted class shares, stacked
+  P3.clear().axes({ xlabel: "test batch", ylabel: "TENT predicts", yfmt: (v) => L.pct(v, 0) });
+  let base = xs.map(() => 0);
+  [0, 1, 2].forEach((c) => { const top = base.map((b, i) => b + ST.rows[i].share[c]); P3.band(xs, base, top, { color: L.col(CC[c]), alpha: 0.75 }); base = top; });
+  let cum = 0; [0, 1].forEach((c) => { cum += ST.pc[c]; P3.hline(cum, { color: L.col("ink"), width: 1.4, dash: [5, 4] }); });
+  L.legend("#leg3", [{ label: "predicted share of class 1 / 2 / 3", color: L.col("s1"), kind: "box" }, { label: "true shares in the stream", color: L.col("ink"), kind: "dash" }]);
+  const last = ST.rows.slice(-10), maxShare = L.mean(last.map((r) => Math.max(...r.share)));
+  L.readout("#ro", { "source accuracy (clean data)": L.pct(NET.srcAcc, 1), "source model on the stream": L.pct(avg("src"), 1), "BN statistics": L.pct(avg("bn"), 1), "TENT": L.pct(avg("tent"), 1),
+    "TENT, last 10 batches": L.pct(avg("tent", NB - 10), 1), "largest predicted class, last 10": L.pct(maxShare, 0), "mean entropy, last batch": ST.rows[NB - 1].ent.toFixed(2) });
+}
+init(); draw();
+// ---- mechanism flow: the lab's model and the first test batch of its stream; then a too-large step size ----
+(() => {
+  const V = { ...ui.v }, bs = BS[V.bs], pc = [0, 1, 2].map((c) => (1 - V.lshift) / 3 + (c === 0 ? V.lshift : 0));
+  const R = L.Random(seed * 31 + 7), Y = L.range(bs).map(() => R.categorical(pc)), X = Y.map((c) => corrupt(pt(R, c), V.corr, R));   // = the lab's batch 1
+  const Fs = forward(NET, X, NET.src), Fb = forward(NET, X, null), acc = (F) => L.mean(F.P.map((p, i) => (L.argmax(p) === Y[i] ? 1 : 0)));
+  const gb1 = { g: NET.g.slice(), b: NET.b.slice() }; tentStep(NET, Fb, gb1, V.lr);
+  const F1 = forward(NET, X, null, gb1), Hb = L.mean(Fb.P.map(ent)), H1 = L.mean(F1.P.map(ent)), Hs = L.mean(Fs.P.map(ent));
+  const S5 = ST, BAD = stream({ ...V, lr: 40 }, seed), ch = L.argmax(L.range(H).map((h) => Math.abs(Fb.mu[h] - NET.src.mu[h]) / NET.src.sd[h]));
+  const dG = L.range(H).map((h) => gb1.g[h] - NET.g[h]), dB = L.range(H).map((h) => gb1.b[h] - NET.b[h]), tG = L.range(H).map((h) => S5.gb.g[h] - NET.g[h]);
+  const CC = ["s1", "s2", "s3"], f2 = (v) => v.toFixed(2), pc1 = (v) => L.pct(v, 0);
+  const SRCX = NET.X.filter((_, i) => i % 4 === 0), SRCY = NET.Y.filter((_, i) => i % 4 === 0);
+  const ZS = forward(NET, SRCX, NET.src).Z.map((z) => z[ch]);
+  // a small scatter with the regions of a model (cached per variant)
+  const cache = {};
+  function scatter(g, key, stats, gbx, pts, ys, { x0 = 14, y0 = 22, size = null, alpha = 1, ring = null } = {}) {
+    const h = size || g.H - 44, w = h * (7 / 5.6), X = (v) => x0 + ((v + 3) / 7) * w, Yp = (v) => y0 + ((2.6 - v) / 5.6) * h, n = 46;
+    if (!cache[key]) cache[key] = L.range(n).map((j) => L.range(n).map((i) => L.argmax(forward(NET, [[-3 + (7 * (i + 0.5)) / n, 2.6 - (5.6 * (j + 0.5)) / n]], stats, gbx).P[0])));
+    g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1 });
+    g.ctx.save(); g.ctx.globalAlpha = 0.16 * alpha; cache[key].forEach((row, j) => row.forEach((c, i) => { g.ctx.fillStyle = g.c(CC[c]); g.ctx.fillRect(x0 + (i * w) / n, y0 + (j * h) / n, w / n + 0.6, h / n + 0.6); })); g.ctx.restore();
+    pts.forEach((p, i) => { g.dot(X(p[0]), Yp(p[1]), 3, { tone: CC[ys[i]], alpha }); if (ring && ring[i]) g.ring(X(p[0]), Yp(p[1]), 5.5, { tone: "ink", lw: 1.2, alpha }); });
+    return { R: x0 + w + 18, w, h };
+  }
+  const txt = (g, x, y, s, o = {}) => g.text(x, y, s, { size: 12, align: "left", ...o });
+  const wrong = (F) => F.P.map((p, i) => L.argmax(p) !== Y[i]);
+  const steps = [
+    { how: 0, title: "The source model", dur: 3.5,
+      text: `The lab's network was trained on clean data (grey dots are a sample of it), where it is ${L.pct(NET.srcAcc, 1)} correct. Its batch-norm layer stores the mean and SD of each of its ${H} hidden channels on that data and uses them at test time.`,
+      draw(g, p) { const S = scatter(g, "src", NET.src, NET, SRCX, SRCY); txt(g, S.R, 40, "background: the class it predicts", { color: "ink2" }); txt(g, S.R, 62, `channel ${ch + 1}:`, { mono: true, alpha: g.seg(p, 0.4, 0.8) }); txt(g, S.R, 80, `mean ${f2(NET.src.mu[ch])}, SD ${f2(NET.src.sd[ch])}`, { mono: true, alpha: g.seg(p, 0.4, 0.8) }); } },
+    { how: 1, title: "A corrupted batch arrives", dur: 4,
+      text: `Batch 1 of the stream: ${bs} test points, rotated, stretched, shifted and noisier (corruption ${V.corr}). No labels arrive. With the stored statistics the model gets ${pc1(acc(Fs))} right (wrong ones ringed): the inputs moved, the regions did not.`,
+      draw(g, p) { const S = scatter(g, "src", NET.src, NET, X, Y, { ring: g.seg(p, 0.5, 0.8) > 0 ? wrong(Fs) : null }); txt(g, S.R, 40, `accuracy ${pc1(acc(Fs))}`, { bold: true, mono: true, alpha: g.seg(p, 0.5, 0.8) }); txt(g, S.R, 62, `mean entropy ${f2(Hs)}`, { mono: true, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 2, title: "Re-estimate the statistics on the batch", dur: 4.5,
+      text: `Recompute each channel's mean and SD from the test batch itself and normalise with those. Channel ${ch + 1} moved most: mean ${f2(NET.src.mu[ch])} → ${f2(Fb.mu[ch])}, SD ${f2(NET.src.sd[ch])} → ${f2(Fb.sd[ch])}. The regions follow the data: ${pc1(acc(Fs))} → ${pc1(acc(Fb))}, still without a single label.`,
+      draw(g, p) { const S = scatter(g, "bn", Fb, NET, X, Y, { ring: g.seg(p, 0.5, 0.8) > 0 ? wrong(Fb) : null });
+        const x0 = S.R, w = g.W - S.R - 16, y0 = 50;
+        txt(g, x0, 30, `channel ${ch + 1} before normalisation`, { color: "ink2", size: 11 });
+        const zt = Fb.Z.map((z) => z[ch]), zs = ZS, all = zs.concat(zt), lo = Math.min(...all) - 0.3, hi = Math.max(...all) + 0.3, Xz = (v) => x0 + ((v - lo) / (hi - lo)) * w;
+        zs.forEach((v) => g.dot(Xz(v), y0, 2.4, { tone: "ink2", alpha: 0.5 })); zt.forEach((v, i) => g.dot(Xz(v), y0 + 22, 3, { tone: CC[Y[i]] }));
+        txt(g, x0, y0 + 46, "grey: source, coloured: test batch", { size: 11, color: "ink2" });
+        g.line([[Xz(NET.src.mu[ch]), y0 - 9], [Xz(NET.src.mu[ch]), y0 + 9]], { color: "ink", lw: 2 }); g.line([[Xz(Fb.mu[ch]), y0 + 13], [Xz(Fb.mu[ch]), y0 + 31]], { color: "ink", lw: 2, alpha: g.seg(p, 0.2, 0.5) });
+        txt(g, x0, y0 + 76, `accuracy ${pc1(acc(Fb))}`, { bold: true, mono: true, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 3, title: "How unsure is each prediction?", dur: 4,
+      text: `Entropy $H(p)=-\\sum_k p_k\\log p_k$ of the predicted class probabilities: 0 for a certain prediction, $\\log 3=1.10$ for a uniform one. Shown for 8 points of the batch; the batch average is ${f2(Hb)}. TENT treats this average as a loss: confident predictions are usually the right ones.`,
+      draw(g, p) { const n = 8, bw = (g.W - 40) / n, h = g.H - 130;
+        for (let i = 0; i < n; i++) { const pr = Fb.P[i], x0 = 20 + i * bw, u = g.seg(p, i / n * 0.6, i / n * 0.6 + 0.3);
+          pr.forEach((q, c) => g.box(x0 + 6 + c * ((bw - 12) / 3), 30 + h - q * h * u, (bw - 12) / 3 - 3, Math.max(1, q * h * u), { tone: CC[c], r: 2, lw: 1 }));
+          g.text(x0 + bw / 2, 30 + h + 14, `H = ${f2(ent(pr))}`, { size: 11, mono: true, alpha: u }); g.dot(x0 + bw / 2, 30 + h + 34, 4, { tone: CC[Y[i]], alpha: u });
+          g.text(x0 + bw / 2, 30 + h + 50, L.argmax(pr) === Y[i] ? "right" : "wrong", { size: 10.5, color: L.argmax(pr) === Y[i] ? "s6" : "s8", alpha: u }); }
+        g.text(14, 30 + h + 34, "true", { size: 10.5, color: "ink2", align: "left" }); } },
+    { how: 3, title: "One gradient step on scale and shift", dur: 4.5,
+      text: `Only the batch-norm scale $\\gamma$ and shift $\\beta$ of the ${H} channels move (${2 * H} numbers; all other weights stay frozen). One step of size ${V.lr} lowers the batch's mean entropy from ${f2(Hb)} to ${f2(H1)}. Bars: the change of each $\\gamma$ in this step (left) and over the whole stream of ${NB} batches (right).`,
+      draw(g, p) { const half = (g.W - 60) / 2, y0 = 40, h = g.H - 110, Y0 = y0 + h / 2, m1 = Math.max(...dG.map(Math.abs), 1e-6), m2 = Math.max(...tG.map(Math.abs), 1e-6);
+        [[dG, m1, 20, "after batch 1"], [tG, m2, 40 + half, `after ${NB} batches`]].forEach(([d, m, x0, lab], k) => { const bw = half / H, u = g.seg(p, k * 0.4, k * 0.4 + 0.5);
+          g.line([[x0, Y0], [x0 + half, Y0]], { color: "ink2", lw: 1 }); txt(g, x0, y0 - 14, `${lab}: largest |Δγ| = ${f2(m)}`, { size: 11, color: "ink2", alpha: u });
+          d.forEach((v, h2) => { const bh = (v / m) * (h / 2) * u; g.box(x0 + h2 * bw + 2, v > 0 ? Y0 - bh : Y0, bw - 4, Math.abs(bh) + 0.5, { tone: v > 0 ? "s7" : "s4", r: 2, lw: 1 }); }); });
+        g.text(g.W / 2, g.H - 30, `mean entropy of batch 1: ${f2(Hb)} → ${f2(H1)}`, { size: 12, mono: true, bold: true }); } },
+    { how: 4, title: "Online, batch after batch", dur: 4.5,
+      text: `The adapted $\\gamma,\\beta$ carry over to the next batch, which brings new statistics and another step. Over the ${NB} batches TENT averages ${L.pct(L.mean(S5.rows.map((r) => r.tent)), 1)}, the statistics alone ${L.pct(L.mean(S5.rows.map((r) => r.bn)), 1)}, the unadapted model ${L.pct(L.mean(S5.rows.map((r) => r.src)), 1)}.`,
+      draw(g, p) { const x0 = 50, w = g.W - 80, y0 = 30, h = g.H - 90, Xb = (t) => x0 + (t / (NB - 1)) * w, Ya = (a) => y0 + h - a * h, n = Math.max(2, Math.round(g.seg(p, 0, 0.9) * NB));
+        g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1 }); [0, 0.5, 1].forEach((a) => g.text(x0 - 6, Ya(a), pc1(a), { size: 10.5, color: "ink2", align: "right" }));
+        const sm = (k) => S5.rows.map((_, i) => L.mean(S5.rows.slice(Math.max(0, i - 4), i + 1).map((r) => r[k])));
+        [["src", "ink", [6, 4]], ["bn", "s4", null], ["tent", "s7", null]].forEach(([k, t, d]) => g.line(sm(k).slice(0, n).map((a, i) => [Xb(i), Ya(a)]), { color: t, lw: 2.2, dash: d }));
+        g.text(x0 + w, y0 + h + 14, "batch →", { size: 10.5, color: "ink2", align: "right" });
+        [["unadapted", "ink"], ["BN statistics", "s4"], ["TENT", "s7"]].forEach(([s, t], k) => g.text(x0 + 10 + k * 120, y0 + h + 30, "— " + s, { size: 11, color: t, align: "left" })); } },
+    { how: 5, title: "Too large a step: collapse", dur: 5,
+      text: `Same stream, step size 40. Entropy can also be lowered by predicting one class with certainty for everything. By the last 10 batches one class gets ${pc1(L.mean(BAD.rows.slice(-10).map((r) => Math.max(...r.share))))} of the predictions, mean entropy is ${f2(BAD.rows[NB - 1].ent)}, and accuracy over the last 10 batches is ${L.pct(L.mean(BAD.rows.slice(-10).map((r) => r.tent)), 1)}: confident and wrong. Resets, small steps and filtering confident samples guard against this.`,
+      draw(g, p) { const x0 = 50, w = g.W - 80, y0 = 30, h = g.H - 90, Xb = (t) => x0 + (t / (NB - 1)) * w, n = Math.max(2, Math.round(g.seg(p, 0, 0.9) * NB));
+        g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 3, lw: 1 }); let base = L.range(n).map(() => 0);
+        [0, 1, 2].forEach((c) => { const top = base.map((b, i) => b + BAD.rows[i].share[c]); g.line(top.map((v, i) => [Xb(i), y0 + h - v * h]).concat(base.map((v, i) => [Xb(i), y0 + h - v * h]).reverse()), { color: CC[c], fill: g.a(CC[c], 0.55), lw: 1, close: true }); base = top; });
+        g.text(x0 - 6, y0 + 6, "100%", { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 6, y0 + h, "0", { size: 10.5, color: "ink2", align: "right" });
+        g.text(x0, y0 - 12, "share of TENT's predictions per class", { size: 11, color: "ink2", align: "left" }); g.text(x0 + w, y0 + h + 14, "batch →", { size: 10.5, color: "ink2", align: "right" }); } },
+  ];
+  L.flow({ title: "Watch TENT adapt a model to one test batch, then a stream", steps, height: (w) => Math.max(300, Math.min(370, w * 0.54)) });
+})();
+</script>
+</body></html>

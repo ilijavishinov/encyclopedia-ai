@@ -2641,6 +2641,21 @@ window.TOPICS = [
   { slug: "bayesian-decision-theory", cat: "bayes", year: 1939, title: "Bayesian decision theory & value of information",
     who: "Wald (1939); Raiffa & Schlaifer (1961)", paper: "Contributions to the theory of statistical estimation and testing hypotheses (1939)",
     blurb: "A posterior becomes an action by minimising expected loss: squared, absolute, 0–1 and asymmetric losses pick the mean, median, mode or a quantile, and the same arithmetic prices information before you buy it." },
+  { slug: "recommender-feedback-loops", cat: "recsys", year: 2018, title: "Feedback loops & popularity bias in recommenders",
+    who: "Chaney, Stewart & Engelhardt (2018); Schnabel et al. (2016)", paper: "How algorithmic confounding in recommendation systems increases homogeneity and decreases utility (2018)",
+    blurb: "A recommender retrained on the clicks it caused keeps showing what it showed before: exposure concentrates, groups see the same items and utility is lost, unless it explores and corrects for exposure." },
+  { slug: "multi-object-tracking", cat: "cv", year: 2016, title: "Multi-object tracking: SORT & ByteTrack",
+    who: "Bewley et al. (2016); Zhang et al. (2022)", paper: "Simple online and realtime tracking (2016)",
+    blurb: "Tracking by detection: a Kalman filter predicts every track, the Hungarian algorithm matches the new detections on box overlap, and birth and death rules handle misses and occlusion." },
+  { slug: "time-series-classification", cat: "timeseries", year: 2020, title: "Time-series classification: ROCKET & shapelets",
+    who: "Ye & Keogh (2009); Dempster, Petitjean & Webb (2020)", paper: "ROCKET: exceptionally fast and accurate time series classification using random convolutional kernels (2020)",
+    blurb: "Give a whole series one label: thousands of random convolution kernels summarised by their maximum and share of positive outputs (ROCKET), the best discriminating subsequence (shapelets), or the nearest neighbour under DTW." },
+  { slug: "pu-learning", cat: "ml", year: 2008, title: "Positive–unlabeled (PU) learning",
+    who: "Elkan & Noto (2008); Kiryo et al. (2017)", paper: "Learning classifiers from only positive and unlabeled data (2008)",
+    blurb: "Only some positives carry labels and everything else is unlabelled: a classifier of labelled versus unlabelled, rescaled by the estimated labelling rate, or trained with a corrected risk, recovers the real classifier when labels were given at random." },
+  { slug: "test-time-adaptation", cat: "trust", year: 2021, title: "Test-time adaptation: BN statistics & TENT",
+    who: "Schneider et al. (2020); Wang et al. (2021)", paper: "Tent: fully test-time adaptation by entropy minimization (2021)",
+    blurb: "Adapt a deployed model to a shifted input stream without labels: re-estimate the batch-norm statistics on test batches and nudge their scale and shift to make predictions confident (TENT), and watch how it can collapse." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

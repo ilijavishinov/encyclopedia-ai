@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Multi-object tracking: SORT &amp; ByteTrack</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="multi-object-tracking" data-noterms="gating">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A detector looks at one video frame at a time and says "there are boxes here, here and here". It does not know that the box on the left is the same person as the box a little further left one frame earlier. A tracker supplies the memory: it keeps a list of objects it already knows, guesses where each of them should be now, and hands every new box to the object whose guess it fits best. A goalkeeper watching several players does the same: they expect each player to keep running in the same direction, and when a player is briefly hidden behind another, they keep imagining where that player is.</p>
+  <p>This recipe, <b>tracking by detection</b>, splits a hard problem into three easy parts: predict (a <a href="../../08-markov-monte-carlo/kalman/index.html">Kalman filter</a> per object), match (an assignment problem solved by the <a href="../../22-graphs-graph-neural-networks/bipartite-matching/index.html">Hungarian algorithm</a>) and book-keeping (when to start, keep or end a track). The quality of the result depends heavily on the detector; what the tracker adds is identity over time.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>A detector runs on every frame and returns boxes with confidence scores, but no identities.</li>
+    <li>Every existing track predicts where its object is now, with a constant-velocity Kalman filter; its uncertainty grows a little.</li>
+    <li>Build a cost matrix between predicted boxes and new boxes (1 − IoU, or an appearance distance), forbid pairs that overlap too little, and solve the assignment with the Hungarian algorithm.</li>
+    <li>Each matched track corrects its position and velocity with its detection (the Kalman update).</li>
+    <li>Leftover boxes start tentative tracks that are confirmed after a few hits; leftover tracks coast on their prediction and are deleted after too many missed frames. ByteTrack first matches the confident boxes and then gives the leftover tracks a second chance with the weak ones.</li>
+    <li>Score the result against the ground truth: misses, false positives and identity switches (MOTA), and how consistently identities are kept over time (HOTA).</li>
+  </ol>
+</div>
+<h2>Radar data association (1970s) → SORT (2016) → DeepSORT (2017) → ByteTrack (2022)</h2>
+<p>Tracking many targets at once began with radar. Each sweep gives a set of blips, and the question of which blip belongs to which aircraft is called <b>data association</b>. Researchers in the 1970s developed the probabilistic data association filter, which averages over the plausible blips, and <r-n n="Donald Reid">a researcher</r-n> proposed multiple hypothesis tracking (1979), which keeps several possible histories alive and decides later. These methods are powerful but expensive. When object detectors based on deep networks became good enough (see <a href="../../20-computer-vision/object-detection/index.html">object detection</a>), <r-n n="Alex Bewley et al.">researchers</r-n> showed in 2016 that a very plain tracker, <b>SORT</b> ("simple online and realtime tracking"), matched the accuracy of far more complex trackers on the MOT benchmark while running at about 260 frames per second: one Kalman filter per box, IoU cost, Hungarian matching, nothing else. <b>DeepSORT</b> (2017) added an appearance embedding from a re-identification network to the cost, so that identities survive longer occlusions. <b>ByteTrack</b> (<r-n n="Yifu Zhang et al.">researchers</r-n>, ECCV 2022) observed that the boxes thrown away for low confidence are often real objects that are partly hidden, and matched them in a second pass. Its "associate every box" idea is used in most modern trackers for traffic, sports and retail video.</p>
+<h3>Predict</h3>
+$$\hat{\mathbf s}_{t\mid t-1}=F\,\mathbf s_{t-1},\qquad P_{t\mid t-1}=F\,P_{t-1}F^\top+Q,\qquad F=\begin{pmatrix}1&1\\0&1\end{pmatrix}\ \text{per axis}$$
+<span class="fx"><b>In words:</b> each track carries a state (position and velocity along each axis) and its uncertainty $P$. Prediction moves the position by one frame's worth of velocity and adds process noise $Q$ to the uncertainty, because objects can change speed. After matching, the usual Kalman update pulls the state towards the detection by the gain $K=P/(P+R)$. The <a href="../../08-markov-monte-carlo/kalman/index.html">Kalman filter</a> page explains these two steps in detail; here they run once per track per frame. SORT also tracks the box's area and aspect ratio; the lab keeps the box size of the last detection.<span class="sym">$\mathbf s$ — state (position, velocity); $F$ — constant-velocity transition; $P$ — state covariance; $Q$ — process noise; $R$ — detector noise</span></span>
+<h3>Match</h3>
+$$\min_{a}\ \sum_{i,j} a_{ij}\,\big(1-\mathrm{IoU}(\hat b_i, d_j)\big)\quad\text{s.t.}\ \sum_j a_{ij}\le 1,\ \sum_i a_{ij}\le 1,\ a_{ij}=0\ \text{if}\ \mathrm{IoU}(\hat b_i,d_j)&lt;\tau$$
+<span class="fx"><b>In words:</b> give each track at most one detection and each detection at most one track so that the total cost is smallest, where cost is one minus the overlap of the predicted box and the detected box. Pairs that overlap less than the threshold $\tau$ are forbidden (gating), so a track with no plausible detection stays unmatched instead of grabbing a far-away box. The Hungarian algorithm solves this exactly in about $n^3$ steps. IoU is a good cost when objects move less than their own size per frame; with fast motion, small objects or a low frame rate, the predicted and detected boxes may not overlap at all, and a distance or appearance cost works better.<span class="sym">$\hat b_i$ — predicted box of track $i$; $d_j$ — detection $j$; $a_{ij}\in\{0,1\}$ — assignment; $\tau$ — minimum IoU</span></span>
+<h3>Score: MOTA and HOTA</h3>
+$$\mathrm{MOTA}=1-\frac{\sum_t\big(\mathrm{FN}_t+\mathrm{FP}_t+\mathrm{IDSW}_t\big)}{\sum_t \mathrm{GT}_t}$$
+<span class="fx"><b>In words:</b> in every frame, match the tracker's output boxes to the true objects (IoU at least 0.5, keeping last frame's pairs when they still fit). Count the true objects with no box (misses, FN), boxes with no object (false positives, FP) and objects whose box now carries a different ID than before (ID switches). MOTA is one minus all these errors per true object. Misses and false positives are far more frequent than switches, so MOTA mostly measures the detector.<span class="sym">$\mathrm{GT}_t$ — true objects in frame $t$; FN, FP, IDSW — misses, false positives, identity switches</span></span>
+$$\mathrm{HOTA}_\alpha=\sqrt{\mathrm{DetA}_\alpha\cdot\mathrm{AssA}_\alpha},\qquad \mathrm{DetA}=\frac{|\mathrm{TP}|}{|\mathrm{TP}|+|\mathrm{FN}|+|\mathrm{FP}|},\qquad \mathrm{AssA}=\frac{1}{|\mathrm{TP}|}\sum_{c\in\mathrm{TP}}\frac{|\mathrm{TPA}(c)|}{|\mathrm{TPA}(c)|+|\mathrm{FNA}(c)|+|\mathrm{FPA}(c)|}$$
+<span class="fx"><b>In words:</b> HOTA (2021) weighs detection and association equally. DetA is the share of correct detections. For association, take every correct match $c$ between an object and a track ID and ask: over the whole video, in how many frames are this object and this ID together (TPA), in how many is the object elsewhere or missed (FNA), and in how many does the ID cover something else or nothing (FPA)? A tracker that keeps one ID per object for the whole video gets AssA = 1. The full metric averages over overlap thresholds $\alpha$ from 0.05 to 0.95; the lab uses one threshold, 0.5, and the same frame-by-frame matching as MOTA, so its HOTA is a simplified version.<span class="sym">TP — matched (object, box) pairs over all frames; TPA, FNA, FPA — association true positives, false negatives, false positives of a pair; $\alpha$ — the IoU threshold</span></span>
+<h2>When it breaks</h2>
+<ul>
+  <li><b>Long occlusions.</b> A track coasting on a constant-velocity guess drifts; after the maximum age it is deleted and the object comes back with a new ID. Appearance features (DeepSORT and its successors) or re-identification can reconnect it.</li>
+  <li><b>Crowds and crossings.</b> When two predicted boxes overlap the same detections, the cheapest assignment may swap them. Better motion models, appearance and camera-motion compensation help.</li>
+  <li><b>Thresholds interact.</b> A strict IoU threshold rejects good matches when the detector is noisy; a loose one lets tracks steal neighbours' boxes. The confidence threshold trades false positives against misses, which is the knob ByteTrack's second pass relaxes.</li>
+  <li><b>Not online-only.</b> SORT and ByteTrack decide frame by frame. Offline trackers that see the whole video (graph-based global association, smoothing) do better when latency does not matter.</li>
+</ul>
+<p><b>About the data.</b> Everything is simulated. Six boxes move with slowly changing velocity in a 100 × 60 field and bounce off the walls for 240 frames. The detector adds normal noise to every box position, misses a box with the miss rate, and adds false alarms at random places with low scores (0.1–0.6). Behind the pillar a box is seen only half the time and then with a weak score (0.15–0.45); elsewhere scores are 0.55–1. Tracks are confirmed after 3 hits and deleted after 12 missed frames; SORT uses only boxes with score ≥ 0.5.</p>
+<div class="callout try"><b>Try this</b><ul>
+  <li><b>The default.</b> SORT reaches a MOTA of 77.6%: 312 of the 1440 true boxes are missed, mostly while objects pass behind the pillar (the gaps in the lower plot), there is 1 false positive and 10 ID switches, and 15 confirmed IDs for 6 objects. Press ▶ and watch a track turn dashed (coasting) behind the pillar.</li>
+  <li><b>ByteTrack's second pass.</b> Switch the tracker: MOTA rises to 84.1%, HOTA from 58.3% to 78.9%, ID switches fall to 4 and confirmed IDs to 9, because the weak boxes behind the pillar keep the tracks alive. Over 8 scenes ("New scene") ByteTrack is better every time (MOTA +4.7 to +7.7 points). Set the occluder width to 0: both trackers give 88.5–88.6%, since there are no real weak boxes left to use.</li>
+  <li><b>Noise against the IoU gate.</b> Back to SORT with the occluder, raise the detector noise to 2: boxes of size 6–9 jitter so much that predictions and detections often overlap less than 0.3. MOTA falls to 22.8%, with 68 ID switches and 69 confirmed IDs. Lower the matching threshold to 0.1 and MOTA recovers to 50.5% (over 5 scenes: 5–23% at 0.3 against 36–51% at 0.1). At the default noise, a strict threshold of 0.6 alone drops MOTA to 29.6%.</li>
+  <li><b>A perfect detector.</b> Noise 0, miss rate 0, no false alarms, no occluder: MOTA 99.2% with no ID switches. The 12 misses are the first two frames, before each track has the 3 hits it needs to be confirmed.</li>
+</ul></div>
+<div class="refs">References: <r-n n="H. W. Kuhn">A researcher</r-n>, "The Hungarian method for the assignment problem", <i>Naval Research Logistics Quarterly</i> 2 (1955); <r-n n="D. B. Reid">a researcher</r-n>, "An algorithm for tracking multiple targets", <i>IEEE Transactions on Automatic Control</i> 24 (1979); <r-n n="Y. Bar-Shalom & T. E. Fortmann">researchers</r-n>, <i>Tracking and Data Association</i> (Academic Press, 1988); <r-n n="K. Bernardin & R. Stiefelhagen">researchers</r-n>, "Evaluating multiple object tracking performance: the CLEAR MOT metrics", <i>EURASIP Journal on Image and Video Processing</i> (2008); <r-n n="A. Bewley, Z. Ge, L. Ott, F. Ramos & B. Upcroft">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/1602.00763" target="_blank" rel="noopener">Simple online and realtime tracking</a>" (ICIP 2016); <r-n n="N. Wojke, A. Bewley & D. Paulus">researchers</r-n>, "Simple online and realtime tracking with a deep association metric" (ICIP 2017); <r-n n="J. Luiten et al.">researchers</r-n>, "HOTA: a higher order metric for evaluating multi-object tracking", <i>International Journal of Computer Vision</i> 129 (2021); <r-n n="Y. Zhang et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2110.06864" target="_blank" rel="noopener">ByteTrack: multi-object tracking by associating every detection box</a>" (ECCV 2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+// ---- toy scene: 6 boxes moving in a 100 × 60 field, an occluding pillar in the middle, a noisy detector ----
+const FW = 100, FH = 60, NOBJ = 6, T = 240, MIN_HITS = 3, MAX_AGE = 12, HI = 0.5;
+let seed = 1, RUN = null, frame = T - 1;
+const ui = L.controls("#ctl", {
+  sig: { label: "detector noise (SD of box position)", min: 0, max: 3, step: 0.1, value: 0.8 },
+  miss: { label: "miss rate", min: 0, max: 0.6, step: 0.02, value: 0.1, fmt: (v) => L.pct(v, 0) },
+  fa: { label: "false alarms per frame", min: 0, max: 6, step: 0.5, value: 1 },
+  occ: { label: "occluder width", min: 0, max: 30, step: 1, value: 12 },
+  iou: { label: "matching threshold (min IoU)", min: 0.05, max: 0.7, step: 0.05, value: 0.3 },
+  trk: { type: "select", label: "tracker", value: "sort", options: { sort: "SORT: confident detections only", byte: "ByteTrack: second pass with weak detections" } },
+  btns: { type: "buttons", items: [{ label: "▶ Play", primary: true, id: "play" }, { label: "New scene", onClick: () => { seed++; init(); frame = T - 1; draw(); } }] },
+}, () => { init(); frame = T - 1; draw(); });
+
+// ground truth + detections, both from one seeded generator; the detector depends on the knobs
+function scene(sd, v) {
+  const R = L.Random(sd), objs = L.range(NOBJ).map(() => { const a = 2 * Math.PI * R.u(), s = 0.7 + 0.6 * R.u();
+    return { x: 10 + 80 * R.u(), y: 8 + 44 * R.u(), vx: s * Math.cos(a), vy: s * Math.sin(a), w: 6 + 3 * R.u(), h: 8 + 4 * R.u() }; });
+  const D = L.Random(sd * 7919 + 13), gt = [], dets = [], x0 = FW / 2 - v.occ / 2, x1 = FW / 2 + v.occ / 2;
+  for (let f = 0; f < T; f++) {
+    const G = [], Dt = [];
+    objs.forEach((o, i) => {
+      if (f > 0) { o.vx += 0.04 * R.n(); o.vy += 0.04 * R.n(); const sp = Math.hypot(o.vx, o.vy), c = L.clamp(sp, 0.5, 1.5) / sp; o.vx *= c; o.vy *= c;
+        o.x += o.vx; o.y += o.vy;
+        if (o.x < o.w / 2 || o.x > FW - o.w / 2) { o.vx = -o.vx; o.x = L.clamp(o.x, o.w / 2, FW - o.w / 2); }
+        if (o.y < o.h / 2 || o.y > FH - o.h / 2) { o.vy = -o.vy; o.y = L.clamp(o.y, o.h / 2, FH - o.h / 2); } }
+      const hidden = v.occ > 0 && o.x > x0 && o.x < x1;
+      G.push({ id: i, x: o.x, y: o.y, w: o.w, h: o.h, hidden });
+      const u = D.u(), nx = D.n(), ny = D.n(), sc = D.u(), sw = D.n(), sh = D.n();   // always draw the same numbers
+      const seen = hidden ? u < 0.5 : u >= v.miss;
+      if (seen) Dt.push({ x: o.x + v.sig * nx, y: o.y + v.sig * ny, w: o.w * (1 + 0.05 * sw), h: o.h * (1 + 0.05 * sh), s: hidden ? 0.15 + 0.3 * sc : 0.55 + 0.45 * sc, gt: i });
+    });
+    const nfa = D.poisson(v.fa);
+    for (let k = 0; k < nfa; k++) Dt.push({ x: 4 + 92 * D.u(), y: 5 + 50 * D.u(), w: 6 + 3 * D.u(), h: 8 + 4 * D.u(), s: 0.1 + 0.5 * D.u(), gt: -1 });
+    gt.push(G); dets.push(Dt);
+  }
+  return { gt, dets, x0, x1 };
+}
+function iou(a, b) {
+  const ix = Math.max(0, Math.min(a.x + a.w / 2, b.x + b.w / 2) - Math.max(a.x - a.w / 2, b.x - b.w / 2));
+  const iy = Math.max(0, Math.min(a.y + a.h / 2, b.y + b.h / 2) - Math.max(a.y - a.h / 2, b.y - b.h / 2)), I = ix * iy;
+  return I / (a.w * a.h + b.w * b.h - I);
+}
+// Hungarian algorithm (potentials, O(n²m)) for an n × m cost matrix with n ≤ m; returns col index per row
+function hungarian(C) {
+  const n = C.length, m = n ? C[0].length : 0; if (!n || !m) return [];
+  if (n > m) { const t = hungarian(L.T(C)), r = Array(n).fill(-1); t.forEach((i, j) => { if (i >= 0) r[i] = j; }); return r; }
+  const u = new Float64Array(n + 1), v = new Float64Array(m + 1), p = new Int32Array(m + 1), way = new Int32Array(m + 1);
+  for (let i = 1; i <= n; i++) {
+    p[0] = i; let j0 = 0; const minv = new Float64Array(m + 1).fill(Infinity), used = new Uint8Array(m + 1);
+    do { used[j0] = 1; const i0 = p[j0]; let delta = Infinity, j1 = 0;
+      for (let j = 1; j <= m; j++) if (!used[j]) { const cur = C[i0 - 1][j - 1] - u[i0] - v[j]; if (cur < minv[j]) { minv[j] = cur; way[j] = j0; } if (minv[j] < delta) { delta = minv[j]; j1 = j; } }
+      for (let j = 0; j <= m; j++) if (used[j]) { u[p[j]] += delta; v[j] -= delta; } else minv[j] -= delta;
+      j0 = j1; } while (p[j0] !== 0);
+    do { const j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0);
+  }
+  const r = Array(n).fill(-1); for (let j = 1; j <= m; j++) if (p[j]) r[p[j] - 1] = j - 1; return r;
+}
+// match tracks to detections on 1 − IoU; pairs below the threshold are refused
+function associate(tracks, dets, thr) {
+  const C = tracks.map((t) => dets.map((d) => { const q = iou(t.pred, d); return q >= thr ? 1 - q : 1e3; }));
+  const a = hungarian(C), pairs = [], ut = [], used = new Set();
+  tracks.forEach((t, i) => { const j = a[i]; if (j >= 0 && C[i][j] < 1e3) { pairs.push([i, j]); used.add(j); } else ut.push(i); });
+  return { C, pairs, ut, ud: dets.map((_, j) => j).filter((j) => !used.has(j)) };
+}
+// one Kalman filter per axis: state (position, velocity), constant-velocity model
+const QP = 0.05, QV = 0.02;
+function kfPredict(k) { const [p, vv] = k.s, P = k.P; k.s = [p + vv, vv];
+  k.P = [[P[0][0] + P[0][1] + P[1][0] + P[1][1] + QP, P[0][1] + P[1][1]], [P[1][0] + P[1][1], P[1][1] + QV]]; }
+function kfUpdate(k, z, Rm) { const S = k.P[0][0] + Rm, K0 = k.P[0][0] / S, K1 = k.P[1][0] / S, r = z - k.s[0], P = k.P;
+  k.s = [k.s[0] + K0 * r, k.s[1] + K1 * r]; k.P = [[(1 - K0) * P[0][0], (1 - K0) * P[0][1]], [P[1][0] - K1 * P[0][0], P[1][1] - K1 * P[0][1]]]; }
+function newTrack(d, id, Rm) { return { id, kx: { s: [d.x, 0], P: [[Rm, 0], [0, 1]] }, ky: { s: [d.y, 0], P: [[Rm, 0], [0, 1]] }, w: d.w, h: d.h, hits: 1, since: 0, conf: false }; }
+const box = (t) => ({ x: t.kx.s[0], y: t.ky.s[0], w: t.w, h: t.h });
+// one frame of the tracker; returns the log (used by the lab and the flow)
+function trackStep(st, dets, v) {
+  const Rm = v.sig * v.sig + 0.1, lg = {};
+  st.tracks.forEach((t) => { kfPredict(t.kx); kfPredict(t.ky); t.pred = box(t); t.since++; });
+  lg.pred = st.tracks.map((t) => ({ id: t.id, ...t.pred, conf: t.conf, sd: Math.sqrt(t.kx.P[0][0]), since: t.since })); lg.gain = {}; lg.prev = {};
+  const hi = dets.filter((d) => d.s >= HI), lo = dets.filter((d) => d.s < HI && d.s >= 0.1);
+  const A = associate(st.tracks, hi, v.iou); lg.A = A; lg.hi = hi; lg.lo = lo;
+  const upd = (t, d) => { lg.gain[t.id] = t.kx.P[0][0] / (t.kx.P[0][0] + Rm); lg.prev[t.id] = { ...t.pred }; kfUpdate(t.kx, d.x, Rm); kfUpdate(t.ky, d.y, Rm); t.w = d.w; t.h = d.h; t.hits++; t.since = 0; if (t.hits >= MIN_HITS && !t.conf) { t.conf = true; st.confirmed++; } };
+  A.pairs.forEach(([i, j]) => upd(st.tracks[i], hi[j]));
+  let left = A.ut;
+  if (v.trk === "byte" && left.length && lo.length) {   // second pass: leftover tracks may take weak detections
+    const rest = left.map((i) => st.tracks[i]), B = associate(rest, lo, v.iou); lg.B = B;
+    B.pairs.forEach(([i, j]) => upd(rest[i], lo[j])); left = B.ut.map((i) => left[i]);
+  }
+  lg.born = A.ud.map((j) => { const t = newTrack(hi[j], st.next++, Rm); st.tracks.push(t); return t.id; });
+  lg.died = st.tracks.filter((t) => (!t.conf && t.since > 0) || t.since > MAX_AGE).map((t) => t.id);
+  st.tracks = st.tracks.filter((t) => !lg.died.includes(t.id));
+  lg.out = st.tracks.filter((t) => t.conf && t.since === 0).map((t) => ({ id: t.id, ...box(t) }));
+  lg.all = st.tracks.map((t) => ({ id: t.id, ...box(t), conf: t.conf, since: t.since }));
+  return lg;
+}
+// CLEAR-MOT counts (MOTA) and a one-threshold HOTA against the ground truth
+function evaluate(gt, outs) {
+  let fp = 0, fn = 0, sw = 0, tp = 0, ngt = 0; const last = {}, cur = [], pairN = {}, gtN = {}, trN = {}, tps = [];
+  for (let f = 0; f < gt.length; f++) {
+    const G = gt[f], O = outs[f], mt = {}, usedO = new Set(); ngt += G.length;
+    G.forEach((g) => { gtN[g.id] = (gtN[g.id] || 0) + 1; }); O.forEach((o) => { trN[o.id] = (trN[o.id] || 0) + 1; });
+    G.forEach((g, i) => { const k = O.findIndex((o) => o.id === last[g.id]); if (k >= 0 && !usedO.has(k) && iou(g, O[k]) >= 0.5) { mt[i] = k; usedO.add(k); } });   // keep old pairs
+    const gi = G.map((_, i) => i).filter((i) => !(i in mt)), oi = O.map((_, k) => k).filter((k) => !usedO.has(k));
+    const a = hungarian(gi.map((i) => oi.map((k) => { const q = iou(G[i], O[k]); return q >= 0.5 ? 1 - q : 1e3; })));
+    gi.forEach((i, r) => { const c = a[r]; if (c >= 0 && iou(G[i], O[oi[c]]) >= 0.5) { mt[i] = oi[c]; usedO.add(oi[c]); } });
+    const row = {};
+    G.forEach((g, i) => { if (i in mt) { const id = O[mt[i]].id; if (last[g.id] !== undefined && last[g.id] !== id) { sw++; row[g.id] = { id, sw: true }; } else row[g.id] = { id };
+      last[g.id] = id; tp++; const key = g.id + ":" + id; pairN[key] = (pairN[key] || 0) + 1; tps.push(key); } else fn++; });
+    fp += O.length - usedO.size; cur.push(row);
+  }
+  let ass = 0; tps.forEach((key) => { const [g, t] = key.split(":"), a = pairN[key]; ass += a / (gtN[g] + trN[t] - a); });
+  const detA = tp / (tp + fn + fp), assA = tps.length ? ass / tps.length : 0;
+  return { fp, fn, sw, tp, ngt, mota: 1 - (fn + fp + sw) / ngt, hota: Math.sqrt(detA * assA), detA, assA, rows: cur };
+}
+function runAll(sd, v) {
+  const sc = scene(sd, v), st = { tracks: [], next: 1, confirmed: 0 }, logs = sc.dets.map((d) => trackStep(st, d, v));
+  return { sc, logs, ev: evaluate(sc.gt, logs.map((l) => l.out)), ids: st.confirmed };
+}
+function init() { RUN = runAll(seed, ui.v); }
+
+const P1 = new L.Plot("#c", { height: 300, xlim: [0, FW], ylim: [0, FH], equal: true, pad: { l: 34, b: 30 } });
+const P2 = new L.Plot("#c2", { height: 170, xlim: [0, T], ylim: [-0.5, NOBJ - 0.5], pad: { l: 56, b: 32 } });
+P1.ondraw = draw; P2.ondraw = draw;
+const idCol = (id) => L.series((id - 1) % 8);
+function draw() {
+  const { sc, logs, ev } = RUN, f = Math.min(frame, T - 1), lg = logs[f];
+  P1.clear().axes({ xlabel: `frame ${f + 1} of ${T}`, ylabel: "y", grid: false });
+  if (sc.x1 > sc.x0) P1.rect(sc.x0, 0, sc.x1, FH, { color: L.col("ink2"), alpha: 0.18 });
+  const bx = (b, o) => P1.rect(b.x - b.w / 2, b.y - b.h / 2, b.x + b.w / 2, b.y + b.h / 2, o);
+  sc.gt[f].forEach((g) => bx(g, { fill: false, stroke: L.col("ink2"), width: 1 }));
+  for (let id of new Set(lg.out.map((o) => o.id))) {   // trails of the shown tracks over the last 30 frames
+    const pts = []; for (let k = Math.max(0, f - 30); k <= f; k++) { const o = logs[k].out.find((q) => q.id === id); if (o) pts.push([o.x, o.y]); }
+    if (pts.length > 1) P1.polyline(pts, { color: idCol(id), width: 1.5, alpha: 0.7 });
+  }
+  lg.all.filter((t) => t.conf && t.since > 0).forEach((t) => bx(t, { fill: false, stroke: idCol(t.id), width: 1.2, dash: [3, 3] }));
+  lg.out.forEach((o) => { bx(o, { color: idCol(o.id), alpha: 0.25, stroke: idCol(o.id), width: 2.2 }); P1.text(`#${o.id}`, o.x, o.y + o.h / 2, { size: 11, weight: 700, color: idCol(o.id), dy: -7, align: "center" }); });
+  sc.dets[f].forEach((d) => P1.cross(d.x, d.y, { size: 3.5, width: 1.8, color: d.s >= HI ? L.col("ink") : L.col("s8") }));
+  L.legend("#leg", [{ label: "true object", color: L.col("ink2"), kind: "box" }, { label: "track (colour = ID)", color: L.col("s1"), kind: "box" },
+    { label: "track coasting on its prediction", color: L.col("s1"), kind: "dash" }, { label: "confident detection", color: L.col("ink"), kind: "dot" }, { label: "weak detection (score < 0.5)", color: L.col("s8"), kind: "dot" }, { label: "occluder", color: L.col("ink2"), kind: "box" }]);
+  // timeline: which track ID covers each true object, frame by frame
+  P2.clear().axes({ xlabel: "frame", ylabel: "object", yticks: L.range(NOBJ), yfmt: (v) => String.fromCharCode(65 + v), grid: false });
+  ev.rows.forEach((row, k) => { for (const g in row) { P2.rect(k, +g - 0.32, k + 1, +g + 0.32, { color: idCol(row[g].id), alpha: 1 }); } });
+  ev.rows.forEach((row, k) => { for (const g in row) if (row[g].sw) P2.line([k, k], [+g - 0.48, +g + 0.48], { color: L.col("ink"), width: 2.4 }); });
+  P2.vline(f + 0.5, { color: L.col("ink"), width: 1, dash: [3, 3] });
+  L.legend("#leg2", [{ label: "covered by a track (colour = its ID)", color: L.col("s3"), kind: "box" }, { label: "ID switch", color: L.col("ink"), kind: "line" }, { label: "gap = missed (false negative)", color: L.col("neutral"), kind: "box" }]);
+  L.readout("#ro", { "MOTA": L.pct(ev.mota, 1), "HOTA (one threshold)": L.pct(ev.hota, 1), "ID switches": ev.sw, "missed (FN)": ev.fn, "false positives": ev.fp, "confirmed track IDs": RUN.ids });
+}
+let acc = 0;
+const loop = L.loop((dt) => { acc += dt; if (acc < 0.04) return; acc = 0; frame++; draw(); if (frame >= T - 1) return false; });
+L.playButton(ui.els.play, loop, ["▶ Play", "⏸ Pause"]);
+init();
+L.preview(ui.els.play, () => { frame = T - 1; }, () => { frame = 0; });
+draw();
+// ---- mechanism flow: the lab's tracker on a hand-made 14-frame clip with 3 objects and a pillar ----
+(() => {
+  const OX0 = 46, OX1 = 54, NF = 18, FOC = 8, R = L.Random(5);
+  const objs = [{ x: 14, y: 42, vx: 1.2, vy: -0.4, w: 8, h: 10 }, { x: 18, y: 14, vx: 1.1, vy: 0.5, w: 7, h: 11 }, { x: 35, y: 30, vx: 1.4, vy: 0.1, w: 8, h: 10 }];
+  const gtF = [], detF = [];
+  for (let f = 0; f < NF; f++) {
+    const G = objs.map((o, i) => ({ i, x: o.x + o.vx * f, y: o.y + o.vy * f, w: o.w, h: o.h })), D = [];
+    G.forEach((g) => { const hid = g.x > OX0 && g.x < OX1, nx = 0.6 * R.n(), ny = 0.6 * R.n();
+      if (!hid) D.push({ x: g.x + nx, y: g.y + ny, w: g.w, h: g.h, s: 0.8 + 0.15 * R.u(), gt: g.i });
+      else if (f % 2 === 0) D.push({ x: g.x + nx, y: g.y + ny, w: g.w, h: g.h, s: 0.32, gt: g.i }); });   // half-hidden: a weak box every other frame
+    if (f === FOC) D.push({ x: 84, y: 48, w: 7, h: 10, s: 0.66, gt: -1 }, { x: 70, y: 10, w: 8, h: 9, s: 0.22, gt: -1 });   // two false alarms
+    gtF.push(G); detF.push(D);
+  }
+  const run = (trk) => { const st = { tracks: [], next: 1, confirmed: 0 }, v = { sig: 0.6, iou: 0.3, trk }; return detF.map((d) => trackStep(st, d, v)); };
+  const S = run("sort"), B = run("byte"), lg = S[FOC], lb = B[FOC];
+  const C = lg.A.C, hi = lg.hi, pred = lg.pred, pairs = lg.A.pairs;
+  const f2 = (v) => v.toFixed(2);
+  const tcol = (id) => "s" + (((id - 1) % 8) + 1);
+  // the field on the left
+  const fld = (g) => { const w = Math.min(g.W * 0.56, (g.H - 40) * (100 / 60)), h = (w * 60) / 100; return { x: 14, y: 26, w, h }; };
+  function field(g, o = {}) {
+    const F = fld(g), X = (x) => F.x + (x / 100) * F.w, Y = (y) => F.y + F.h - (y / 60) * F.h, S2 = (d) => (d / 100) * F.w;
+    g.box(F.x, F.y, F.w, F.h, { fill: "surface", stroke: "grid", r: 2, lw: 1 });
+    g.ctx.save(); g.ctx.fillStyle = g.a("ink2", 0.16); g.ctx.fillRect(X(OX0), F.y, X(OX1) - X(OX0), F.h); g.ctx.restore();
+    g.text(X(50), F.y + F.h - 8, "pillar", { size: 10.5, color: "ink2" });
+    const rb = (b, opt) => g.box(X(b.x - b.w / 2), Y(b.y + b.h / 2), S2(b.w), S2(b.h), { r: 2, ...opt });
+    return { F, X, Y, S2, rb };
+  }
+  const dbox = (fx, d, o = {}) => fx.rb(d, { fill: "surface", stroke: d.s >= HI ? "ink" : "s8", dash: [4, 3], lw: 1.4, alpha: o.alpha ?? 1 });
+  const tbox = (g, fx, b, id, o = {}) => { fx.rb(b, { tone: tcol(id), lw: 2.2, alpha: o.alpha ?? 1, dash: o.dash }); g.text(fx.X(b.x), fx.Y(b.y + b.h / 2) - 8, `#${id}`, { size: 11, bold: true, color: tcol(id), alpha: o.alpha ?? 1 }); };
+  const prevOut = S[FOC - 1].all;
+  const right = (g) => fld(g).x + fld(g).w + 22;
+  const steps = [
+    { how: 0, title: "A new frame, new detections", dur: 3.5,
+      text: `Frame ${FOC + 1} of a short clip. The detector returns ${detF[FOC].length} boxes with confidence scores and no identities. The object behind the pillar gives only a weak box (score 0.32, red); there are two false alarms, one of them fairly confident (0.66).`,
+      draw(g, p) { const fx = field(g); detF[FOC].forEach((d, k) => { const a = g.seg(p, k * 0.12, k * 0.12 + 0.3); dbox(fx, d, { alpha: a }); g.text(fx.X(d.x), fx.Y(d.y - d.h / 2) + 9, d.s.toFixed(2), { size: 10.5, mono: true, color: d.s >= HI ? "ink" : "s8", alpha: a }); });
+        g.wrap(right(g), 40, "Confident (score ≥ 0.5): black dashed. Weak: red dashed. Which box belongs to which object is not known yet.", g.W - right(g) - 12, { size: 12, maxLines: 6 }); } },
+    { how: 1, title: "Predict every track", dur: 4,
+      text: `The ${pred.length} tracks from the previous frame move along their estimated velocity (Kalman prediction). The dashed ring shows the position uncertainty (±2 SD); it grows with every frame in which a track goes unseen.`,
+      draw(g, p) { const fx = field(g), u = g.seg(p, 0, 0.6);
+        pred.forEach((t) => { const o = prevOut.find((q) => q.id === t.id) || t, b = { x: g.lerp(o.x, t.x, u), y: g.lerp(o.y, t.y, u), w: t.w, h: t.h };
+          if (u < 1) fx.rb(o, { fill: "surface", stroke: tcol(t.id), lw: 1, alpha: 0.4, dash: [2, 3] });
+          tbox(g, fx, b, t.id); g.ring(fx.X(b.x), fx.Y(b.y), fx.S2(2 * t.sd) + 3, { tone: tcol(t.id), lw: 1.2, alpha: g.seg(p, 0.5, 0.9), dash: [3, 3] }); });
+        detF[FOC].forEach((d) => dbox(fx, d, { alpha: 0.35 }));
+        g.wrap(right(g), 40, "x ← x + v,  uncertainty ← uncertainty + process noise", g.W - right(g) - 12, { size: 12, mono: true, maxLines: 4 }); } },
+    { how: 2, title: "Cost matrix: 1 − IoU", dur: 4.5,
+      text: `Compare every predicted box with every confident detection by their overlap: cost = 1 − IoU. Pairs that overlap less than the threshold (IoU 0.3) are forbidden (–). The weak box is left out in SORT.`,
+      draw(g, p) { const fx = field(g); pred.forEach((t) => tbox(g, fx, t, t.id)); hi.forEach((d) => dbox(fx, d));
+        const x0 = right(g) + 40, cw = Math.min(56, (g.W - x0 - 14) / hi.length), ch = 30, y0 = 70, u = g.seg(p, 0, 0.8);
+        g.text(x0 + (cw * hi.length) / 2, y0 - 30, "confident detections", { size: 11, color: "ink2" });
+        hi.forEach((d, j) => g.text(x0 + (j + 0.5) * cw, y0 - 12, `d${j + 1}`, { size: 11, bold: true }));
+        hi.forEach((d, j) => g.text(fx.X(d.x) + fx.S2(d.w / 2) + 8, fx.Y(d.y), `d${j + 1}`, { size: 10.5, color: "ink2" }));
+        pred.forEach((t, i) => { g.text(x0 - 8, y0 + (i + 0.5) * ch, `#${t.id}`, { size: 11, bold: true, color: tcol(t.id), align: "right" });
+          hi.forEach((d, j) => { const k = (i * hi.length + j) / (pred.length * hi.length); if (u < k) return; const c = C[i][j], ok = c < 1e3;
+            g.box(x0 + j * cw + 1, y0 + i * ch + 1, cw - 2, ch - 2, { tone: ok ? "s1" : null, r: 3, lw: 1, alpha: 1 }); g.text(x0 + (j + 0.5) * cw, y0 + (i + 0.5) * ch, ok ? f2(c) : "–", { size: 11.5, mono: true, color: ok ? "ink" : "ink2" }); }); }); } },
+    { how: 2, title: "Hungarian algorithm: the cheapest matching", dur: 4,
+      text: `The Hungarian algorithm picks one detection per track (at most) so that the total cost is smallest: ${pairs.map(([i, j]) => `#${pred[i].id}→d${j + 1}`).join(", ")}. Track #${pred[lg.A.ut[0]]?.id ?? "–"} gets nothing, and detection d${lg.A.ud.map((j) => j + 1).join(", d")} is left over.`,
+      draw(g, p) { const fx = field(g); pred.forEach((t) => tbox(g, fx, t, t.id)); hi.forEach((d) => dbox(fx, d));
+        const x0 = right(g) + 40, cw = Math.min(56, (g.W - x0 - 14) / hi.length), ch = 30, y0 = 70;
+        hi.forEach((d, j) => g.text(x0 + (j + 0.5) * cw, y0 - 12, `d${j + 1}`, { size: 11, bold: true }));
+        pred.forEach((t, i) => { g.text(x0 - 8, y0 + (i + 0.5) * ch, `#${t.id}`, { size: 11, bold: true, color: tcol(t.id), align: "right" });
+          hi.forEach((d, j) => { const c = C[i][j], ok = c < 1e3, on = pairs.some(([a, b]) => a === i && b === j) && g.seg(p, 0, 0.4) > 0;
+            g.box(x0 + j * cw + 1, y0 + i * ch + 1, cw - 2, ch - 2, { tone: on ? "s3" : ok ? "s1" : null, r: 3, lw: on ? 2.5 : 1, glow: on ? 0.6 : 0, alpha: on ? 1 : 0.5 }); g.text(x0 + (j + 0.5) * cw, y0 + (i + 0.5) * ch, ok ? f2(c) : "–", { size: 11.5, mono: true, color: ok ? "ink" : "ink2" }); }); });
+        pairs.forEach(([i, j]) => { const t = pred[i], d = hi[j]; g.arrow(fx.X(t.x), fx.Y(t.y), fx.X(d.x), fx.Y(d.y), { p: g.seg(p, 0.3, 0.8), color: "s3", lw: 2.2, head: 6 }); }); } },
+    { how: 3, title: "Update the matched tracks", dur: 4,
+      text: `Each matched track moves part of the way to its detection: the Kalman gain is ${pairs.map(([i]) => f2(lg.gain[pred[i].id])).join(", ")} here, so the new position lies about halfway between prediction and measurement. The velocity estimate is corrected too.`,
+      draw(g, p) { const fx = field(g), u = g.seg(p, 0, 0.7);
+        pairs.forEach(([i, j]) => { const t = pred[i], a = lg.all.find((q) => q.id === t.id), b = { x: g.lerp(t.x, a.x, u), y: g.lerp(t.y, a.y, u), w: g.lerp(t.w, a.w, u), h: g.lerp(t.h, a.h, u) }; dbox(fx, hi[j], { alpha: 0.6 }); tbox(g, fx, b, t.id); });
+        lg.A.ut.forEach((i) => tbox(g, fx, pred[i], pred[i].id, { dash: [4, 3], alpha: 0.7 }));
+        g.wrap(right(g), 40, "new = prediction + K · (detection − prediction)", g.W - right(g) - 12, { size: 12, mono: true, maxLines: 4 });
+        pairs.forEach(([i], k) => g.text(right(g), 96 + k * 20, `#${pred[i].id}: K = ${f2(lg.gain[pred[i].id])}`, { size: 12, mono: true, align: "left", color: tcol(pred[i].id), alpha: g.seg(p, 0.5, 0.9) })); } },
+    { how: 4, title: "Births and coasting", dur: 4.5,
+      text: `The leftover confident box (the false alarm, 0.66) starts a tentative track #${lg.born[0]}; it is shown only after ${MIN_HITS} hits, and it dies at its first miss. Track #${pred[lg.A.ut[0]].id} coasts on its prediction behind the pillar; after ${MAX_AGE} missed frames it would be deleted.`,
+      draw(g, p) { const fx = field(g);
+        lg.out.forEach((o) => tbox(g, fx, o, o.id)); lg.A.ut.forEach((i) => tbox(g, fx, pred[i], pred[i].id, { dash: [4, 3], alpha: 0.75 }));
+        const nb = lg.all.find((q) => q.id === lg.born[0]); if (nb) { fx.rb(nb, { fill: "surface", stroke: "ink2", dash: [2, 2], lw: 1.6, alpha: g.seg(p, 0.2, 0.5) }); g.text(fx.X(nb.x), fx.Y(nb.y + nb.h / 2) - 8, `#${nb.id}?`, { size: 11, bold: true, color: "ink2", alpha: g.seg(p, 0.2, 0.5) }); }
+        const yy = 44; [["tentative: needs " + MIN_HITS + " hits", { fill: "surface", stroke: "ink2", dash: [2, 2] }], ["coasting: unmatched, not shown", { tone: "s3", dash: [4, 3] }], ["confirmed + matched: output", { tone: "s3" }]].forEach(([s, st], k) => { const a = g.seg(p, 0.3 + 0.15 * k, 0.6 + 0.15 * k); g.box(right(g), yy + k * 24 - 7, 12, 14, { r: 2, lw: 1.6, alpha: a, ...st }); g.text(right(g) + 20, yy + k * 24, s, { size: 12, align: "left", alpha: a }); }); } },
+    { how: 4, title: "ByteTrack: a second pass for weak boxes", dur: 4.5,
+      text: `ByteTrack runs the same matching again, now between the tracks that are still unmatched and the weak boxes: track #${lb.B ? lb.pred[lb.A.ut[0]].id : "–"} takes the 0.32 box behind the pillar and stays visible. The weak false alarm finds no track nearby and is dropped, so weak boxes never start tracks.`,
+      draw(g, p) { const fx = field(g);
+        lb.out.forEach((o) => tbox(g, fx, o, o.id, { alpha: o.id === lb.pred[lb.A.ut[0]].id ? g.seg(p, 0.5, 0.8) || 0.01 : 1 }));
+        lb.lo.forEach((d) => dbox(fx, d)); const t = lb.pred[lb.A.ut[0]], d = lb.lo.find((q) => q.gt === 2);
+        if (t && d) g.arrow(fx.X(t.x), fx.Y(t.y) - 2, fx.X(d.x), fx.Y(d.y) - 2, { p: g.seg(p, 0, 0.5), color: "s8", lw: 2, head: 6 });
+        g.wrap(right(g), 40, "pass 1: tracks × confident boxes (as SORT). pass 2: leftover tracks × weak boxes.", g.W - right(g) - 12, { size: 12, maxLines: 6 }); } },
+    { how: 5, title: "Frame after frame", dur: 5,
+      text: `Repeated over all ${NF} frames. With SORT the object behind the pillar is missing from the output for ${S.filter((l) => !l.out.some((o) => o.id === 3)).length - 2} frames but keeps ID #3 when it reappears, because the track coasted. ByteTrack fills ${B.filter((l) => l.out.some((o) => o.id === 3)).length - S.filter((l) => l.out.some((o) => o.id === 3)).length} of those frames with the weak boxes. The lab counts misses, false positives and ID switches over 240 frames.`,
+      draw(g, p) { const fx = field(g), n = Math.max(1, Math.round(g.seg(p, 0, 0.85) * NF));
+        [1, 2, 3].forEach((id) => { const pts = []; for (let k = 0; k < n; k++) { const o = S[k].out.find((q) => q.id === id); if (o) pts.push([fx.X(o.x), fx.Y(o.y)]); else if (pts.length) { g.line(pts, { color: tcol(id), lw: 2.2 }); pts.length = 0; } } g.line(pts, { color: tcol(id), lw: 2.2 }); });
+        S[n - 1].out.forEach((o) => tbox(g, fx, o, o.id));
+        const x0 = right(g), y0 = 44, cw = Math.min(16, (g.W - x0 - 20) / NF);
+        g.text(x0, y0 - 6, "output per frame: SORT", { size: 11, align: "left", color: "ink2" });
+        [S, B].forEach((RR, r) => [1, 2, 3].forEach((id, k) => { for (let f = 0; f < n; f++) { const on = RR[f].out.some((o) => o.id === id); g.box(x0 + f * cw, y0 + 14 + (r * 4 + k) * 16, cw - 2, 12, { tone: on ? tcol(id) : null, fill: on ? null : "surface", stroke: on ? tcol(id) : "grid", r: 2, lw: 1 }); }
+          g.text(x0 + NF * cw + 4, y0 + 14 + (r * 4 + k) * 16 + 6, `#${id}`, { size: 10.5, align: "left", color: tcol(id) }); }));
+        g.text(x0, y0 + 14 + 4 * 16 - 9, "ByteTrack", { size: 11, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch a tracker match one frame of detections", steps, height: (w) => Math.round(Math.max(250, Math.min(360, w * 0.56 * 0.6 + 60))) });
+})();
+</script>
+</body></html>
