@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyper-connections &amp; mHC: widening the residual stream</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="hyper-connections" data-noterms="expert, project, kernel, mixing weights">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>In a standard Transformer every layer reads from one running vector, the residual stream, and adds its output back to it. The identity path through all those additions is what lets a hundred-layer network train: the signal from the bottom reaches the top unchanged, and gradients flow back the same way. <b>Hyper-connections</b> keep several copies of the stream side by side, say four lanes of a motorway instead of one, and let the network learn how much each layer reads from each lane, writes into each lane, and how traffic shifts between lanes from one layer to the next.</p>
+  <p>The catch is that lane-shifting is a matrix, and the residual path now multiplies one such matrix per layer. Multiply sixty matrices that are each "almost the identity" and small errors compound: some directions blow up, others fade away. <b>mHC</b> fixes this by only allowing <i>doubly stochastic</i> mixing matrices, whose rows and columns are non-negative and sum to 1, so each step is an averaging of lanes. Averages of averages are still averages, so the product can never blow up. A classic algorithm, Sinkhorn's alternating row and column normalisation, turns any learned matrix into such an averaging matrix.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Widen:</b> keep $n$ copies of the hidden state (the paper uses $n=4$), a matrix $x_l$ of $n$ streams of width $C$.</li>
+    <li><b>Read:</b> the layer's input is a weighted sum of the streams, $H^{\text{pre}}_l x_l$.</li>
+    <li><b>Write:</b> the layer's output $F(\cdot)$ is added back to every stream with weights $H^{\text{post}}_l$.</li>
+    <li><b>Mix:</b> before the next layer the streams are mixed by an $n\times n$ matrix $H^{\text{res}}_l$, the generalised identity path.</li>
+    <li>Across $L$ layers the identity path becomes the product $H^{\text{res}}_L\cdots H^{\text{res}}_1$. Unconstrained, its gain can grow or shrink exponentially with depth.</li>
+    <li><b>mHC:</b> make every $H^{\text{res}}$ doubly stochastic with Sinkhorn (exponentiate, then alternately divide rows and columns by their sums). Products stay doubly stochastic, so the gain stays at 1.</li>
+  </ol>
+</div>
+<h2>Residual connections (2015) → hyper-connections (2024) → manifold-constrained hyper-connections (2025)</h2>
+<p><r-n n="Kaiming He, Xiangyu Zhang, Shaoqing Ren and Jian Sun">Researchers</r-n> introduced residual connections in 2015: each block adds its output to its input, so a very deep network starts out close to the identity and trains (see <a href="../../18-neural-networks/resnet/index.html">ResNet</a>). Transformers inherited that design, with a normalisation either after the addition or before the block (see <a href="../../24-transformer-architectures/pre-post-norm/index.html">pre-norm vs post-norm</a>). <r-n n="Defa Zhu et al.">Researchers</r-n> at ByteDance (ICLR 2025) framed the choice as a seesaw: post-norm brings back vanishing gradients, pre-norm lets deep representations collapse onto each other. Their <b>hyper-connections</b> widen the stream into $n$ copies and learn the read, write and mixing weights, either fixed per layer (static) or computed from the input (dynamic). The model starts out exactly equivalent to a pre-norm residual network. For a mixture-of-experts language model (OLMoE) they report convergence 1.8 times faster than the baseline, and note that with a single stream ($n=1$) the method is worse than the baseline.</p>
+<p><r-n n="Zhenda Xie et al.">Researchers</r-n> at DeepSeek found that unconstrained hyper-connections lose the identity property at scale. In a 27-billion-parameter model the composite mixing matrix reached a gain of nearly 3000 and training became unstable. Their <b>mHC</b> (arXiv, December 2025) projects each mixing matrix onto the set of doubly stochastic matrices (the Birkhoff polytope) with 20 Sinkhorn–Knopp iterations, and keeps the read and write weights non-negative with sigmoids. The composite gain then peaked at about 1.6, the training-time overhead was 6.7% with $n=4$, and the 27B model scored higher than both the baseline and plain hyper-connections on most benchmarks (BBH 43.8 → 48.9 → 51.0, from baseline to HC to mHC). The DeepSeek-V4 technical report (2026) lists mHC as part of its architecture. The balancing algorithm itself is from 1964: <r-n n="Richard Sinkhorn">a researcher</r-n> proved that any matrix with positive entries can be rescaled into a doubly stochastic one by alternately normalising its rows and columns, the same iteration used for entropic <a href="../../10-information-learning-theory/optimal-transport/index.html">optimal transport</a>.</p>
+<h3>The single stream: a sum of updates</h3>
+$$x_{l+1}=x_l+F_l(x_l)\qquad\Longrightarrow\qquad x_L=x_0+\sum_{l=0}^{L-1}F_l(x_l)$$
+<span class="fx"><b>In words:</b> Unrolled over depth, the output is the input plus all the layers' contributions. The input reaches the top with gain exactly 1, and the gradient of the loss reaches the bottom through the same untouched path. Every layer reads the same single vector, which is why the residual stream acts like a shared blackboard.<span class="sym">$x_l$ — hidden state entering layer $l$ (a vector of width $C$); $F_l$ — attention or feed-forward block; $L$ — number of layers</span></span>
+<h3>Hyper-connections: n streams, three small matrices</h3>
+$$x_{l+1}=H^{\text{res}}_l\,x_l+\big(H^{\text{post}}_l\big)^{\!\top}F_l\big(H^{\text{pre}}_l\,x_l\big),\qquad x_l\in\mathbb R^{n\times C},\ H^{\text{res}}_l\in\mathbb R^{n\times n},\ H^{\text{pre}}_l,H^{\text{post}}_l\in\mathbb R^{1\times n}$$
+<span class="fx"><b>In words:</b> $H^{\text{pre}}$ turns the $n$ streams into one input vector for the block, a weighted sum. $H^{\text{post}}$ copies the block's output back into each stream with its own weight. $H^{\text{res}}$ shuffles and mixes the streams themselves. With $n=1$, $H^{\text{res}}=1$ and $H^{\text{pre}}=H^{\text{post}}=1$ this is the ordinary residual connection. The extra cost is tiny in parameters ($n^2+2n$ numbers per layer) but the stream is $n$ times wider in memory traffic.<span class="sym">$n$ — expansion rate (number of streams); $C$ — model width; $H^{\text{pre}}, H^{\text{post}}$ — read and write weights; $H^{\text{res}}$ — stream-mixing matrix</span></span>
+<h3>The identity path becomes a product of matrices</h3>
+$$x_L=\Big(\prod_{l=L-1}^{0}H^{\text{res}}_l\Big)x_0+\dots,\qquad \text{gain}_{\text{fwd}}=\max_i\sum_j\big|P_{ij}\big|,\quad \text{gain}_{\text{bwd}}=\max_j\sum_i\big|P_{ij}\big|$$
+<span class="fx"><b>In words:</b> What used to be "add the input once" is now "multiply by $L$ mixing matrices". mHC measures the product $P$ by its largest absolute row sum (how much the signal reaching the top can be amplified) and its largest absolute column sum (the same for gradients going down). For a single stream both are 1. If each $H^{\text{res}}$ is the identity plus a little noise, the product behaves like a random walk in the logarithm: its gain drifts exponentially with depth, up in some directions and down in others, which is how a 27B model reached a gain near 3000.<span class="sym">$P$ — the composite matrix $H^{\text{res}}_{L-1}\cdots H^{\text{res}}_0$; $P_{ij}$ — its entries; "…" — the contributions of the blocks, also passed through partial products</span></span>
+<h3>mHC: project onto doubly stochastic matrices with Sinkhorn</h3>
+$$M^{(0)}=\exp\big(\tilde H^{\text{res}}\big),\qquad M\leftarrow\operatorname{diag}(M\mathbf 1)^{-1}M,\qquad M\leftarrow M\operatorname{diag}(\mathbf 1^{\top}M)^{-1}\quad(\text{repeat }t\text{ times})$$
+<span class="fx"><b>In words:</b> Start from the learned raw matrix, make every entry positive with the exponential, then divide each row by its sum and each column by its sum, again and again. This converges to a matrix whose rows and columns all sum to 1 (mHC uses $t=20$ iterations; the result is then only approximately doubly stochastic). Such a matrix is an average of permutations (Birkhoff's theorem): it can only move and blend streams, never amplify them. The product of doubly stochastic matrices is again doubly stochastic and its spectral norm is at most 1, so the identity path stays bounded at any depth. mHC also passes $H^{\text{pre}}$ through a sigmoid and $H^{\text{post}}$ through twice a sigmoid, keeping them positive and bounded.<span class="sym">$\tilde H^{\text{res}}$ — learned raw mixing weights; $\mathbf 1$ — vector of ones; $\operatorname{diag}(v)$ — diagonal matrix with $v$ on the diagonal; $t$ — number of iterations</span></span>
+<h2>Pitfalls</h2>
+<ul>
+  <li><b>Bounded is not the same as useful.</b> A long product of doubly stochastic matrices drifts toward the matrix that averages all streams, so without the blocks' writes the streams would become identical. In the lab, watch the product's smallest singular value fall with depth under Sinkhorn: information in the <i>differences</i> between streams still fades. The model has to keep re-creating those differences through $H^{\text{post}}$.</li>
+  <li><b>Finite Sinkhorn is approximate.</b> After the last column step the columns sum to 1 but the rows only roughly. With few iterations the forward gain can creep above 1 over depth (try 1 iteration in the lab).</li>
+  <li><b>Memory traffic.</b> The stream is $n$ times wider, which costs bandwidth rather than FLOPs. mHC needed fused kernels and recomputation to keep the overhead at 6.7%.</li>
+  <li><b>Evidence is young.</b> The published gains come from a few model families and the authors' own training runs (2024–2026). Treat the benchmark deltas as promising, not settled.</li>
+</ul>
+<p><b>About the data.</b> The lab does not train a network. It studies only the identity path, the product of the mixing matrices, the quantity mHC plots. Each layer's raw mixing matrix is the identity plus Gaussian noise of the chosen strength, $\tilde H_l=I+\sigma G_l$, a stand-in for learned weights that have drifted from their start. "none" uses $H^{\text{res}}_l=\tilde H_l$ directly, as plain hyper-connections would. "Sinkhorn" uses $\operatorname{SK}(4\tilde H_l)$: the factor 4 (a choice of this toy) makes the matrix start close to the identity after the exponential.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>At the defaults (4 streams, 60 layers, strength 0.15, no constraint) the forward gain of the product is 27 and the backward gain 20. Its largest singular value is 18, its smallest 0.028: some directions are amplified, others fade. Raise the strength to 0.3 and the forward gain is 12,100. Press "New weights" a few times: over five draws the final gain ranged from 4 to 27 at strength 0.15 and from 11 to 12,100 at 0.3. The size varies, the drift does not.</li>
+    <li>Switch the constraint to Sinkhorn. The backward gain is exactly 1 at every layer and the forward gain never exceeds 1.02, even at strength 0.5 with 8 streams and 120 layers. The heat map shows why: the product is a matrix of positive weights that averages the streams. Its smallest singular value, 0.005, shows the price: differences between streams fade.</li>
+    <li>Set the Sinkhorn iterations to 1. Each layer's columns still sum to 1 (the last step normalises columns), but its rows are off by up to 0.31, and the forward gain peaks at 1.31 along the way. At 20 iterations the worst row error is still 0.013, because Sinkhorn converges slowly on matrices close to the identity; that is why mHC calls its matrices approximately doubly stochastic.</li>
+    <li>Set streams to 1. Without the constraint the single "mixing matrix" is the number $1+\sigma g$, and the gain still wanders, to 0.31 after 60 layers (it touched 1.45 on the way). With Sinkhorn it is exactly 1 at every layer: the ordinary residual connection.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="R. Sinkhorn">A researcher</r-n>, "<a class="paper" href="https://doi.org/10.1214/aoms/1177703591" target="_blank" rel="noopener">A relationship between arbitrary positive matrices and doubly stochastic matrices</a>", <i>Annals of Mathematical Statistics</i> 35 (1964); <r-n n="K. He, X. Zhang, S. Ren & J. Sun">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1109/CVPR.2016.90" target="_blank" rel="noopener">Deep residual learning for image recognition</a>", CVPR (2016); <r-n n="D. Zhu et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2409.19606" target="_blank" rel="noopener">Hyper-connections</a>", ICLR (2025); <r-n n="Z. Xie et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2512.24880" target="_blank" rel="noopener">mHC: Manifold-constrained hyper-connections</a>" (2025); DeepSeek-AI, "<a class="paper" href="https://arxiv.org/abs/2606.19348" target="_blank" rel="noopener">DeepSeek-V4: Towards highly efficient million-token context intelligence</a>" (2026).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const SHARP = 4;
+let seed = 1, G = [], st = null;
+const ui = L.controls("#ctl", {
+  n: { label: "streams n", min: 1, max: 8, step: 1, value: 4 },
+  depth: { label: "layers L", min: 1, max: 120, step: 1, value: 60 },
+  sig: { label: "mixing strength σ", min: 0, max: 0.5, step: 0.01, value: 0.15 },
+  con: { type: "select", label: "constraint on H_res", value: "none", options: { none: "none (hyper-connections)", sk: "Sinkhorn (mHC)" } },
+  iters: { label: "Sinkhorn iterations t", min: 1, max: 30, step: 1, value: 20 },
+  btns: { type: "buttons", items: [{ label: "New weights", onClick: () => { seed++; init(); draw(); } }] },
+}, () => { init(); draw(); });
+
+const eye = (n) => L.range(n).map((i) => L.range(n).map((j) => +(i === j)));
+function sinkhorn(A, t) {   // exp, then alternately normalise rows and columns
+  let M = A.map((r) => r.map((v) => Math.exp(v)));
+  for (let k = 0; k < t; k++) {
+    M = M.map((r) => { const s = L.sum(r); return r.map((v) => v / s); });
+    const cs = M[0].map((_, j) => L.sum(M.map((r) => r[j])));
+    M = M.map((r) => r.map((v, j) => v / cs[j]));
+  }
+  return M;
+}
+const rowGain = (P) => Math.max(...P.map((r) => L.sum(r.map(Math.abs))));
+const colGain = (P) => Math.max(...P[0].map((_, j) => L.sum(P.map((r) => Math.abs(r[j])))));
+function sv(P) { const s = L.svd(P).S; return [Math.max(...s), Math.min(...s)]; }
+// raw mixing weights I + σG for every layer, the mixing matrices, and the running product
+function mixing(n, depth, sig, con, iters, R) {
+  const H = [];
+  for (let l = 0; l < depth; l++) {
+    const raw = L.range(n).map((i) => L.range(n).map((j) => +(i === j) + sig * R.n()));
+    H.push(con === "sk" ? sinkhorn(raw.map((r) => r.map((v) => SHARP * v)), iters) : raw);
+  }
+  return H;
+}
+function run(con) {
+  const { n, depth, sig, iters } = ui.v, H = mixing(n, depth, sig, con, iters, L.Random(seed));
+  let P = eye(n); const fwd = [], bwd = [];
+  for (const h of H) { P = L.matmul(h, P); fwd.push(rowGain(P)); bwd.push(colGain(P)); }
+  const rowErr = Math.max(...H.map((h) => Math.max(...h.map((r) => Math.abs(L.sum(r) - 1)))));
+  return { H, P, fwd, bwd, sv: sv(P), rowErr };
+}
+function init() { st = { cur: run(ui.v.con), other: run(ui.v.con === "sk" ? "none" : "sk") }; }
+
+const P1 = new L.Plot("#c", { height: 300, xlim: [0, 60], ylim: [-1, 1], pad: { l: 56, b: 34 } });
+const P2 = new L.Plot("#c2", { height: 230, xlim: [0, 1], ylim: [0, 1], pad: { l: 10, r: 10, t: 26, b: 10 } });
+P1.ondraw = draw; P2.ondraw = draw;
+const lg = (v) => Math.log10(Math.max(v, 1e-12));
+function draw() {
+  const { depth, con } = ui.v, c = st.cur, o = st.other, xs = L.range(1, depth + 1);
+  const all = [...c.fwd, ...c.bwd, ...o.fwd].map(lg), lo = Math.min(-0.5, Math.floor(Math.min(...all) * 2) / 2), hi = Math.max(0.5, Math.ceil(Math.max(...all) * 2) / 2);
+  P1.setLimits([0, Math.max(2, depth)], [lo, hi]);
+  let yt = [];   // ticks at 1, 2, 5 × 10^k when the range is short, else at powers of ten
+  for (let k = Math.floor(lo); k <= Math.ceil(hi); k++) for (const m of [1, 2, 5]) { const t = k + Math.log10(m); if (t >= lo - 1e-9 && t <= hi + 1e-9) yt.push(t); }
+  if (yt.length > 9) yt = yt.filter((t) => Math.abs(t - Math.round(t)) < 1e-9);
+  const tl = (t) => { const v = 10 ** t; return v >= 1e4 || v < 1e-3 ? "1e" + Math.round(t) : String(+v.toPrecision(2)); };
+  P1.clear().axes({ xlabel: "layer", ylabel: "gain of the product (log scale)", yticks: yt, yfmt: tl });
+  P1.hline(0, { color: L.col("ink2"), width: 1 });
+  const mc = con === "sk" ? "s3" : "s8", oc = con === "sk" ? "s8" : "s3";
+  P1.line(xs, o.fwd.map(lg), { color: L.rgba(L.col(oc), 0.45), width: 1.6 });
+  P1.line(xs, c.bwd.map(lg), { color: L.col(mc), width: 2, dash: [6, 4] });
+  P1.line(xs, c.fwd.map(lg), { color: L.col(mc), width: 2.4 });
+  const nm = (k) => (k === "sk" ? "Sinkhorn" : "none");
+  L.legend("#leg", [{ label: `forward gain (max row sum), ${nm(con)}`, color: L.col(mc), kind: "line" }, { label: `backward gain (max column sum), ${nm(con)}`, color: L.col(mc), kind: "dash" },
+    { label: `forward gain with ${nm(con === "sk" ? "none" : "sk")}, for comparison`, color: L.rgba(L.col(oc), 0.6), kind: "line" }]);
+  // heat maps: one layer's mixing matrix and the product of all of them
+  P2.clear(); const n = ui.v.n, W = P2.W, H = P2.H, sz = Math.min((W - 60) / 2, H - 50), y0 = 34;
+  const panel = (M, x0, title) => {
+    const m = Math.max(1e-9, ...M.flat().map(Math.abs));
+    P2.ctx.save();
+    M.forEach((r, i) => r.forEach((v, j) => { const cw = sz / n; P2.ctx.fillStyle = L.rgbStr(L.div(v / m)); P2.ctx.fillRect(x0 + j * cw, y0 + i * cw, cw - 1, cw - 1);
+      if (n <= 5) P2.text(Math.abs(v) < 0.005 ? "0" : Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2), x0 + (j + 0.5) * cw, y0 + (i + 0.5) * cw, { px: true, size: 11, align: "center", baseline: "middle" }); }));
+    P2.ctx.restore();
+    P2.text(title, x0 + sz / 2, 14, { px: true, size: 12, weight: 650, align: "center" });
+    P2.text(`colour scale ±${L.fmt(m, 2)} (red +, blue −)`, x0 + sz / 2, y0 + sz + 10, { px: true, size: 10.5, align: "center", color: L.col("ink2") });
+  };
+  panel(c.H[depth - 1], 20, `H_res of layer ${depth}`); panel(c.P, W - 20 - sz, `product of all ${depth} layers`);
+  L.readout("#ro", {
+    "forward gain at layer L": L.fmt(c.fwd[depth - 1], 3),
+    "backward gain at layer L": L.fmt(c.bwd[depth - 1], 3),
+    "product: largest · smallest singular value": `${L.fmt(c.sv[0], 3)} · ${L.fmt(c.sv[1], 3)}`,
+    "worst row-sum error of one layer": con === "sk" ? L.fmt(c.rowErr, 3) : "– (rows are not normalised)",
+  });
+}
+init(); draw();
+// ---- mechanism flow: one hyper-connection layer with 4 streams, the drifting product, and Sinkhorn ----
+(() => {
+  const n = 4, C = 6, R = L.Random(7), sig = 0.15, depth = 60;
+  const X = L.range(n).map(() => L.range(C).map(() => R.n()));            // streams somewhere inside the stack
+  const x0 = L.range(C).map(() => R.n());                                   // the embedding that enters the first layer
+  const wpre = L.range(n).map(() => L.sigmoid(R.n()));                     // read weights (mHC: a sigmoid)
+  const u = L.range(C).map((c) => L.sum(L.range(n).map((i) => wpre[i] * X[i][c])));
+  const Wf = L.range(C).map(() => L.range(C).map(() => R.n() / Math.sqrt(C))), f = L.matvec(Wf, u).map(Math.tanh);
+  const wpost = L.range(n).map(() => 2 * L.sigmoid(0.5 * R.n()));          // write weights (mHC: twice a sigmoid)
+  const R1 = L.Random(1), raws = L.range(depth).map(() => L.range(n).map((i) => L.range(n).map((j) => +(i === j) + sig * R1.n())));
+  const Hn = raws[0], mixed = L.matmul(Hn, X), Xn = mixed.map((r, i) => r.map((v, c) => v + wpost[i] * f[c]));
+  const gains = (Hs) => { let P = eye(n); return Hs.map((h) => { P = L.matmul(h, P); return rowGain(P); }); };
+  const sks = raws.map((r) => sinkhorn(r.map((q) => q.map((v) => SHARP * v)), 20));
+  const gN = gains(raws), gS = gains(sks);
+  // Sinkhorn on the first layer's raw matrix: exp, then rows, columns, rows, ...
+  const sk = [raws[0].map((r) => r.map((v) => Math.exp(SHARP * v)))];
+  for (let k = 0; k < 6; k++) { const M = sk[sk.length - 1];
+    sk.push(k % 2 === 0 ? M.map((r) => { const t = L.sum(r); return r.map((v) => v / t); }) : M.map((r) => r.map((v, j) => v / L.sum(M.map((q) => q[j]))))); }
+  const skName = ["exp(4·H̃)", "rows ÷ sums", "columns ÷ sums", "rows again", "columns again", "rows again", "columns again"];
+  const f2 = (v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const grid = (g, x, y, M, o = {}) => g.matrix(x, y, M[0].length * (o.cw || 30), M.length * (o.ch || 26), M, { diverge: true, labels: true, digits: o.digits ?? 1, lo: -2.5, hi: 2.5, hl: o.hl || [], alpha: o.alpha ?? 1 });
+  const gainPlot = (g, upto, both) => {
+    const x0p = 60, x1p = g.W - 24, y0p = g.H - 36, y1p = 24, lo = -0.5, hi = Math.ceil(Math.log10(Math.max(...gN)) * 2) / 2 + 0.25;
+    const X0 = (l) => x0p + (l / depth) * (x1p - x0p), Y0 = (v) => y0p - ((Math.log10(v) - lo) / (hi - lo)) * (y0p - y1p);
+    g.line([[x0p, y1p], [x0p, y0p], [x1p, y0p]], { color: "axis" });
+    [0.5, 1, 2, 5, 10, 20].filter((v) => Math.log10(v) <= hi).forEach((v) => { g.text(x0p - 6, Y0(v), String(v), { size: 10.5, color: "ink2", align: "right" }); g.line([[x0p, Y0(v)], [x1p, Y0(v)]], { color: "grid", lw: 1 }); });
+    [0, 20, 40, 60].forEach((l) => g.text(X0(l), y0p + 12, String(l), { size: 10.5, color: "ink2" }));
+    g.text(x1p, y0p + 25, "layer", { size: 10.5, color: "ink2", align: "right" }); g.text(x0p + 6, y1p - 10, "forward gain of the product", { size: 10.5, color: "ink2", align: "left" });
+    const k = Math.max(1, Math.round(upto * depth));
+    g.line(gN.slice(0, k).map((v, l) => [X0(l + 1), Y0(v)]), { color: "s8", lw: 2.4 });
+    if (both > 0) g.line(gS.slice(0, Math.max(1, Math.round(both * depth))).map((v, l) => [X0(l + 1), Y0(v)]), { color: "s3", lw: 2.6 });
+    return { X0, Y0 };
+  };
+  const steps = [
+    { how: 0, title: "Widen: four copies of the hidden state", dur: 3,
+      text: `The token's embedding (${C} numbers here, thousands in a real model) is copied into $n=4$ streams. With one stream this would be the ordinary residual stream.`,
+      draw(g, p) { const cw = 34, y = 60, xa = 30, xb = g.W * 0.45;
+        grid(g, xa, y + 52, [x0], { cw }); g.text(xa, y + 40, "embedding", { size: 12, bold: true, align: "left" });
+        const u2 = g.seg(p, 0.15, 0.9);
+        L.range(n).forEach((i) => { const yy = y + i * 40, a = g.seg(u2, i / n, (i + 1) / n);
+          g.arrow(xa + C * cw + 6, y + 65, xb - 6, yy + 13, { p: a, color: "ink2", lw: 1.3, head: 6 });
+          if (a > 0.9) { grid(g, xb, yy, [x0], { cw }); g.text(xb + C * cw + 8, yy + 13, `stream ${i + 1}`, { size: 11.5, align: "left", color: "ink2" }); } }); } },
+    { how: 1, title: "Read: a weighted sum of the streams feeds the block", dur: 4,
+      text: `Deeper in the stack the streams differ. The read weights $H^{\\text{pre}}=(${wpre.map((v) => v.toFixed(2)).join(", ")})$ mix them into one input vector for the attention or feed-forward block.`,
+      draw(g, p) { const cw = 30, xa = 28, y = 40, xb = g.W * 0.62;
+        grid(g, xa, y, X, { cw }); g.text(xa, y - 14, "streams x (4 × 6)", { size: 11.5, bold: true, align: "left" });
+        L.range(n).forEach((i) => g.chip(xa + C * cw + 10, y + 13 + i * 26, `× ${wpre[i].toFixed(2)}`, { tone: "s1", align: "left", mono: true, alpha: g.seg(p, 0, 0.3) }));
+        const a = g.seg(p, 0.3, 0.7);
+        L.range(n).forEach((i) => g.arrow(xa + C * cw + 70, y + 13 + i * 26, xb - 6, y + 130, { p: a, color: "s1", lw: 1.2, head: 6 }));
+        if (p > 0.7) { grid(g, xb, y + 117, [u], { cw, alpha: g.seg(p, 0.7, 1) }); g.text(xb, y + 105, "block input", { size: 11.5, bold: true, align: "left", alpha: g.seg(p, 0.7, 1) }); } } },
+    { how: 2, title: "Write: the block's output goes back into every stream", dur: 4,
+      text: `The block turns its input into an output vector (here a random $\\tanh$ layer stands in for attention or the MLP). The write weights $H^{\\text{post}}=(${wpost.map((v) => v.toFixed(2)).join(", ")})$ say how strongly it is added to each stream.`,
+      draw(g, p) { const cw = 30, xa = 28, y = 40, xb = g.W * 0.62;
+        grid(g, xb, y + 117, [u], { cw }); g.text(xb, y + 105, "block input", { size: 11.5, bold: true, align: "left" });
+        g.box(xb, y + 160, C * cw, 34, { tone: "s7", text: "block F", size: 12.5, alpha: g.seg(p, 0, 0.2) });
+        if (p > 0.25) { grid(g, xb, y + 222, [f], { cw, alpha: g.seg(p, 0.25, 0.45) }); g.text(xb, y + 210, "block output F(·)", { size: 11.5, bold: true, align: "left", alpha: g.seg(p, 0.25, 0.45) }); }
+        grid(g, xa, y, X, { cw }); g.text(xa, y - 14, "streams x", { size: 11.5, bold: true, align: "left" });
+        const a = g.seg(p, 0.5, 0.95);
+        L.range(n).forEach((i) => { g.arrow(xb - 4, y + 235, xa + C * cw + 70, y + 13 + i * 26, { p: a, color: "s2", lw: 1.2, head: 6 });
+          g.chip(xa + C * cw + 10, y + 13 + i * 26, `+ ${wpost[i].toFixed(2)} F`, { tone: "s2", align: "left", mono: true, alpha: a }); }); } },
+    { how: 3, title: "Mix: H_res shifts traffic between the streams", dur: 4.5,
+      text: `Before the next layer the streams are mixed by the $4\\times4$ matrix $H^{\\text{res}}$. Each new stream is a weighted sum of the old ones, plus its share of the block output: $x_{l+1}=H^{\\text{res}}x_l+(H^{\\text{post}})^{\\top}F$. Here $H^{\\text{res}}$ is the identity plus noise of strength 0.15 (diagonal ${f2(Hn[0][0])}, ${f2(Hn[1][1])}, …), not constrained.`,
+      draw(g, p) { const cw = 28, y = 56, xh = 22, xs = xh + 4 * 44 + 30, xo = xs + C * cw + 40, k = Math.min(n - 1, Math.floor(g.seg(p, 0.05, 0.95) * n));
+        g.text(xh, y - 16, "H_res", { size: 11.5, bold: true, align: "left" }); g.text(xs, y - 16, "streams x", { size: 11.5, bold: true, align: "left" });
+        g.text(xo, y - 16, "new streams", { size: 11.5, bold: true, align: "left" });
+        g.matrix(xh, y, 4 * 44, 4 * 26, Hn, { diverge: true, labels: true, digits: 2, lo: -1.2, hi: 1.2, hl: L.range(n).map((j) => [k, j]) });
+        grid(g, xs, y, X, { cw });
+        g.text(xs + C * cw + 20, y + 52, "→", { size: 18, color: "ink2" });
+        grid(g, xo, y, Xn.map((r, i) => (i <= k ? r : r.map(() => 0))), { cw, hl: L.range(C).map((c) => [k, c]) });
+        g.wrap(xh, y + 130, `new stream ${k + 1} = ${Hn[k].map((v, j) => `${f2(v)}·x${j + 1}`).join(" + ")} + ${wpost[k].toFixed(2)}·F`, g.W - 40, { size: 12, mono: true, color: "ink2" }); } },
+    { how: 4, title: "Sixty layers: the product of the mixing matrices drifts", dur: 4.5,
+      text: `The identity path is now the product of 60 such matrices. Its forward gain (largest absolute row sum) wanders away from 1: ${gN[9].toFixed(2)} after 10 layers, ${gN[29].toFixed(1)} after 30, ${gN[59].toFixed(1)} after 60. These are the lab's default weights.`,
+      draw(g, p) { const pl = gainPlot(g, g.seg(p, 0, 0.85), 0), v = g.seg(p, 0.85, 1);
+        g.chip(pl.X0(60) - 4, pl.Y0(gN[59]) - 16, `${gN[59].toFixed(1)}`, { tone: "s8", align: "right", alpha: v }); g.chip(72, 42, "none (plain hyper-connections)", { tone: "s8", align: "left" }); } },
+    { how: 5, title: "Sinkhorn: exponentiate, then normalise rows and columns", dur: 6,
+      text: `mHC replaces $H^{\\text{res}}$ by a doubly stochastic matrix. Exponentiate the raw weights (the toy scales them by 4 first), then divide every row by its sum, every column by its sum, and repeat. The sums on the right and below head to 1. After the last column step the columns are exact, and after three rounds the rows are within ${L.fmt(Math.max(...sk[6].map((r) => Math.abs(L.sum(r) - 1))), 2)} of 1.`,
+      draw(g, p) { const k = Math.min(sk.length - 1, Math.floor(g.seg(p, 0, 0.92) * sk.length)), M = sk[k], x = 40, y = 60, cw = 62, ch = 32;
+        g.text(x, y - 22, `step ${k}: ${skName[k]}`, { size: 13, bold: true, align: "left" });
+        g.matrix(x, y, 4 * cw, 4 * ch, M, { tone: "s3", labels: true, digits: k === 0 ? 1 : 3, lo: 0, hi: Math.max(...M.flat()) });
+        const rs = M.map((r) => L.sum(r)), cs = M[0].map((_, j) => L.sum(M.map((r) => r[j]))), ok = (v) => (Math.abs(v - 1) < 0.005 ? "s3" : "s8");
+        rs.forEach((v, i) => g.chip(x + 4 * cw + 12, y + (i + 0.5) * ch, `row ${v.toFixed(3)}`, { tone: ok(v), align: "left", mono: true }));
+        cs.forEach((v, j) => g.text(x + (j + 0.5) * cw, y + 4 * ch + 14, v.toFixed(3), { size: 11, mono: true, bold: true, color: ok(v) }));
+        g.text(x + 2 * cw, y + 4 * ch + 32, "column sums", { size: 10.5, color: "ink2" });
+        g.wrap(x + 4 * cw + 120, y, "Rows and columns that sum to 1, all entries positive: each new stream is an average of old streams.", g.W - (x + 4 * cw + 120) - 16, { size: 12, color: "ink2" }); } },
+    { how: 5, title: "Averages of averages: the gain stays at 1", dur: 4,
+      text: `With every $H^{\\text{res}}$ made doubly stochastic (20 iterations), the product of 60 of them is again (almost exactly) doubly stochastic. Its forward gain stays at ${Math.max(...gS).toFixed(2)} or below at every depth, while the unconstrained product reached ${gN[59].toFixed(1)}.`,
+      draw(g, p) { const pl = gainPlot(g, 1, g.seg(p, 0, 0.8)), v = g.seg(p, 0.8, 1);
+        g.chip(72, 42, "none (plain hyper-connections)", { tone: "s8", align: "left" }); g.chip(72, 66, "Sinkhorn (mHC)", { tone: "s3", align: "left" });
+        g.chip(pl.X0(60) - 4, pl.Y0(gS[59]) - 16, gS[59].toFixed(2), { tone: "s3", align: "right", alpha: v }); } },
+  ];
+  L.flow({ title: "Watch a hyper-connection layer run, and Sinkhorn tame the product", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
+</script>
+</body></html>

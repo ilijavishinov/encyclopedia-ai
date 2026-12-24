@@ -2611,6 +2611,21 @@ window.TOPICS = [
   { slug: "dynamic-regression", cat: "timeseries", year: 1970, title: "Dynamic regression: ARIMA errors & lagged predictors",
     who: "Cochrane & Orcutt (1949); Almon (1965); Box & Jenkins (1970); Granger & Newbold (1974)", paper: "Forecasting: Principles and Practice, ch. 10 (Hyndman & Athanasopoulos)",
     blurb: "Forecast with external drivers such as price, advertising or temperature while modelling the autocorrelated errors with an ARIMA model, plus lagged effects and Fourier terms for long seasons." },
+  { slug: "llm-routing", cat: "serve", year: 2023, title: "LLM routing & model cascades: the cheapest model that can answer",
+    who: "FrugalGPT (2023); Hybrid LLM (2024); RouteLLM (2024)", paper: "FrugalGPT: How to Use Large Language Models While Reducing Cost and Improving Performance (2023)",
+    blurb: "Send each query to the cheapest model that is likely to answer it well: a router decides up front, a cascade tries the small model first and escalates when its answer looks unreliable." },
+  { slug: "hyper-connections", cat: "transformer", year: 2024, title: "Hyper-connections & mHC: widening the residual stream",
+    who: "Hyper-connections (2024); mHC (2025)", paper: "Hyper-Connections (2024); mHC: Manifold-Constrained Hyper-Connections (2025)",
+    blurb: "Replace the single residual stream by several parallel streams mixed by learned matrices, and keep deep stacks stable by forcing the mixing matrices to be doubly stochastic with Sinkhorn." },
+  { slug: "knockoffs", cat: "inference", year: 2015, title: "Model-X knockoffs: variable selection with FDR control",
+    who: "Barber &amp; Candès (2015); Candès, Fan, Janson &amp; Lv (2018)", paper: "Controlling the false discovery rate via knockoffs (2015); Panning for gold: model-X knockoffs (2018)",
+    blurb: "Build a fake copy of every feature that is null by construction, let each feature compete with its copy, and keep the winners above a data-driven threshold that guarantees the false discovery rate." },
+  { slug: "random-matrix-theory", cat: "transform", year: 1967, title: "Random matrix theory: Marchenko–Pastur & the spiked model",
+    who: "Marchenko &amp; Pastur (1967); Baik, Ben Arous &amp; Péché (2005)", paper: "Distribution of eigenvalues for some sets of random matrices (1967)",
+    blurb: "The exact law for the eigenvalues of pure-noise covariance matrices, the threshold below which a real factor is invisible to PCA, and how to clean a covariance matrix by clipping its noise eigenvalues." },
+  { slug: "customer-lifetime-value", cat: "data", year: 2005, title: "Customer retention & lifetime value: cohorts, sBG and BG/NBD",
+    who: "Schmittlein, Morrison &amp; Colombo (1987); Fader, Hardie &amp; Lee (2005); Fader &amp; Hardie (2007)", paper: "\"Counting your customers\" the easy way: an alternative to the Pareto/NBD model (2005)",
+    blurb: "Read cohort retention tables without being fooled by changes in the customer mix, project subscription churn with the shifted-beta-geometric model and silent drop-out with BG/NBD, and turn both into lifetime value." },
 ];
 
 // The learning path follows the category order above; within a category, the order written here.

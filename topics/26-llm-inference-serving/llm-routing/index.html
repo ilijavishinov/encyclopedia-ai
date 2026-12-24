@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM routing &amp; model cascades: the cheapest model that can answer</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="llm-routing" data-noterms="router, expert, complexity, convex">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>Most questions people send to a chatbot are easy. A small model answers them as well as a big one, at a twentieth of the price. Only the hard ones need the big model. A hospital works the same way: a nurse at the front desk sends sprained ankles to a general practitioner and chest pains to the cardiologist. <b>Routing</b> is that front desk: a small classifier reads each query <i>before</i> any model answers and picks the model. A <b>cascade</b> is the other classic design: let the cheap model try first, check its answer, and pass the query on to the expensive model only if the answer looks unreliable.</p>
+  <p>Neither design is free. A router can only guess the difficulty from the question. A cascade sees the actual answer, but it pays for the small model on every query and adds its delay to every escalated one. The knob that matters is the threshold: moving it traces a curve from "always small" to "always large", and the art is to pick the point on that curve you can afford.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li>Price the candidates: the small model costs $c_s$ per query, the large one $c_l$, often 10 to 100 times more. Each has a chance of answering a query well that falls with the query's difficulty.</li>
+    <li><b>Router:</b> a small model reads the query and predicts $\hat s(q)$, its estimate of the chance that the small model will answer well.</li>
+    <li>If $\hat s(q)\ge\tau$ the query goes to the small model, otherwise to the large one. Each query pays for exactly one model.</li>
+    <li><b>Cascade:</b> instead, always ask the small model first, score its answer with a cheap judge $g$ and escalate to the large model when $g&lt;\tau$. Every query pays for the small model, the escalated ones for both.</li>
+    <li>Sweep $\tau$ to trace accuracy against cost, compare with random mixing and with an oracle that knows which answers are right, and pick an operating point for your budget.</li>
+  </ol>
+</div>
+<h2>Cascades of classifiers (2001) → LLM cascades (2023) → learned routers (2024)</h2>
+<p>The idea is older than language models. <r-n n="Paul Viola and Michael Jones">Researchers</r-n> built a face detector in 2001 from a cascade of ever more expensive classifiers: cheap early stages throw away most image windows, so the costly later stages only see the few that might contain a face. <r-n n="Lingjiao Chen, Matei Zaharia and James Zou">Researchers</r-n> carried the idea to paid LLM APIs in 2023 with FrugalGPT. They noted that the prices of 12 commercial APIs differed by up to two orders of magnitude. Their cascade asks a cheap model first and scores its answer with a small DistilBERT regressor trained to predict whether an answer is correct. On a financial-headline task the learned cascade calls GPT-J, accepts its answer when the score exceeds 0.96, otherwise tries J1-L (accepted above 0.37), and only then GPT-4. The paper reports matching GPT-4 with up to 98% lower cost, or 4% higher accuracy at the same cost.</p>
+<p>Routers decide before any model runs. Hybrid LLM (ICLR 2024) trains a router on the predicted quality gap between a small and a large model, and reports up to 40% fewer calls to the large model with no drop in response quality. RouteLLM (2024) learns routers between GPT-4 and Mixtral 8x7B from about 65,000 human preference votes of Chatbot Arena, plus labels from an LLM judge. Its matrix-factorization router recovers half of the quality gap between the two models on MT Bench while sending 13.4% of the queries to GPT-4, where random routing needs 49%. The routers kept working when the model pair was swapped for others at test time. Today most LLM gateways offer some kind of routing. This page covers choosing a <i>model per query</i>. Choosing a sub-network per token inside one model is the <a href="../../24-transformer-architectures/moe/index.html">mixture of experts</a>. A small model drafting tokens for a large one to check is <a href="../../26-llm-inference-serving/speculative-decoding/index.html">speculative decoding</a>. Queues, batching and tail latency are on <a href="../../14-data-science-mlops/cost-latency-tradeoffs/index.html">cost &amp; latency trade-offs</a>, and the metrics on <a href="../../29-llm-evaluation-safety/llm-latency-cost/index.html">LLM latency &amp; cost</a>.</p>
+<h3>Router: one model per query</h3>
+$$\text{route}(q)=\begin{cases}\text{small}, & \hat s(q)\ge\tau\\ \text{large}, & \hat s(q)&lt;\tau\end{cases}\qquad C(\tau)=c_s\,P(\hat s\ge\tau)+c_l\,P(\hat s&lt;\tau),\qquad A(\tau)=E\big[a_{\text{route}(q)}(q)\big]$$
+<span class="fx"><b>In words:</b> The router compares its estimate with a threshold. The average cost per query is a weighted mix of the two prices, weighted by the share of queries each model gets. The accuracy is the average over queries of "was the chosen model right?". At $\tau=0$ everything goes to the small model, at $\tau=1$ everything to the large one. In between, a good router keeps the cheap answers that are right and sends the rest up.<span class="sym">$q$ — a query; $\hat s(q)$ — the router's estimate that the small model answers well; $\tau$ — threshold; $c_s, c_l$ — price per query of the small and large model; $a_m(q)$ — 1 if model $m$ answers $q$ well, else 0</span></span>
+<h3>Cascade: pay for the small model, see its answer</h3>
+$$C_{\text{casc}}(\tau)=c_s+c_l\,P\big(g(q,y_s)&lt;\tau\big),\qquad A_{\text{casc}}(\tau)=E\big[\mathbf 1\{g\ge\tau\}\,a_s(q)+\mathbf 1\{g&lt;\tau\}\,a_l(q)\big]$$
+<span class="fx"><b>In words:</b> Every query costs at least the small model. A share of them, those whose answer the judge distrusts, also costs the large model. The cascade can win because the judge looks at the answer $y_s$ itself: a confused or self-contradicting answer is easier to spot than a hard question. If the judge knew no more than a router, the cascade would make the same decisions and pay extra for them.<span class="sym">$y_s$ — the small model's answer; $g(q,y_s)$ — score of that answer from a cheap judge (FrugalGPT: a DistilBERT regressor); $\mathbf 1\{\cdot\}$ — 1 if the condition holds</span></span>
+<h3>What the best rule looks like</h3>
+$$\max_{\text{rule}}\ A-\lambda\,C\quad\Longrightarrow\quad\text{send }q\text{ to the large model}\iff p_l(q)-p_s(q)&gt;\lambda\,(c_l-c_s)$$
+<span class="fx"><b>In words:</b> Put a price $\lambda$ on cost, in accuracy points per unit of money. Then each query is decided on its own: pay the extra $c_l-c_s$ only if it buys enough extra chance of a good answer. The ideal score to threshold is therefore the <i>gain</i> $p_l-p_s$, not the difficulty itself. Queries that both models get right, or both get wrong, should stay with the small model. Raising $\lambda$ moves you down the frontier toward "always small". Mixing two operating points at random gives every point on the straight line between them, so only the upper convex hull of the curve is worth using.<span class="sym">$p_m(q)$ — chance that model $m$ answers $q$ well; $\lambda$ — exchange rate between accuracy and cost</span></span>
+<h3>Measuring a router</h3>
+$$\text{PGR}=\frac{A_{\text{router}}-A_{\text{small}}}{A_{\text{large}}-A_{\text{small}}},\qquad \text{CPT}(x\%)=\text{smallest share of queries sent to the large model that reaches PGR}=x\%$$
+<span class="fx"><b>In words:</b> RouteLLM reports two numbers. The performance gap recovered (PGR) says how much of the quality difference between the two models the router keeps: 0 means "as good as always small", 1 means "as good as always large". The call-performance threshold (CPT) turns it around: how many large-model calls does it take to recover, say, half of the gap? A random router needs about $x\%$ of the calls for $x\%$ of the gap, so a good router is one far below that diagonal.<span class="sym">$A$ — accuracy (or judge score) of each policy on the same queries; $x$ — target share of the gap</span></span>
+<h2>Pitfalls</h2>
+<ul>
+  <li><b>The router is a model too.</b> It was trained on some query distribution and some pair of models. When users ask new kinds of questions, or a provider updates a model, its estimates drift. Re-check the frontier on fresh traffic.</li>
+  <li><b>Judges are overconfident.</b> A cascade is only as good as its answer scorer. An LLM grading its own answer tends to trust it (see <a href="../../29-llm-evaluation-safety/llm-calibration/index.html">LLM calibration</a>), and fluent wrong answers pass.</li>
+  <li><b>Latency adds up in cascades.</b> An escalated query waits for two models in a row. For interactive use a router, or a cascade with a strict time budget, is often better.</li>
+  <li><b>Price per query is not fixed.</b> Real costs are per token. A small model that rambles, or a cascade that resends a long context, can cost more than the table suggests.</li>
+  <li><b>When not to route:</b> if the small model is nearly as good on your traffic, just use it. If almost every query needs the large one, routing adds complexity and risk for a small saving.</li>
+</ul>
+<p><b>About the data.</b> The lab simulates 2000 queries. Each has a hidden difficulty $z\sim N(0,1)$. The small model answers it well with probability $\sigma(1.6\,(0-z))$, the large one with $\sigma(1.6\,(1.4-z))$, drawn independently, so on average 50% against 83%. The router does not see $z$ but a noisy reading $\hat z=z+\varepsilon$, with noise standard deviation $0.2+1.8\,(1-\text{quality})$, and scores $\hat s=\sigma(1.6\,(0-\hat z))$. The cascade's judge sees the same reading plus the answer: its score is $\sigma\big(1.6\,(0-\hat z)+1.2\cdot\text{quality}\cdot(\pm1)\big)$, with $+1$ when the small answer is right. Costs count the price of the models only, not of the router or the judge. These numbers are made up to show the shapes; real gains depend on your traffic and models.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li>At the defaults (router, τ = 0.5, quality 0.7, large model 20× the price) the router keeps 73.6% accuracy at 53% of the always-large cost and sends 51% of the queries to the large model. Always small gets 51.9%, always large 83.6%, so the router recovers 68% of the gap (PGR). To recover half the gap it needs 37% of the queries on the large model (move τ to find it); random mixing needs 50%.</li>
+    <li>Switch to the cascade at the same τ. Accuracy rises to 79.4% (PGR 87%) at 54% of the cost, because the judge sees the answer. Now set quality to 0: the judge knows no more than the router, the cascade makes exactly the router's choices (71.2% accuracy), and it pays 56% of the always-large cost instead of 53%.</li>
+    <li>Look at the oracle point: 87.1% accuracy, higher than always-large, at 51% of its cost. In this toy the two models make independent mistakes, so keeping the small model's correct answers and sending everything else up beats the big model alone. Real routers are far from the oracle; that gap is what better routers and judges chase.</li>
+    <li>Set the price to 5×. The small model now costs 20% of always-large, and the cascade pays it on every query: its curve starts at 0.2 instead of 0.05, and at τ = 0.5 it costs 69% of always-large against the router's 61%. With this good judge it still wins at equal cost (75.8% against 73.3% at 60%), but the margin shrinks as the price gap closes.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="P. Viola & M. Jones">researchers</r-n>, "<a class="paper" href="https://doi.org/10.1109/CVPR.2001.990517" target="_blank" rel="noopener">Rapid object detection using a boosted cascade of simple features</a>", CVPR (2001); <r-n n="L. Chen, M. Zaharia & J. Zou">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2305.05176" target="_blank" rel="noopener">FrugalGPT: How to use large language models while reducing cost and improving performance</a>" (2023); <r-n n="D. Ding et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2404.14618" target="_blank" rel="noopener">Hybrid LLM: Cost-efficient and quality-aware query routing</a>", ICLR (2024); <r-n n="I. Ong et al.">researchers</r-n>, "<a class="paper" href="https://arxiv.org/abs/2406.18665" target="_blank" rel="noopener">RouteLLM: Learning to route LLMs with preference data</a>" (2024).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const N = 2000, K = 1.6, TS = 0, TL = 1.4;
+let seed = 1, Q = [], S = null;
+const ui = L.controls("#ctl", {
+  mode: { type: "select", label: "design", value: "router", options: { router: "router (decide before answering)", cascade: "cascade (small first, escalate)" } },
+  tau: { label: "threshold τ", min: 0, max: 1, step: 0.01, value: 0.5 },
+  qual: { label: "router / judge quality", min: 0, max: 1, step: 0.05, value: 0.7 },
+  ratio: { type: "select", label: "large model price", value: "20", options: { 5: "5× the small model", 20: "20× the small model", 100: "100× the small model" } },
+  btns: { type: "buttons", items: [{ label: "New queries", onClick: () => { seed++; world(); scores(); draw(); } }] },
+}, (k) => { if (k === "qual") scores(); draw(); });
+
+// queries: hidden difficulty z, chance each model answers well, and whether it actually did
+function world() {
+  const R = L.Random(seed); Q = [];
+  for (let i = 0; i < N; i++) {
+    const z = R.n(), e = R.n(), ps = L.sigmoid(K * (TS - z)), pl = L.sigmoid(K * (TL - z));
+    Q.push({ z, e, ps, pl, cs: R.u() < ps, cl: R.u() < pl });
+  }
+}
+// router score from a noisy reading of z; the cascade judge also sees whether the small answer is right
+function scores() {
+  const q = ui.v.qual, sd = 0.2 + 1.8 * (1 - q);
+  for (const o of Q) { const lz = K * (TS - (o.z + sd * o.e)); o.s = L.sigmoid(lz); o.g = L.sigmoid(lz + 1.2 * q * (o.cs ? 1 : -1)); }
+}
+function evalAt(tau, mode, rho) {
+  let ok = 0, up = 0;
+  for (const o of Q) { const small = (mode === "router" ? o.s : o.g) >= tau; if (!small) up++; ok += small ? o.cs : o.cl; }
+  const cost = mode === "router" ? ((N - up) + up * rho) / (N * rho) : (N + up * rho) / (N * rho);
+  return { acc: ok / N, cost, up: up / N };
+}
+function base(rho) {
+  const aS = L.mean(Q.map((o) => +o.cs)), aL = L.mean(Q.map((o) => +o.cl)), nUp = Q.filter((o) => !o.cs).length;
+  return { aS, aL, cS: 1 / rho, oAcc: L.mean(Q.map((o) => +(o.cs || o.cl))), oCost: ((N - nUp) + nUp * rho) / (N * rho) };
+}
+function curve(mode, rho) { return L.linspace(0, 1, 101).map((t) => evalAt(t, mode, rho)); }
+// share of large-model calls that random mixing needs for the same gap recovered
+const pgr = (a, B) => (a - B.aS) / (B.aL - B.aS);
+function init() { world(); scores(); }
+
+const P = new L.Plot("#c", { height: 330, xlim: [0, 1.1], ylim: [0.4, 0.95], pad: { l: 52, b: 34 } });
+const P2 = new L.Plot("#c2", { height: 230, xlim: [-3, 3], ylim: [0, 1], pad: { l: 52, b: 34 } });
+P.ondraw = draw; P2.ondraw = draw;
+function draw() {
+  const rho = +ui.v.ratio, mode = ui.v.mode, B = base(rho), cr = curve("router", rho), cc = curve("cascade", rho), cur = evalAt(ui.v.tau, mode, rho);
+  const xmax = Math.max(1.1, ...cc.map((o) => o.cost)) * 1.02;
+  P.setLimits([0, xmax], [0.4, 0.95]);
+  P.clear().axes({ xlabel: "cost per query (always large = 1)", ylabel: "accuracy", yfmt: (v) => L.pct(v, 0) });
+  P.line([B.cS, 1], [B.aS, B.aL], { color: L.col("ink2"), width: 1.4, dash: [5, 4] });
+  P.line(cr.map((o) => o.cost), cr.map((o) => o.acc), { color: L.col("s7"), width: 2.4 });
+  P.line(cc.map((o) => o.cost), cc.map((o) => o.acc), { color: L.col("s3"), width: 2.4 });
+  P.dot(B.cS, B.aS, { r: 6, color: L.col("s1") }); P.text("always small", B.cS, B.aS, { dx: 8, dy: 12, align: "left", size: 11.5 });
+  P.dot(1, B.aL, { r: 6, color: L.col("s2") }); P.text("always large", 1, B.aL, { dx: 0, dy: 16, align: "center", size: 11.5 });
+  P.dot(B.oCost, B.oAcc, { r: 6, color: L.col("s8") }); P.text("oracle", B.oCost, B.oAcc, { dx: 9, align: "left", size: 11.5 });
+  P.marker(cur.cost, cur.acc, { r: 9, color: L.col(mode === "router" ? "s7" : "s3") });
+  L.legend("#leg", [{ label: "router, τ from 0 to 1", color: L.col("s7"), kind: "line" }, { label: "cascade, τ from 0 to 1", color: L.col("s3"), kind: "line" },
+    { label: "random mix of small and large", color: L.col("ink2"), kind: "dash" }, { label: "ring: current τ", color: L.col("ink"), kind: "dot" }]);
+  // how the decision depends on the hidden difficulty
+  const bins = L.linspace(-3, 3, 25), w = bins[1] - bins[0], share = [], ctr = [];
+  for (let b = 0; b < 24; b++) {
+    const lo = bins[b], hi = bins[b + 1], inb = Q.filter((o) => o.z >= lo && o.z < hi);
+    ctr.push((lo + hi) / 2); share.push(inb.length ? inb.filter((o) => (mode === "router" ? o.s : o.g) < ui.v.tau).length / inb.length : 0);
+  }
+  P2.clear().axes({ xlabel: "hidden difficulty z", ylabel: "chance / share", yfmt: (v) => L.pct(v, 0) });
+  P2.bars(ctr, share, w * 0.9, { color: L.rgba(L.col(mode === "router" ? "s7" : "s3"), 0.4) });
+  P2.fn((z) => L.sigmoid(K * (TS - z)), { from: -3, to: 3, color: L.col("s1"), width: 2.2 });
+  P2.fn((z) => L.sigmoid(K * (TL - z)), { from: -3, to: 3, color: L.col("s2"), width: 2.2 });
+  L.legend("#leg2", [{ label: "small model answers well", color: L.col("s1"), kind: "line" }, { label: "large model answers well", color: L.col("s2"), kind: "line" },
+    { label: mode === "router" ? "share sent to the large model" : "share escalated to the large model", color: L.col(mode === "router" ? "s7" : "s3") }]);
+  L.readout("#ro", {
+    accuracy: L.pct(cur.acc, 1),
+    "cost (always large = 100%)": L.pct(cur.cost, 0),
+    "queries reaching the large model": L.pct(cur.up, 0),
+    "gap recovered (PGR)": L.pct(pgr(cur.acc, B), 0),
+    "always small · always large": `${L.pct(B.aS, 1)} · ${L.pct(B.aL, 1)}`,
+    "oracle: accuracy · cost": `${L.pct(B.oAcc, 1)} · ${L.pct(B.oCost, 0)}`,
+  });
+}
+init(); draw();
+// ---- mechanism flow: six queries through a router and through a cascade, then the frontier ----
+(() => {
+  const RHO = 20, TAU = 0.5, QL = 0.7, sd = 0.2 + 1.8 * (1 - QL);
+  const srt = Q.slice().sort((a, b) => a.z - b.z), mk = (o) => { const lz = K * (TS - (o.z + sd * o.e)), s = L.sigmoid(lz), gg = L.sigmoid(lz + 1.2 * QL * (o.cs ? 1 : -1));
+    return { z: o.z, ps: o.ps, pl: o.pl, cs: o.cs, cl: o.cl, s, g: gg, rS: s >= TAU, cS: gg >= TAU }; };
+  const okR = (E) => E.filter((e) => (e.rS ? e.cs : e.cl)).length, okC = (E) => E.filter((e) => (e.cS ? e.cs : e.cl)).length;
+  // six queries spread over the difficulty range; the first such set in which the judge catches one of the router's mistakes
+  let E = null;
+  for (let j = 0; j < 300 && !E; j++) { const c = [0.06, 0.24, 0.43, 0.6, 0.77, 0.94].map((u) => mk(srt[Math.floor(u * N) + j]));
+    if (okC(c) > okR(c) && c.some((e) => e.rS) && c.some((e) => !e.rS)) E = c; }
+  E ||= [0.06, 0.24, 0.43, 0.6, 0.77, 0.94].map((u) => mk(srt[Math.floor(u * N)]));
+  const n = E.length, fz = (v) => (v < 0 ? "−" : "+") + Math.abs(v).toFixed(2);
+  const rOk = E.filter((e) => (e.rS ? e.cs : e.cl)).length, rCost = L.sum(E.map((e) => (e.rS ? 1 : RHO)));
+  const cOk = E.filter((e) => (e.cS ? e.cs : e.cl)).length, cCost = L.sum(E.map((e) => 1 + (e.cS ? 0 : RHO)));
+  const nR = E.filter((e) => !e.rS).length, nC = E.filter((e) => !e.cS).length;
+  // frontier of the lab's 2000 queries at the same settings (cheap: 101 thresholds)
+  const keep = Q.map((o) => [o.s, o.g]); ui.v.qual = QL; scores();
+  const fr = curve("router", RHO), fc = curve("cascade", RHO), B = base(RHO);
+  Q.forEach((o, i) => { [o.s, o.g] = keep[i]; });
+  const lay = (g) => { const top = 40, rh = (g.H - top - 22) / n;
+    return { top, rh, y: (i) => top + (i + 0.5) * rh, qx: 10, qw: g.W * 0.19, rx: g.W * 0.27, rw: g.W * 0.12, mx: g.W * 0.5, mw: g.W * 0.17, tx: g.W * 0.74,
+      sy: top + 4, ly: g.H - 22 - g.H * 0.3, mh: g.H * 0.26 }; };
+  function scene(g, { q = n, router = 0, models = 1 } = {}) {
+    const Lr = lay(g);
+    for (let i = 0; i < q; i++) { const e = E[i], y = Lr.y(i);
+      g.box(Lr.qx, y - Lr.rh * 0.4, Lr.qw, Lr.rh * 0.8, { text: `query ${i + 1}`, sub: `difficulty ${fz(e.z)}`, size: 12, r: 6 }); }
+    if (router > 0) g.box(Lr.rx, Lr.top, Lr.rw, n * Lr.rh, { tone: "s7", text: "router", sub: "estimates ŝ", size: 12.5, alpha: router });
+    if (models > 0) {
+      g.box(Lr.mx, Lr.sy, Lr.mw, Lr.mh, { tone: "s1", text: "small model", sub: `1 unit · ${L.pct(B.aS, 0)} right`, size: 12.5, alpha: models });
+      g.box(Lr.mx, Lr.ly, Lr.mw, Lr.mh, { tone: "s2", text: "large model", sub: `${RHO} units · ${L.pct(B.aL, 0)} right`, size: 12.5, alpha: models });
+    }
+    return Lr;
+  }
+  const tick = (ok) => (ok ? "right" : "wrong");
+  function tally(g, Lr, kind, u) {
+    E.forEach((e, i) => { const toS = kind === "router" ? e.rS : e.cS, ok = toS ? e.cs : e.cl, cost = kind === "router" ? (toS ? 1 : RHO) : 1 + (toS ? 0 : RHO);
+      const a = g.seg(u, i / n, (i + 1) / n);
+      g.text(Lr.tx, Lr.y(i), `${toS ? "small" : "large"}: ${tick(ok)}`, { size: 11.5, align: "left", color: toS ? "s1" : "s2", bold: true, alpha: a });
+      g.text(g.W - 10, Lr.y(i), `${cost} u`, { size: 11.5, align: "right", mono: true, alpha: a }); });
+  }
+  const route = (Lr, e, i) => { const y = Lr.y(i), x0 = Lr.rx + Lr.rw, yd = e.rS ? Lr.sy + Lr.mh / 2 : Lr.ly + Lr.mh / 2; return [[x0 + 46, y], [Lr.mx - 4, yd]]; };
+  const steps = [
+    { how: 0, title: "Six queries, two models, two prices", dur: 3,
+      text: `Six of the lab's 2000 queries, from easy to hard. Their difficulty $z$ is hidden from the system; it only sets how likely each model is to answer well. The small model costs 1 unit per query and gets ${L.pct(B.aS, 0)} of all queries right, the large one costs ${RHO} units and gets ${L.pct(B.aL, 0)}.`,
+      draw(g, p) { scene(g, { q: Math.min(n, 1 + Math.floor(g.seg(p, 0, 0.7) * n)), models: g.seg(p, 0.5, 1) }); } },
+    { how: 1, title: "The router estimates the small model's chance", dur: 3.5,
+      text: `The router reads each query (here: a noisy reading of its difficulty) and outputs $\\hat s$, its estimate that the small model will answer well: from ${E[0].s.toFixed(2)} for the easiest query to ${E[n - 1].s.toFixed(2)} for the hardest.`,
+      draw(g, p) { const Lr = scene(g, { router: 1 }), u = g.seg(p, 0, 0.5), v = g.seg(p, 0.45, 1);
+        E.forEach((e, i) => { const y = Lr.y(i); g.arrow(Lr.qx + Lr.qw + 2, y, Lr.rx - 2, y, { p: u, color: "ink2", lw: 1.3, head: 6 });
+          g.chip(Lr.rx + Lr.rw + 6, y, `ŝ ${e.s.toFixed(2)}`, { tone: "s7", align: "left", alpha: v, mono: true }); }); } },
+    { how: 2, title: `Threshold τ = ${TAU}: one model per query`, dur: 4,
+      text: `Queries with $\\hat s\\ge${TAU}$ go to the small model, the others to the large one. ${n - nR} of the six stay small and ${nR} go up. Each query pays for exactly one model.`,
+      draw(g, p) { const Lr = scene(g, { router: 1 }), u = g.seg(p, 0.1, 0.9);
+        E.forEach((e, i) => { const y = Lr.y(i); g.chip(Lr.rx + Lr.rw + 6, y, `ŝ ${e.s.toFixed(2)}`, { tone: e.rS ? "s1" : "s2", align: "left", mono: true });
+          const pts = route(Lr, e, i); g.line(pts, { color: e.rS ? "s1" : "s2", lw: 1.2, alpha: 0.35, dash: [3, 3] });
+          const pt = g.along(pts, u); g.dot(pt[0], pt[1], 5, { tone: e.rS ? "s1" : "s2" }); }); } },
+    { how: 2, title: "Answers come back: the router's bill", dur: 4,
+      text: `${rOk} of 6 answers are good, for ${rCost} units. Always-large would cost ${n * RHO} units, so this is ${L.pct(rCost / (n * RHO), 0)} of its cost. (Over all 2000 queries the router at this threshold gets ${L.pct(evalAt(TAU, "router", RHO).acc, 1)} at ${L.pct(evalAt(TAU, "router", RHO).cost, 0)} of the cost.)`,
+      draw(g, p) { const Lr = scene(g, { router: 1 }); E.forEach((e, i) => g.chip(Lr.rx + Lr.rw + 6, Lr.y(i), `ŝ ${e.s.toFixed(2)}`, { tone: e.rS ? "s1" : "s2", align: "left", mono: true }));
+        tally(g, Lr, "router", g.seg(p, 0, 0.75));
+        g.chip(g.W - 10, 20, `${rOk}/6 right · ${rCost} units`, { tone: "s7", align: "right", alpha: g.seg(p, 0.75, 1) }); } },
+    { how: 3, title: "Cascade: the small model tries every query", dur: 4,
+      text: `No router this time. Every query goes to the small model first (1 unit each), and a cheap judge scores the answer: $g$. The judge sees the answer itself, so a wrong answer tends to get a lower score than the question alone would suggest.`,
+      draw(g, p) { const Lr = scene(g), u = g.seg(p, 0, 0.5), v = g.seg(p, 0.5, 1), ys = Lr.sy + Lr.mh / 2;
+        E.forEach((e, i) => { const y = Lr.y(i), pts = [[Lr.qx + Lr.qw + 2, y], [Lr.mx - 4, ys]]; g.line(pts, { color: "s1", lw: 1.1, alpha: 0.3, dash: [3, 3] });
+          if (u < 1) { const pt = g.along(pts, u); g.dot(pt[0], pt[1], 5, { tone: "s1" }); }
+          g.text(Lr.tx, y, `small: ${tick(e.cs)}`, { size: 11.5, align: "left", color: "s1", bold: true, alpha: v });
+          g.chip(g.W - 10, y, `g ${e.g.toFixed(2)}`, { tone: e.cS ? "s3" : "s8", align: "right", mono: true, alpha: v }); }); } },
+    { how: 3, title: `Escalate when g < ${TAU}`, dur: 4,
+      text: `${nC} answers score below ${TAU} and are sent on to the large model; the other ${n - nC} are accepted. The bill: ${cCost} units for ${cOk} of 6 good answers, against ${rCost} units for ${rOk} with the router. Over all 2000 queries the cascade gets ${L.pct(evalAt(TAU, "cascade", RHO).acc, 1)} at ${L.pct(evalAt(TAU, "cascade", RHO).cost, 0)} of the always-large cost.`,
+      draw(g, p) { const Lr = scene(g), u = g.seg(p, 0, 0.6), ys = Lr.sy + Lr.mh / 2, yl = Lr.ly + Lr.mh / 2, xr = Lr.mx + Lr.mw;
+        E.forEach((e, i) => { const y = Lr.y(i);
+          if (!e.cS) { const pts = [[xr - 10, ys + 14], [xr + 14, (ys + yl) / 2], [xr - 10, yl - 14]]; g.line(pts, { color: "s2", lw: 1.2, alpha: 0.35 }); if (u < 1) { const pt = g.along(pts, u); g.dot(pt[0] + i * 3, pt[1], 5, { tone: "s2" }); } }
+          const ok = e.cS ? e.cs : e.cl, a = e.cS ? 1 : g.seg(p, 0.55, 0.8);
+          g.text(Lr.tx, y, e.cS ? `small: ${tick(e.cs)}` : `large: ${tick(e.cl)}`, { size: 11.5, align: "left", color: e.cS ? "s1" : "s2", bold: true, alpha: a });
+          g.text(g.W - 10, y, `${e.cS ? 1 : 1 + RHO} u`, { size: 11.5, align: "right", mono: true, alpha: a }); void ok; });
+        g.chip(g.W - 10, 20, `${cOk}/6 right · ${cCost} units`, { tone: "s3", align: "right", alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Sweep τ: the cost–quality frontier", dur: 5,
+      text: `Repeating this for every threshold from 0 to 1 on all 2000 queries traces two curves. The dashed line is random mixing of small and large. The oracle (red) keeps exactly the small model's good answers: ${L.pct(B.oAcc, 1)} at ${L.pct(B.oCost, 0)} of the cost. Pick the point your budget allows.`,
+      draw(g, p) { const x0 = 56, x1 = g.W - 20, y0 = g.H - 34, y1 = 20, X = (c) => x0 + (c / 1.1) * (x1 - x0), Y = (a) => y0 - ((a - 0.45) / 0.5) * (y0 - y1);
+        g.line([[x0, y1], [x0, y0], [x1, y0]], { color: "axis" });
+        [0, 0.25, 0.5, 0.75, 1].forEach((c) => g.text(X(c), y0 + 12, c.toFixed(2), { size: 10.5, color: "ink2" }));
+        [0.5, 0.6, 0.7, 0.8, 0.9].forEach((a) => g.text(x0 - 6, Y(a), L.pct(a, 0), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(x1, y0 + 24, "cost (always large = 1)", { size: 10.5, color: "ink2", align: "right" });
+        g.line([[X(B.cS), Y(B.aS)], [X(1), Y(B.aL)]], { color: "ink2", lw: 1.3, dash: [5, 4] });
+        const u = g.seg(p, 0, 0.8), k = Math.max(2, Math.round(u * fr.length));
+        g.line(fr.slice(0, k).map((o) => [X(o.cost), Y(o.acc)]), { color: "s7", lw: 2.4 });
+        g.line(fc.slice(0, k).map((o) => [X(o.cost), Y(o.acc)]), { color: "s3", lw: 2.4 });
+        g.dot(X(B.cS), Y(B.aS), 6, { tone: "s1" }); g.text(X(B.cS) + 10, Y(B.aS) + 12, "always small", { size: 11, align: "left" });
+        g.dot(X(1), Y(B.aL), 6, { tone: "s2" }); g.text(X(1), Y(B.aL) + 16, "always large", { size: 11 });
+        const v = g.seg(p, 0.8, 1); g.dot(X(B.oCost), Y(B.oAcc), 6, { tone: "s8", alpha: v }); g.text(X(B.oCost) + 10, Y(B.oAcc), "oracle", { size: 11, align: "left", alpha: v });
+        g.chip(x0 + 10, y1 + 6, "router", { tone: "s7", align: "left" }); g.chip(x0 + 80, y1 + 6, "cascade", { tone: "s3", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch routing run: six queries through a router and a cascade", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+})();
+</script>
+</body></html>
