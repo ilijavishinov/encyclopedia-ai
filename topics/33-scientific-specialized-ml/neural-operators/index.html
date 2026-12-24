@@ -150,5 +150,63 @@ function draw() {
 }
 init(); draw();
 L.preview(ui.els.play, () => { trainStep(); return step < MAX; }, init, { draw });
+
+// ---- mechanism flow: Burgers, K = 6, the lab's data and seeds; an own copy of the FNO is trained in small chunks on first use ----
+(() => {
+  const DT = data(), TW = DT.test[KIN - 1][0], A32 = sub(TW[0], 32), U32 = sub(TW[1], 32), KK = 6;
+  const snapsOf = (a) => { const n = a.length, dx = 1 / n, S = Math.ceil(T / Math.min((0.25 * dx * dx) / NU, 0.15 * dx)), h = T / S, out = [Float64Array.from(a)]; const f = (u) => { const o = new Float64Array(n); for (let i = 0; i < n; i++) { const l = u[(i + n - 1) % n], r = u[(i + 1) % n]; o[i] = -(r * r - l * l) / (4 * dx) + (NU * (r - 2 * u[i] + l)) / (dx * dx); } return o; };
+    let u = Float64Array.from(a); for (let s = 1; s <= S; s++) { const k = f(u), k2 = f(u.map((v, i) => v + (h / 2) * k[i])); u = u.map((v, i) => v + h * k2[i]); if (s % Math.ceil(S / 5) === 0 || s === S) out.push(u.slice()); } return { out, S }; };
+  const SOL = snapsOf(TW[0]);
+  const TR = { net: new FNO(KK, L.Random(seed + 2)), RB: L.Random(seed + 4), step: 0, hist: [], outs: {}, done: false, started: false };
+  const err = () => L.mean(DT.test[KIN - 1].map(([a, u]) => rel(TR.net.forward(sub(a, 32)), sub(u, 32))));
+  let FL = null, V = null;
+  const finish = () => { const net = TR.net, o = net.forward(A32), c = net.c.map((q) => ({ v: q.v.map((x) => x.slice()), F: q.F, h: q.h.map((x) => x.slice()) })), p = net.p, n = 32, B = net.basis(n), oS = 2 * W, oA = oS + net.nS, ob = oA + W * W;
+    const vr = (x) => L.std(Array.from(x)), IO = L.argmax(c[0].h.map(vr)), JI = L.argmax(c[0].v.map(vr)), spec = new Float64Array(n), lin = new Float64Array(n).fill(p[ob + IO]); for (let j = 0; j < W; j++) { const w = p[oA + IO * W + j], x = c[0].v[j]; for (let q = 0; q < n; q++) lin[q] += w * x[q]; }
+    B.forEach(([cc, ss], k) => { let r = 0, m = 0; for (let j = 0; j < W; j++) { const e = oS + 2 * ((IO * W + j) * (KK + 1) + k), f = c[0].F[j][k]; r += p[e] * f[0] - p[e + 1] * f[1]; m += p[e] * f[1] + p[e + 1] * f[0]; } const g2 = k ? 2 : 1; for (let q = 0; q < n; q++) spec[q] += g2 * (r * cc[q] - m * ss[q]); });
+    const amp = L.range(16).map((k) => { let r = 0, m = 0; const x = c[0].v[JI]; for (let q = 0; q < n; q++) { r += x[q] * Math.cos((TAU * k * q) / n); m -= x[q] * Math.sin((TAU * k * q) / n); } return Math.hypot(r, m) / n; });
+    const grids = [16, 32, 64, 128].map((g) => ({ g, o: net.forward(sub(TW[0], g)), e: L.mean(DT.test[KIN - 1].map(([a, u]) => rel(net.forward(sub(a, g)), sub(u, g)))) }));
+    V = { o, c, spec, lin, amp: amp.slice(1), grids, e32: rel(o, U32), IO, JI }; TR.done = true; };
+  const chunk = () => { const t0 = performance.now(); while (TR.step < MAX && performance.now() - t0 < 25) { for (let b = 0; b < 12; b++) { const [a, u] = DT.train[TR.RB.int(NTR)], o = TR.net.forward(a), s = L.dot(u, u); TR.net.backward(o.map((v, q) => ((v - u[q]) * 2) / s / 12)); } TR.step++; TR.net.step(0.016 * (1 - (0.97 * TR.step) / MAX));
+      if (TR.step % 100 === 0) TR.hist.push([TR.step, err()]); if (TR.step === 100 || TR.step === 300) TR.outs[TR.step] = TR.net.forward(A32); }
+    if (TR.step < MAX) setTimeout(chunk, 0); else { finish(); const tx = FL.section.querySelector(".flow-text"); tx.innerHTML = steps[FL.step].text; if (window.renderMathInElement) L.renderMath(tx); } FL.redraw(); };
+  const start = () => { if (TR.started) return; TR.started = true; TR.outs[0] = TR.net.forward(A32); TR.hist.push([0, err()]); setTimeout(chunk, 0); };
+  const wait = (g) => { g.text(g.W / 2, g.H / 2 - 10, `training the neural operator … step ${TR.step} of ${MAX}`, { size: 13, color: "ink2" }); g.box(g.W / 2 - 120, g.H / 2 + 8, 240 * (TR.step / MAX), 8, { tone: "s1", r: 4, lw: 0.5 }); };
+  const plotW = (g, x0, y0, w, h, lines, { lo = -2.6, hi = 2.6, frame = true } = {}) => { if (frame) g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); const Y = (v) => y0 + h * (1 - (L.clamp(v, lo, hi) - lo) / (hi - lo));
+    g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "grid", lw: 1 }); lines.forEach(([arr, o]) => { const n = arr.length, pts = L.range(n + 1).map((i) => [x0 + (i / n) * w, Y(arr[i % n])]); g.line(pts, o); if (o.pts) arr.forEach((v, i) => g.dot(x0 + (i / n) * w, Y(v), 2.6, { tone: o.color })); }); };
+  const steps = [
+    { how: 0, title: "The trusted solver makes the training pairs", dur: 4.5,
+      text: `Input: a random mix of up to 3 waves (dashed). The finite-difference solver of Burgers' equation walks through ${SOL.S} small time steps, and the wave steepens on its way to time T (green). The lab makes 150 such pairs and keeps 32 points of each.`,
+      draw(g, p) { const x0 = 40, y0 = 16, w = g.W - 56, h = g.H - 50, k = Math.min(SOL.out.length - 1, Math.floor(g.seg(p, 0.1, 0.9) * (SOL.out.length - 0.01)));
+        plotW(g, x0, y0, w, h, [[TW[0], { color: "ink2", lw: 1.8, dash: [5, 4] }], ...SOL.out.slice(1, k + 1).map((u, i) => [u, { color: "s3", lw: i === k - 1 ? 3 : 1, alpha: i === k - 1 ? 1 : 0.3 }])]);
+        g.text(x0 + w - 6, y0 + 14, `solver step ${k === 0 ? 0 : Math.min(SOL.S, Math.ceil(SOL.S / 5) * k)} of ${SOL.S}`, { size: 12, bold: true, align: "right" }); g.text(x0 + w / 2, g.H - 12, "position x (periodic)", { size: 11, color: "ink2" }); } },
+    { title: "Training: make the answers match", dur: 5,
+      get text() { return TR.done ? `${MAX} steps, 12 pairs each, minimise the relative error $\\|G_\\theta(a)-u\\|/\\|u\\|$. On 12 new 3-wave inputs the error falls from ${L.pct(TR.hist[0][1], 0)} to ${L.pct(TR.hist.at(-1)[1], 1)}. Left: the network's answer to the test wave after 0, 100, 300 and ${MAX} steps.` : `${MAX} steps, 12 pairs each, minimising the relative error (training runs now, in small pieces).`; },
+      draw(g, p) { start(); if (!TR.done) return wait(g); const lw = g.W * 0.56, x0 = 16, h = (g.H - 40) / 4 - 6, sel = [[0, TR.outs[0]], [100, TR.outs[100]], [300, TR.outs[300]], [MAX, V.o]];
+        sel.forEach(([st, o], i) => { const y = 14 + i * (h + 9), u = g.seg(p, i * 0.22, i * 0.22 + 0.2); g.text(x0 + 4, y + 9, `step ${st}`, { size: 11, bold: true, align: "left", alpha: Math.max(0.3, u) }); plotW(g, x0, y, lw, h, [[U32, { color: "s3", lw: 5, alpha: 0.35 }], ...(u > 0 ? [[o, { color: "s1", lw: 1.8, alpha: u }]] : [])]); });
+        const px = lw + 50, pw = g.W - px - 16, py = 30, ph = g.H - 80, mx = Math.max(...TR.hist.map((q) => q[1])), k = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * TR.hist.length)); g.box(px, py, pw, ph, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); g.text(px + pw / 2, py - 12, "test error", { size: 11.5, color: "ink2" });
+        g.line(TR.hist.slice(0, k).map(([s, e]) => [px + (s / MAX) * pw, py + ph * (1 - e / mx)]), { color: "s1", lw: 2 }); g.text(px, py + ph + 12, "0", { size: 10.5, color: "ink2" }); g.text(px + pw, py + ph + 12, `${MAX}`, { size: 10.5, color: "ink2", align: "right" }); g.text(px - 4, py + 6, L.pct(mx, 0), { size: 10.5, color: "ink2", align: "right" }); } },
+    { how: 1, title: "Lift: one value becomes 6 channels", dur: 4,
+      text: `The trained operator reads the test wave at 32 points. At each point the value $a(x)$ is turned into 6 channels, $p_i\\,a(x)+q_i$: six scaled and shifted copies of the wave, each to be processed on its own.`,
+      draw(g, p) { start(); if (!TR.done) return wait(g); const x0 = 16, w = (g.W - 50) * 0.32; plotW(g, x0, 30, w, g.H - 60, [[A32, { color: "ink2", lw: 2, pts: true }]]); g.text(x0 + w / 2, 18, "input a(x), 32 points", { size: 12, bold: true });
+        const cx = x0 + w + 34, cw = g.W - cx - 16, ch = (g.H - 30) / 6 - 6; V.c[0].v.forEach((v, i) => { const u = g.seg(p, 0.1 + i * 0.12, 0.25 + i * 0.12), y = 14 + i * (ch + 6); g.arrow(x0 + w + 4, g.H / 2, cx - 4, y + ch / 2, { p: u, alpha: 0.4 }); if (u > 0) plotW(g, cx, y, cw, ch, [[v, { color: ["s1", "s2", "s3", "s4", "s5", "s7"][i], lw: 1.6, alpha: u }]], { lo: -4, hi: 4 }); g.text(cx + 6, y + 9, `channel ${i + 1}`, { size: 10.5, align: "left", color: "ink2", alpha: u }); }); } },
+    { how: 2, title: "Fourier layer: waves in, the slow ones weighted, waves out", dur: 6,
+      text: `Each channel is split into waves (bars: strength of wave number $k$). Only the slowest $K=6$ are kept; each is multiplied by learned complex numbers $R_k$ that also mix the channels. Transformed back, this gives a smooth function (blue) that depends on the whole domain at once.`,
+      draw(g, p) { start(); if (!TR.done) return wait(g); const cw = (g.W - 60) / 3, y0 = 30, h = g.H - 70, a = g.seg(p, 0, 0.3), b = g.seg(p, 0.3, 0.65), c = g.seg(p, 0.65, 1);
+        g.text(16 + cw / 2, 16, `channel ${V.JI + 1}`, { size: 12, bold: true }); plotW(g, 16, y0, cw, h, [[V.c[0].v[V.JI], { color: "s1", lw: 1.6, pts: true }]], { lo: -4, hi: 4 });
+        const bx = 36 + cw, mx = Math.max(...V.amp); g.text(bx + cw / 2, 16, "its waves, k = 1 … 15", { size: 12, bold: true, alpha: Math.max(0.3, b) }); g.box(bx, y0, cw, h, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); V.amp.forEach((v, k0) => { const k = k0 + 1, bw = cw / 15, bh = (v / mx) * (h - 20) * Math.max(a, b); g.box(bx + k0 * bw + 1, y0 + h - bh, bw - 2, bh, { tone: k <= KK ? "s4" : null, fill: k <= KK ? null : g.a("ink2", 0.25), r: 2, lw: 0.8, alpha: k <= KK || b < 0.6 ? 1 : 0.4 }); }); g.text(bx + KK * (cw / 15), y0 + 12, b > 0.6 ? "← kept · dropped →" : "", { size: 10.5, color: "ink2" });
+        const rx = 56 + 2 * cw; g.text(rx + cw / 2, 16, `× R_k, mixed into channel ${V.IO + 1}`, { size: 12, bold: true, alpha: Math.max(0.3, c) }); plotW(g, rx, y0, cw, h, c > 0 ? [[V.spec, { color: "s1", lw: 2.2, alpha: c }]] : [], { lo: -4, hi: 4 }); g.arrow(16 + cw + 2, y0 + h / 2, bx - 2, y0 + h / 2, { p: a }); g.arrow(bx + cw + 2, y0 + h / 2, rx - 2, y0 + h / 2, { p: c }); } },
+    { how: 3, title: "Add the pointwise part, squash, repeat, project", dur: 5.5,
+      get text() { return V ? `The spectral part (blue) is added to a plain pointwise map $Wv+b$ (orange) and passed through tanh (thick line): the new channel. A second Fourier layer repeats this, and a last pointwise map projects the 6 channels to the answer. Error on this test wave: ${L.pct(V.e32, 1)}.` : "Pointwise part, tanh, second layer, projection."; },
+      draw(g, p) { start(); if (!TR.done) return wait(g); const w = (g.W - 50) / 2, h = g.H - 60, a = g.seg(p, 0, 0.45), b = g.seg(p, 0.5, 1);
+        g.text(16 + w / 2, 16, `layer 1, new channel ${V.IO + 1}`, { size: 12, bold: true }); plotW(g, 16, 30, w, h, [[V.spec, { color: "s1", lw: 1.4, alpha: 0.8 }], [V.lin, { color: "s2", lw: 1.4, alpha: 0.8 }], ...(a > 0.5 ? [[V.c[0].h[V.IO], { color: "ink", lw: 2.4 }]] : [])], { lo: -4, hi: 4 });
+        const x2 = 34 + w; g.text(x2 + w / 2, 16, "answer after layer 2 + projection", { size: 12, bold: true, alpha: Math.max(0.3, b) }); plotW(g, x2, 30, w, h, [[TW[0].filter((_, i) => i % 4 === 0), { color: "ink2", lw: 1.4, dash: [5, 4] }], [U32, { color: "s3", lw: 6, alpha: 0.35 }], ...(b > 0 ? [[V.o, { color: "s1", lw: 2, alpha: b, pts: true }]] : [])]); } },
+    { how: 4, title: "The same numbers on any grid", dur: 5,
+      get text() { return V ? `The learned numbers belong to wave numbers, not to grid points, so the trained operator runs unchanged on 16, 32, 64 or 128 points. Test error on 3-wave inputs: ${V.grids.map((q) => `${q.g}: ${L.pct(q.e, 1)}`).join(", ")}. It stays the same; it does not get better like a real solver.` : "Same weights on any grid."; },
+      draw(g, p) { start(); if (!TR.done) return wait(g); const cw = (g.W - 50) / 2, ch = (g.H - 46) / 2; V.grids.forEach((q, i) => { const x = 16 + (i % 2) * (cw + 18), y = 22 + Math.floor(i / 2) * (ch + 20), u = g.seg(p, i * 0.22, i * 0.22 + 0.2);
+        g.text(x + cw / 2, y - 8, `${q.g} points · error ${L.pct(q.e, 1)}`, { size: 12, bold: true, alpha: Math.max(0.3, u) }); plotW(g, x, y, cw, ch, [[TW[1], { color: "s3", lw: 5, alpha: 0.35 }], ...(u > 0 ? [[q.o, { color: "s1", lw: 1.6, alpha: u, pts: q.g <= 32 }]] : [])]); }); } },
+  ];
+  FL = L.flow({ title: "Watch a Fourier neural operator learn a solver", steps, height: (w) => Math.max(320, Math.min(400, w * 0.6)) });
+  FL.section.addEventListener("flowstep", (e) => { if (e.detail > 0) start(); }); if (FL.step > 0) start();
+})();
 </script>
 </body></html>

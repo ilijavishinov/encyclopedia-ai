@@ -132,5 +132,81 @@ function draw() {
   L.readout("#ro", { "phonemes → frames": `${seq.length} → ${F}`, "length": `${L.fmt(T, 2)} s`, "pitch movement of this output": `${L.fmt(sd(st), 1)} semitones`, "typical single reading": `${L.fmt(L.mean(RD.map((r) => sd(r.st))), 1)} semitones`, "clearness of the harmonics": `${L.fmt(contrast(S), 0)} dB`, "vocoder mismatch": L.pct(err, 0) });
 }
 readings(); target(); draw(); L.preview(ui.els.play, () => { vocoder(); return it < MAXIT; }, target, { draw });
+
+// ---- mechanism flow: "we are early" from letters to a wave (the lab's start settings, copied at load; own Griffin–Lim run on first use) ----
+(() => {
+  const SQ = seq.map((s) => ({ ...s })), NN = n, FF = F, RD0 = RD, PK = pick, F0 = ui.v.f0, WORDS = [["we", "w iː"], ["are", "ɑː r"], ["early", "ɜː l iː"]];
+  RD0.forEach(spec); const ONE = RD0[PK].S, AVG = L.range(FF).map((t) => { const o = new Float64Array(NB); RD0.forEach((r) => { for (let k = 0; k < NB; k++) o[k] += r.S[t][k] / NR; }); return o; });
+  const CL1 = contrast(ONE), CLA = contrast(AVG), VF = voicedFrames(), sd = (v) => L.std(VF.map((t) => v[t]), 0), AVST = L.range(FF).map((t) => L.mean(RD0.map((r) => r.st[t]))), SD1 = sd(RD0[PK].st), SDA = sd(AVST);
+  const big = SQ.reduce((a, s) => (PH[s.p][1] === 1 && s.b - s.a > a.b - a.a ? s : a), { a: 0, b: 0 }), C0 = Math.round((big.a + big.b) / 2) - 160;
+  const norm = (M) => { const loud = Math.max(...M.map((c) => Math.max(...c))); return M.map((c) => Float32Array.from({ length: 64 }, (_, r) => L.clamp((db(Math.max(c[4 * r], c[4 * r + 1], c[4 * r + 2], c[4 * r + 3]) / loud) + 50) / 50, 0, 1))); };
+  const SP1 = norm(ONE), ZM = (M) => { const loud = Math.max(...M.map((c) => Math.max(...c))); return L.range(big.a / HOP | 0, Math.ceil(big.b / HOP)).map((t) => Float32Array.from({ length: 48 }, (_, r) => L.clamp((db(Math.max(M[t][2 * r], M[t][2 * r + 1]) / loud) + 50) / 50, 0, 1))); }, Z1 = ZM(ONE), ZA = ZM(AVG);
+  const spg = (g, x, y, w, h, M, cols = M.length) => { const pal = L.range(33).map((i) => L.rgbStr(L.seq(i / 32))), R = M[0].length, cw = w / M.length, ch = h / R, c = g.ctx; c.fillStyle = pal[0]; c.fillRect(x, y, w, h);
+    for (let t = 0; t < cols; t++) for (let r = 0; r < R; r++) { c.fillStyle = pal[Math.round(M[t][r] * 32)]; c.fillRect(x + t * cw, y + h - (r + 1) * ch, cw + 0.5, ch + 0.5); } g.box(x, y, w, h, { fill: "rgba(0,0,0,0)", stroke: "axis", r: 0, lw: 1 }); };
+  const round = (Sm, ph) => { const y = new Float64Array(NN + WIN), ws = new Float64Array(NN + WIN); let num = 0, den = 0; // the lab's Griffin–Lim round, on local state
+    for (let t = 0; t < FF; t++) { for (let k = 0; k < NB; k++) { re[k] = Sm[t][k] * Math.cos(ph[t][k]); im[k] = -Sm[t][k] * Math.sin(ph[t][k]); if (k > 0 && k < NB - 1) { re[NF - k] = re[k]; im[NF - k] = -im[k]; } } im[0] = im[NB - 1] = 0; fft(re, im); const o = t * HOP - WIN / 2; for (let i = 0; i < WIN; i++) if (o + i >= 0) { y[o + i] += re[i] / NF * HANN[i]; ws[o + i] += HANN[i] ** 2; } }
+    for (let i = 0; i < y.length; i++) y[i] /= ws[i] > 1e-3 ? ws[i] : 1;
+    for (let t = 0; t < FF; t++) { frame(y, t); for (let k = 0; k < NB; k++) { const m = Math.hypot(re[k], im[k]); num += (m - Sm[t][k]) ** 2; den += Sm[t][k] ** 2; ph[t][k] = Math.atan2(im[k], re[k]); } }
+    return [y, Math.sqrt(num / den)]; };
+  let GL = null; const gl = () => { if (GL) return GL; const R = L.Random(1), ph = L.range(FF).map(() => Float64Array.from({ length: NB }, () => 2 * Math.PI * R.u())), hist = [], wv = {};
+    for (let k = 0; k <= MAXIT; k++) { const [y, e] = round(ONE, ph); hist.push(e); if (k === 0 || k === 5 || k === MAXIT) wv[k] = Array.from({ length: 320 }, (_, i) => y[C0 + i] || 0); }
+    return (GL = { hist, wv }); };
+  const wave = (g, x, y, w, h, v, color = "s1", a = 1) => { const m = Math.max(...v.map(Math.abs), 1e-9); g.line(v.map((s, i) => [x + (i / (v.length - 1)) * w, y + h / 2 - (s / m) * h * 0.45]), { color, lw: 1.4, alpha: a }); };
+  const fx = (g) => [16, g.W - 32], phonRow = (g, y, h, a = 1, lab = true) => { const [x0, w] = fx(g); SQ.forEach((s, i) => g.box(x0 + (s.a / NN) * w + 1, y, ((s.b - s.a) / NN) * w - 2, h, { tone: i % 2 ? "s4" : "s1", text: lab ? s.p : null, size: 13, alpha: a, r: 4, lw: 1 })); };
+  const steps = [
+    { how: 0, title: "Text to phonemes", dur: 3.5,
+      text: `"we are early" has 10 letters but 7 sounds. A pronunciation dictionary (or a small model for unknown words) writes each word as phonemes: "are" is "ɑː r", and the "ea" in "early" is one sound, "ɜː".`,
+      draw(g, p) { const cw = (g.W - 40) / 3; WORDS.forEach(([w, ph], i) => { const cx = 20 + (i + 0.5) * cw, u = g.seg(p, 0.15 + 0.22 * i, 0.4 + 0.22 * i); g.box(cx - 50, 40, 100, 38, { fill: "surface", stroke: "axis", text: `“${w}”`, size: 15 });
+        g.arrow(cx, 82, cx, 128, { p: u }); const P = ph.split(" "); P.forEach((q, j) => g.box(cx + (j - (P.length - 1) / 2) * 48 - 21, 136, 42, 38, { tone: "s1", text: q, size: 15, alpha: u })); g.text(cx, 192, `${w.length} letters → ${P.length} phoneme${P.length > 1 ? "s" : ""}`, { size: 12, color: "ink2", alpha: u }); });
+        g.text(g.W / 2, g.H - 40, "w · iː · ɑː · r · ɜː · l · iː", { size: 16, bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 1, title: "Durations: each phoneme is repeated for its frames", dur: 4.5,
+      text: `Each phoneme gets a length, here 70 to 140 ms. One frame is 12.5 ms (100 samples at 8,000 per second), so the 7 phoneme vectors $h_i$ are copied $d_i$ times: 7 phonemes become ${FF} frames. At speed 1.6× the same text would get 38.`,
+      draw(g, p) { const [x0, w] = fx(g), cw = w / FF, u = g.seg(p, 0.1, 0.45), k = Math.ceil(g.seg(p, 0.45, 0.95) * FF);
+        SQ.forEach((s, i) => { const bw = Math.min(54, w / 7 - 8), x = x0 + i * (w / 7) + (w / 7 - bw) / 2; g.box(x, 30, bw, 34, { tone: i % 2 ? "s4" : "s1", text: s.p, size: 14 }); g.text(x + bw / 2, 76, `${Math.round((s.b - s.a) / 8)} ms`, { size: 11.5, color: "ink2" });
+          const tx = x0 + ((s.a + s.b) / 2 / NN) * w; g.arrow(x + bw / 2, 86, tx, 128, { p: u, alpha: 0.5 }); });
+        g.text(x0, 120, "frames:", { size: 11.5, align: "left", color: "ink2", alpha: u });
+        L.range(k).forEach((t) => { const q = SQ.findIndex((s) => t * HOP < s.b), i = q < 0 ? SQ.length - 1 : q; g.box(x0 + t * cw + 0.5, 132, cw - 1, 40, { tone: i % 2 ? "s4" : "s1", r: 1, lw: 0.6 }); });
+        phonRow(g, 180, 26, u); g.text(g.W / 2, 232, `T = Σ dᵢ = ${FF} frames  (${(NN / FS).toFixed(2)} s)`, { size: 14, bold: true, alpha: g.seg(p, 0.9, 1) }); } },
+    { how: 1, title: "Pitch: pick one melody", dur: 4,
+      text: `The text says nothing about melody. Grey: 20 plausible readings (a slow fall, two random accents, a falling end for a statement). The model picks one (orange); it moves by ${SD1.toFixed(1)} semitones around its mean. Base pitch ${F0} Hz.`,
+      draw(g, p) { const [x0, w] = fx(g), y = 46, h = g.H - 96, lo = F0 * 0.55, hi = F0 * 2.1, Y = (s) => y + h * (1 - (Math.log(F0 * 2 ** (s / 12) / lo) / Math.log(hi / lo))), X = (t) => x0 + (t / (FF - 1)) * w;
+        phonRow(g, 14, 24, 0.9); g.box(x0, y, w, h, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); [100, 150, 200, 300].forEach((hz) => { const yy = y + h * (1 - Math.log(hz / lo) / Math.log(hi / lo)); if (yy > y && yy < y + h) { g.line([[x0, yy], [x0 + w, yy]], { color: "grid", lw: 1 }); g.text(x0 + 4, yy - 7, `${hz} Hz`, { size: 10.5, align: "left", color: "ink2" }); } });
+        RD0.forEach((r, i) => g.line(r.st.map((s, t) => [X(t), Y(s)]), { color: "ink2", lw: 1, alpha: 0.35 * g.seg(p, 0, 0.3) })); const k = Math.max(2, Math.ceil(g.seg(p, 0.3, 0.9) * FF)); g.line(RD0[PK].st.slice(0, k).map((s, t) => [X(t), Y(s)]), { color: "s2", lw: 3 });
+        g.text(x0 + w, g.H - 22, "time →", { size: 11.5, align: "right", color: "ink2" }); } },
+    { how: 2, title: "Acoustic model: the spectrogram, column by column", dur: 4.5,
+      text: `For every frame the model writes one column of loudness per frequency, 0 to 4,000 Hz: dark bands are the resonances of the vowels, fine lines the harmonics of the pitch. (A small formant synthesizer reading the chosen melody stands in for a trained model.)`,
+      draw(g, p) { const [x0, w] = fx(g), y = 46, h = g.H - 80, k = Math.ceil(g.seg(p, 0, 0.9) * FF); phonRow(g, 14, 24); spg(g, x0, y, w, h, SP1, k); if (k < FF) g.line([[x0 + (k / FF) * w, y], [x0 + (k / FF) * w, y + h]], { color: "s2", lw: 2 });
+        g.text(x0, y + h + 14, "0 Hz at the bottom, 4,000 Hz at the top", { size: 11.5, align: "left", color: "ink2" }); g.text(x0 + w, y + h + 14, `${FF} columns`, { size: 11.5, align: "right", color: "ink2" }); } },
+    { how: 2, title: "Why one reading, not the average", dur: 4.5,
+      text: `Trained with the squared error, a model predicts the average of all 20 readings. Their harmonics sit at different heights and melt: clearness of the harmonics ${CL1.toFixed(0)} dB for one reading, ${CLA.toFixed(0)} dB for the average, and the melody moves only ${SDA.toFixed(1)} semitones. It sounds flat and hoarse.`,
+      draw(g, p) { const w = (g.W - 60) / 2, y = 40, h = g.H - 90, a = g.seg(p, 0, 0.35), b = g.seg(p, 0.4, 0.75);
+        g.text(20 + w / 2, 22, `one reading, inside “${big.p}”`, { size: 12.5, bold: true, alpha: a }); spg(g, 20, y, w, h, Z1); g.text(40 + w * 1.5, 22, "average of 20 readings", { size: 12.5, bold: true, alpha: b }); if (b > 0) spg(g, 40 + w, y, w, h, ZA);
+        g.chip(20 + w / 2, y + h + 22, `clearness ${CL1.toFixed(0)} dB`, { tone: "s1", alpha: a }); g.chip(40 + w * 1.5, y + h + 22, `clearness ${CLA.toFixed(0)} dB`, { tone: "s2", alpha: b }); g.text(g.W / 2, y + h + 22, "0–1,500 Hz", { size: 11, color: "ink2" }); } },
+    { how: 3, title: "Vocoder, one round: loudness plus guessed phases", dur: 5,
+      get text() { return `The spectrogram keeps the loudness of each frequency but not its phase. Griffin–Lim starts with random phases, builds a wave by overlap-adding ${FF} short pieces, takes that wave's own spectrogram, keeps its phases and puts back the wanted loudness. After round 0 the mismatch is ${GL ? Math.round(100 * GL.hist[0]) : 67}%.`; },
+      draw(g, p) { const s = gl(), bw = (g.W - 80) / 3, y = 40, h = 70, u = [0, 1, 2, 3].map((i) => g.seg(p, i * 0.22, i * 0.22 + 0.2));
+        g.box(16, y, bw, h, { tone: "s1", text: "wanted loudness S", sub: "from the spectrogram", alpha: u[0] }); g.box(16, y + h + 30, bw, h, { tone: "s4", text: "phases", sub: "random at the start", alpha: u[0] });
+        g.arrow(20 + bw, y + h / 2, 40 + bw, y + h + 15, { p: u[1] }); g.arrow(20 + bw, y + 1.5 * h + 30, 40 + bw, y + h + 15, { p: u[1] }); g.box(44 + bw, y + h / 2, bw, h + 30, { fill: "surface", stroke: "axis", text: "inverse FFT", sub: "and overlap-add", alpha: u[1] });
+        const wx = 72 + 2 * bw; g.arrow(48 + 2 * bw, y + h + 15, wx - 4, y + h + 15, { p: u[2] }); g.text(wx + bw / 2, y + h / 2 - 2, "wave (40 ms)", { size: 12, bold: true, alpha: u[2] }); g.box(wx, y + h / 2 + 10, bw, h + 10, { fill: "surface", stroke: "grid", r: 4, lw: 1, alpha: u[2] }); if (u[2] > 0) wave(g, wx + 4, y + h / 2 + 10, bw - 8, h + 10, s.wv[0], "s1", u[2]);
+        const ly = y + 2 * h + 60; g.arrow(wx + bw / 2, y + 1.5 * h + 26, wx + bw / 2, ly, { p: u[3], bend: 0 }); g.line([[wx + bw / 2, ly], [16 + bw / 2, ly]], { color: "ink2", lw: 1.6, alpha: u[3] }); g.arrow(16 + bw / 2, ly, 16 + bw / 2, y + 2 * h + 34, { p: u[3] });
+        g.text(g.W / 2, ly + 16, "FFT of the wave: keep its phases, put back S", { size: 12.5, bold: true, alpha: u[3] }); g.chip(g.W / 2, ly + 42, `mismatch after round 0: ${Math.round(100 * s.hist[0])}%`, { tone: "s1", alpha: u[3] }); } },
+    { how: 3, title: "Repeat: the pieces start to agree", dur: 5,
+      get text() { return `With each round the overlapping pieces agree better: the mismatch falls from ${GL ? Math.round(100 * GL.hist[0]) : 67}% to ${GL ? Math.round(100 * GL.hist[5]) : 26}% after 5 rounds and ${GL ? Math.round(100 * GL.hist[MAXIT]) : 7}% after ${MAXIT}. The wave turns into a pattern that repeats with every beat of the voice. Neural vocoders do this in one pass.`; },
+      draw(g, p) { const s = gl(), lw = g.W * 0.58, h = (g.H - 50) / 3; [0, 5, MAXIT].forEach((k, i) => { const u = g.seg(p, i * 0.3, i * 0.3 + 0.25), y = 14 + i * (h + 10); g.text(16, y + 4, `round ${k}: ${Math.round(100 * s.hist[k])}%`, { size: 12, bold: true, align: "left", alpha: Math.max(0.3, u) }); g.box(16, y + 14, lw, h - 14, { fill: "surface", stroke: "grid", r: 4, lw: 1 }); if (u > 0) wave(g, 20, y + 14, lw - 8, h - 14, s.wv[k], "s1", u); });
+        const x0 = lw + 50, w = g.W - x0 - 16, y0 = 30, ph = g.H - 80, n2 = Math.max(2, Math.ceil(g.seg(p, 0, 0.95) * (MAXIT + 1))); g.text(x0 + w / 2, y0 - 14, "mismatch", { size: 12, color: "ink2" }); g.box(x0, y0, w, ph, { fill: "surface", stroke: "grid", r: 0, lw: 1 });
+        g.line(s.hist.slice(0, n2).map((e, k) => [x0 + (k / MAXIT) * w, y0 + ph * (1 - e / 0.8)]), { color: "s1", lw: 2 }); g.text(x0, y0 + ph + 12, "0", { size: 11, color: "ink2" }); g.text(x0 + w, y0 + ph + 12, `${MAXIT} rounds`, { size: 11, color: "ink2", align: "right" }); g.text(x0 - 4, y0 + 4, "80%", { size: 10.5, color: "ink2", align: "right" }); g.text(x0 - 4, y0 + ph, "0", { size: 10.5, color: "ink2", align: "right" }); } },
+    { how: 4, title: "Newer systems: a language model writes audio codes", dur: 5,
+      text: `A codec language model skips the spectrogram: a neural codec turns a 3-second voice sample into codes, and the model continues them with codes for the new text, one at a time. The codec decoder plays them. (A sketch with made-up codes; the lab does not run this.)`,
+      draw(g, p) { const n = 14, cw = (g.W - 40) / n, y = 70, code = (i) => (((i + 7) * 2654435761) >>> 0) % 1024, k = Math.floor(g.seg(p, 0.3, 0.9) * (n - 5));
+        g.box(20, 18, 200, 30, { tone: "s4", text: "text: “we are early”", size: 12.5 }); g.box(g.W - 220, 18, 200, 30, { tone: "s1", text: "voice sample: 3 s", size: 12.5 });
+        L.range(n).forEach((i) => { const own = i >= 5, on = !own || i - 5 < k; g.box(20 + i * cw + 1, y + 20, cw - 2, 34, { tone: own ? "s2" : "s1", text: on ? String(code(i)) : "", size: 11.5, bold: false, alpha: on ? 1 : 0.25, r: 4, lw: 1 }); });
+        g.text(20 + 2.5 * cw, y + 8, "codes of the sample", { size: 11.5, color: "ink2" }); g.text(20 + 9.5 * cw, y + 8, "continued for the new text", { size: 11.5, color: "ink2" });
+        const lx = 20 + (5 + Math.min(k, n - 6)) * cw + cw / 2; g.box(Math.min(lx - 60, g.W - 136), y + 80, 120, 40, { tone: null, text: "language model", size: 12.5 }); g.arrow(lx, y + 78, lx, y + 58, { p: 1 });
+        const u = g.seg(p, 0.88, 1); g.arrow(g.W / 2, y + 130, g.W / 2, y + 150, { p: u }); g.box(g.W / 2 - 90, y + 154, 180, 34, { tone: "s1", text: "codec decoder → wave", size: 12.5, alpha: u }); } },
+  ];
+  const FL = L.flow({ title: "Watch a speech synthesizer read a sentence", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+  let fixed = false; const fresh = (i) => { if (i >= 5 && !fixed) { fixed = true; gl(); const tx = FL.section.querySelector(".flow-text"); tx.innerHTML = steps[i].text; if (window.renderMathInElement) L.renderMath(tx); } }; // vocoder runs on first use, then the caption numbers are refreshed
+  FL.section.addEventListener("flowstep", (e) => fresh(e.detail)); fresh(FL.step);
+})();
 </script>
 </body></html>

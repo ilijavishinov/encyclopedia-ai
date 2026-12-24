@@ -116,5 +116,104 @@ function draw() {
   L.readout("#ro", { "training step": step, "wrong letters (60 test words)": L.pct(h[1], 1), "wrong letters with dictionary": L.pct(h[2], 1), "p(correct text), all timings": L.fmt(Math.exp(lp), 3), "p of the single best path": L.fmt(Math.exp(best), 3), "frames called blank / true pauses": `${L.pct(quiet, 0)} / ${L.pct(truth, 0)}` });
 }
 init(); draw(); L.preview(ui.els.play, () => { trainStep(); return step < MAXS; }, init, { also: [ui.els.reset], draw });
+
+// ---- mechanism flow: CTC on the lab's spelled "noon" (own copy of the lab's training: same data, seed and settings, noise 0.3; runs on first use) ----
+(() => {
+  const NZ = 0.3, ROWS = [...LET.keys(), BL], SYM = (k) => (k === BL ? "–" : LET[k]), LX = 50;
+  const inp = (u) => { const T = u.clean.length, X = new Float64Array(T * DIN); for (let t = 0; t < T; t++) { for (let c = -CTX; c <= CTX; c++) { const q = t + c; if (q >= 0 && q < T) for (let b = 0; b < NB; b++) X[t * DIN + (c + CTX) * NB + b] = u.clean[q][b] + NZ * u.nz[q][b]; } X[t * DIN + DIN - 1] = 1; } return X; };
+  const sc = (Wt, X, t) => L.range(K).map((k) => { let s = 0; for (let d = 0; d < DIN; d++) s += Wt[k * DIN + d] * X[t * DIN + d]; return s; });
+  const pr = (Wt, X) => L.range(X.length / DIN).map((t) => L.softmax(sc(Wt, X, t)));
+  const U = speak("noon", 1, L.Random(5)), XU = inp(U), T = U.clean.length, Z = padded(U.y), OC = speak("ocean", 1, L.Random(5)), XO = inp(OC);
+  const SPU = L.range(NB).map((r) => U.clean.map((f, t) => f[NB - 1 - r] + NZ * U.nz[t][NB - 1 - r]));
+  const T0 = Math.floor((U.seg[1].a + U.seg[1].b) / 2);
+  let S = null;
+  const run = () => { if (S) return S;
+    const Wt = new Float64Array(K * DIN), m1 = new Float64Array(K * DIN), m2 = new Float64Array(K * DIN), R = L.Random(9), snaps = {}, loss = [];
+    const snap = (st) => { const P = pr(Wt, XU), o = occupancy(P, Z); snaps[st] = { P, G: o.G, lp: o.lp, best: L.sum(P.map((p) => Math.log(Math.max(...p)))) }; };
+    snap(0); loss.push([0, -snaps[0].lp]);
+    for (let st = 1; st <= MAXS; st++) { const gr = new Float64Array(Wt.length);
+      for (let n = 0; n < BATCH; n++) { const u = TRAIN[R.int(TRAIN.length)], X = inp(u), P = pr(Wt, X), { G, lp } = occupancy(P, padded(u.y)); if (!isFinite(lp)) continue;
+        P.forEach((p, t) => { for (let k = 0; k < K; k++) { const e = (p[k] - G[t][k]) / BATCH; if (Math.abs(e) > 1e-6) for (let d = 0; d < DIN; d++) gr[k * DIN + d] += e * X[t * DIN + d]; } }); }
+      const c1 = 1 - 0.9 ** st, c2 = 1 - 0.99 ** st; for (let i = 0; i < Wt.length; i++) { m1[i] = 0.9 * m1[i] + 0.1 * gr[i]; m2[i] = 0.99 * m2[i] + 0.01 * gr[i] * gr[i]; Wt[i] -= 0.05 * (m1[i] / c1) / (Math.sqrt(m2[i] / c2) + 1e-8); }
+      if (st % 10 === 0) loss.push([st, -forward(pr(Wt, XU), Z).lp]);
+      if (st === 40 || st === MAXS) snap(st); }
+    const P = snaps[MAXS].P, path = greedy(P), runs = [], A = forward(P, Z).A;
+    path.forEach((k, t) => { if (t && k === path[t - 1]) runs[runs.length - 1].b = t + 1; else runs.push({ k, a: t, b: t + 1 }); });
+    const z0 = sc(Wt, XU, T0), p0 = L.softmax(z0), PO = pr(Wt, XO), pathO = greedy(PO), dict = DICT.map((w, i) => [w, forward(PO, DZ[i]).lp]).filter((d) => isFinite(d[1])).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    return (S = { snaps, loss, P, path, runs, A, z0, p0, PO, pathO, rawO: str(read(pathO)), dict, read: str(read(path)) }); };
+  const pm = (g, x, y, w, h, M, { cols = M.length, tone = "s1", lab = ROWS.map(SYM), hl = [], hi = 1 } = {}) => { // rows = symbols, columns = frames
+    const R = lab.length, ch = h / R, cw = w / T; lab.forEach((s, r) => { if (ch >= 12 || r === 4 || r === 5 || r === R - 1) g.text(x - 6, y + (r + 0.5) * ch, s === "–" ? "blank" : s, { size: ch >= 12 ? 11 : 10.5, align: "right", color: "ink2" }); });
+    g.box(x, y, w, h, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); if (cols > 0) g.matrix(x, y, cw * cols, h, L.range(R).map((r) => L.range(cols).map((t) => M[t][r])), { lo: 0, hi, tone, hl }); return { cw, ch }; };
+  const segs = (g, x, y, w, h, a = 1, lbl = true) => { const cw = w / T; U.seg.forEach((s) => { g.box(x + s.a * cw, y, (s.b - s.a) * cw, h, { fill: "rgba(0,0,0,0)", stroke: "s2", r: 2, lw: 1.6, dash: [4, 3], alpha: a }); if (lbl) g.text(x + (s.a + s.b) / 2 * cw, y - 9, LET[s.k], { size: 12.5, bold: true, color: "s2", alpha: a }); }); };
+  const steps = [
+    { how: 0, title: "Frames: the sound as a row of short spectra", dur: 4.5,
+      text: `The voice spells "noon": ${T} frames, each a spectrum of 12 bands (a simplified log-mel). Dashed orange: where each letter really is; the model is never told. For each frame the network sees it and 2 neighbours on each side: $5\\times 12+1=61$ numbers.`,
+      draw(g, p) { const w = g.W - LX - 14, h = g.H * 0.66, y = 34, cw = w / T, k = Math.max(1, Math.ceil(g.seg(p, 0, 0.7) * T)), t = Math.min(T - 1, k - 1);
+        g.text(LX - 6, y + h / 2, "bands", { size: 11, align: "right", color: "ink2" }); g.box(LX, y, w, h, { fill: "surface", stroke: "grid", r: 0, lw: 1 });
+        g.matrix(LX, y, cw * k, h, SPU.map((r) => r.slice(0, k)), { lo: 0, hi: 1.4, tone: "s1" }); segs(g, LX, y, w, h, g.seg(p, 0.6, 0.8));
+        const a = Math.max(0, t - CTX), b = Math.min(T, t + CTX + 1); g.box(LX + a * cw, y - 2, (b - a) * cw, h + 4, { fill: "rgba(0,0,0,0)", stroke: "ink", r: 2, lw: 2 });
+        const yy = y + h + 30, bx = LX + (t + 0.5) * cw; g.arrow(bx, y + h + 4, bx, yy - 2, { p: 1 }); const lbl = `frame ${t + 1}: frames ${a + 1}–${b} × 12 bands + 1 = 61 inputs`;
+        g.chip(L.clamp(bx, 150, g.W - 150), yy + 10, lbl, { tone: "surface" }); g.text(LX, yy + 40, `${T} frames · ${U.seg.length} letters · nobody marks the borders`, { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.75, 0.9) }); } },
+    { how: 1, title: "One layer turns each frame into 9 probabilities", dur: 5,
+      text: `For frame ${T0 + 1} (inside the first "o") the 61 inputs are multiplied by a $9\\times 61$ weight table and a softmax turns the 9 scores into probabilities. Here the layer is already trained (300 steps, as in the lab); "o" wins. Done for every frame this gives the table below.`,
+      draw(g, p) { const s = run(), top = 18, hh = g.H * 0.36, a = g.seg(p, 0, 0.2), b = g.seg(p, 0.2, 0.45), c = g.seg(p, 0.45, 0.65);
+        const win = SPU.map((r) => L.range(T0 - CTX, T0 + CTX + 1).map((t) => r[t] ?? 0)); g.matrix(LX, top + 14, 70, hh - 14, win, { lo: 0, hi: 1.4, tone: "s1", alpha: a }); g.text(LX + 35, top + 4, "5 frames", { size: 11, color: "ink2", alpha: a });
+        g.arrow(LX + 76, top + hh / 2 + 7, LX + 112, top + hh / 2 + 7, { p: b }); g.box(LX + 116, top + 24, 104, hh - 34, { tone: "s4", text: "× W", sub: "9 × 61", alpha: b, size: 14 });
+        g.arrow(LX + 224, top + hh / 2 + 7, LX + 258, top + hh / 2 + 7, { p: c }); const bx = LX + 266, bw = g.W - bx - 16, best = L.argmax(s.p0);
+        g.bars(bx, top + 14, bw, hh - 26, ROWS.map((k) => s.p0[k]), { tone: "s1", max: 1, hl: [best], labels: ROWS.map((k) => (k === BL ? "blank" : LET[k])), alpha: c });
+        g.text(bx + (best + 0.5) * bw / K, top + 4 + (hh - 26) * (1 - s.p0[best]), s.p0[best].toFixed(2), { size: 11.5, bold: true, alpha: c });
+        const y2 = top + hh + 30, h2 = g.H - y2 - 8, w = g.W - LX - 14, k = Math.ceil(g.seg(p, 0.6, 1) * T); const q = pm(g, LX, y2, w, h2, s.P, { cols: k, hl: k > T0 ? [[ROWS.indexOf(best), T0]] : [] });
+        g.text(LX, y2 - 10, "probability of each symbol in each frame (dark = likely)", { size: 11.5, align: "left", color: "ink2", alpha: g.seg(p, 0.6, 0.7) }); } },
+    { how: 2, title: "Reading rule: merge repeats, then delete blanks", dur: 5,
+      get text() { return `Take the most likely symbol in each frame. Runs of the same symbol become one, then the blanks disappear and "${S ? S.read : "noon"}" is left. The blank between the two o's is what keeps them apart: without it "oo" would merge into one "o".`; },
+      draw(g, p) { const s = run(), w = g.W - LX - 14, cw = w / T, y1 = 46, y2 = y1 + 90, y3 = y2 + 90, tone = (k) => (k === BL ? null : "s1");
+        g.text(LX - 6, y1 + 12, "path", { size: 11, align: "right", color: "ink2" }); g.text(LX - 6, y2 + 12, "merged", { size: 11, align: "right", color: "ink2", alpha: g.seg(p, 0.25, 0.4) }); g.text(LX - 6, y3 + 12, "text", { size: 11, align: "right", color: "ink2", alpha: g.seg(p, 0.6, 0.75) });
+        s.path.forEach((k, t) => g.box(LX + t * cw + 1, y1, cw - 2, 24, { tone: tone(k), fill: k === BL ? g.a("ink2", 0.1) : null, stroke: k === BL ? "grid" : null, text: SYM(k), size: Math.min(12.5, cw * 0.8), r: 3, lw: 1, bold: k !== BL }));
+        g.text(LX, y1 - 16, "best symbol per frame (– = blank)", { size: 11.5, align: "left", color: "ink2" });
+        const m = g.seg(p, 0.15, 0.45); s.runs.forEach((r, i) => { const xa = LX + r.a * cw, xb = LX + r.b * cw, cx = (xa + xb) / 2, bw = Math.min(26, (xb - xa) - 2, w / s.runs.length - 2);
+          g.line([[xa + 2, y1 + 28], [cx, y2 - 4], [xb - 2, y1 + 28]], { color: "grid", lw: 1, alpha: m }); g.box(cx - Math.max(bw, cw - 2) / 2, y2, Math.max(bw, cw - 2), 24, { tone: tone(r.k), fill: r.k === BL ? g.a("ink2", 0.1) : null, stroke: r.k === BL ? "grid" : null, text: SYM(r.k), size: 12.5, r: 3, lw: 1, alpha: m }); });
+        const lets = s.runs.filter((r) => r.k !== BL), d = g.seg(p, 0.55, 0.85), gap = 36, x0 = g.W / 2 - (lets.length - 1) * gap / 2;
+        lets.forEach((r, i) => { const cx = LX + (r.a + r.b) / 2 * cw, x = g.lerp(cx, x0 + i * gap, d); g.arrow(cx, y2 + 28, x, y3 - 4, { p: d, alpha: 0.5 }); g.box(x - 14, y3, 28, 28, { tone: "s1", text: LET[r.k], size: 15, alpha: d }); });
+        const ob = s.runs.findIndex((r, i) => r.k === BL && i > 0 && s.runs[i - 1].k === 5 && s.runs[i + 1] && s.runs[i + 1].k === 5);
+        if (ob >= 0) { const r = s.runs[ob], cx = LX + (r.a + r.b) / 2 * cw; g.ring(cx, y2 + 12, 17, { tone: "s2", alpha: g.seg(p, 0.85, 1) }); g.text(cx, y2 + 44, "keeps the o's apart", { size: 11.5, bold: true, color: "s2", alpha: g.seg(p, 0.85, 1) }); }
+        g.text(g.W / 2, y3 + 50, `“${s.read}”`, { size: 15, bold: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "Add up every timing that spells the word", dur: 5.5,
+      text: `Write the text with blanks: – n – o – o – n –. The table $\\alpha_t(s)$ fills frame by frame: each cell sums the cells it can come from (stay, move one, or skip a blank, but not between the two o's). The last two cells give $p(\\text{noon}\\mid x)$, the sum over all timings.`,
+      draw(g, p) { const s = run(), w = g.W - LX - 14, y = 24, h = g.H - 96, k = Math.max(1, Math.ceil(g.seg(p, 0, 0.75) * T)), lab = Z.map(SYM); const q = pm(g, LX, y, w, h, s.A, { cols: k, lab, tone: "s3" });
+        const t = Math.min(T - 1, k - 1), sNow = L.argmax(Array.from(s.A[t])); if (t > 0 && p < 0.8) { const [cx, cy] = [LX + (t + 0.5) * q.cw, y + (sNow + 0.5) * q.ch]; [0, 1, 2].forEach((d) => { const r = sNow - d; if (r < 0 || (d === 2 && (Z[sNow] === BL || Z[sNow] === Z[sNow - 2]))) return; g.arrow(cx - q.cw, y + (r + 0.5) * q.ch, cx - 3, cy, { color: "ink", lw: 1.4, head: 5 }); }); }
+        const pt = Math.exp(s.snaps[MAXS].lp), pb = Math.exp(s.snaps[MAXS].best), u = g.seg(p, 0.78, 0.95);
+        if (u > 0) g.box(LX + (T - 1) * q.cw, y + (Z.length - 2) * q.ch, q.cw, 2 * q.ch, { fill: "rgba(0,0,0,0)", stroke: "ink", lw: 2.2, r: 2, alpha: u });
+        g.chip(LX, g.H - 50, `p(noon | sound) = ${pt.toFixed(2)}  (all timings)`, { tone: "s3", align: "left", alpha: u }); g.chip(LX, g.H - 22, `best single path alone: ${pb.toFixed(2)}`, { tone: "surface", align: "left", alpha: u });
+        g.text(g.W - 14, g.H - 36, "colour: share of the probability at each position (per frame)", { size: 11, align: "right", color: "ink2", max: g.W * 0.45 }); } },
+    { how: 3, title: "Training signal: where the right text needs each symbol", dur: 5,
+      text: `Untrained, every symbol has probability 1/9 in every frame (top). The same sum, run forward and backward, tells for each frame how likely each symbol is on the paths that spell "noon" (bottom). The gradient of $-\\log p$ for the scores is just top minus bottom.`,
+      draw(g, p) { const s = run(), w = g.W - LX - 14, h = (g.H - 74) / 2, s0 = s.snaps[0], a = g.seg(p, 0.35, 0.7);
+        g.text(LX, 12, `what the model says (step 0): all 1/9`, { size: 11.5, align: "left", color: "ink2" }); pm(g, LX, 22, w, h, s0.P, { hi: 1 });
+        g.text(LX, 40 + h, `what “noon” needs (all timings, given the text): −log p = ${(-s0.lp).toFixed(1)}`, { size: 11.5, align: "left", color: "ink2", alpha: a }); pm(g, LX, 50 + h, w, h, s0.G, { cols: Math.ceil(a * T), tone: "s3" });
+        segs(g, LX, 50 + h, w, h, g.seg(p, 0.8, 1), false); } },
+    { how: 3, title: "Repeat: 300 steps of 12 words each", dur: 5,
+      get text() { return `Each step lowers $-\\log p$ for 12 random training words. On "noon" it falls from ${S ? (-S.snaps[0].lp).toFixed(1) : "…"} to ${S ? (-S.snaps[MAXS].lp).toFixed(1) : "…"}, and the dark cells move to where the letters really are (dashed), although only the words were given.`; },
+      draw(g, p) { const s = run(), lw = g.W * 0.27, w = g.W - LX - lw - 30, h = (g.H - 66) / 3, sel = [0, 40, MAXS];
+        sel.forEach((st, i) => { const a = g.seg(p, i * 0.28, i * 0.28 + 0.25), y = 16 + i * (h + 22), o = s.snaps[st]; g.text(LX, y - 4, `step ${st}: −log p(noon) = ${(-o.lp).toFixed(2)}`, { size: 11.5, align: "left", bold: true, alpha: Math.max(0.3, a) }); pm(g, LX, y + 4, w, h - 4, o.P, { cols: a > 0 ? T : 0 }); if (i) segs(g, LX, y + 4, w, h - 4, a * 0.8, false); });
+        const x0 = g.W - lw - 8, y0 = 30, ph = g.H - 80, mx = Math.max(...s.loss.map((l) => l[1])), n = Math.max(2, Math.ceil(g.seg(p, 0, 0.9) * s.loss.length));
+        g.box(x0, y0, lw, ph, { fill: "surface", stroke: "grid", r: 0, lw: 1 }); g.text(x0 + lw / 2, y0 - 12, "−log p(noon)", { size: 11.5, color: "ink2" });
+        g.line(s.loss.slice(0, n).map(([st, v]) => [x0 + (st / MAXS) * lw, y0 + ph - (v / mx) * ph]), { color: "s1", lw: 2 }); g.text(x0, y0 + ph + 12, "0", { size: 11, color: "ink2" }); g.text(x0 + lw, y0 + ph + 12, `${MAXS} steps`, { size: 11, color: "ink2", align: "right" }); } },
+    { how: 4, title: "Decoding a new word, with and without a dictionary", dur: 5,
+      get text() { return `The voice spells "ocean". The plain reading gives "${S ? S.rawO : "…"}": the short c is lost. Scoring every dictionary word with the same sum over timings, $\\log p(y\\mid x)$, picks the best one. All 40 words are equally likely here, so the language-model term adds nothing.`; },
+      draw(g, p) { const s = run(), w = g.W - LX - 14, To = s.PO.length, cw = w / To, y1 = 36;
+        g.text(LX, y1 - 16, "best symbol per frame for o-c-e-a-n", { size: 11.5, align: "left", color: "ink2" });
+        s.pathO.forEach((k, t) => g.box(LX + t * cw + 1, y1, cw - 2, 24, { tone: k === BL ? null : "s1", fill: k === BL ? g.a("ink2", 0.1) : null, stroke: k === BL ? "grid" : null, text: SYM(k), size: Math.min(12.5, cw * 0.8), r: 3, lw: 1, alpha: g.seg(p, 0, 0.2) }));
+        const cs = OC.seg[1]; g.box(LX + cs.a * cw, y1 - 4, (cs.b - cs.a) * cw, 32, { fill: "rgba(0,0,0,0)", stroke: "s2", dash: [4, 3], lw: 1.6, r: 2, alpha: g.seg(p, 0.15, 0.3) }); g.text(LX + (cs.a + cs.b) / 2 * cw, y1 + 40, "the real c", { size: 11, color: "s2", bold: true, alpha: g.seg(p, 0.15, 0.3) });
+        g.text(LX, y1 + 66, "plain reading:", { size: 12.5, align: "left", alpha: g.seg(p, 0.2, 0.35) }); g.text(LX + 96, y1 + 66, `“${s.rawO}”`, { size: 14, bold: true, align: "left", color: s.rawO === "ocean" ? "good" : "bad", alpha: g.seg(p, 0.2, 0.35) });
+        const yb = y1 + 92, bh = Math.min(30, (g.H - yb - 10) / 5 - 6), best = s.dict[0][1], bw = w - 170;
+        g.text(LX, yb, "dictionary words, log p(word | sound):", { size: 12, align: "left", color: "ink2", alpha: g.seg(p, 0.35, 0.45) });
+        s.dict.forEach(([wd, lp], i) => { const u = g.seg(p, 0.4 + 0.1 * i, 0.55 + 0.1 * i), y = yb + 12 + i * (bh + 6), len = Math.max(4, bw * Math.max(0, 1 - (best - lp) / Math.max(1, best - s.dict[s.dict.length - 1][1] + 2)));
+          g.text(LX + 60, y + bh / 2, wd, { size: 12.5, bold: i === 0, align: "right" }); g.box(LX + 68, y + 2, len * u, bh - 4, { tone: i === 0 ? "s3" : null, r: 4, lw: 1 }); g.text(LX + 76 + len * u, y + bh / 2, u > 0.9 ? lp.toFixed(1) : "", { size: 12, align: "left", bold: i === 0 }); });
+        g.chip(g.W - 16, yb + 12 + 5 * (bh + 6) - bh, `chosen: “${s.dict[0][0]}”`, { tone: "s3", align: "right", alpha: g.seg(p, 0.9, 1) }); } },
+  ];
+  const F = L.flow({ title: "Watch CTC learn and read a spelled word", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+  let fixed = false; const fresh = (i) => { if (i > 0 && !fixed) { fixed = true; run(); const tx = F.section.querySelector(".flow-text"); tx.innerHTML = steps[i].text; if (window.renderMathInElement) L.renderMath(tx); } }; // train on first use, then refresh the caption numbers
+  F.section.addEventListener("flowstep", (e) => fresh(e.detail)); fresh(F.step);
+})();
 </script>
 </body></html>
