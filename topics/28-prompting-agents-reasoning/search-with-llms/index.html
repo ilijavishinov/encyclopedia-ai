@@ -120,5 +120,55 @@ function draw() {
 const loop = L.loop((dt) => { if (show >= 1) show = 0; show = Math.min(1, show + dt / 3); draw(); if (show >= 1) return false; });
 L.playButton(ui.els.play, loop, ["▶ Watch it search", "⏸ Pause"]);
 sweep(); draw();
+// ---- mechanism flow: propose, judge and choose on the lab's first puzzle (start settings: judge right 80%, budget 96), beam of 2 and MCTS ----
+(() => {
+  const PI = 6, [s0, T] = PUZ[PI], B = 96, bw = Math.max(1, Math.round(B / (8 * D)));
+  const LB = [[s0, 0, 0, 0]], hitB = S.beam(PI, B, LB), LM = [[s0, 0, 0, 0]], hitM = S.mcts(PI, B, LM);
+  const [ys, hp] = habit(s0, T), kids = ys.map((y, j) => ({ y, op: OPS[j][0], p: hp[j], ok: y ? canReach(y, T, D - 1) : false, yes: y ? thinksYes(y, 1, T, PI) : false, v: y ? judge(y, 1, T, PI) : 0 })).filter((k) => k.y);
+  const lastOK = Math.max(...LB.filter((n) => canReach(n[0], T, D - n[1])).map((n) => n[1]));
+  const pathOf = (log, hit) => { if (hit === Infinity) return null; const out = []; for (let j = log.findIndex((n, i) => i && n[0] === T && n[3] === hit); ; j = log[j][2]) { out.unshift(log[j]); if (!j) break; } return out; };
+  const PM = pathOf(LM, hitM), endB = LB[LB.length - 1][3], endM = LM[LM.length - 1][3];
+  const box = (g) => [56, 14, g.W - 56 - 14, g.H - 44];
+  const XY = (g, d, x) => { const [bx, by, w, h] = box(g); return [bx + ((d + 0.25) / 6.5) * w, by + h - ((Math.log10(x) + 0.15) / 3.2) * h]; };
+  function axes(g) { const [bx, by, w, h] = box(g); g.line([[bx, by], [bx, by + h], [bx + w, by + h]], { color: "axis" });
+    for (let d = 0; d <= 6; d++) g.text(XY(g, d, 1)[0], by + h + 12, String(d), { size: 10.5, color: "ink2" }); g.text(bx + w / 2, by + h + 26, "moves made", { size: 10.5, color: "ink2" });
+    [1, 10, 100, 1000].forEach((v) => { const y = XY(g, 0, v)[1]; g.text(bx - 6, y, String(v), { size: 10.5, color: "ink2", align: "right" }); });
+    const ty = XY(g, 0, T)[1]; g.line([[bx, ty], [bx + w, ty]], { color: "s3", lw: 1.6, dash: [6, 4] }); g.text(bx + 6, ty - 9, `target ${T}`, { size: 11.5, bold: true, color: "s3", align: "left" }); }
+  function tree(g, log, upto, tone, { path = null } = {}) {
+    const vis = log.filter((n) => n[3] <= upto);
+    vis.forEach((n, j) => { if (j) { const p = log[n[2]]; g.line([XY(g, p[1], p[0]), XY(g, n[1], n[0])], { color: tone, lw: 1.2, alpha: 0.5 }); } });
+    vis.forEach((n) => { const [x, y] = XY(g, n[1], n[0]); g.dot(x, y, 3.2, { tone: canReach(n[0], T, D - n[1]) ? "s3" : "ink2" }); });
+    if (path) { g.line(path.map((n) => XY(g, n[1], n[0])), { color: "s3", lw: 3.2 }); path.forEach((n) => { const [x, y] = XY(g, n[1], n[0]); g.dot(x, y, 5, { tone: "s3", stroke: "ink" }); g.text(x, y + 14, String(n[0]), { size: 11, bold: true }); }); }
+    return vis.length ? vis[vis.length - 1][3] : 0;
+  }
+  const RY = (g, i) => g.H * 0.4 + i * 30;
+  const note = (g, s, y = 14, o = {}) => g.text(g.W - 16, y + 8, s, { size: 11.5, bold: true, align: "right", max: g.W * 0.6, ...o });
+  const steps = [
+    { how: 0, title: "A puzzle, cut into steps", dur: 3.5,
+      text: `Start at ${s0}, reach ${T} in exactly six moves, each one of +7, \u00D72, \u00D73, \u22125. A node of the search tree is a partial solution: the number after some moves. Green dots: ${T} can still be reached from there; grey: dead end (the search cannot see this colour).`,
+      draw(g, p) { axes(g); const [x, y] = XY(g, 0, s0); g.dot(x, y, 6, { tone: "s3", stroke: "ink" }); g.text(x + 10, y, `start ${s0}`, { size: 12, bold: true, align: "left" });
+        g.text(XY(g, 3, 1)[0], XY(g, 0, 3)[1], "6 moves: up to 4\u2076 = 4,096 paths", { size: 12, color: "ink2", alpha: g.seg(p, 0.4, 0.9) }); } },
+    { how: 1, title: "Propose: the model writes possible next steps", dur: 3.5,
+      text: `From ${s0} the model proposes its next thoughts. It prefers moves that bring it closer to ${T}: ${kids.map((k) => `${k.op} \u2192 ${k.y} (${L.pct(k.p, 0)})`).join(", ")}. Writing each thought costs 1.`,
+      draw(g, p) { axes(g); const a = XY(g, 0, s0); g.dot(a[0], a[1], 6, { tone: "s3", stroke: "ink" });
+        kids.forEach((k, i) => { const b = XY(g, 1, k.y), u = g.seg(p, 0.1 + 0.18 * i, 0.35 + 0.18 * i); g.arrow(a[0] + 6, a[1], b[0] - 6, b[1], { p: u, color: "s2", lw: 1.6 }); if (u >= 1) { const ry = RY(g, i); g.dot(b[0], b[1], 4, { tone: "ink2" }); g.line([[b[0] + 5, b[1]], [g.W * 0.42, ry]], { color: "axis", lw: 1, dash: [2, 3] }); g.text(g.W * 0.42 + 6, ry, `${s0} ${k.op} = ${k.y}    model proposes it with ${L.pct(k.p, 0)}`, { size: 11.5, align: "left", bold: true, max: g.W * 0.55 }); } }); } },
+    { how: 2, title: "Judge: score each new partial solution", dur: 4.5,
+      text: `A judge (a prompt or a value model) says \u201cstill reachable\u201d or \u201cdead end\u201d and is right ${L.pct(ui.v.q, 0)} of the time. Score = 0.7 \u00D7 verdict + 0.3 \u00D7 closeness to ${T}; judging costs 1 more. Dot colour = truth, box = the judge's verdict.`,
+      draw(g, p) { axes(g); const a = XY(g, 0, s0); g.dot(a[0], a[1], 6, { tone: "s3", stroke: "ink" });
+        kids.forEach((k, i) => { const b = XY(g, 1, k.y), u = g.seg(p, 0.15 + 0.2 * i, 0.35 + 0.2 * i); g.line([a, b], { color: "s2", lw: 1.2, alpha: 0.6 }); g.dot(b[0], b[1], 4.5, { tone: k.ok ? "s3" : "ink2" });
+          const ry = RY(g, i), bx = g.W * 0.42; g.line([[b[0] + 5, b[1]], [bx, ry]], { color: "axis", lw: 1, dash: [2, 3], alpha: u }); g.box(bx, ry - 11, g.W * 0.56, 22, { tone: k.yes ? "good" : "bad", alpha: u, r: 4, lw: 1 });
+          g.text(bx + 6, ry, `${k.y}: judge says ${k.yes ? "reachable" : "dead end"}, score ${k.v.toFixed(2)}  (truth: ${k.ok ? "reachable" : "dead end"})`, { size: 11, align: "left", alpha: u, max: g.W * 0.56 - 12 }); }); } },
+    { how: 3, title: `Choose with a beam: keep the best ${bw} of each level`, dur: 5,
+      text: `Beam search expands only the ${bw} best-judged nodes of every level. Here the judge errs once too often: after move ${lastOK} the last state from which ${T} was reachable is cut, and the beam ${hitB < Infinity ? "still finds it" : `ends without a solution after ${endB} thoughts`}. It never comes back to what it cut.`,
+      draw(g, p) { axes(g); const c = tree(g, LB, g.seg(p, 0, 0.9) * endB, "s2"); note(g, `beam of ${bw}: ${c} thoughts`); if (p > 0.9 && hitB === Infinity) note(g, "target not found", 32, { color: "bad" }); } },
+    { how: 3, title: "Choose with MCTS: the same puzzle, the same budget", dur: 5.5,
+      text: `Monte Carlo tree search keeps statistics for every node and also gives rarely visited branches a chance (curiosity $c=${ui.v.c}$). It goes back to branches the judge rated low${hitM < Infinity ? ` and finds ${T} after ${hitM} of ${B} thoughts` : ", but the budget runs out"}.`,
+      draw(g, p) { axes(g); const c = tree(g, LM, g.seg(p, 0, 0.9) * endM, "s1"); note(g, `MCTS: ${c} thoughts`); } },
+    { how: 4, title: "Stop: the final check passes", dur: 3.5,
+      text: PM ? `A finished solution goes to the final check, real arithmetic here: ${PM.map((n) => n[0]).join(" \u2192 ")} = ${T}. It passes, so the search stops. Had it failed, the search would go on until the budget of ${B} is used up.` : `No solution passed the check within the budget of ${B}, so the search stops empty-handed.`,
+      draw(g, p) { axes(g); tree(g, LM, endM, "s1", { path: g.seg(p, 0.1, 0.4) > 0 ? PM : null }); if (PM) note(g, `\u2713 ${PM.length - 1} moves, ends at ${T}`, 14, { color: "good", alpha: g.seg(p, 0.4, 0.8) }); } },
+  ];
+  L.flow({ title: "Watch a tree search over thoughts: propose, judge, choose", steps, height: (w) => Math.max(290, Math.min(330, w * 0.5)) });
+})();
 </script>
 </body></html>

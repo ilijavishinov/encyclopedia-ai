@@ -81,5 +81,82 @@ function draw() {
   L.readout("#ro", { [`success at n = ${ui.v.n}: no recovery`]: L.pct(p ** ui.v.n, 1), "with recovery": L.pct(pe ** ui.v.n, 1), "effective per-step p": L.pct(pe, 2), "50%-horizon (steps): raw / recovered": `${L.fmt(h50(p), 0)} / ${isFinite(h50(pe)) ? L.fmt(h50(pe), 0) : "∞"}` });
 }
 draw();
+// ---- mechanism flow: the lab's toy ReAct agent answering its question, one thought / action / observation at a time ----
+(() => {
+  const Qs = "How far is it from the summit of the tallest mountain in the Ardel range down to the bottom of the deepest lake near it?";
+  const LN = [["Question", Qs, null]]; PLAN.forEach((s, k) => { LN.push(["Thought", s.t, k], ["Action", s.a, k]); if (k < PLAN.length - 1) LN.push(["Observation", s.o, k]); });
+  const TONE = { Question: "ink2", Thought: "s3", Action: "s1", Observation: "s4" };
+  const p0 = 0.95, d0 = 0.7, k0 = 2, pe = p0 + (1 - p0) * d0 * (1 - (1 - p0) ** k0), pc = (v, k = 0) => L.pct(v, k);
+  const CW = (g) => g.W * 0.58;
+  function context(g, n, { fresh = 0, u = 1, lines = LN } = {}) {         // the context window: the first n lines, the last `fresh` of them fading in
+    const w = CW(g) - 12; g.box(10, 10, w + 4, g.H - 20, { fill: "surface", stroke: "axis", r: 8, lw: 1 });
+    g.text(20, 24, "context (read again before every step)", { size: 11, bold: true, color: "ink2", align: "left" });
+    let y = 38; lines.slice(0, n).forEach(([k, s], i) => { const a = i >= n - fresh ? u : 1, lh = k === "Question" ? 2 : 1;
+      g.box(16, y, w - 8, lh === 2 ? 34 : 18, { tone: TONE[k], alpha: a * (i >= n - fresh ? 1 : 0.75), r: 4, lw: 1 });
+      g.text(22, y + 9, k[0], { size: 11, bold: true, align: "left", alpha: a });
+      if (lh === 2) g.wrap(36, y + 2.5, s, w - 32, { size: 11, alpha: a, maxLines: 2 }); else g.text(36, y + 9, s, { size: 11, align: "left", alpha: a, max: w - 32, mono: k === "Action" });
+      y += lh === 2 ? 38 : 21; });
+    return y;
+  }
+  const M = (g) => [g.W * 0.64, 30, g.W * 0.34, 50], TS = (g) => [g.W * 0.64, g.H - 110, g.W * 0.16, 44], TC = (g) => [g.W * 0.82, g.H - 110, g.W * 0.16, 44];
+  function agent(g, { on = null, glow = 0 } = {}) {
+    const m = M(g), s = TS(g), c = TC(g);
+    g.box(...m, { tone: "accent", text: "LLM", sub: on === "model" ? "thinking…" : "", glow: on === "model" ? glow : 0 });
+    g.text(g.W * 0.81, g.H - 126, "tools (run by the program)", { size: 10.5, color: "ink2" });
+    g.box(...s, { tone: "s1", text: "search", glow: on === "search" ? glow : 0, alpha: on && on !== "search" && on !== "model" ? 0.5 : 1 });
+    g.box(...c, { tone: "s1", text: "calc", glow: on === "calc" ? glow : 0, alpha: on && on !== "calc" && on !== "model" ? 0.5 : 1 });
+  }
+  const mid = (b, side) => (side === "t" ? [b[0] + b[2] / 2, b[1]] : side === "b" ? [b[0] + b[2] / 2, b[1] + b[3]] : side === "l" ? [b[0], b[1] + b[3] / 2] : [b[0] + b[2] / 2, b[1] + b[3] / 2]);
+  function token(g, a, b, u, label, tone = "s1") { if (u <= 0 || u >= 1) return; const x = g.lerp(a[0], b[0], u), y = g.lerp(a[1], b[1], u); g.box(x - 34, y - 10, 68, 20, { tone, text: label, size: 10.5, r: 10 }); }
+  const LY = (i) => (i === 0 ? 55 : 38 + 38 + (i - 1) * 21 + 9);
+  const idx = (k, kind) => LN.findIndex((l) => l[2] === k && l[0] === kind) + 1;  // number of lines once that line is in
+  function round(g, p, k, tool) {               // one whole Thought → Action → Observation round
+    const t = idx(k, "Thought"), a = idx(k, "Action"), o = idx(k, "Observation"), u1 = g.seg(p, 0, 0.25), u2 = g.seg(p, 0.3, 0.6), u3 = g.seg(p, 0.65, 0.95);
+    const n = p < 0.3 ? t : p < 0.65 ? a : o; context(g, n, { fresh: 1, u: p < 0.3 ? u1 : p < 0.65 ? u2 : u3 });
+    agent(g, { on: p < 0.3 ? "model" : tool, glow: 0.8 });
+    const m = M(g), T = tool === "search" ? TS(g) : TC(g);
+    token(g, mid(m, "b"), mid(T, "t"), g.seg(p, 0.3, 0.6), "action"); token(g, mid(T, "l"), [CW(g), LY(o - 1)], g.seg(p, 0.65, 0.95), "result", "s4");
+  }
+  const steps = [
+    { how: 0, title: "Thought: plan the next action", dur: 3.5,
+      text: "The context holds the question. The model writes a thought first: what does it need to know next? Here, which mountain is the tallest in the Ardel range. (The lab's agent is scripted; its tools return fixed answers.)",
+      draw(g, p) { context(g, idx(0, "Thought"), { fresh: 1, u: g.seg(p, 0.3, 0.8) }); agent(g, { on: "model", glow: g.seg(p, 0, 0.4) }); } },
+    { how: 1, title: "Action: a structured tool call", dur: 3.5,
+      text: 'It then writes an action in a fixed format: <code>search("tallest mountain in the Ardel range")</code>. The program reading the output recognises the call and stops the model there.',
+      draw(g, p) { context(g, idx(0, "Action"), { fresh: 1, u: g.seg(p, 0, 0.4) }); agent(g, { on: "search", glow: g.seg(p, 0.6, 1) }); token(g, mid(M(g), "b"), mid(TS(g), "t"), g.seg(p, 0.35, 0.9), "action"); } },
+    { how: 2, title: "Observation: the tool result goes into the context", dur: 3.5,
+      text: "The program runs the search and appends its result as an observation: \u201cMount Kesh, 4,812 m\u201d. The model never touches the tool; it only reads what came back.",
+      draw(g, p) { context(g, idx(0, "Observation"), { fresh: 1, u: g.seg(p, 0.5, 0.9) }); agent(g, { on: "search", glow: 1 - g.seg(p, 0.5, 1) }); token(g, mid(TS(g), "l"), [CW(g), LY(3)], g.seg(p, 0.05, 0.6), "result", "s4"); } },
+    { how: 3, title: "Repeat: the second hop", dur: 4.5,
+      text: "With the mountain known, the next thought asks for the lake. Another search, another observation: Lake Varn, surface at 2,100 m, 312 m deep. Each round adds three lines to the context.",
+      draw(g, p) { round(g, p, 1, "search"); } },
+    { how: 3, title: "Repeat: compute instead of guessing", dur: 4.5,
+      text: "Now the model has all numbers but does not do the arithmetic in its head. It calls the calculator: 4812 \u2212 (2100 \u2212 312) = 3024.",
+      draw(g, p) { round(g, p, 2, "calc"); } },
+    { how: 3, title: "Final answer ends the loop", dur: 3.5,
+      text: "The last thought sees that nothing is missing, and the action is a special one, <code>answer(\u2026)</code>, which ends the loop. Without it, the run stops at the step budget. This run took 4 rounds and 3 tool calls.",
+      draw(g, p) { context(g, LN.length, { fresh: 2, u: g.seg(p, 0.1, 0.6) }); agent(g, { on: "model", glow: g.seg(p, 0, 0.3) });
+        const u = g.seg(p, 0.6, 1), m = M(g); g.box(m[0], m[1] + 80, m[2], 44, { tone: "good", alpha: u, text: "done: about 3,024 m", size: 12.5 }); } },
+    { how: 2, title: "When a step goes wrong: detect and retry", dur: 4.5,
+      text: `With per-step reliability $p=${p0}$ a step fails 5% of the time, here a typo in the query. A tool error is caught with $d=${d0}$ and retried up to $k=${k0}$ times, so a step now succeeds with $p_{\\text{eff}}=${p0}+0.05\\cdot${d0}\\cdot(1-0.05^{${k0}})\\approx${pe.toFixed(3)}$.`,
+      draw(g, p) {
+        const bad = [["Question", Qs], ["Thought", PLAN[0].t], ["Action", PLAN[0].a.replace("Ardel", "Ardell")], ["Observation", "no results"], ["Thought", "Typo in my query; retrying."], ["Action", PLAN[0].a], ["Observation", PLAN[0].o]];
+        const n = 3 + Math.min(4, Math.floor(g.seg(p, 0.1, 0.85) * 4.999)); context(g, n, { fresh: 1, u: 1, lines: bad });
+        agent(g, { on: n === 4 || n === 7 ? "search" : "model", glow: 0.7 });
+        const x = g.W * 0.64, w = g.W * 0.34, y = 100; g.box(x, y, w, 70, { tone: n >= 5 ? "good" : "bad", r: 6 });
+        g.wrap(x + 8, y + 8, n < 5 ? "error visible: the tool said \u201cno results\u201d" : `caught (chance ${pc(d0)}) and retried: step saved`, w - 16, { size: 11.5, maxLines: 3 });
+      } },
+    { how: 3, title: "Why long runs fail: the steps multiply", dur: 4,
+      text: `A run succeeds only if every step does: $P=p^n$. For this 4-step task $0.95^4$ = ${pc(p0 ** 4)}, with retries ${pc(pe ** 4)}. For the lab's 20 steps: ${pc(p0 ** 20)} against ${pc(pe ** 20)}.`,
+      draw(g, p) {
+        const n = 20, w = (g.W - 40) / n, rows = [["no recovery", p0, "s2"], ["detect + retry", pe, "s1"]];
+        rows.forEach(([s, q, tone], r) => { const y = 40 + r * 120; g.text(14, y, `${s}: every step ${pc(q, 1)}`, { size: 12.5, bold: true, align: "left" });
+          let v = 1; for (let i = 0; i < n; i++) { const u = g.seg(p, i / n * 0.9, (i + 1) / n * 0.9); if (u <= 0) break; v *= q;
+            const hgt = 60 * v; g.box(20 + i * w, y + 14 + 60 - hgt, w - 3, hgt, { fill: tone, stroke: tone, r: 2, alpha: 0.85 }); if (i === 3 || i === n - 1) g.text(20 + (i + 0.5) * w, y + 88, pc(v), { size: 10.5, bold: true }); }
+          g.text(20 + 3.5 * w, y + 102, "after 4", { size: 10.5, color: "ink2" }); g.text(20 + (n - 0.5) * w, y + 102, "after 20", { size: 10.5, color: "ink2" }); });
+      } },
+  ];
+  L.flow({ title: "Watch a ReAct agent run: thought, action, observation, repeat", steps, height: (w) => Math.max(330, Math.min(360, w * 0.55)) });
+})();
 </script>
 </body></html>
