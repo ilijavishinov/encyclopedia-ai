@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Streaming sketches: Bloom filters, count-min, HyperLogLog &amp; reservoir sampling</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+</head>
+<body data-topic="streaming-sketches" data-noterms="sketch, reservoir, heavy hitters, batch, log, moment, weight">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>A web server sees billions of requests a day. You want to know whether a URL was already crawled, how often each IP address shows up, how many different users came, and you want a fair sample of requests to inspect. Storing everything is too expensive, and often you get to see each item only once. A <b>streaming sketch</b> is a tiny summary built for one question: it deliberately forgets almost everything, but forgets in a controlled way, so the error of its answer can be computed in advance and depends only on the memory you give it.</p>
+  <p>The common trick is <b>hashing</b>: a hash function turns every item into a random-looking number, the same number every time the item appears. Random-looking numbers have predictable statistics. Think of hearing that someone, while flipping coins, once got 12 heads in a row: you can guess that they flipped a few thousand times, without having counted. HyperLogLog counts distinct items exactly like that.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Hash:</b> send every item through hash functions that give random-looking numbers (or bits). The same item always gets the same numbers.</li>
+    <li><b>Bloom filter (have I seen it?):</b> an array of $m$ bits. Inserting sets the $k$ bits the hashes point to. A query answers "definitely not" if any of its $k$ bits is 0 and "probably yes" if all are 1.</li>
+    <li><b>Count-min sketch (how often?):</b> $d$ rows of $w$ counters. Each arrival adds 1 to one counter per row; the estimate is the smallest of the item's $d$ counters. Collisions only add, so it never underestimates.</li>
+    <li><b>HyperLogLog (how many different?):</b> the first bits of the hash choose one of $m$ registers; the register keeps the longest run of leading zeros seen in the rest (plus one). A harmonic mean of $2^{\text{register}}$ turns this into a count.</li>
+    <li><b>Reservoir sampling (a fair sample):</b> keep the first $k$ items; item number $i$ then replaces a random slot with probability $k/i$. At every moment, every item seen so far is in the sample with the same probability.</li>
+  </ol>
+</div>
+<h2>Bloom (1970) → Flajolet–Martin & reservoir sampling (1985) → count-min (2005) → HyperLogLog (2007)</h2>
+<p><r-n n="Burton Bloom">A researcher</r-n> (1970) wanted to check words against a dictionary that did not fit in memory: most words could be rejected by a small bit array, and only the "maybe" answers needed the disk. <r-n n="Philippe Flajolet and Nigel Martin">Researchers</r-n> (1985) counted distinct items with the leading-zeros trick, and <r-n n="Jeffrey Vitter">a researcher</r-n> (1985) analysed reservoir sampling for tapes whose length is unknown in advance. The 1990s and 2000s turned these ideas into a theory of data streams: <r-n n="Graham Cormode and S. Muthukrishnan">researchers</r-n> (2005) introduced the count-min sketch, and <r-n n="Philippe Flajolet, Éric Fusy, Olivier Gandouet and Frédéric Meunier">researchers</r-n> (2007) HyperLogLog, which counts billions of distinct items with about 1.5 KB at 2% error. Today Bloom filters sit in front of the files of most key–value databases (RocksDB, Cassandra) and in web crawlers; HyperLogLog runs behind "approximate count distinct" in Redis, BigQuery, Spark and Presto; count-min sketches find heavy users in network traffic and frequent queries in search logs.</p>
+<p>These sketches complement the batch tools of <a href="../../14-data-science-mlops/big-data-processing/index.html">big data processing</a>: a sketch is built in one pass, and two sketches of two halves of the data can be <b>merged</b> (OR for Bloom filters, addition for count-min, maximum for HyperLogLog), so every machine summarises its own share and only the small sketches travel. For similarity between sets (MinHash) see <a href="../../21-language-speech/string-similarity/index.html">string similarity</a>; for near neighbours of vectors see <a href="../../27-retrieval-rag-graphrag/vector-search/index.html">vector search</a>.</p>
+<h3>Bloom filter</h3>
+$$P(\text{false positive})\approx\Big(1-e^{-kn/m}\Big)^k,\qquad k_{\text{opt}}=\frac{m}{n}\ln 2,\qquad P_{\text{opt}}\approx 0.6185^{\,m/n}$$
+<span class="fx"><b>In words:</b> After $n$ different items, a given bit is still 0 with probability about $e^{-kn/m}$. A new item is falsely reported as seen if all its $k$ bits happen to be 1. More hash functions set more bits per item (bad) but also demand more coincidences per false positive (good); the best compromise leaves half of the bits set. At the optimum each extra bit per item multiplies the false-positive rate by 0.6185: about 10 bits per item give 1%.<span class="sym">$m$ — number of bits; $n$ — number of distinct items inserted; $k$ — number of hash functions</span></span>
+<h3>Count-min sketch</h3>
+$$f_x\ \le\ \hat f_x=\min_{r=1..d}\ C[r,\,h_r(x)]\ \le\ f_x+\varepsilon N\quad\text{with probability}\ \ge 1-\delta,\qquad w=\lceil e/\varepsilon\rceil,\ \ d=\lceil\ln(1/\delta)\rceil$$
+<span class="fx"><b>In words:</b> Every counter that item $x$ touches holds its own count plus the counts of whatever collided with it, so each row overestimates; taking the minimum keeps the least contaminated row. On average a counter holds $N/w$ of foreign counts; by Markov's inequality a row exceeds $e$ times that with probability at most $1/e$, and all $d$ rows do so with probability $e^{-d}$. The error is <b>additive</b>, a share of the whole stream: small for heavy hitters, huge relative to rare items.<span class="sym">$f_x$ — true count of $x$; $C[r,j]$ — counter $j$ of row $r$; $N$ — stream length; $w$ — counters per row; $d$ — rows (hash functions)</span></span>
+<h3>HyperLogLog</h3>
+$$\hat n=\alpha_m\,m^2\Big(\sum_{j=1}^{m}2^{-M_j}\Big)^{-1},\qquad \text{relative standard error}\approx\frac{1.04}{\sqrt m}$$
+<span class="fx"><b>In words:</b> A random hash starts with $\rho-1$ zeros followed by a 1 with probability $2^{-\rho}$, so a register that has seen $\rho=M_j$ has probably seen about $2^{M_j}$ items. One register is a wild guess; $m$ registers, each fed by a different $1/m$ of the items, are averaged with a harmonic mean, which is robust to the occasional lucky long run. With $m=16384$ registers of 6 bits (12 KB, Redis's choice) the error is 0.81%, whatever the number of items. When most registers are still empty (fewer than about $2.5m$ items), the estimate switches to counting the empty registers ("linear counting"), which is more accurate there.<span class="sym">$M_j$ — value of register $j$; $m$ — number of registers; $\alpha_m\approx 0.7213/(1+1.079/m)$ — bias correction</span></span>
+<h3>Reservoir sampling</h3>
+$$P(\text{item } i \text{ is in the sample after } N \text{ items})=\frac{k}{i}\prod_{t=i+1}^{N}\Big(1-\frac{k}{t}\cdot\frac1k\Big)=\frac{k}{i}\cdot\frac{i}{N}=\frac{k}{N}$$
+<span class="fx"><b>In words:</b> Item $i$ enters with probability $k/i$. Each later item $t$ evicts it only if $t$ enters (probability $k/t$) and picks its slot (probability $1/k$). The product telescopes, and every item ends up with the same chance $k/N$, without knowing $N$ in advance. The sample is a uniform sample of everything seen so far, at every moment.<span class="sym">$k$ — reservoir size; $N$ — items seen so far; $i$ — arrival number of the item</span></span>
+<h2>When to use which, and pitfalls</h2>
+<ul>
+  <li><b>Bloom filters</b> answer membership with one-sided error: never a false "no". They cannot delete (a counting Bloom filter or a cuckoo filter can) and cannot list their contents. Size them for the final $n$: the false-positive rate climbs fast when a filter is overfilled.</li>
+  <li><b>Count-min</b> is good for heavy hitters and useless for rare items, whose error is the same absolute $\varepsilon N$. Its "conservative update" variant (increase only the counters that equal the current minimum) often reduces the error a lot.</li>
+  <li><b>HyperLogLog</b> gives a relative error that does not depend on the count; production versions (HyperLogLog++) add 64-bit hashes and bias tables for small counts. Every sketch assumes the hash looks random: an adversary who knows the hash can poison it.</li>
+  <li><b>Reservoir sampling</b> keeps a uniform sample; for weighted samples (each item kept in proportion to a weight) use a weighted variant (each item gets the key $u^{1/w}$ and the $k$ largest keys win). A uniform sample of a skewed stream is dominated by the frequent items: to find rare ones, sample distinct items instead.</li>
+</ul>
+<p><b>About the data.</b> The stream is simulated: 50,000 arrivals drawn from 100,000 possible item ids with Zipf frequencies, $P(\text{id } i)\propto 1/i^{s}$, where $s$ is the skew (0 = uniform). The same seeded stream is used for all four sketches. Memory is a budget in bytes, spent as bits (Bloom), 4-byte counters (count-min), 6-bit registers (HyperLogLog, rounded down to a power of two) or 4-byte ids (reservoir). The hash functions are 32-bit integer mixers with a different seed per function; false positives are measured with 2000 ids that never occur in the stream.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li><b>Bloom filter</b>, defaults (16 KB = 8.7 bits per distinct item, $k=4$): 1.70% false positives measured against 1.81% predicted. Press ▶ Stream to watch the rate climb as the filter fills. Try $k=6$ (the best $k$ for this $n$ is 6.1): 1.35%. One hash function gives 10.4%, twelve give 3.5% because they fill the array too fast. At 4 KB (2.2 bits per item) more than half of never-seen ids get a "maybe" (51%).</li>
+    <li><b>Count-min</b>, defaults (4 rows × 1024): the most frequent item (4082 arrivals) is estimated as 4106 (+0.6%), but items seen once get 17.6 on average. At 1 KB, 4 rows of 64 give the once-seen items 455 on average; 1 row of 256 gives 196 (with 96.1% of items within the bound instead of 100%): at a fixed memory, width matters more than depth for the typical error. Set the skew to 0 (uniform): the top item, seen 5 times, is estimated as 50.</li>
+    <li><b>HyperLogLog</b>, defaults (16,384 registers): 14,798 distinct for a true 14,981 (−1.2%), in the linear-counting regime. At 2 KB (2048 registers, standard error 2.3%) it says 15,201 (+1.5%); at 1 KB (1024 registers, 3.25%) 16,024 (+7.0%), about two standard errors. The error is random: watch the orange line wander inside the band while the stream runs.</li>
+    <li><b>Reservoir</b>, defaults (4096 slots): every one of the 50,000 arrivals had the same 8.19% chance to be kept, and the 20 bins of arrival times are flat within the band. The most frequent item is 8.2% of the stream and 7.9% of the sample. With 64 slots the same share is 10.9% (7 of 64): a small sample is unbiased but noisy.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="B. H. Bloom">a researcher</r-n>, "Space/time trade-offs in hash coding with allowable errors", <i>Communications of the ACM</i> 13 (1970); <r-n n="P. Flajolet & G. N. Martin">researchers</r-n>, "Probabilistic counting algorithms for data base applications", <i>Journal of Computer and System Sciences</i> 31 (1985); <r-n n="J. S. Vitter">a researcher</r-n>, "Random sampling with a reservoir", <i>ACM Transactions on Mathematical Software</i> 11 (1985); <r-n n="G. Cormode & S. Muthukrishnan">researchers</r-n>, <a class="paper" href="https://doi.org/10.1016/j.jalgor.2003.12.001" target="_blank" rel="noopener">"An improved data stream summary: the count-min sketch and its applications"</a>, <i>Journal of Algorithms</i> 55 (2005); <r-n n="P. Flajolet, É. Fusy, O. Gandouet & F. Meunier">researchers</r-n>, <a class="paper" href="https://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf" target="_blank" rel="noopener">"HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm"</a>, AofA (2007); <r-n n="S. Heule, M. Nunkesser & A. Hall">researchers</r-n>, "HyperLogLog in practice", EDBT (2013); <r-n n="A. Broder & M. Mitzenmacher">researchers</r-n>, "Network applications of Bloom filters: a survey", <i>Internet Mathematics</i> 1 (2004).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas></div>
+  <div class="viz"><canvas id="c2"></canvas><div id="leg"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const U = 100000, N = 50000, NEG = 2000, CHUNK = 1000;
+const MEM = [256, 512, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+const kb = (b) => (b >= 1024 ? b / 1024 + " KB" : b + " B");
+const ui = L.controls("#ctl", {
+  kind: { type: "select", label: "sketch", options: { bloom: "Bloom filter: have I seen it?", cm: "count-min: how often?", hll: "HyperLogLog: how many different?", res: "reservoir: a fair sample" }, value: "bloom" },
+  mi: { label: "memory", min: 0, max: MEM.length - 1, step: 1, value: 6, fmt: (v) => kb(MEM[v]) },
+  k: { label: "hash functions (Bloom k, count-min rows d)", min: 1, max: 12, step: 1, value: 4 },
+  s: { label: "stream skew s (Zipf)", min: 0, max: 1.5, step: 0.1, value: 1, fmt: (v) => (+v).toFixed(1) },
+  btns: { type: "buttons", items: [{ label: "▶ Stream", primary: true, id: "play", onClick: () => {} }, { label: "Reset", onClick: () => { loop.stop(); reset(); draw(); } }] },
+}, () => { loop.stop(); init(); finish(); draw(); });
+
+// --- hashing: a 32-bit integer mixer (murmur3 finaliser); each seed gives a different hash function ---
+function hash(x, seed) {
+  let h = (x ^ Math.imul(seed + 1, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b); h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35); h ^= h >>> 16;
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d); h ^= h >>> 12;
+  return h >>> 0;
+}
+// --- the stream: Zipf ids, drawn by inverse CDF ---
+let STREAM = null, streamS = null;
+function makeStream(s) {
+  const cum = new Float64Array(U); let t = 0;
+  for (let i = 0; i < U; i++) { t += 1 / Math.pow(i + 1, s); cum[i] = t; }
+  const R = L.Random(11), st = new Int32Array(N);
+  for (let n = 0; n < N; n++) { const u = R.u() * t; let lo = 0, hi = U - 1; while (lo < hi) { const md = (lo + hi) >> 1; if (cum[md] < u) lo = md + 1; else hi = md; } st[n] = lo; }
+  return st;
+}
+// --- the four sketches ---
+function Bloom(m, k) { const bits = new Uint8Array(m); return { m, k, bits,
+  add(x) { for (let i = 0; i < k; i++) bits[hash(x, i) % m] = 1; },
+  has(x) { for (let i = 0; i < k; i++) if (!bits[hash(x, i) % m]) return false; return true; } }; }
+function CountMin(w, d) { const C = L.range(d).map(() => new Int32Array(w)); return { w, d, C,
+  add(x) { for (let r = 0; r < d; r++) C[r][hash(x, 100 + r) % w]++; },
+  est(x) { let v = Infinity; for (let r = 0; r < d; r++) v = Math.min(v, C[r][hash(x, 100 + r) % w]); return v; } }; }
+function HLL(b) { const m = 1 << b, M = new Uint8Array(m), alpha = m >= 128 ? 0.7213 / (1 + 1.079 / m) : { 16: 0.673, 32: 0.697, 64: 0.709 }[m]; return { b, m, M,
+  add(x) { const h = hash(x, 999), j = h >>> (32 - b), rho = Math.min(32 - b + 1, Math.clz32((h << b) >>> 0) + 1); if (rho > M[j]) M[j] = rho; },
+  est() { let z = 0, zeros = 0; for (let j = 0; j < m; j++) { z += Math.pow(2, -M[j]); if (!M[j]) zeros++; }
+    const raw = (alpha * m * m) / z; return raw <= 2.5 * m && zeros > 0 ? { n: m * Math.log(m / zeros), lin: true } : { n: raw, lin: false }; } }; }
+function Reservoir(k) { const R = L.Random(5), slot = [], when = []; let i = 0; return { k, slot, when,
+  add(x) { if (i < k) { slot.push(x); when.push(i); } else { const j = R.int(i + 1); if (j < k) { slot[j] = x; when[j] = i; } } i++; } }; }
+
+let SK = null, pos = 0, cnt = null, distinct = 0, hist = [], cfg = null;
+function sizes() {
+  const B = MEM[ui.v.mi], k = ui.v.k;
+  return { B, m: 8 * B, k, w: Math.max(1, Math.floor(B / (4 * k))), d: k, b: Math.max(4, Math.floor(Math.log2((8 * B) / 6))), r: Math.max(1, Math.floor(B / 4)) };
+}
+function reset() {
+  cfg = sizes(); const kind = ui.v.kind;
+  SK = kind === "bloom" ? Bloom(cfg.m, cfg.k) : kind === "cm" ? CountMin(cfg.w, cfg.d) : kind === "hll" ? HLL(cfg.b) : Reservoir(cfg.r);
+  pos = 0; cnt = new Int32Array(U); distinct = 0; hist = [];
+}
+function init() { if (streamS !== ui.v.s) { STREAM = makeStream(ui.v.s); streamS = ui.v.s; } reset(); }
+function checkpoint() {
+  const kind = ui.v.kind;
+  if (kind === "bloom") { let fp = 0; for (let q = 0; q < NEG; q++) if (SK.has(U + q)) fp++; hist.push({ n: distinct, fp: fp / NEG, th: Math.pow(1 - Math.exp((-cfg.k * distinct) / cfg.m), cfg.k) }); }
+  if (kind === "hll") { const e = SK.est(); hist.push({ t: pos, n: distinct, est: e.n, lin: e.lin }); }
+}
+function stepChunk() {
+  const end = Math.min(N, pos + CHUNK);
+  for (; pos < end; pos++) { const x = STREAM[pos]; if (cnt[x]++ === 0) distinct++; SK.add(x); }
+  checkpoint();
+  return pos >= N;
+}
+function finish() { while (!stepChunk()); }
+
+const P1 = new L.Plot("#c", { height: 170, xlim: [0, 1], ylim: [0, 1], pad: { l: 50, b: 26, t: 22, r: 12 } });
+const P2 = new L.Plot("#c2", { height: 240, xlim: [0, 1], ylim: [0, 1], pad: { l: 56, b: 34, t: 10 } });
+P1.ondraw = draw; P2.ondraw = draw;
+const theoryHLL = (n, m, lin) => (lin ? Math.sqrt(m * (Math.exp(n / m) - n / m - 1)) / n : 1.04 / Math.sqrt(m));
+function cmStats() {   // exact vs estimated count for every distinct item seen
+  const pts = []; let within = 0, tot = 0; const eps = Math.E / cfg.w, bound = eps * pos;
+  for (let x = 0; x < U; x++) if (cnt[x]) { const e = SK.est(x); tot++; if (e - cnt[x] <= bound) within++; pts.push([cnt[x], e - cnt[x]]); }
+  return { pts, within: within / tot, bound, eps };
+}
+function draw() {
+  if (!SK) return;
+  const kind = ui.v.kind, s1 = L.col("s1"), s2 = L.col("s2");
+  // ---- top: the sketch's memory ----
+  P1.clear(); const W = 64;
+  if (kind === "bloom") {
+    const cells = Math.min(512, cfg.m); P1.setLimits([0, W], [0, cells / W]);
+    for (let c = 0; c < cells; c++) P1.rect(c % W, cells / W - 1 - Math.floor(c / W), (c % W) + 0.85, cells / W - 1 - Math.floor(c / W) + 0.85, { color: L.col(SK.bits[c] ? "s1" : "neutral"), alpha: 1 });
+    P1.text(`bit array: the first ${cells} of ${cfg.m.toLocaleString("en")} bits (blue = 1); ${L.pct(L.mean(Array.from(SK.bits)), 1)} of all bits are set`, P1.pl, 10, { px: true, align: "left", size: 11.5 });
+  } else if (kind === "cm") {
+    const cols = Math.min(cfg.w, 128), per = cfg.w / cols; let mx = 1; const V = SK.C.map((row) => L.range(cols).map((c) => { let v = 0; for (let i = Math.floor(c * per); i < Math.floor((c + 1) * per); i++) v = Math.max(v, row[i]); mx = Math.max(mx, v); return v; }));
+    P1.setLimits([0, cols], [0, cfg.d]);
+    V.forEach((row, r) => row.forEach((v, c) => P1.rect(c, cfg.d - r - 1, c + 0.92, cfg.d - r - 0.08, { color: L.rgbStr(L.seq(Math.log1p(v) / Math.log1p(mx))), alpha: 1 })));
+    P1.text(`${cfg.d} rows × ${cfg.w} counters${cols < cfg.w ? ` (shown ${cols} per row, max of each group)` : ""}; colour = log count, max ${mx}`, P1.pl, 10, { px: true, align: "left", size: 11.5 });
+  } else if (kind === "hll") {
+    const cols = Math.min(SK.m, 256), per = SK.m / cols, vals = L.range(cols).map((c) => { let v = 0; for (let i = c * per; i < (c + 1) * per; i++) v += SK.M[i]; return v / per; });
+    const top = Math.max(4, ...vals) + 1; P1.setLimits([0, cols], [0, top]);
+    P1.bars(L.range(cols).map((c) => c + 0.5), vals, 0.85, { color: s1 });
+    P1.axes({ ylabel: "register", x: false, grid: false, yticks: [0, Math.round(top / 2), Math.round(top)] });
+    P1.text(`${SK.m.toLocaleString("en")} registers of 6 bits${cols < SK.m ? ` (each bar: mean of ${per})` : ""}; value = longest run of leading zeros + 1`, P1.pl, 10, { px: true, align: "left", size: 11.5 });
+  } else {
+    const cols = Math.min(SK.slot.length, 512), Wd = Math.min(64, cols), rows = Math.ceil(cols / Wd), step = SK.slot.length / cols; P1.setLimits([0, Wd], [0, Math.max(rows, 4)]);
+    for (let c = 0; c < cols; c++) { const i = Math.floor(c * step), t = SK.when[i] / Math.max(1, pos - 1); P1.rect(c % Wd, rows - 1 - Math.floor(c / Wd), (c % Wd) + 0.9, rows - 1 - Math.floor(c / Wd) + 0.9, { color: L.rgbStr(L.seq(t)), alpha: 1 }); }
+    P1.text(`${SK.k.toLocaleString("en")} slots${cols < SK.k ? ` (${cols} shown)` : ""}; colour = when the kept item arrived (light: early, dark: late)`, P1.pl, 10, { px: true, align: "left", size: 11.5 });
+  }
+  // ---- bottom: error against theory ----
+  const ro = { "memory": kb(cfg.B), "stream so far": `${pos.toLocaleString("en")} arrivals, ${distinct.toLocaleString("en")} distinct` };
+  if (kind === "bloom") {
+    const nmax = Math.max(1000, ...hist.map((h) => h.n)), ymax = Math.min(1, Math.max(0.02, ...hist.map((h) => Math.max(h.fp, h.th))) * 1.15);
+    P2.setLimits([0, nmax], [0, ymax]);
+    P2.clear().axes({ xlabel: "distinct items inserted n", ylabel: "false-positive rate", xfmt: (v) => L.fmt(v, 0), yfmt: (v) => L.pct(v, 0) });
+    P2.fn((n) => Math.pow(1 - Math.exp((-cfg.k * n) / cfg.m), cfg.k), { from: 0, to: nmax, color: s1, width: 2 });
+    P2.points(hist.map((h) => [h.n, h.fp]), { r: 3.5, color: s2 });
+    L.legend("#leg", [{ label: "theory (1 − e^(−kn/m))^k", color: s1, kind: "line" }, { label: `measured on ${NEG} never-seen ids`, color: s2, kind: "dot" }]);
+    const h = hist[hist.length - 1] || { fp: 0, th: 0 };
+    Object.assign(ro, { "bits per item m/n": L.fmt(cfg.m / Math.max(1, distinct), 1), "false positives: measured · theory": `${L.pct(h.fp, 2)} · ${L.pct(h.th, 2)}`, "best k for this n": L.fmt((cfg.m / Math.max(1, distinct)) * Math.LN2, 1) });
+  } else if (kind === "cm") {
+    const S = cmStats(), xmax = Math.max(10, ...S.pts.map((p) => p[0])), ymax = Math.max(S.bound * 1.3, ...S.pts.map((p) => p[1])) * 1.05;
+    P2.setLimits([0, Math.log10(xmax) * 1.02], [0, ymax]);
+    P2.clear().axes({ xlabel: "true count (log scale)", ylabel: "overestimate", xticks: [0, 1, 2, 3, 4].filter((v) => v <= Math.log10(xmax) * 1.02), xfmt: (v) => String(Math.round(Math.pow(10, v))), yfmt: (v) => L.fmt(v, 0) });
+    const sub = S.pts.filter((_, i) => i % Math.max(1, Math.floor(S.pts.length / 3000)) === 0);
+    P2.points(sub.map((p) => [Math.log10(p[0]), p[1]]), { r: 2, color: s1, alpha: 0.45, ring: false });
+    P2.hline(S.bound, { color: L.col("s8"), width: 2, dash: [6, 4] });
+    P2.text(`bound εN = ${L.fmt(S.bound, 0)} (ε = e/w)`, Math.log10(xmax), S.bound, { align: "right", dy: -9, size: 11, color: L.col("s8") });
+    L.legend("#leg", [{ label: "distinct items (estimate − true count)", color: s1, kind: "dot" }, { label: `bound εN, holds with prob ≥ 1 − e^(−d) = ${L.pct(1 - Math.exp(-cfg.d), 1)}`, color: L.col("s8"), kind: "dash" }]);
+    let top = 0; for (let x = 0; x < U; x++) if (cnt[x] > cnt[top]) top = x;
+    const relTop = (SK.est(top) - cnt[top]) / Math.max(1, cnt[top]);
+    const singles = S.pts.filter((p) => p[0] === 1), relSingle = singles.length ? L.mean(singles.map((p) => p[1])) : 0;
+    Object.assign(ro, { "counters": `${cfg.d} × ${cfg.w}`, "items within the bound": L.pct(S.within, 1), "top item: true · estimate": `${cnt[top]} · ${SK.est(top)} (+${L.pct(relTop, 1)})`, "items seen once: mean estimate": L.fmt(1 + relSingle, 1) });
+  } else if (kind === "hll") {
+    const sd = theoryHLL(distinct, SK.m, hist.length && hist[hist.length - 1].lin), ymax = Math.max(0.05, 3.2 * sd, ...hist.map((h) => Math.abs(h.est / h.n - 1))) * 1.1;
+    P2.setLimits([0, N], [-ymax, ymax]);
+    P2.clear().axes({ xlabel: "arrivals processed", ylabel: "relative error", xfmt: (v) => L.fmt(v, 0), yfmt: (v) => L.pct(v, 0) });
+    P2.band(hist.map((h) => h.t), hist.map((h) => -2 * theoryHLL(h.n, SK.m, h.lin)), hist.map((h) => 2 * theoryHLL(h.n, SK.m, h.lin)), { color: s1, alpha: 0.18 });
+    P2.hline(0, { color: L.col("ink2"), width: 1 });
+    P2.line(hist.map((h) => h.t), hist.map((h) => h.est / h.n - 1), { color: s2, width: 2 }); P2.points(hist.map((h) => [h.t, h.est / h.n - 1]), { r: 2.5, color: s2 });
+    L.legend("#leg", [{ label: "± 2 standard errors (theory)", color: s1, kind: "box" }, { label: "HyperLogLog estimate / true − 1", color: s2, kind: "line" }]);
+    const h = hist[hist.length - 1] || { est: 0, n: 1, lin: false };
+    Object.assign(ro, { "registers m": SK.m.toLocaleString("en"), "estimate · true distinct": `${Math.round(h.est).toLocaleString("en")} · ${h.n.toLocaleString("en")}`, "error · theory (1 s.e.)": `${L.pct(h.est / h.n - 1, 2)} · ±${L.pct(sd, 2)}`, "mode": h.lin ? "linear counting (many empty registers)" : "harmonic mean" });
+  } else {
+    const B = 20, cts = new Array(B).fill(0), seen = Math.max(1, pos); SK.when.forEach((t) => cts[Math.min(B - 1, Math.floor((t / seen) * B))]++);
+    const exp = SK.slot.length / B, ymax = Math.max(exp * 1.6, ...cts) * 1.1;
+    P2.setLimits([0, seen], [0, ymax]);
+    P2.clear().axes({ xlabel: "arrival number of the kept items", ylabel: "kept items per bin", xfmt: (v) => L.fmt(v, 0), yfmt: (v) => L.fmt(v, 0) });
+    P2.band([0, seen], [exp - 2 * Math.sqrt(exp), exp - 2 * Math.sqrt(exp)], [exp + 2 * Math.sqrt(exp), exp + 2 * Math.sqrt(exp)], { color: s1, alpha: 0.18 });
+    P2.bars(L.range(B).map((b) => ((b + 0.5) * seen) / B), cts, (0.85 * seen) / B, { color: s2 });
+    P2.hline(exp, { color: s1, width: 2 });
+    L.legend("#leg", [{ label: "kept items per 1/20 of the stream", color: s2, kind: "box" }, { label: "uniform: k/20 (band ± 2 s.d.)", color: s1, kind: "line" }]);
+    let top = 0; for (let x = 0; x < U; x++) if (cnt[x] > cnt[top]) top = x;
+    const inS = SK.slot.filter((x) => x === top).length;
+    Object.assign(ro, { "slots k": SK.k.toLocaleString("en"), "P(kept) for every item": L.pct(SK.slot.length / seen, 2), "most frequent item: share in stream · sample": `${L.pct(cnt[top] / seen, 1)} · ${L.pct(inS / SK.slot.length, 1)}` });
+  }
+  L.readout("#ro", ro);
+}
+const loop = L.loop(() => { const done = stepChunk(); draw(); if (done) return false; });
+L.playButton(ui.els.play, loop, ["▶ Stream", "⏸ Pause"]);
+ui.els.play.addEventListener("click", () => { if (!loop.running && pos >= N) reset(); }, true);
+init(); draw();
+L.preview(ui.els.play, () => { finish(); draw(); }, reset);
+// ---- mechanism flow: hashing, Bloom insert and query, count-min, HyperLogLog registers and estimate, reservoir ----
+(() => {
+  const fnv = (w) => { let h = 2166136261; for (const ch of w) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+  const WORDS = ["cat", "dog", "cat", "emu", "fox", "cat", "dog", "gnu"], MB = 16, KB = 2, DC = 2;
+  const cmAt = (w, x) => Math.min(...L.range(DC).map((r) => WORDS.filter((y) => hash(fnv(y), 100 + r) % w === hash(fnv(x), 100 + r) % w).length));
+  const WC = [5, 4, 6, 3, 7, 8].find((w) => cmAt(w, "cat") === 3 && [...new Set(WORDS)].some((x) => cmAt(w, x) > WORDS.filter((y) => y === x).length)) || 5;
+  const bIdx = (w) => L.range(KB).map((i) => hash(fnv(w), i) % MB), cIdx = (w) => L.range(DC).map((r) => hash(fnv(w), 100 + r) % WC);
+  const bitsAfter = (a) => { const b = new Array(MB).fill(0); WORDS.slice(0, a).forEach((w) => bIdx(w).forEach((i) => (b[i] = 1))); return b; };
+  const BITS = bitsAfter(WORDS.length), cand = ["owl", "yak", "bee", "ant", "elk", "hen", "ram", "cow", "pig", "rat", "bat", "eel", "ape", "koi", "gnat", "mole", "newt", "wolf", "lynx", "hare"];
+  const fpWord = cand.find((w) => bIdx(w).every((i) => BITS[i])), tnWord = cand.find((w) => !bIdx(w).every((i) => BITS[i]));
+  const C = L.range(DC).map(() => new Array(WC).fill(0)); WORDS.forEach((w) => cIdx(w).forEach((c, r) => C[r][c]++));
+  const trueCount = (w) => WORDS.filter((x) => x === w).length, cmEst = (w) => Math.min(...cIdx(w).map((c, r) => C[r][c]));
+  const distinctW = [...new Set(WORDS)], over = distinctW.find((w) => cmEst(w) > trueCount(w));
+  const bin = (h) => (h >>> 0).toString(2).padStart(32, "0");
+  const hl4 = distinctW.slice(0, 5).map((w) => { const h = hash(fnv(w), 999), j = h >>> 30, rho = Math.min(31, Math.clz32((h << 2) >>> 0) + 1); return { w, b: bin(h), j, rho }; });
+  const REG = [0, 0, 0, 0]; hl4.forEach((q) => (REG[q.j] = Math.max(REG[q.j], q.rho)));
+  const H16 = HLL(4), H16k = HLL(14); let nd = 0; const seen = new Uint8Array(U);
+  for (let i = 0; i < N; i++) { const x = STREAM[i]; if (!seen[x]) { seen[x] = 1; nd++; } H16.add(x); H16k.add(x); }
+  const e16 = H16.est().n, e16k = H16k.est().n, sumInv = L.sum(Array.from(H16.M).map((v) => Math.pow(2, -v)));
+  const RR = L.Random(3), RK = 3, res = [], resLog = [];
+  WORDS.forEach((w, i) => { if (i < RK) { res.push(w + (i + 1)); resLog.push({ i, p: 1, keep: true, slot: i, after: res.slice() }); }
+    else { const j = RR.int(i + 1), keep = j < RK; if (keep) res[j] = w + (i + 1); resLog.push({ i, p: RK / (i + 1), keep, slot: keep ? j : -1, after: res.slice() }); } });
+  function cells(g, x0, y0, cw, ch, vals, { hl = [], tone = "s1", label = true, idx = true } = {}) {
+    vals.forEach((v, i) => { const on = v > 0, h = hl.includes(i);
+      g.box(x0 + i * cw, y0, cw - 3, ch, { fill: on ? g.a(tone, L.isDark() ? 0.55 : 0.35) : "surface", stroke: h ? "ink" : "axis", lw: h ? 2.4 : 1, r: 4 });
+      if (label) g.text(x0 + i * cw + (cw - 3) / 2, y0 + ch / 2, String(v), { size: 12, mono: true, bold: on });
+      if (idx) g.text(x0 + i * cw + (cw - 3) / 2, y0 + ch + 10, String(i), { size: 10.5, color: "ink2" }); });
+  }
+  const steps = [
+    { how: 0, title: "Hash every item", dur: 3.5,
+      text: `Each word goes through two hash functions (seeds 0 and 1), reduced modulo 16. "cat" gets bits ${bIdx("cat").join(" and ")} every time it appears; "dog" gets ${bIdx("dog").join(" and ")}. Different items land on unrelated, random-looking positions.`,
+      draw(g, p) {
+        ["cat", "dog", "cat"].forEach((w, r) => { const y = 50 + r * 82, u = g.seg(p, r * 0.25, r * 0.25 + 0.4), ix = bIdx(w);
+          g.box(30, y, 80, 40, { tone: "s2", text: `"${w}"` });
+          ix.forEach((v, i) => { g.arrow(112, y + 20, 250, y + 4 + i * 32, { p: u, color: "ink2" }); g.box(254, y - 8 + i * 32, 150, 26, { tone: "s1", alpha: u, text: `h${i}("${w}") mod 16 = ${v}`, size: 11.5 }); });
+          g.text(430, y + 20, `32-bit hash: ${bin(hash(fnv(w), 0)).slice(0, 16)}…`, { size: 11, mono: true, align: "left", alpha: u, color: "ink2", max: g.W - 440 }); });
+      } },
+    { how: 1, title: "Bloom filter: insert = set k bits", dur: 5,
+      text: `A 16-bit array, $k=2$. The stream ${WORDS.map((w) => `"${w}"`).join(", ")} arrives; each word switches on its two bits (outlined). Repeats change nothing. After 5 different words, ${L.sum(BITS)} of the 16 bits are 1.`,
+      draw(g, p) {
+        const a = Math.min(WORDS.length, Math.floor(p * (WORDS.length + 0.99))), cur = WORDS[Math.max(0, a - 1)], cw = Math.min(38, (g.W - 60) / MB);
+        g.text(30, 30, "stream:", { size: 12, bold: true, align: "left" });
+        WORDS.forEach((w, i) => g.box(90 + i * 56, 16, 50, 28, { tone: i < a ? "s2" : null, alpha: i < a ? 1 : 0.45, text: w, size: 12, bold: i === a - 1 }));
+        cells(g, 30, 120, cw, 40, bitsAfter(a), { hl: a ? bIdx(cur) : [] });
+        if (a) { g.text(30, 92, `"${cur}" → bits ${bIdx(cur).join(", ")}`, { size: 12.5, bold: true, align: "left" }); }
+        g.text(30, 196, "bit array (m = 16)", { size: 11, color: "ink2", align: "left" });
+      } },
+    { how: 1, title: "Bloom filter: query", dur: 4.5,
+      text: `Query = look at the $k$ bits. "${tnWord}" (bits ${bIdx(tnWord).join(", ")}) finds a 0: <b>definitely not seen</b>. ${fpWord ? `"${fpWord}" (bits ${bIdx(fpWord).join(", ")}) finds two 1s set by other words: "probably seen", a <b>false positive</b>.` : "No test word gave a false positive here."} With ${L.sum(BITS)}/16 bits set, the chance of that is about $(${L.sum(BITS)}/16)^2=${((L.sum(BITS) / 16) ** 2).toFixed(2)}$.`,
+      draw(g, p) {
+        const cw = Math.min(38, (g.W - 60) / MB); cells(g, 30, 140, cw, 40, BITS, { hl: [] });
+        [[tnWord, "s3", 0], [fpWord, "s8", 1]].forEach(([w, t, r]) => { if (!w) return; const u = g.seg(p, r * 0.45, r * 0.45 + 0.4), ix = bIdx(w), ok = ix.every((i) => BITS[i]);
+          const x = 40 + r * (g.W / 2), y = 40; g.box(x, y, 70, 34, { tone: t, text: `"${w}"`, alpha: Math.max(0.3, u) });
+          ix.forEach((i) => g.arrow(x + 35, y + 36, 30 + i * cw + (cw - 3) / 2, 136, { p: u, color: t, lw: 2 }));
+          g.text(x + 80, y + 17, ok ? "all 1 → maybe (false positive)" : "a 0 → definitely not", { size: 12, bold: true, align: "left", alpha: u, max: g.W / 2 - 90 }); });
+        g.text(30, 216, "Bloom filters never say \"no\" to an item that was inserted.", { size: 11.5, color: "ink2", align: "left" });
+      } },
+    { how: 2, title: "Count-min: add 1 per row, read the minimum", dur: 5,
+      text: `Two rows of ${WC} counters, one hash per row. All 8 arrivals add 1 in each row; the counters sum to 8 in every row. "cat" (3 arrivals) reads min(${cIdx("cat").map((c, r) => C[r][c]).join(", ")}) = ${cmEst("cat")}. ${over ? `"${over}" arrived ${trueCount(over)} time${trueCount(over) > 1 ? "s" : ""} but collides in both rows: estimate ${cmEst(over)}. Collisions only ever add.` : "Here no word collides in both rows, so every estimate is exact."}`,
+      draw(g, p) {
+        const cw = Math.min(60, (g.W - 260) / WC), a = Math.min(WORDS.length, Math.floor(g.seg(p, 0, 0.6) * (WORDS.length + 0.99)));
+        const Cn = L.range(DC).map(() => new Array(WC).fill(0)); WORDS.slice(0, a).forEach((w) => cIdx(w).forEach((c, r) => Cn[r][c]++));
+        const cur = a ? WORDS[a - 1] : null;
+        Cn.forEach((row, r) => { g.text(60, 74 + r * 64, `row ${r + 1}`, { size: 11.5, color: "ink2", align: "right" }); cells(g, 70, 54 + r * 64, cw, 40, row, { tone: "s7", hl: cur && p < 0.62 ? [cIdx(cur)[r]] : [], idx: r === DC - 1 }); });
+        if (cur && p < 0.62) g.text(70, 30, `arrival ${a}: "${cur}" → counters ${cIdx(cur).join(" and ")}`, { size: 12.5, bold: true, align: "left" });
+        const u = g.seg(p, 0.62, 1), x = 90 + WC * cw;
+        if (u > 0) [["cat", 0], [over, 1]].forEach(([w, r]) => { if (!w) return; g.box(x, 54 + r * 64, g.W - x - 20, 40, { tone: r ? "s8" : "s3", alpha: u, text: `"${w}": min = ${cmEst(w)} (true ${trueCount(w)})`, size: 12 }); });
+      } },
+    { how: 3, title: "HyperLogLog: register = longest run of zeros", dur: 5.5,
+      text: `With $m=4$ registers, the first 2 bits of a word's hash choose the register and the rest is scanned for leading zeros. ${hl4.map((q) => `"${q.w}" → register ${q.j}, ρ = ${q.rho}`).join("; ")}. Each register keeps its maximum: [${REG.join(", ")}]. A long run of zeros is rare ($2^{-\\rho}$), so it signals many items.`,
+      draw(g, p) {
+        hl4.forEach((q, r) => { const y = 34 + r * 36, u = g.seg(p, r * 0.15, r * 0.15 + 0.3);
+          g.text(30, y + 12, `"${q.w}"`, { size: 12, bold: true, align: "left", alpha: u });
+          g.box(84, y, 26, 24, { tone: "s7", alpha: u, text: q.b.slice(0, 2), size: 11.5 });
+          const zs = q.rho - 1; g.text(116, y + 12, q.b.slice(2, 2 + zs), { size: 12, mono: true, bold: true, color: "s8", align: "left", alpha: u });
+          g.text(116 + zs * 7.3, y + 12, q.b.slice(2 + zs, 22) + "…", { size: 12, mono: true, align: "left", alpha: u, color: "ink2" });
+          g.text(310, y + 12, `→ register ${q.j}, ρ = ${q.rho}`, { size: 12, align: "left", alpha: u }); });
+        const v = g.seg(p, 0.75, 1), x0 = Math.max(470, g.W - 220), bw = 44;
+        g.text(x0, 30, "registers", { size: 12, bold: true, align: "left", alpha: v });
+        REG.forEach((rv, j) => { const h = rv * 22; g.box(x0 + j * bw, 200 - h, bw - 8, Math.max(2, h), { tone: "s1", alpha: v }); g.text(x0 + j * bw + (bw - 8) / 2, 210, `${j}`, { size: 10.5, color: "ink2", alpha: v }); g.text(x0 + j * bw + (bw - 8) / 2, 192 - h, String(rv), { size: 12, bold: true, alpha: v }); });
+        g.text(30, 34 + hl4.length * 36 + 8, "first 2 bits = register (purple), red = leading zeros of the rest", { size: 11, color: "ink2", align: "left", max: x0 - 40 });
+      } },
+    { how: 3, title: "HyperLogLog: combine the registers", dur: 5,
+      text: `The lab's whole stream (${nd.toLocaleString("en")} distinct ids) through $m=16$ registers. $\\hat n=\\alpha_{16}\\,m^2/\\sum_j 2^{-M_j}=0.673\\cdot 256/${sumInv.toFixed(4)}\\approx${Math.round(e16).toLocaleString("en")}$, off by ${L.pct(e16 / nd - 1, 0)} (theory: about ±26%). The lab's 16,384 registers say ${Math.round(e16k).toLocaleString("en")}.`,
+      draw(g, p) {
+        const x0 = 40, w = g.W - 80, bw = w / 16, mx = Math.max(...H16.M) + 1, u = g.seg(p, 0, 0.6);
+        g.text(x0, 24, "16 registers after 50,000 arrivals", { size: 12, bold: true, align: "left" });
+        Array.from(H16.M).forEach((v, j) => { const h = (v / mx) * 170 * u; g.box(x0 + j * bw + 3, 220 - h, bw - 6, Math.max(2, h), { tone: "s1" }); g.text(x0 + j * bw + bw / 2, 212 - h, String(v), { size: 11.5, bold: true, alpha: u }); g.text(x0 + j * bw + bw / 2, 232, String(j), { size: 10.5, color: "ink2" }); });
+        const v = g.seg(p, 0.6, 1); g.box(x0, 250, w, 34, { tone: "s2", alpha: v, text: `estimate ${Math.round(e16).toLocaleString("en")}  ·  true ${nd.toLocaleString("en")}`, size: 13 });
+      } },
+    { how: 4, title: "Reservoir sampling: keep with probability k/i", dur: 6,
+      text: `Reservoir of $k=3$. The first three arrivals fill it. Arrival $i$ is then kept with probability $3/i$ and replaces a random slot. ${resLog.slice(RK).map((q) => `#${q.i + 1}: ${q.keep ? `kept (slot ${q.slot + 1})` : "dropped"}`).join(", ")}. Final sample: ${res.join(", ")} (number = arrival). Every arrival had chance 3/8.`,
+      draw(g, p) {
+        const a = Math.min(WORDS.length, Math.floor(p * (WORDS.length + 0.99))), q = resLog[Math.max(0, a - 1)];
+        WORDS.forEach((w, i) => g.box(30 + i * 62, 24, 56, 30, { tone: i < a ? "s2" : null, alpha: i < a ? 1 : 0.4, text: `${w}${i + 1}`, size: 12, bold: i === a - 1 }));
+        if (a) { g.text(30, 84, q.i < RK ? `arrival ${q.i + 1}: reservoir not full yet → keep` : `arrival ${q.i + 1}: keep with probability 3/${q.i + 1} = ${q.p.toFixed(2)} → ${q.keep ? `kept, replaces slot ${q.slot + 1}` : "dropped"}`, { size: 12.5, bold: true, align: "left", max: g.W - 60 }); }
+        const after = a ? q.after : [];
+        L.range(RK).forEach((j) => g.box(60 + j * 130, 120, 112, 56, { tone: a && q.slot === j ? "s1" : null, stroke: "ink2", text: after[j] || "—", sub: `slot ${j + 1}`, size: 14 }));
+      } },
+  ];
+  L.flow({ title: "Watch four sketches work: hashing, Bloom filter, count-min, HyperLogLog, reservoir", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
+</script>
+</body></html>

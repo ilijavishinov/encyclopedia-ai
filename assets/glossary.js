@@ -3474,7 +3474,7 @@
   G("Burgers' equation|Burgers equation", "A simple equation for a wave that steepens while it spreads out; a standard test for solvers and learned simulators.", "neural-operators");
   G("symbolic regression", "Searching for a short formula, not only its numbers, that explains the data.", "symbolic-regression");
   G("genetic programming", "An evolutionary search over programs or formulas written as trees, using crossover and mutation.", "symbolic-regression");
-  G("SINDy", "Finds the equation of a moving system by a sparse linear fit on a list of candidate terms.", "symbolic-regression");
+  G("SINDy", "Finds the equation of a moving system by a sparse linear fit on a list of candidate terms.", "sindy-dmd");
 
   G("North Star metric|main metric", "The one number a team steers by. It should grow when customers get value, not just because time passes.", "metrics-dashboards");
   G("driver tree", "A main metric split into factors or parts (customers × orders × money per order), so that every change can be traced to its source.", "metrics-dashboards");
@@ -3840,7 +3840,7 @@
   G("CausalImpact", "Google's method and R package (2015) that estimates an intervention's effect on one series by forecasting a counterfactual from a Bayesian structural time-series model with control series.", "causal-impact");
   G("structural time-series model|structural time series|Bayesian structural time series|BSTS", "A state-space model that writes a series as interpretable parts (a drifting level, trend, seasonality, regression on other series) plus noise, fitted with the Kalman filter.", "causal-impact");
   G("local level model|local level", "A time-series model whose level drifts as a random walk and is observed with noise; the simplest structural time-series model.", "causal-impact");
-  G("spike-and-slab prior|spike and slab", "A prior that puts some probability on a coefficient being exactly zero and spreads the rest, so the posterior selects a few variables out of many.", "causal-impact");
+  G("spike-and-slab prior|spike and slab", "A prior that puts some probability on a coefficient being exactly zero and spreads the rest, so the posterior selects a few variables out of many.", "sparsity-priors");
 
   G("g-methods|g-method", "Robins's methods for the effects of treatment plans over time when confounders are affected by earlier treatment: the g-formula, IP-weighted marginal structural models and g-estimation.", "g-methods");
   G("g-formula|g-computation|parametric g-formula|g-computation algorithm formula", "Estimates the mean outcome under a treatment plan by modelling each time-varying variable given its past and simulating the population forward under the plan.", "g-methods");
@@ -3996,12 +3996,25 @@
 
   G("Bayes action|Bayes actions", "The action with the smallest posterior expected loss (equivalently the largest expected payoff) given the data you have; which action that is depends on the loss as much as on the posterior.", "bayesian-decision-theory");
 
+  G("horseshoe prior|horseshoe estimator", "A sparsity prior: each coefficient is normal with its own heavy-tailed (half-Cauchy) local scale times one shared global scale, so noise is shrunk hard to zero while big effects are left almost untouched.", "sparsity-priors");
+  G("global–local prior|global-local prior|global–local shrinkage|global-local shrinkage", "A prior that multiplies one shared scale (how sparse the whole problem is) by a scale per coefficient (whether this one may escape), like the horseshoe.", "sparsity-priors");
+  G("Bayesian lasso", "The lasso read as Bayesian inference: a Laplace (double-exponential) prior on each coefficient, whose posterior mode is the lasso estimate and whose full posterior also gives uncertainty.", "sparsity-priors");
+  G("half-Cauchy distribution|half-Cauchy", "The Cauchy distribution folded onto positive values. Its tail is so heavy that it is a popular prior for scale parameters that might occasionally be large.", "sparsity-priors");
+  G("shrinkage weight", "In a normal model, the fraction κ between 0 and 1 by which an estimate is pulled towards zero: the posterior mean is (1 − κ) times the estimate.", "sparsity-priors");
+  G("regularized horseshoe", "The horseshoe prior with a finite slab width added, so weakly identified coefficients cannot drift to absurd values; the usual default for sparse regression in Stan.", "sparsity-priors");
   G("algorithmic confounding|degenerate feedback loop|degenerate feedback loops", "A recommender retrained on data its own recommendations produced: the logged clicks reflect what was shown as much as what users like, so the model keeps confirming its earlier choices.", "recommender-feedback-loops");
   G("catalogue coverage|catalog coverage|item coverage", "The share of all items that a recommender shows (or recommends) to anyone at all in a period; low coverage means most of the catalogue is never seen.", "recommender-feedback-loops");
   G("exposure Gini|Gini index of exposure", "Inequality of impressions across items: 0 when every item is shown equally often, close to 1 when a few items get nearly all the exposure.", "recommender-feedback-loops");
   G("calibrated recommendations|calibrated recommendation", "Re-ranking a list so that its mix of genres or topics matches the proportions of the user's past interests, instead of filling it with the user's single main interest.", "recommender-feedback-loops");
   G("unbiased learning to rank|unbiased learning-to-rank", "Training a ranker from clicks while weighting each click by one over the chance that its position was looked at, so items shown low on the page are not mistaken for bad ones.", "recommender-feedback-loops");
   G("Matthew effect", "\"To those who have, more is given\": early success brings attention, which brings more success, so small early differences grow into large inequalities.", "recommender-feedback-loops");
+  G("Bloom filter|Bloom filters", "A bit array plus k hash functions that answers \"have I seen this item?\": \"definitely not\" or \"probably yes\", with a false-positive rate set by the bits per item.", "streaming-sketches");
+  G("count-min sketch|count-min", "A small table of counters (d rows of w) that estimates how often each item appeared in a stream; it never underestimates and overestimates by at most a small share of the stream length.", "streaming-sketches");
+  G("HyperLogLog", "A sketch that counts distinct items in a stream from the longest runs of leading zeros in their hashes; m registers give a relative error of about 1.04/√m.", "streaming-sketches");
+  G("reservoir sampling", "Keeping a uniform random sample of fixed size k from a stream of unknown length: the i-th item replaces a random slot with probability k/i.", "streaming-sketches");
+  G("streaming sketch|data sketch", "A small summary of a data stream, built in one pass, that answers one kind of question (membership, frequency, distinct count, quantiles) with a known error.", "streaming-sketches");
+  G("linear counting", "Estimating the number of distinct items from the share of hash buckets that are still empty: n ≈ m ln(m / empty).", "streaming-sketches");
+  G("cuckoo filter|counting Bloom filter", "Variants of the Bloom filter that also allow deleting items, by storing small fingerprints or counters instead of single bits.", "streaming-sketches");
   G("tracking by detection|tracking-by-detection", "Multi-object tracking that runs an object detector on every frame and then links the boxes of consecutive frames into tracks.", "multi-object-tracking");
   G("data association", "Deciding which new measurement (radar blip, detected box) belongs to which tracked object; the core problem of tracking several targets at once.", "multi-object-tracking");
   G("MOTA|multiple object tracking accuracy", "One minus (misses + false positives + identity switches) per true object, summed over all frames of a video. Dominated by detection errors.", "multi-object-tracking");
@@ -4013,6 +4026,16 @@
   G("multiple hypothesis tracking|MHT", "Tracking that keeps several possible assignments of measurements to targets alive and decides between them only when later frames make one clearly more likely.", "multi-object-tracking");
   G("re-identification|person re-identification", "Recognising the same person or object again after it left view, from an appearance embedding rather than from its position.", "multi-object-tracking");
   G("Kalman gain", "The weight between 0 and 1 by which a Kalman filter moves its prediction towards a new measurement; large when the prediction is uncertain and the sensor precise.", "kalman");
+  G("minimax search|minimax algorithm|minimax value", "Choosing a move in a two-player game by searching the game tree and assuming both sides play their best: MAX takes the largest child value, MIN the smallest.", "alpha-beta-search");
+  G("alpha–beta pruning|alpha-beta pruning|alpha–beta search|alpha-beta search", "Minimax search that skips branches which cannot change the decision, using a window [α, β] of values still in play; same answer, far fewer positions.", "alpha-beta-search");
+  G("negamax", "Minimax written from the point of view of the player to move: a position's value is the maximum over moves of minus the value of the resulting position.", "alpha-beta-search");
+  G("game tree", "The tree of all positions reachable in a game: the root is the current position, each edge a move, and the leaves are end positions or the depth limit.", "alpha-beta-search");
+  G("iterative deepening", "Running a depth-limited search with depth 1, 2, 3, … until time runs out; each round is cheap compared with the next and supplies the move ordering for it.", "alpha-beta-search");
+  G("evaluation function|static evaluation", "A heuristic score of a game position (such as material count, or a neural network) used where the search stops before the end of the game.", "alpha-beta-search");
+  G("transposition table", "A hash table of positions already searched, with their value, depth and best move, so the same position reached by another move order is not searched again.", "alpha-beta-search");
+  G("quiescence search", "Extending a game-tree search beyond its depth limit in unstable positions (captures in progress) until they are quiet enough to evaluate reliably.", "alpha-beta-search");
+  G("principal variation", "The sequence of best moves for both sides found by a game-tree search: the line of play the search expects.", "alpha-beta-search");
+  G("horizon effect", "A depth-limited search's blindness to a bad event just beyond its depth limit, which it may even postpone by useless moves instead of avoiding.", "alpha-beta-search");
   G("ROCKET|random convolutional kernel transform", "Time-series classifier (2020): thousands of random dilated convolution kernels, each summarised by its maximum and its proportion of positive values, followed by a linear classifier.", "time-series-classification");
   G("MiniRocket|MultiRocket", "Faster, almost deterministic successors of ROCKET (2021, 2022) with fixed kernel weights; MiniRocket keeps only the proportion of positive values as a feature.", "time-series-classification");
   G("shapelet|time series shapelet", "A short piece of a training series whose best-match distance to a new series separates the classes; an interpretable feature for time-series classification.", "time-series-classification");
@@ -4026,6 +4049,16 @@
   G("labelling rate|label frequency", "In PU learning: the share c of the positives that carry a label; a labelled-versus-unlabelled classifier outputs c times the probability of being positive.", "pu-learning");
   G("non-negative PU risk|nnPU|unbiased PU risk|uPU", "A training loss for PU data: treat all examples as negatives and subtract the part the hidden positives contribute; the non-negative version keeps that corrected part from falling below zero.", "pu-learning");
   G("presence-only data", "Records of where something was found (species sightings, confirmed cases) without reliable records of where it is absent; a positive–unlabeled learning problem.", "pu-learning");
+  G("constraint satisfaction problem|constraint satisfaction problems|constraint satisfaction", "A problem given by variables, a domain of allowed values for each, and constraints on combinations; a solution assigns every variable a value that satisfies all constraints.", "sat-csp");
+  G("Boolean satisfiability|satisfiability problem|SAT solver|SAT solvers", "Deciding whether true/false values can be chosen so that a logical formula (usually a set of OR-clauses) is true; the first problem proved NP-complete.", "sat-csp");
+  G("backtracking search|chronological backtracking", "Building a solution one variable at a time and undoing the most recent choice whenever a constraint is violated or no value is left.", "sat-csp");
+  G("forward checking", "After assigning a variable, removing the now-impossible values from its unassigned neighbours' domains, so a dead end shows as an empty domain at once.", "sat-csp");
+  G("arc consistency|AC-3", "Removing every value that has no compatible value at some constrained neighbour, repeated until nothing changes (AC-3 keeps a queue of constraints to recheck).", "sat-csp");
+  G("unit propagation", "In SAT solving: when all literals of a clause but one are false, the remaining literal must be true; repeated until no clause is unit.", "sat-csp");
+  G("DPLL|Davis–Putnam–Logemann–Loveland", "The classic complete SAT algorithm: choose a variable, try a value, apply unit propagation, and backtrack on a contradiction.", "sat-csp");
+  G("conflict-driven clause learning|CDCL", "The method of modern SAT solvers: on a contradiction, derive a new clause that explains it, add it to the formula and jump back to the decision that caused it.", "sat-csp");
+  G("random 3-SAT|3-SAT", "SAT with exactly three literals per clause; random 3-SAT formulas switch from almost always to almost never satisfiable near 4.27 clauses per variable.", "sat-csp");
+  G("WalkSAT", "A local-search SAT method: start from a random assignment and repeatedly flip a variable of an unsatisfied clause, sometimes at random. It finds solutions fast but cannot prove that none exists.", "sat-csp");
   G("test-time adaptation|TTA", "Adapting a trained model to a shifted stream of unlabelled test data while it is in use, for example by re-estimating normalisation statistics or minimising prediction entropy.", "test-time-adaptation");
   G("TENT", "Test-time adaptation (2021) that updates only the batch-norm scale and shift of a network, by gradient steps that lower the entropy of its predictions on each unlabelled test batch.", "test-time-adaptation");
   G("test-time batch normalization|test-time BN|prediction-time batch normalization|AdaBN", "Normalising a network's channels with the mean and SD of the current test batch (or target domain) instead of those stored during training.", "test-time-adaptation");
@@ -4033,5 +4066,10 @@
   G("ImageNet-C|common corruptions", "A benchmark of ImageNet images with 15 kinds of synthetic corruption (noise, blur, weather, digital) at 5 severities, for measuring robustness to covariate shift.", "test-time-adaptation");
   G("EATA", "Test-time adaptation (2022) that skips high-entropy (unreliable) and redundant samples and adds a penalty against forgetting the source model.", "test-time-adaptation");
   G("continual test-time adaptation|CoTTA", "Test-time adaptation on a stream whose shift keeps changing; errors accumulate over time, so methods use averaged teacher models or regular resets.", "test-time-adaptation");
+  G("dynamic mode decomposition", "Fitting the best linear map from each snapshot of a system to the next and reading off its eigenvalues: each one is a pattern that oscillates at one frequency and grows or decays at one rate.", "sindy-dmd");
+  G("Koopman operator", "The operator that advances every function of a system's state by one time step; it is linear even when the system is not, at the price of acting on an infinite-dimensional space.", "sindy-dmd");
+  G("sequentially thresholded least squares|STLSQ", "The fit behind SINDy: least squares on all candidate terms, set the small coefficients to zero, refit the rest, repeat until nothing changes.", "sindy-dmd");
+  G("weak-form SINDy|weak SINDy", "SINDy without derivatives: the equation is multiplied by smooth bump functions and integrated by parts, so the noisy data are integrated instead of differentiated.", "sindy-dmd");
+  G("time-delay embedding|delay embedding|delay coordinates", "Stacking a measurement with its own earlier values into one long vector, so that a few measured variables reveal the hidden state of the system.", "sindy-dmd");
   window.GLOSSARY = out;
 })();

@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SINDy &amp; dynamic mode decomposition</title>
+<link rel="stylesheet" href="../../../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../../../assets/style.css">
+<script defer src="../../../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../../../assets/vendor/katex/auto-render.min.js"></script>
+<script src="../../../assets/topics.js"></script>
+<script src="../../../assets/lib.js"></script>
+<style>.lab .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.lab .two>div{min-width:0}.lab #eq{font-size:15px;line-height:1.7;padding:4px 8px}</style>
+</head>
+<body data-topic="sindy-dmd" data-noterms="library, mode, modes, window, support, rank, DMD, stacking, ensemble, model collapse">
+<div class="layout">
+<article class="lesson">
+<div class="intuition"><b>The intuition</b>
+  <p>You measure a system over time (a predator and a prey population, a swinging pendulum, a flow behind a cylinder) and you want the law behind it: an equation for how fast each quantity changes. Most physical laws are short: a few terms out of the many you could imagine. <b>SINDy</b> (sparse identification of nonlinear dynamics) turns that into a regression. Estimate the rates of change from the data, write down a large <b>library</b> of candidate terms ($1, x, y, x^2, xy, \sin x, \ldots$), and find the <i>few</i> terms whose weighted sum reproduces the rates. Sparsity is the scientific prior: the simplest equation that fits.</p>
+  <p><b>Dynamic mode decomposition</b> (DMD) asks a different question: which rhythms are in the data? It fits the best <i>linear</i> map from one snapshot to the next and reads off its eigenvalues: each one is a frequency with a growth or decay rate, like the notes and their fading in a recorded chord. Linear maps can describe nonlinear systems too, if they act on enough functions of the state (the Koopman view); stacking time-delayed copies of the data provides such functions.</p>
+  <div class="how-title">How it works, step by step</div>
+  <ol class="how">
+    <li><b>Measure:</b> sample the state $x(t)$ at regular times $\Delta t$ (with noise).</li>
+    <li><b>Rates of change:</b> estimate $\dot x$ by finite differences, or avoid derivatives altogether with the weak form: multiply by smooth bump functions and integrate by parts.</li>
+    <li><b>Library:</b> evaluate every candidate term at every sample, one column per term: the matrix $\Theta(X)$.</li>
+    <li><b>Sparse regression:</b> solve $\dot X\approx\Theta(X)\,\Xi$ by least squares, set every coefficient smaller than a threshold $\lambda$ to zero, refit with the remaining terms, repeat.</li>
+    <li><b>Check:</b> read the recovered equations and simulate them from the same start: do they reproduce the data?</li>
+    <li><b>DMD:</b> stack time-delayed snapshots, take an SVD, fit the linear map $x_{t+1}\approx A\,x_t$ in the top $r$ directions; its eigenvalues give frequencies and decay rates.</li>
+  </ol>
+</div>
+<h2>Koopman (1931) → DMD (2009–10) → SINDy (2016) → weak SINDy (2021)</h2>
+<p><r-n n="Bernard Koopman">A researcher</r-n> (1931) showed that any dynamical system, however nonlinear, acts <i>linearly</i> on the space of functions of its state, at the price of that space being infinite-dimensional. <r-n n="Peter Schmid">A researcher</r-n> (2010) introduced dynamic mode decomposition to extract coherent structures from fluid-flow snapshots, and <r-n n="Clarence Rowley, Igor Mezić and colleagues">researchers</r-n> (2009) connected it to the Koopman operator. <r-n n="Steven Brunton, Joshua Proctor and Nathan Kutz">Researchers</r-n> (2016) proposed SINDy: where <a href="../../33-scientific-specialized-ml/symbolic-regression/index.html">symbolic regression</a> searches over all expressions with genetic programming, SINDy fixes a list of candidate terms and makes the search a sparse linear regression, which is fast and works with modest data. <r-n n="Daniel Messenger and David Bortz">Researchers</r-n> (2021) made it robust to noise with weak-form SINDy. Today SINDy and its variants (implicit, PDE, ensemble, weak) are used in fluid dynamics, plasma physics, chemistry, biology and control, often with the PySINDy library; DMD is a standard tool for flows, power grids, video background removal and epidemics.</p>
+<p>This page builds on <a href="../../04-numerical-methods-optimization/ode-solvers/index.html">ODE solvers</a> (to simulate the recovered equations), <a href="../../03-transformations-dimension-reduction/svd/index.html">the SVD</a> and <a href="../../05-statistical-models/regularization/index.html">sparse regression</a>. When the equations are not short, a <a href="../../18-neural-networks/neural-odes/index.html">neural ODE</a> learns the vector field as a network instead; <a href="../../33-scientific-specialized-ml/physics-informed-nn/index.html">physics-informed networks</a> go the other way and use known equations to fit data.</p>
+<h3>The regression</h3>
+$$\dot X\approx\Theta(X)\,\Xi,\qquad \Theta(X)=\big[\,\mathbf 1\ \ X\ \ X^{2}\ \ \cdots\ \ \sin X\ \ \cos X\,\big],\qquad \Xi\ \text{sparse}$$
+<span class="fx"><b>In words:</b> Each row is one time sample; each column of $\Theta$ is one candidate term evaluated along the data; each column of $\Xi$ holds the coefficients of one equation. A Lotka–Volterra system needs 2 of the 10 polynomial terms up to degree 3 per equation. If the right term is not in the library (a pendulum's $\sin\theta$ in a polynomial library), SINDy can only approximate it, usually with many terms.<span class="sym">$X$ — samples of the state (rows = times); $\dot X$ — their time derivatives; $\Theta$ — library matrix; $\Xi$ — coefficient matrix</span></span>
+<h3>Sequentially thresholded least squares</h3>
+$$\xi^{(0)}=\arg\min_\xi\lVert\Theta\xi-\dot x\rVert^2;\qquad S=\{j:|\xi_j|\ge\lambda\},\quad \xi_{S}\leftarrow\arg\min\lVert\Theta_S\,\xi_S-\dot x\rVert^2,\ \ \xi_{\bar S}=0;\quad\text{repeat}$$
+<span class="fx"><b>In words:</b> Fit all terms, throw away those with small coefficients, refit with the survivors, and repeat until the set of terms stops changing (usually a few rounds): sequentially thresholded least squares, or STLSQ. It approximates an $L_0$ penalty (count the terms) better than the lasso, which would also shrink the surviving coefficients. The threshold is the one knob: too low and noise terms survive, too high and real terms are cut.<span class="sym">$\dot x$ — one column of $\dot X$; $\lambda$ — threshold; $S$ — the active terms</span></span>
+<h3>Weak form: no derivatives needed</h3>
+$$\int\varphi_k(t)\,\dot x(t)\,dt=-\int\dot\varphi_k(t)\,x(t)\,dt\ \approx\ \sum_j\xi_j\int\varphi_k(t)\,\Theta_j\big(x(t)\big)\,dt$$
+<span class="fx"><b>In words:</b> Differentiating noisy data amplifies the noise: a measurement error $\varepsilon$ becomes an error of about $\varepsilon/\Delta t$ in the derivative. Multiply the equation by a smooth bump $\varphi_k$ that vanishes at both ends of a short window and integrate by parts: the derivative moves onto the known bump, and the integrals average the noise away. Each window gives one row of a new regression with the same unknown $\xi$. The lab slides 200 overlapping windows along the data and uses bumps $(t-a)^4(b-t)^4$.<span class="sym">$\varphi_k$ — test function on window $k$; $\dot\varphi_k$ — its derivative (known exactly)</span></span>
+<h3>Dynamic mode decomposition</h3>
+$$A=X'X^{+},\qquad X=U_r\Sigma_rV_r^{\top},\quad \tilde A=U_r^{\top}X'V_r\Sigma_r^{-1},\qquad \tilde A w=\mu w,\quad \omega=\frac{\ln\mu}{\Delta t}$$
+<span class="fx"><b>In words:</b> Put the snapshots in the columns of $X$ and the same snapshots one step later in $X'$. The best linear map between them is $X'X^{+}$; DMD computes it only in the top $r$ singular directions ($\tilde A$ is $r\times r$). Each eigenvalue $\mu$ of $\tilde A$ is a mode: on the unit circle it oscillates for ever, inside it decays. In continuous time, $\operatorname{Im}\omega$ is the angular frequency and $\operatorname{Re}\omega$ the growth rate. With only 2 or 3 state variables there is too little to fit, so the lab stacks $h$ delayed copies into one long vector (a time-delay embedding; the method is then called Hankel DMD), which approximates eigenvalues of the Koopman operator: a periodic orbit shows its base frequency and its harmonics.<span class="sym">$X, X'$ — snapshot matrices shifted by one step; $r$ — rank; $\mu$ — discrete eigenvalue; $\omega$ — continuous-time eigenvalue</span></span>
+<h2>When to use which, and pitfalls</h2>
+<ul>
+  <li><b>SINDy</b> when you believe the dynamics are a short formula in the variables you measured. You need all the relevant variables (a hidden variable makes every library wrong), a library that contains the right terms, enough excitation (data from one point teach nothing), and well-scaled variables. Always simulate the result: a model can fit derivatives well and still blow up.</li>
+  <li><b>Weak form</b> (or smoothing the data first) whenever there is more than a little noise; finite differences fall apart quickly.</li>
+  <li><b>DMD</b> to find frequencies, decay rates and spatial patterns in high-dimensional data (thousands of sensors or pixels), and to build fast linear predictors. It struggles with strongly nonlinear or chaotic behaviour (the Lorenz system has no clean spectrum) and with noise, which biases the eigenvalues towards decay.</li>
+</ul>
+<p><b>About the data.</b> All three systems are simulated with a fine 4th-order Runge–Kutta step and sampled every $\Delta t$; noise is Gaussian with a standard deviation equal to the chosen percentage of each variable's spread. Lotka–Volterra: $\dot x=\tfrac23x-\tfrac43xy$, $\dot y=xy-y$ from (1.2, 1.2), 30 time units. Pendulum: $\dot\theta=\omega$, $\dot\omega=-4\sin\theta-0.2\,\omega$ from $\theta=2.5$ rad, 20 time units. Lorenz: $\sigma=10$, $\rho=28$, $\beta=8/3$ from (−8, 8, 27), 20 time units. The threshold resets to a sensible value when you switch systems (0.1, 0.1, 0.2). Weak-form windows are 2, 1 and 0.3 time units long. DMD stacks 30 delayed copies of all variables, spread over 8, 3 and 1 time units. The readout "tracks the data until" is the first time the simulated model is more than 20% of a variable's spread away from the noise-free truth.</p>
+<div class="callout try"><b>Try this</b>
+  <ul>
+    <li><b>The default</b> (Lotka–Volterra, 1% noise, $\Delta t$ 0.02, polynomials up to degree 3, $\lambda$ 0.1): of 20 candidate coefficients SINDy keeps exactly the 4 true ones, $\dot x=0.666x-1.33xy$ and $\dot y=-1.00y+1.00xy$ (true $\tfrac23$, $-\tfrac43$, $-1$, $1$), and the simulated model follows the data for all 30 time units. <i>New noise draw</i> repeats the experiment with fresh noise: over 20 draws this setting finds exactly the true terms 15 times.</li>
+    <li><b>Noise.</b> At 5% noise finite differences let 15 wrong terms in and lose a true one, yet the model still tracks the data until t ≈ 23.7: fitting the data is not the same as finding the law. Tick <i>weak form</i>: the 4 true terms come back with 0.1% error. Over 20 noise draws the weak form gets exactly the right model 11 times, finite differences once. With polynomials up to degree 2 the weak form is right on all 20: on a single closed orbit the cubic terms are nearly redundant, so a library bigger than needed costs robustness.</li>
+    <li><b>Threshold.</b> At 1% noise $\lambda$ up to 0.5 still gives the right model; $\lambda$ 1 cuts terms of size about 1, only 2 of 4 survive and the model leaves the data at once (t = 0.12). At 5% noise without the weak form no threshold works: 0.2 leaves 5 extras and loses a term, 0.5 keeps only 2 terms.</li>
+    <li><b>Sampling.</b> At 1% noise, $\Delta t$ 0.005 lets 7 extra terms in on the first draw, while $\Delta t$ from 0.01 to 0.1 is clean; over 20 draws $\Delta t$ 0.005 is exact 11 times against 15 at 0.02. The derivative error grows like noise$/\Delta t$, so finer sampling can be worse. The weak form at $\Delta t$ 0.005 is exact on 18 of 20 draws.</li>
+    <li><b>Library.</b> Switch to the pendulum: $\sin\theta$ is not among the polynomials, so SINDy builds a stand-in, $\dot\omega=-3.84\theta-0.202\omega+0.484\theta^3$ (the Taylor series of $-4\sin\theta$ starts $-4\theta+0.667\theta^3$; the fit is tuned to large swings). With degree 2 the stand-in fails at once (t = 0.14). Choose <i>degree 3 + sin, cos</i>: exactly the 3 true terms, 0.1% error, on all 20 noise draws. Back on Lotka–Volterra the same rich library keeps 24 extra terms with absurd coefficients and still simulates well: over this range sine and cosine are almost polynomials, so the regression cannot tell them apart.</li>
+    <li><b>Chaos.</b> On the Lorenz system finite differences give the 7 true terms plus 1 extra (2.4% error) and the weak form exactly the 7 (0.1%); over 20 draws they are exact 17 and 19 times. Even so the simulation leaves the data after about 3.3 time units, and on no draw does it last the whole run: in a chaotic system tiny coefficient errors grow exponentially. $\lambda$ 1 cuts the terms of size 1 ($-y$, $-xz$, $xy$), the refit loses $-\tfrac83 z$ as well and the model collapses to $\dot z=0$.</li>
+    <li><b>DMD on an oscillation.</b> Lotka–Volterra at rank 7: eigenvalues at 0.757, 1.514 and 2.276, exactly $\omega_0$, $2\omega_0$ and $3\omega_0$ of the orbit (period 8.29), with growth rates of about 0: a nonlinear oscillation written as a linear system on delay coordinates. Rank 2 finds only $\omega_0$ (0.758). At 10% noise $\omega_0$ barely moves ($-0.025\pm0.756i$) but the harmonics are dragged towards decay ($-0.195$ at $2\omega_0$, $-1.36$ at $3\omega_0$).</li>
+    <li><b>DMD elsewhere.</b> Pendulum: the least-damped mode $-0.061\pm1.924i$ is close to the linearised $-0.1\pm1.997i$; the swing starts at 2.5 rad, where it is slower, and DMD spends a second, faster-decaying mode ($-0.36\pm1.57i$ at rank 7) on that drift. Lorenz: as $r$ goes from 5 to 11 only a mode near 8.3–8.7 (the spiral around one lobe, period about 0.75) stays put; the others wander, because there is no clean spectrum.</li>
+  </ul>
+</div>
+<div class="refs">References: <r-n n="B. O. Koopman">a researcher</r-n>, "Hamiltonian systems and transformation in Hilbert space", <i>PNAS</i> 17 (1931); <r-n n="C. W. Rowley, I. Mezić, S. Bagheri, P. Schlatter & D. S. Henningson">researchers</r-n>, "Spectral analysis of nonlinear flows", <i>Journal of Fluid Mechanics</i> 641 (2009); <r-n n="P. J. Schmid">a researcher</r-n>, "Dynamic mode decomposition of numerical and experimental data", <i>Journal of Fluid Mechanics</i> 656 (2010); <r-n n="J. H. Tu, C. W. Rowley, D. M. Luchtenburg, S. L. Brunton & J. N. Kutz">researchers</r-n>, "On dynamic mode decomposition: theory and applications", <i>Journal of Computational Dynamics</i> 1 (2014); <r-n n="S. L. Brunton, J. L. Proctor & J. N. Kutz">researchers</r-n>, <a class="paper" href="https://doi.org/10.1073/pnas.1517384113" target="_blank" rel="noopener">"Discovering governing equations from data by sparse identification of nonlinear dynamical systems"</a>, <i>PNAS</i> 113 (2016); <r-n n="H. Arbabi & I. Mezić">researchers</r-n>, "Ergodic theory, dynamic mode decomposition, and computation of spectral properties of the Koopman operator", <i>SIAM Journal on Applied Dynamical Systems</i> 16 (2017); <r-n n="D. A. Messenger & D. M. Bortz">researchers</r-n>, "Weak SINDy: Galerkin-based data-driven model selection", <i>Multiscale Modeling &amp; Simulation</i> 19 (2021); <r-n n="S. L. Brunton & J. N. Kutz">researchers</r-n>, <i>Data-Driven Science and Engineering</i>, 2nd ed. (Cambridge University Press, 2022).</div>
+</article>
+<aside class="lab">
+  <div class="viz"><canvas id="c"></canvas><div id="leg"></div></div>
+  <div id="eq"></div>
+  <div class="viz"><div class="two"><div><canvas id="c2"></canvas></div><div><canvas id="c3"></canvas></div></div><div id="leg2"></div></div>
+  <div class="controls" id="ctl"></div>
+  <div id="ro"></div>
+</aside>
+</div>
+<script>
+const SYS = {
+  lv: { name: "Lotka–Volterra (predator–prey)", vars: ["x", "y"], x0: [1.2, 1.2], T: 30, win: 2, lam: 0.1, span: 8, ftop: 4,
+    f: ([x, y]) => [(2 / 3) * x - (4 / 3) * x * y, x * y - y], truth: [{ x: 2 / 3, xy: -4 / 3 }, { y: -1, xy: 1 }] },
+  pend: { name: "damped pendulum", vars: ["θ", "ω"], x0: [2.5, 0], T: 20, win: 1, lam: 0.1, span: 3, ftop: 6,
+    f: ([t, w]) => [w, -4 * Math.sin(t) - 0.2 * w], truth: [{ "ω": 1 }, { "sin θ": -4, "ω": -0.2 }] },
+  lorenz: { name: "Lorenz system (chaotic)", vars: ["x", "y", "z"], x0: [-8, 8, 27], T: 20, win: 0.3, lam: 0.2, span: 1, ftop: 12,
+    f: ([x, y, z]) => [10 * (y - x), x * (28 - z) - y, x * y - (8 / 3) * z], truth: [{ x: -10, y: 10 }, { x: 28, y: -1, xz: -1 }, { xy: 1, z: -8 / 3 }] },
+};
+const DTS = [0.005, 0.01, 0.02, 0.05, 0.1], NOISE = [0, 0.001, 0.01, 0.02, 0.05, 0.1], LAMS = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2], DELAYS = 30;
+let PW = 4, DRAW = 0, D = null, FIT = null, SIM = null, DMD = null;
+const ui = L.controls("#ctl", {
+  sys: { type: "select", label: "system", options: Object.fromEntries(Object.entries(SYS).map(([k, s]) => [k, s.name])), value: "lv" },
+  noise: { label: "noise (% of each variable's spread)", min: 0, max: NOISE.length - 1, step: 1, value: 2, fmt: (v) => +(100 * NOISE[v]).toFixed(1) + "%" },
+  dti: { label: "sampling interval Δt", min: 0, max: DTS.length - 1, step: 1, value: 2, fmt: (v) => DTS[v] },
+  lib: { type: "select", label: "library", options: { p2: "polynomials up to degree 2", p3: "polynomials up to degree 3", p3t: "degree 3 + sin, cos" }, value: "p3" },
+  li: { label: "threshold λ", min: 0, max: LAMS.length - 1, step: 1, value: 3, fmt: (v) => LAMS[v] },
+  weak: { type: "check", label: "weak form (integrate instead of differentiate)", value: false },
+  r: { label: "DMD rank r", min: 1, max: 16, step: 1, value: 7 },
+  btns: { type: "buttons", items: [{ label: "New noise draw", onClick: () => { DRAW++; init(); draw(); } }, { label: "First draw", onClick: () => { DRAW = 0; init(); draw(); } }] },
+}, (key) => { if (key === "sys") ui.set("li", LAMS.indexOf(SYS[ui.v.sys].lam), false); init(); draw(); });
+
+// ---- simulation ----
+function rk4(f, x, h) { const a = f(x), b = f(x.map((v, i) => v + (h / 2) * a[i])), c = f(x.map((v, i) => v + (h / 2) * b[i])), d = f(x.map((v, i) => v + h * c[i])); return x.map((v, i) => v + (h / 6) * (a[i] + 2 * b[i] + 2 * c[i] + d[i])); }
+function simulate(f, x0, T, dt, sub) { const h = dt / sub, out = [x0.slice()]; let x = x0.slice();
+  for (let k = 1; k * dt <= T + 1e-9; k++) { for (let s = 0; s < sub; s++) x = rk4(f, x, h); if (!x.every((v) => Math.abs(v) < 1e4)) { out.diverged = k * dt; break; } out.push(x.slice()); } return out; }
+// ---- library of candidate terms ----
+function library(names, kind) {
+  const d = names.length, terms = [{ name: "1", tex: "1", f: () => 1, pow: names.map(() => 0) }], deg = kind === "p2" ? 2 : 3;
+  const rec = (start, pow, left) => { for (let i = start; i < d; i++) { const p = pow.slice(); p[i]++; const nm = p.map((e, k) => (e ? names[k] + (e > 1 ? "²³"[e - 2] : "") : "")).join("");
+    terms.push({ name: nm, tex: p.map((e, k) => (e ? (names[k] === "θ" ? "\\theta" : names[k] === "ω" ? "\\omega" : names[k]) + (e > 1 ? `^${e}` : "") : "")).join(" "), f: (x) => p.reduce((s, e, k) => s * Math.pow(x[k], e), 1), pow: p, deg: L.sum(p) }); if (left > 1) rec(i, p, left - 1); } };
+  rec(0, names.map(() => 0), deg); terms.sort((a, b) => (a.deg || 0) - (b.deg || 0));
+  if (kind === "p3t") names.forEach((nm, k) => { const tx = nm === "θ" ? "\\theta" : nm === "ω" ? "\\omega" : nm;
+    terms.push({ name: `sin ${nm}`, tex: `\\sin ${tx}`, f: (x) => Math.sin(x[k]) }, { name: `cos ${nm}`, tex: `\\cos ${tx}`, f: (x) => Math.cos(x[k]) }); });
+  return terms;
+}
+// ---- least squares with column scaling, and sequentially thresholded least squares ----
+function lstsq(Th, y, cols) {   // Householder QR on scaled columns (normal equations lose too much precision here)
+  const p = cols.length, n = Th.length; if (!p) return [];
+  const sc = cols.map((j) => Math.sqrt(L.mean(Th.map((r) => r[j] * r[j]))) || 1);
+  const A = Th.map((r) => cols.map((j, i) => r[j] / sc[i])), b = y.slice();
+  for (let k = 0; k < p; k++) {
+    let nr = 0; for (let i = k; i < n; i++) nr += A[i][k] * A[i][k]; nr = Math.sqrt(nr); if (!nr) continue;
+    const alpha = A[k][k] > 0 ? -nr : nr, v = []; for (let i = k; i < n; i++) v.push(A[i][k]); v[0] -= alpha;
+    const vv = L.sum(v.map((t) => t * t)); if (!vv) continue;
+    for (let j = k; j < p; j++) { let t = 0; for (let i = k; i < n; i++) t += v[i - k] * A[i][j]; t *= 2 / vv; for (let i = k; i < n; i++) A[i][j] -= t * v[i - k]; }
+    let t = 0; for (let i = k; i < n; i++) t += v[i - k] * b[i]; t *= 2 / vv; for (let i = k; i < n; i++) b[i] -= t * v[i - k];
+  }
+  const big = Math.max(...L.range(p).map((k) => Math.abs(A[k][k]))), c = new Array(p).fill(0);
+  for (let k = p - 1; k >= 0; k--) { if (Math.abs(A[k][k]) < 1e-12 * big) continue; let t = b[k]; for (let j = k + 1; j < p; j++) t -= A[k][j] * c[j]; c[k] = t / A[k][k]; }
+  return c.map((v, i) => v / sc[i]);
+}
+function stlsq(Th, y, lam, keepHist = false) {
+  const p = Th[0].length; let act = L.range(p), xi = new Array(p).fill(0); const hist = [];
+  for (let it = 0; it < 10; it++) {
+    const c = lstsq(Th, y, act); xi = new Array(p).fill(0); act.forEach((j, i) => (xi[j] = c[i])); if (keepHist) hist.push(xi.slice());
+    const nact = act.filter((j) => Math.abs(xi[j]) >= lam); if (nact.length === act.length) break; act = nact;
+  }
+  if (keepHist) { const last = new Array(p).fill(0); act.forEach((j) => (last[j] = xi[j])); hist.push(last); }
+  act.forEach(() => 0); const out = new Array(p).fill(0); act.forEach((j) => (out[j] = xi[j]));
+  return { xi: out, hist };
+}
+// ---- rows of the regression: finite differences or weak form ----
+function regressionRows(X, dt, terms, weak, win) {
+  const M = X.length, d = X[0].length;
+  if (!weak) {   // central differences (one-sided at the ends)
+    const dX = X.map((_, t) => X[0].map((_, k) => t === 0 ? (X[1][k] - X[0][k]) / dt : t === M - 1 ? (X[M - 1][k] - X[M - 2][k]) / dt : (X[t + 1][k] - X[t - 1][k]) / (2 * dt)));
+    return { Th: X.map((x) => terms.map((tm) => tm.f(x))), Y: L.range(d).map((k) => dX.map((r) => r[k])) };
+  }
+  const H = Math.max(6, Math.round(win / dt)), K = Math.min(200, M - H), Th = [], Y = L.range(d).map(() => []);
+  const TX = X.map((x) => terms.map((tm) => tm.f(x)));
+  for (let w = 0; w < K; w++) {
+    const a = Math.round((w * (M - 1 - H)) / Math.max(1, K - 1)), wt = (i) => (i === 0 || i === H ? 0.5 : 1) * dt;   // trapezoid weights
+    const phi = (i) => { const s = i / H; return Math.pow(s * (1 - s), PW); }, dphi = (i) => { const s = i / H; return (PW * Math.pow(s * (1 - s), PW - 1) * (1 - 2 * s)) / (H * dt); };
+    const row = terms.map(() => 0); for (let i = 0; i <= H; i++) { const ph = phi(i) * wt(i); TX[a + i].forEach((v, j) => (row[j] += ph * v)); }
+    Th.push(row); for (let k = 0; k < d; k++) { let s = 0; for (let i = 0; i <= H; i++) s -= dphi(i) * wt(i) * X[a + i][k]; Y[k].push(s); }
+  }
+  return { Th, Y };
+}
+// ---- eigenvalues of a small real matrix: complex shifted QR (Wilkinson shifts, deflation) ----
+function eigvals(A0) {
+  const C = (re, im = 0) => ({ re, im }), add = (a, b) => C(a.re + b.re, a.im + b.im), sub = (a, b) => C(a.re - b.re, a.im - b.im);
+  const mul = (a, b) => C(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re), cj = (a) => C(a.re, -a.im), ab = (a) => Math.hypot(a.re, a.im);
+  const dv = (a, b) => { const q = b.re * b.re + b.im * b.im; return C((a.re * b.re + a.im * b.im) / q, (a.im * b.re - a.re * b.im) / q); };
+  const csqrt = (a) => { const r = ab(a), re = Math.sqrt(Math.max(0, (r + a.re) / 2)), im = Math.sign(a.im || 1) * Math.sqrt(Math.max(0, (r - a.re) / 2)); return C(re, im); };
+  let H = A0.map((row) => row.map((v) => C(v))), m = H.length; const out = [];
+  while (m > 0) {
+    if (m === 1) { out.push(H[0][0]); break; }
+    let it = 0;
+    for (; it < 400; it++) {
+      const off = Math.max(...L.range(m - 1).map((j) => ab(H[m - 1][j]))), scale = ab(H[m - 1][m - 1]) + ab(H[m - 2][m - 2]) + 1e-300;
+      if (off < 1e-13 * scale) break;
+      const a = H[m - 2][m - 2], b = H[m - 2][m - 1], c = H[m - 1][m - 2], d = H[m - 1][m - 1];
+      const half = mul(C(0.5), sub(a, d)), disc = csqrt(add(mul(half, half), mul(b, c))), l1 = add(mul(C(0.5), add(a, d)), disc), l2 = sub(mul(C(0.5), add(a, d)), disc);
+      let mu = ab(sub(l1, d)) < ab(sub(l2, d)) ? l1 : l2; if (it % 40 === 39) mu = add(mu, C(1e-3 * scale, 1e-3 * scale));
+      const S = L.range(m).map((i) => L.range(m).map((j) => (i === j ? sub(H[i][j], mu) : H[i][j])));
+      const Q = [], R = L.range(m).map(() => L.range(m).map(() => C(0)));   // modified Gram–Schmidt on the columns
+      for (let j = 0; j < m; j++) { let v = S.map((r) => r[j]);
+        for (let i = 0; i < j; i++) { let s = C(0); for (let k = 0; k < m; k++) s = add(s, mul(cj(Q[i][k]), v[k])); R[i][j] = s; v = v.map((x, k) => sub(x, mul(s, Q[i][k]))); }
+        const nv = Math.sqrt(L.sum(v.map((x) => x.re * x.re + x.im * x.im))) || 1e-300; R[j][j] = C(nv); Q.push(v.map((x) => dv(x, C(nv)))); }
+      H = L.range(m).map((i) => L.range(m).map((j) => { let s = C(0); for (let k = 0; k < m; k++) s = add(s, mul(R[i][k], Q[j][k])); return i === j ? add(s, mu) : s; }));   // RQ: Q[j] is column j
+    }
+    out.push(H[m - 1][m - 1]); H = H.slice(0, m - 1).map((row) => row.slice(0, m - 1)); m--;
+  }
+  return out;
+}
+// ---- time-delay DMD ----
+function dmd(X, dt, h, r, span) {
+  const st = Math.max(1, Math.round(span / (h * dt))), M = X.length, d = X[0].length, mean = L.range(d).map((k) => L.mean(X.map((x) => x[k])));
+  const col = (t) => { const v = []; for (let s = 0; s < h; s++) for (let k = 0; k < d; k++) v.push(X[t + s * st][k] - mean[k]); return v; };
+  const N = M - (h - 1) * st - 1, Z = L.range(N + 1).map(col), n = h * d, G = L.zeros(n, n);
+  for (let t = 0; t < N; t++) { const z = Z[t]; for (let i = 0; i < n; i++) { const zi = z[i]; if (zi) for (let j = i; j < n; j++) G[i][j] += zi * z[j]; } }
+  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) G[i][j] = G[j][i];
+  const E = L.eigSym(G), idx = L.range(n).sort((a, b) => E.values[b] - E.values[a]), rr = Math.min(r, n), Ur = idx.slice(0, rr).map((k) => L.range(n).map((i) => E.vectors[i][k])), s2 = idx.slice(0, rr).map((k) => Math.max(1e-300, E.values[k]));
+  // Ã = Urᵀ X' Xᵀ Ur Σ⁻², with X = columns 0..N−1 and X' = columns 1..N
+  const P = Z.map((z) => Ur.map((u) => L.dot(u, z))), At = L.zeros(rr, rr);
+  for (let t = 0; t < N; t++) for (let i = 0; i < rr; i++) for (let j = 0; j < rr; j++) At[i][j] += P[t + 1][i] * P[t][j];
+  for (let i = 0; i < rr; i++) for (let j = 0; j < rr; j++) At[i][j] /= s2[j];
+  const mu = eigvals(At), sv = idx.map((k) => Math.sqrt(Math.max(0, E.values[k])));
+  return { mu, om: mu.map((z) => ({ re: Math.log(Math.hypot(z.re, z.im)) / dt, im: Math.atan2(z.im, z.re) / dt })), sv };
+}
+function basePeriod(xs, dt) {   // mean time between upward crossings of the mean (first variable)
+  const v = xs.map((x) => x[0]), m = L.mean(v), up = []; for (let t = 1; t < v.length; t++) if (v[t - 1] < m && v[t] >= m) up.push(t * dt);
+  return up.length > 2 ? (up[up.length - 1] - up[0]) / (up.length - 1) : NaN;
+}
+function init() {
+  const S = SYS[ui.v.sys], dt = DTS[ui.v.dti], sub = Math.max(1, Math.round(dt / 0.001)), R = L.Random(2016 + Object.keys(SYS).indexOf(ui.v.sys) + 1000 * DRAW);
+  const truth = simulate(S.f, S.x0, S.T, dt, sub), d = S.vars.length, spread = L.range(d).map((k) => L.std(truth.map((x) => x[k])));
+  const X = truth.map((x) => x.map((v, k) => v + NOISE[ui.v.noise] * spread[k] * R.n()));
+  const terms = library(S.vars, ui.v.lib), rows = regressionRows(X, dt, terms, ui.v.weak, S.win), lam = LAMS[ui.v.li];
+  const fits = rows.Y.map((y) => stlsq(rows.Th, y, lam));
+  D = { S, dt, truth, X, terms, spread }; FIT = { xi: fits.map((f) => f.xi), lam };
+  const model = (x) => FIT.xi.map((xi) => xi.reduce((s, c, j) => (c ? s + c * terms[j].f(x) : s), 0));
+  SIM = simulate(model, S.x0, S.T, dt, Math.max(2, Math.round(dt / 0.002)));
+  FIT.track = null; for (let i = 0; i < truth.length; i++) { const x = SIM[i]; if (!x || x.some((v, k) => Math.abs(v - truth[i][k]) > 0.2 * spread[k])) { FIT.track = i * dt; break; } }
+  DMD = dmd(X, dt, DELAYS, ui.v.r, S.span); DMD.period = basePeriod(truth, dt);
+}
+// ---- scoring against the true equations ----
+function score() {
+  const T = D.S.truth; let tp = 0, fp = 0, fn = 0, num = 0, den = 0, missing = [];
+  T.forEach((tr, k) => { const names = D.terms.map((t) => t.name);
+    Object.keys(tr).forEach((nm) => { if (!names.includes(nm)) missing.push(nm); });
+    D.terms.forEach((t, j) => { const c = FIT.xi[k][j], tv = tr[t.name] || 0; if (c && tv) tp++; else if (c) fp++; else if (tv) fn++; num += (c - tv) ** 2; den += tv * tv; }); });
+  return { tp, fp, fn, rel: Math.sqrt(num / den), missing: [...new Set(missing)] };
+}
+const P1 = new L.Plot("#c", { height: 210, xlim: [0, 1], ylim: [0, 1], pad: { l: 50, b: 32, t: 10 } });
+const P2 = new L.Plot("#c2", { height: 230, xlim: [0, 21], ylim: [-6, 0.3], pad: { l: 46, b: 30, t: 22, r: 6 } });
+const P3 = new L.Plot("#c3", { height: 230, xlim: [-1, 0.2], ylim: [-1, 10], pad: { l: 44, b: 30, t: 22, r: 6 } });
+[P1, P2, P3].forEach((P) => (P.ondraw = draw));
+const fmtC = (v) => { const a = Math.abs(v); return a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : a >= 1 ? v.toFixed(2) : v.toFixed(3); };
+function eqTex(k) {
+  const lhs = "\\dot " + ({ "θ": "\\theta", "ω": "\\omega" }[D.S.vars[k]] || D.S.vars[k]);
+  const parts = D.terms.map((t, j) => [FIT.xi[k][j], t.tex]).filter(([c]) => c);
+  if (!parts.length) return lhs + " = 0";
+  return lhs + " = " + parts.map(([c, tx], i) => (i === 0 ? (c < 0 ? "-" : "") : c < 0 ? " - " : " + ") + fmtC(Math.abs(c)) + (tx === "1" ? "" : "\\," + tx)).join("");
+}
+function draw() {
+  if (!D) return;
+  const T = D.S.T, d = D.S.vars.length, ts = D.truth.map((_, i) => i * D.dt), show = d === 3 ? [0, 2] : [0, 1];
+  const all = D.X.flatMap((x) => show.map((k) => x[k])), lo = Math.min(...all), hi = Math.max(...all), pad = 0.1 * (hi - lo);
+  P1.setLimits([0, T], [lo - pad, hi + pad]);
+  P1.clear().axes({ xlabel: "time", ylabel: show.map((k) => D.S.vars[k]).join(", ") });
+  show.forEach((k, c) => { const tone = c ? "s2" : "s1";
+    P1.points(D.X.filter((_, i) => i % Math.max(1, Math.round(D.X.length / 300)) === 0).map((x, i) => [i * Math.max(1, Math.round(D.X.length / 300)) * D.dt, x[k]]), { r: 1.8, color: L.col(tone), alpha: 0.45, ring: false });
+    P1.clip(true); P1.line(SIM.map((_, i) => i * D.dt), SIM.map((x) => L.clamp(x[k], lo - 3 * pad, hi + 3 * pad)), { color: L.col(tone), width: 2.2 }); P1.clip(false); });
+  if (SIM.diverged) P1.text(`model blew up at t = ${SIM.diverged.toFixed(2)}`, T * 0.98, hi, { align: "right", size: 12, color: L.col("s8"), weight: 650 });
+  L.legend("#leg", [{ label: `data ${D.S.vars[show[0]]} (dots), model (line)`, color: L.col("s1"), kind: "line" }, { label: `data ${D.S.vars[show[1]]}, model`, color: L.col("s2"), kind: "line" }]);
+  document.querySelector("#eq").innerHTML = "<b>Recovered:</b><br>" + L.range(d).map((k) => L.tex(eqTex(k), false)).join("<br>");
+  // ---- DMD ----
+  const sv = DMD.sv.slice(0, 20), lg = sv.map((v) => Math.max(-6, Math.log10(v / sv[0])));
+  P2.clear().axes({ xlabel: "singular value k", ylabel: "σₖ / σ₁", yticks: [-6, -4, -2, 0], yfmt: (v) => (v === 0 ? "1" : "1e" + v) });
+  P2.bars(lg.map((_, k) => k + 1), lg, 0.7, { base: -6, colors: lg.map((_, k) => (k < ui.v.r ? L.col("s1") : L.col("neutral"))) });
+  P2.text("Hankel singular values (kept: blue)", P2.pl + 2, 11, { px: true, align: "left", size: 11, weight: 600 });
+  const w0 = (2 * Math.PI) / DMD.period, ftop = D.S.ftop, up = DMD.om.filter((o) => o.im >= -1e-9);
+  P3.setLimits([-1.5, 0.25], [0, ftop]);
+  P3.clear().axes({ xlabel: "growth rate Re ω", ylabel: "frequency Im ω" });
+  if (ui.v.sys === "lv" && isFinite(w0)) for (let h = 1; h * w0 < ftop; h++) { P3.hline(h * w0, { color: L.col("s3"), width: 1, dash: [4, 3] }); P3.text(h === 1 ? "ω₀" : `${h}ω₀`, 0.22, h * w0, { size: 10.5, color: L.col("s3"), align: "right", dy: -7 }); }
+  if (ui.v.sys === "pend") { P3.cross(-0.1, Math.sqrt(3.99), { size: 7, color: L.col("s3") }); P3.text("small swings", -0.1, Math.sqrt(3.99), { size: 10.5, color: L.col("s3"), dy: -14, align: "right" }); }
+  P3.vline(0, { color: L.col("ink2"), width: 1 });
+  const on = up.filter((o) => o.im <= ftop), off = up.length - on.length;
+  P3.points(on.map((o) => [Math.max(-1.45, o.re), o.im]), { r: 4, color: L.col("s1") });
+  P3.text("continuous time ω = ln μ / Δt", P3.pl + 2, 11, { px: true, align: "left", size: 11, weight: 600 });
+  if (off) P3.text(`${off} more above (fast, mostly noise)`, P3.pr - 2, P3.pt + 10, { px: true, align: "right", size: 10.5, color: L.col("ink2") });
+  L.legend("#leg2", [{ label: "DMD eigenvalues (time-delay, rank r; growth rates below −1.5 drawn at the edge)", color: L.col("s1"), kind: "dot" }, ...(ui.v.sys === "lv" ? [{ label: "base frequency ω₀ of the orbit and its harmonics", color: L.col("s3"), kind: "dash" }] : ui.v.sys === "pend" ? [{ label: "eigenvalue of the linearised pendulum", color: L.col("s3"), kind: "dot" }] : [])]);
+  const sc = score(), cx = DMD.om.filter((o) => o.im > 1e-6), top = Math.max(...cx.map((o) => o.re)), osc = cx.filter((o) => o.re > top - 0.02).sort((a, b) => a.im - b.im)[0];
+  L.readout("#ro", {
+    "terms: correct · extra · missed": `${sc.tp} · ${sc.fp} · ${sc.fn}`,
+    "coefficient error (relative)": sc.missing.length ? `– (${sc.missing.join(", ")} not in library)` : L.pct(sc.rel, 1),
+    "model tracks the data until": SIM.diverged ? `blew up at t = ${SIM.diverged.toFixed(2)}` : (FIT.track === null ? `the end (t = ${D.S.T})` : `t = ${FIT.track.toFixed(2)} of ${D.S.T}`),
+    "least-damped DMD mode ω": osc ? `${osc.re.toFixed(3)} ± ${osc.im.toFixed(3)}i` : "none (no complex pair)",
+    "noise draw": DRAW + 1,
+    "reference": ui.v.sys === "lv" ? `ω₀ = ${L.fmt(w0, 3)}` : ui.v.sys === "pend" ? "small swings −0.1 ± 1.997i" : "none (chaotic)",
+  });
+}
+init(); draw();
+// ---- mechanism flow: Lotka–Volterra snapshots, derivatives vs weak form, library, STLSQ iterations, simulation, DMD ----
+(() => {
+  let C = null;
+  const get = () => C || (C = (() => {   // computed on first use (about 40 ms)
+    const S = SYS.lv, dt = 0.05, T = 30, R = L.Random(7), truth = simulate(S.f, S.x0, T, dt, 50), n = truth.length;
+    const sp = [0, 1].map((k) => L.std(truth.map((x) => x[k])));
+    const noisy = (a) => truth.map((x) => x.map((v, k) => v + a * sp[k] * R.n()));
+    const X2 = noisy(0.02), X5 = noisy(0.05), ts = truth.map((_, i) => i * dt);
+    const dTrue = truth.map((x) => S.f(x)[0]);
+    const fd = X5.map((_, t) => (t === 0 || t === n - 1 ? NaN : (X5[t + 1][0] - X5[t - 1][0]) / (2 * dt)));
+    const H = Math.round(2 / dt), wk = [];   // weak form: window of 2 time units, bump (s(1-s))^4
+    for (let a = 0; a + H < n; a += 4) { let num = 0, den = 0; for (let i = 0; i <= H; i++) { const s = i / H, w = i === 0 || i === H ? 0.5 : 1;
+      num -= (4 * Math.pow(s * (1 - s), 3) * (1 - 2 * s)) / (H * dt) * w * X5[a + i][0]; den += Math.pow(s * (1 - s), 4) * w; } wk.push([ts[a + H / 2], num / den]); }
+    const terms = library(S.vars, "p3"), rows = regressionRows(X2, dt, terms, false, S.win), lam = 0.1;
+    const fits = rows.Y.map((y) => stlsq(rows.Th, y, lam, true)), xi = fits.map((f) => f.xi);
+    const model = (x) => xi.map((c) => c.reduce((s, v, j) => (v ? s + v * terms[j].f(x) : s), 0)), sim = simulate(model, S.x0, T, dt, 25);
+    const dm = dmd(X2, dt, DELAYS, 7, S.span), w0 = (2 * Math.PI) / basePeriod(truth, dt);
+    return { dt, T, ts, truth, X2, X5, dTrue, fd, wk, terms, rows, fits, xi, lam, sim, dm, w0, n };
+  })());
+  const AX = (g, x0, y0, w, h, xl, yl, lab) => { g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); if (lab) g.text(x0 + 4, y0 + 8, lab, { size: 11, color: "ink2", align: "left" });
+    return { X: (v) => x0 + ((v - xl[0]) / (xl[1] - xl[0])) * w, Y: (v) => y0 + h - ((L.clamp(v, yl[0], yl[1]) - yl[0]) / (yl[1] - yl[0])) * h }; };
+  const curve = (g, A, xs, ys, o) => g.line(xs.map((x, i) => [A.X(x), A.Y(ys[i])]).filter((p) => isFinite(p[1])), o);
+  const fmt = (v) => (Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(3));
+  const eqStr = (c, k) => { const t = get().terms, parts = t.map((tm, j) => [c[j], tm.name]).filter(([v]) => v);
+    return (k ? "dy/dt = " : "dx/dt = ") + parts.map(([v, nm], i) => (i ? (v < 0 ? " − " : " + ") : v < 0 ? "−" : "") + fmt(Math.abs(v)) + (nm === "1" ? "" : " " + nm)).join(""); };
+  const steps = [
+    { how: 0, title: "Measure the system", dur: 3.5,
+      text: "A predator–prey system (Lotka–Volterra) sampled every 0.05 time units for 30 units: prey $x$ (blue) and predators $y$ (orange), with 2% measurement noise. The true curves are drawn faintly; SINDy only sees the dots.",
+      draw(g, p) { const c = get(), A = AX(g, 50, 18, g.W - 80, g.H - 60, [0, c.T], [0, 2.4], "x, y"); const k = Math.max(2, Math.floor(g.seg(p, 0, 0.8) * c.n));
+        [0, 1].forEach((v) => { curve(g, A, c.ts, c.truth.map((x) => x[v]), { color: v ? "s2" : "s1", lw: 1, alpha: 0.35 });
+          for (let i = 0; i < k; i += 2) g.dot(A.X(c.ts[i]), A.Y(c.X2[i][v]), 2.2, { tone: v ? "s2" : "s1" }); });
+        g.text(A.X(c.T), g.H - 26, "time", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 1, title: "Rates of change: differences vs weak form", dur: 5.5,
+      get text() { const c = get(), e = (a) => Math.sqrt(L.mean(a.map(([t, v]) => (v - c.dTrue[Math.round(t / c.dt)]) ** 2)));
+        const fe = e(c.fd.map((v, i) => [c.ts[i], v]).filter(([, v]) => isFinite(v)));
+        return `With 5% noise, central differences $\\dot x\\approx(x_{t+1}-x_{t-1})/2\\Delta t$ turn small errors into big ones (grey, RMS error ${fe.toFixed(2)} against the true rate in green). The weak form instead integrates against a smooth bump and moves the derivative onto the bump, $-\\int\\dot\\varphi\\,x\\,dt$: its values (blue dots) follow a smoothed true rate.`; },
+      draw(g, p) { const c = get(), A = AX(g, 50, 18, g.W - 80, g.H - 60, [0, c.T], [-2.5, 2.5], "rate of change of x");
+        g.line([[A.X(0), A.Y(0)], [A.X(c.T), A.Y(0)]], { color: "grid" });
+        const k = Math.floor(g.seg(p, 0, 0.45) * c.n); curve(g, A, c.ts.slice(1, Math.max(2, k)), c.fd.slice(1, Math.max(2, k)), { color: "ink2", lw: 1, alpha: 0.6 });
+        curve(g, A, c.ts, c.dTrue, { color: "s3", lw: 2.2 });
+        const m = Math.floor(g.seg(p, 0.5, 0.95) * c.wk.length); c.wk.slice(0, m).forEach(([t, v]) => g.dot(A.X(t), A.Y(v), 3, { tone: "s1" }));
+        if (m > 0 && m < c.wk.length) { const t = c.wk[m][0], b = L.linspace(-1, 1, 31); g.line(b.map((s) => [A.X(t + s), A.Y(-2.5 + 1.6 * Math.pow(1 - s * s, 4))]), { color: "s1", lw: 1.6 }); }
+        g.text(A.X(c.T), g.H - 26, "time", { size: 11, color: "ink2", align: "right" }); } },
+    { how: 2, title: "The library matrix Θ", dur: 4,
+      text: "Every candidate term is evaluated at every sample: one column each for $1, x, y, x^2, xy, y^2$ and the four cubic terms. The first 12 samples are shown (colour = value). The regression asks which few columns, weighted, add up to the column of rates $\\dot x$ on the right.",
+      draw(g, p) { const c = get(), M = c.rows.Th.slice(0, 12), names = c.terms.map((t) => t.name), w = Math.min(g.W - 200, 520), x0 = 60, y0 = 34, h = g.H - 80;
+        const Mn = M.map((r) => r.map((v, j) => v / Math.max(...M.map((q) => Math.abs(q[j]))))), q = Math.ceil(g.seg(p, 0, 0.8) * names.length);
+        g.matrix(x0, y0, w, h, Mn.map((r) => r.map((v, j) => (j < q ? v : 0))), { lo: 0, hi: 1, tone: "s1" });
+        names.forEach((nm, j) => g.text(x0 + (j + 0.5) * (w / names.length), y0 - 10, nm, { size: 11, mono: true, alpha: j < q ? 1 : 0.35 }));
+        const yd = c.rows.Y[0].slice(0, 12), mx = Math.max(...yd.map(Math.abs)), xd = x0 + w + 40;
+        g.matrix(xd, y0, 44, h, yd.map((v) => [v / mx]), { lo: -1, hi: 1, diverge: true });
+        g.text(xd + 22, y0 - 10, "ẋ", { size: 12, bold: true }); g.text(x0 + w + 20, y0 + h / 2, "≈", { size: 16, bold: true });
+        g.text(x0 - 8, y0 + h + 16, "rows = time samples", { size: 11, color: "ink2", align: "left" }); } },
+    { how: 3, title: "Sequentially thresholded least squares", dur: 6,
+      get text() { const c = get(), H = c.fits[0].hist, nz = (v) => v.filter((x) => x).length;
+        return `Least squares on all ${c.terms.length} terms gives the bars of the first round: every coefficient is non-zero. Coefficients smaller than $\\lambda=${c.lam}$ (dashed lines) are set to zero and the rest are refitted; ${H.length - 1} round${H.length > 2 ? "s" : ""} later ${nz(H[H.length - 1])} terms are left for $\\dot x$, with values ${eqStr(c.xi[0], 0).replace("dx/dt = ", "")}.`; },
+      draw(g, p) { const c = get(), H = c.fits[0].hist, it = Math.min(H.length - 1, Math.floor(g.seg(p, 0, 0.9) * H.length)), cur = H[it], names = c.terms.map((t) => t.name);
+        const x0 = 50, w = g.W - 80, y0 = 30, h = g.H - 80, mx = 1.6, Y = (v) => y0 + h / 2 - (L.clamp(v, -mx, mx) / mx) * (h / 2), bw = w / names.length;
+        g.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" });
+        [c.lam, -c.lam].forEach((l) => g.line([[x0, Y(l)], [x0 + w, Y(l)]], { color: "s8", dash: [5, 4] }));
+        cur.forEach((v, j) => { if (!v) { g.text(x0 + (j + 0.5) * bw, Y(0) - 8, "0", { size: 10.5, color: "ink2" }); return; }
+          const big = Math.abs(v) >= c.lam, top = Math.min(Y(v), Y(0)), hh = Math.max(2, Math.abs(Y(v) - Y(0)));
+          g.box(x0 + j * bw + bw * 0.18, top, bw * 0.64, hh, { tone: big ? "s1" : "s8", alpha: big ? 1 : 0.6 });
+          g.text(x0 + (j + 0.5) * bw, v > 0 ? top - 8 : top + hh + 9, fmt(v), { size: 10.5, mono: true }); });
+        names.forEach((nm, j) => g.text(x0 + (j + 0.5) * bw, y0 + h + 14, nm, { size: 11, mono: true }));
+        g.text(x0, 14, `coefficients of ẋ, round ${it + 1} of ${H.length}`, { size: 12, bold: true, align: "left" });
+        g.text(x0 + w, 14, "red: below λ, removed next", { size: 11, color: "s8", align: "right" }); } },
+    { how: 4, title: "Check: simulate the recovered model", dur: 4.5,
+      get text() { const c = get(); return `The recovered equations, ${eqStr(c.xi[0], 0)} and ${eqStr(c.xi[1], 1)} (true $\\tfrac23x-\\tfrac43xy$ and $xy-y$), are integrated from the same starting point. The lines lie on the noisy data for all 30 time units: the model reproduces the dynamics, not just the slopes.`; },
+      draw(g, p) { const c = get(), A = AX(g, 50, 40, g.W - 80, g.H - 82, [0, c.T], [0, 2.4], ""); const k = Math.max(2, Math.floor(g.seg(p, 0.1, 0.9) * c.sim.length));
+        [0, 1].forEach((v) => { for (let i = 0; i < c.n; i += 3) g.dot(A.X(c.ts[i]), A.Y(c.X2[i][v]), 1.8, { tone: v ? "s2" : "s1", alpha: 0.4 });
+          curve(g, A, c.ts.slice(0, k), c.sim.slice(0, k).map((x) => x[v]), { color: v ? "s2" : "s1", lw: 2.4 }); });
+        g.text(50, 14, eqStr(c.xi[0], 0), { size: 11.5, mono: true, align: "left", color: "s1" }); g.text(50, 30, eqStr(c.xi[1], 1), { size: 11.5, mono: true, align: "left", color: "s2" }); } },
+    { how: 5, title: "DMD: a linear model on delay coordinates", dur: 5.5,
+      get text() { const c = get(), om = c.dm.om.filter((o) => o.im > 0.05).sort((a, b) => a.im - b.im);
+        return `Stack 30 delayed copies of $(x, y)$ into tall snapshots, take the SVD and keep the top $r=7$ directions (left, blue). The best linear step map in those directions has eigenvalues $\\mu$; $\\omega=\\ln\\mu/\\Delta t$ puts them at frequencies ${om.map((o) => o.im.toFixed(3)).join(", ")} with growth rates near 0: the orbit's base frequency $\\omega_0=${c.w0.toFixed(3)}$ and its harmonics.`; },
+      draw(g, p) { const c = get(), sv = c.dm.sv.slice(0, 14), lg = sv.map((v) => Math.max(-4, Math.log10(v / sv[0]))), wl = Math.min(300, g.W * 0.42), x0 = 40, y0 = 26, h = g.H - 70;
+        const q = Math.ceil(g.seg(p, 0, 0.4) * sv.length), bw = wl / sv.length;
+        lg.slice(0, q).forEach((v, k) => { const hh = ((v + 4) / 4) * h; g.box(x0 + k * bw + 2, y0 + h - hh, bw - 4, hh, { tone: k < 7 ? "s1" : null, alpha: k < 7 ? 1 : 0.5 }); });
+        g.line([[x0, y0 + h], [x0 + wl, y0 + h]], { color: "axis" }); g.text(x0, 12, "singular values (log scale)", { size: 11.5, bold: true, align: "left" });
+        const x1 = x0 + wl + 70, w1 = g.W - x1 - 30, ft = 4, B = { X: (v) => x1 + ((v + 0.6) / 0.8) * w1, Y: (v) => y0 + h - (v / ft) * h };
+        g.line([[B.X(0), y0], [B.X(0), y0 + h]], { color: "ink2" }); g.line([[x1, y0 + h], [x1 + w1, y0 + h]], { color: "axis" });
+        g.text(x1, 12, "eigenvalues ω (growth rate →, frequency ↑)", { size: 11.5, bold: true, align: "left" });
+        for (let m = 1; m * c.w0 < ft; m++) { g.line([[x1, B.Y(m * c.w0)], [x1 + w1, B.Y(m * c.w0)]], { color: "s3", dash: [4, 3] }); g.text(x1 - 6, B.Y(m * c.w0), m === 1 ? "ω₀" : `${m}ω₀`, { size: 10.5, color: "s3", align: "right" }); }
+        const om = c.dm.om.filter((o) => o.im >= -1e-9), a = g.seg(p, 0.45, 0.95);
+        om.forEach((o, i) => { if (i / om.length < a) g.dot(B.X(L.clamp(o.re, -0.6, 0.2)), B.Y(Math.min(o.im, ft)), 5, { tone: "s1" }); });
+        g.text(B.X(0) + 4, y0 + h + 14, "0", { size: 10.5, color: "ink2", align: "left" }); } },
+  ];
+  L.flow({ title: "Watch SINDy and DMD work: snapshots, derivatives, library, thresholding, simulation, modes", steps, height: (w) => Math.max(300, Math.min(360, w * 0.52)) });
+})();
+</script>
+</body></html>
