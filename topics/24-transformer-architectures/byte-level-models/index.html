@@ -94,5 +94,60 @@ function draw() {
   L.readout("#ro", { "bytes": n, "patches": cuts.length, "bytes per patch": (n / cuts.length).toFixed(1), "bytes per BPE token": (n / tok.length).toFixed(1), "average entropy": L.mean(H).toFixed(2) + " bits" });
 }
 compute(); draw();
+// ---- mechanism flow: bytes, entropy from the lab's n-gram model, entropy cuts, patch encoder, big model, decoder (reuses bytesOf, predict, bpe, glyph, tint) ----
+(() => {
+  const S = "Marguerite Delacroix climbed the stairs. Nobody knew that whales whistle.", B = bytesOf(S), n = B.length, TH = 2;
+  const Hs = B.map((_, i) => { const p = predict(B, i, N); let h = 0; for (const q of p) if (q > 0) h -= q * Math.log2(q); return h; });
+  const C = [0]; for (let i = 1; i < n; i++) if (Hs[i] > TH) C.push(i); const P = C.map((s, q) => B.slice(s, C[q + 1] ?? n)), np = P.length, pid = B.map((_, i) => C.filter((c) => c <= i).length - 1);
+  const ntok = bpe(S).length, txt = (bs) => new TextDecoder().decode(new Uint8Array(bs)), f1 = (v) => L.fmt(v, 1);
+  const PER = 25, geo = (g) => { const cw = (g.W - 52) / PER, rh = Math.min(96, (g.H - 30) / Math.ceil(n / PER)); return { cw, rh, at: (i) => [44 + (i % PER) * cw, 14 + Math.floor(i / PER) * rh] }; };
+  function grid(g, { hex = 0, bars = 0, cut = 0, upto = n, thr = 0 } = {}) {
+    const { cw, rh, at } = geo(g), bh = rh - 44, sc = bh / 8;
+    for (let r = 0; r < Math.ceil(n / PER); r++) { const y0 = 14 + r * rh + bh; if (bars > 0) { g.text(40, y0 - 8 * sc, "8", { size: 10, color: "ink2", align: "right" }); g.text(40, y0, "0", { size: 10, color: "ink2", align: "right" }); }
+      if (thr > 0) g.line([[44, y0 - TH * sc], [44 + Math.min(PER, n - r * PER) * cw, y0 - TH * sc]], { color: "s8", dash: [5, 4], lw: 1.4, alpha: thr }); }
+    B.forEach((b, i) => { if (i >= upto) return; const [x, y] = at(i), y0 = y + bh, first = C.includes(i), tone = cut > 0 ? tint(pid[i]) : L.col("s1");
+      if (bars > 0) g.box(x + cw * 0.15, y0 - Hs[i] * sc * Math.min(1, bars), cw * 0.7, Math.max(0.5, Hs[i] * sc * Math.min(1, bars)), { fill: tone, stroke: tone, r: 1, alpha: cut > 0 && !first ? 0.45 : 0.9 });
+      g.box(x + (cut > 0 && first ? 2 : 0.5), y0 + 3, cw - (cut > 0 && first ? 2.5 : 1), 20, { fill: cut > 0 ? g.a(tone, 0.28) : "surface", stroke: cut > 0 ? tone : "axis", r: 3, lw: cut > 0 && first ? 2 : 1 });
+      const s = glyph(b); g.text(x + cw / 2, y0 + 13, s, { size: 12, mono: true, color: s === "␣" ? "ink2" : "ink" });
+      if (hex > 0) g.text(x + cw / 2, y0 + 32, b.toString(16).toUpperCase(), { size: 10, mono: true, color: "ink2", alpha: hex }); });
+  }
+  const steps = [
+    { how: 0, title: "Write the text as UTF-8 bytes", dur: 3.5,
+      text: `This sentence is ${n} bytes: every letter, space and full stop here is one byte (shown in hex). Other characters take more: \u201cü\u201d is C3 BC, a Japanese \u201c灯\u201d is E7 81 AF. No tokenizer, no vocabulary list.`,
+      draw(g, p) { grid(g, { hex: g.seg(p, 0.2, 0.7), upto: Math.ceil(g.seg(p, 0, 0.5) * n) }); } },
+    { how: 1, title: "A small byte model measures its uncertainty", dur: 4.5,
+      text: `The lab's little n-gram model (it has read the lighthouse story) predicts each next byte and reports the entropy, before seeing the byte. It is unsure at \u201cM\u201d (${f1(Hs[0])} bits) and the byte after it, then almost certain through the name and \u201cclimbed the\u201d. \u201cwhales\u201d it has never read.`,
+      draw(g, p) { const k = Math.ceil(g.seg(p, 0.05, 0.9) * n); grid(g, { bars: 1, upto: n, cut: 0 }); const { cw, rh, at } = geo(g);
+        for (let i = k; i < n; i++) { const [x, y] = at(i); g.box(x, y, cw, rh - 44, { fill: "surface", stroke: "surface", r: 0 }); } } },
+    { how: 2, title: `Cut where the uncertainty exceeds θ = ${TH} bits`, dur: 4,
+      text: `Each byte whose entropy is above the threshold (red line) starts a new patch. The name and the familiar words become long patches; the unseen \u201cwhales whistle\u201d falls apart. ${n} bytes become ${np} patches, ${f1(n / np)} bytes each on average.`,
+      draw(g, p) { grid(g, { bars: 1, thr: g.seg(p, 0, 0.3), cut: g.seg(p, 0.35, 0.6) > 0 ? 1 : 0 }); } },
+    { how: 3, title: "A small encoder turns each patch into one vector", dur: 4,
+      text: "The bytes of a patch are pooled into one vector (BLT uses a few small transformer layers with cross-attention for this). From here on a patch counts as one position, however many bytes it has.",
+      draw(g, p) { const w = (g.W - 28) / Math.min(np, 12), rows = Math.ceil(np / 12), rh = (g.H - 20) / rows;
+        P.forEach((pb, q) => { const x = 14 + (q % 12) * w, y = 10 + Math.floor(q / 12) * rh, u = g.seg(p, 0.1 + 0.6 * q / np, 0.3 + 0.6 * q / np);
+          g.box(x + 2, y, w - 4, 22, { fill: g.a(tint(q), 0.28), stroke: tint(q), r: 3 }); g.text(x + w / 2, y + 11, txt(pb).replace(/ /g, "␣"), { size: 11, mono: true, max: w - 6 });
+          g.text(x + w / 2, y + 32, `${pb.length} B`, { size: 10, color: "ink2" }); g.arrow(x + w / 2, y + 40, x + w / 2, y + rh * 0.62, { p: u, color: tint(q), lw: 1.6 });
+          for (let d = 0; d < 4; d++) { const v = Math.abs(Math.sin(pb.reduce((a, b) => a * 31 + b, 7 + d))) ; g.box(x + w / 2 - 10, y + rh * 0.64 + d * 8, 20, 7, { fill: g.a(tint(q), 0.2 + 0.7 * v), stroke: tint(q), r: 1, lw: 0.6, alpha: u }); } }); } },
+    { how: 4, title: "The big transformer sees only the patches", dur: 4,
+      text: `The expensive model runs ${np} steps instead of ${n}; a token-based model would run ${ntok} (byte-pair encoding learned from the same story). Almost all the computing happens here.`,
+      draw(g, p) { const y = g.H * 0.42, w = (g.W - 40) / np, x0 = 20;
+        for (let q = 0; q < np; q++) { const x = x0 + (q + 0.5) * w; if (q > 0) for (let r = Math.max(0, q - 3); r < q; r++) { const u = g.seg(p, 0.2 + 0.5 * q / np, 0.35 + 0.5 * q / np); if (u > 0) g.arrow(x0 + (r + 0.5) * w, y - 12, x, y - 12, { p: u, bend: -0.35, color: "ink2", lw: 0.9, alpha: 0.5, head: 4 }); }
+          g.dot(x, y, Math.min(9, w * 0.35), { tone: tint(q) }); }
+        g.box(14, y + 20, g.W - 28, 30, { tone: "s1", text: `big transformer: ${np} positions`, size: 12.5 });
+        const bx = 14, bw = g.W - 120, by = y + 70; [["bytes", n], ["BPE tokens", ntok], ["patches", np]].forEach(([s, v], k) => { const u = g.seg(p, 0.6 + 0.12 * k, 0.75 + 0.12 * k);
+          g.text(bx + 80, by + k * 22 + 8, s, { size: 11.5, align: "right" }); g.box(bx + 88, by + k * 22, (bw - 60) * (v / n) * u, 16, { fill: k === 2 ? "s1" : "neutral", stroke: k === 2 ? "s1" : "neutral", r: 3 }); g.text(bx + 94 + (bw - 60) * (v / n) * u, by + k * 22 + 8, String(v), { size: 11.5, bold: true, align: "left", alpha: u }); }); } },
+    { how: 5, title: "A small decoder turns each output back into bytes", dur: 4,
+      text: `Each output vector of the big model goes to a small byte-level decoder, which writes the bytes of the next patch one by one, each time looking at the bytes already written. Here the patch \u201c${txt(P[P.findIndex((b) => b.length >= 5 && b.length <= 10)]).trim()}\u201d is spelled out.`,
+      draw(g, p) { const q = P.findIndex((b) => b.length >= 5 && b.length <= 10), pb = P[q], y = g.H * 0.3, cw = Math.min(34, (g.W - 160) / pb.length), x0 = 150;
+        g.dot(70, y, 12, { tone: tint(q - 1) }); g.text(70, y + 26, "output of the", { size: 11, color: "ink2" }); g.text(70, y + 40, "big model", { size: 11, color: "ink2" });
+        g.box(110, y - 16, 30, 32, { tone: "s5", text: "dec", size: 10.5 }); g.arrow(84, y, 108, y, { color: "ink2" });
+        const k = Math.floor(g.seg(p, 0.1, 0.9) * (pb.length + 0.99));
+        pb.forEach((b, i) => { if (i >= k) return; const x = x0 + i * cw; g.box(x, y - 14, cw - 3, 28, { fill: g.a(tint(q), 0.28), stroke: tint(q), r: 3 }); g.text(x + (cw - 3) / 2, y, glyph(b), { size: 12.5, mono: true });
+          if (i) g.arrow(x - cw + (cw - 3) / 2, y + 18, x + (cw - 3) / 2, y + 18, { bend: 0.5, color: "ink2", lw: 1, head: 4 }); });
+        g.text(x0, y + 60, `patch ${q + 1}: \u201c${txt(pb)}\u201d (${pb.length} bytes)`, { size: 12, align: "left", alpha: g.seg(p, 0.85, 1) }); } },
+  ];
+  L.flow({ title: "Watch a byte-level model cut bytes into patches", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
