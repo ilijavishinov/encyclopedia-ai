@@ -109,5 +109,81 @@ function draw() {
   L.readout("#ro", { "labelled papers": SIZES[ui.v.n], "own features": L.pct(curves.own[ui.v.n], 0), "types ignored": L.pct(curves.ignore[ui.v.n], 0), "per relation": L.pct(curves.rgcn[ui.v.n], 0), "per type": L.pct(curves.typed[ui.v.n], 0), "weights of shown network": par[k] });
 }
 make(); train(); draw();
+// ---- mechanism flow: one paper of world 1 through the typed network (group, average, translate, weigh, add) ----
+(() => {
+  // replay world 1 exactly as make() builds it, but keep the single neighbour vectors of the first test papers
+  const R = L.Random(1), N = 384 + NTE, sd = ui.v.noise; let P = L.range(K).map(() => L.range(D).map(() => R.n())); const mu0 = L.range(D).map((d) => L.mean(P.map((p) => p[d]))); P = P.map((p) => { const q = p.map((v, d) => v - mu0[d]), l = L.norm(q); return q.map((v) => (1.5 * v) / l); });
+  const Q = [1, 2].map(() => rotation(R)), PQ = TYPES.map((_, t) => (t && ui.v.lang ? P.map((p) => L.matvec(Q[t - 1], p)) : P)), y = L.range(N).map(() => R.int(K)); y.forEach((c) => P[c].forEach(() => R.n()));
+  const NBV = {}; REL.forEach(([, t, q], r) => { const pp = (q - 1 / K) / (1 - 1 / K); y.forEach((c, i) => { for (let j = 0; j < DEG; j++) { const u = R.u(), k = R.int(K), e = PQ[t][u < pp ? c : k], v = e.map((x) => x + sd * R.n()); if (i >= 384 && i < 400) ((NBV[i] ||= L.range(R0).map(() => []))[r]).push({ v, same: u < pp || k === c }); } }); });
+  const w = worlds[0], n = 384, act = L.range(R0), fit = typedFit(w, n, act);
+  const cand = L.range(384, 400).filter((i) => L.argmax(score(fit.m, fit.F[i])) === w.y[i] && L.argmax(score(fit.m, w.X[i].concat(new Array(3 * D).fill(0)).map((v, a) => (a < D ? v : fit.m.mu[a])))) !== w.y[i]);
+  const I0 = cand.length ? cand[0] : 384, NV = NBV[I0], yi = w.y[I0];
+  const mean = act.map((r) => L.range(D).map((d) => L.mean(L.range(n).map((i) => w.M[r][i][d]))));
+  const contrib = act.map((r) => fit.W(r).map((row) => L.sum(row.map((c, d) => c * (w.M[r][I0][d] - mean[r][d])))));
+  const own = fit.m.W.map((row, k) => L.sum(L.range(D).map((d) => row[d] * (w.X[I0][d] - fit.m.mu[d])))), tot = score(fit.m, fit.F[I0]), pred = L.argmax(tot);
+  const ownOnly = own.map((v, k) => v + fit.m.my[k]), INF = act.map((r) => L.norm(fit.W(r).flat())), mxI = Math.max(...INF);
+  const FC = ["s3", "s4", "s5"], FN = ["field A", "field B", "field C"], mxV = 3.5, mxC = Math.max(0.05, ...contrib.flat().map(Math.abs), ...own.map(Math.abs));
+  const rowY = (g, r) => 44 + r * ((g.H - 60) / R0), rh = (g) => Math.min(34, (g.H - 60) / R0 - 6);
+  const C = { name: 8, n1: 0.33, n2: 0.45, avg: 0.6, tr: 0.76 }, cx = (g, k) => (k === "name" ? 8 : g.W * C[k]);
+  function strip(g, x, y, wd, h, v, { tone = "ink2", alpha = 1, max = mxV } = {}) {
+    const bw = wd / v.length; g.line([[x, y + h / 2], [x + wd, y + h / 2]], { color: "axis", lw: 1, alpha });
+    v.forEach((a, d) => { const hh = (L.clamp(a / max, -1, 1) * h) / 2; g.ctx.save(); g.ctx.globalAlpha = alpha; g.ctx.fillStyle = g.c(tone); g.ctx.fillRect(x + d * bw + 1, y + h / 2 - Math.max(0, hh), bw - 2, Math.abs(hh)); g.ctx.restore(); });
+  }
+  function rows(g, { names = 1 } = {}) { REL.forEach(([nm, t], r) => { const y = rowY(g, r) + rh(g) / 2; g.dot(14, y, 5, { tone: TC[t], alpha: names }); g.text(24, y, nm, { size: 11.5, align: "left", alpha: names, max: g.W * 0.27 - 24 }); }); }
+  const hdr = (g, cols) => cols.forEach(([k, s]) => g.text(cx(g, k) + g.W * 0.05, 22, s, { size: 11, bold: true, color: "ink2" }));
+  const sw = (g) => g.W * 0.1;
+  const steps = [
+    { how: 0, title: "Sort the neighbours by kind of link", dur: 4,
+      text: `One test paper of the lab's first simulated world (true field: ${FN[yi]}). It has 2 neighbours per relation: authors (orange), papers (blue), venues (violet). The network first files the 16 by kind of link.`,
+      draw(g, p) {
+        rows(g, { names: g.seg(p, 0.4, 0.8) }); const px = g.W * 0.82, py = g.H / 2;
+        g.dot(px, py, 24, { tone: "s1" }); g.text(px, py, "paper", { size: 12, bold: true, color: "#ffffff" }); g.text(px, py + 38, "which field?", { size: 12, color: "ink2" });
+        REL.forEach(([, t], r) => [0, 1].forEach((j) => { const a = (2 * Math.PI * (2 * r + j)) / 16, s = [px + 70 * Math.cos(a), py + 70 * Math.sin(a)], e = [cx(g, j ? "n2" : "n1") + sw(g) / 2, rowY(g, r) + rh(g) / 2], u = g.seg(p, 0.2 + 0.02 * r, 0.7 + 0.02 * r);
+          g.dot(g.lerp(s[0], e[0], u), g.lerp(s[1], e[1], u), 7, { tone: TC[t] }); }));
+      } },
+    { how: 1, title: "Average inside each kind", dur: 4,
+      text: "Each neighbour brings a 6-number feature vector (bars). Inside each relation the two vectors are averaged, as in an ordinary graph network. Authors and venues speak their own “language”: their numbers are rotated, so a plain average across kinds would mix up meanings.",
+      draw(g, p) {
+        rows(g); hdr(g, [["n1", "neighbour 1"], ["n2", "neighbour 2"], ["avg", "average"]]);
+        REL.forEach(([, t], r) => { const y = rowY(g, r), h = rh(g); NV[r].forEach((o, j) => strip(g, cx(g, j ? "n2" : "n1"), y, sw(g), h, o.v, { tone: TC[t] }));
+          const u = g.seg(p, 0.2 + 0.06 * r, 0.5 + 0.06 * r); if (u > 0) { g.arrow(cx(g, "n2") + sw(g) + 4, y + h / 2, cx(g, "avg") - 4, y + h / 2, { p: u, lw: 1.2 }); strip(g, cx(g, "avg"), y, sw(g), h, w.M[r][I0], { tone: TC[t], alpha: u }); } });
+      } },
+    { how: 2, title: "Translate each average with its type's matrix", dur: 4.5,
+      text: "Each average is multiplied by the matrix of its node type (fitted exactly by ridge regression, as in the lab, on all 384 labelled papers). The result is in one shared language: three numbers, one vote per field. Green, amber, pink = fields A, B, C.",
+      draw(g, p) {
+        rows(g); hdr(g, [["avg", "average"], ["tr", "votes A B C"]]);
+        REL.forEach(([, t], r) => { const y = rowY(g, r), h = rh(g), u = g.seg(p, 0.1 + 0.07 * r, 0.4 + 0.07 * r); strip(g, cx(g, "avg"), y, sw(g), h, w.M[r][I0], { tone: TC[t] });
+          g.box(cx(g, "avg") + sw(g) + 10, y + h / 2 - 9, 26, 18, { tone: TC[t], text: "W", size: 11, alpha: u, r: 4 });
+          const x0 = cx(g, "tr"), bw = g.W * 0.06; contrib[r].forEach((v, k) => { const hh = (L.clamp(v / mxC, -1, 1) * h) / 2 * u; g.ctx.save(); g.ctx.fillStyle = g.c(FC[k]); g.ctx.fillRect(x0 + k * bw + 2, y + h / 2 - Math.max(0, hh), bw - 4, Math.abs(hh)); g.ctx.restore(); });
+          g.line([[x0, y + h / 2], [x0 + 3 * bw, y + h / 2]], { color: "axis", lw: 1 }); });
+      } },
+    { how: 3, title: "Weigh the kinds of link and add everything up", dur: 4.5,
+      text: `Useful links get large weights, useless ones (same session, same publisher) small: the influence column is the size of each relation's learned weights. The paper's own features vote too. Sum: ${FN.map((f, k) => `${f.slice(-1)} ${tot[k].toFixed(2)}`).join(", ")}; the network says ${FN[pred]}${pred === yi ? ", correct" : ""}. Own features alone would say ${FN[L.argmax(ownOnly)]}.`,
+      draw(g, p) {
+        const x0 = g.W * 0.3, bw = g.W * 0.07, u = g.seg(p, 0.2, 0.7);
+        rows(g); g.text(x0 + 1.5 * bw, 22, "votes A B C", { size: 11, bold: true, color: "ink2" }); g.text(g.W * 0.62, 22, "influence", { size: 11, bold: true, color: "ink2" });
+        REL.forEach(([, t], r) => { const y = rowY(g, r), h = rh(g); contrib[r].forEach((v, k) => { const hh = (L.clamp(v / mxC, -1, 1) * h) / 2; g.ctx.save(); g.ctx.fillStyle = g.c(FC[k]); g.ctx.fillRect(x0 + k * bw + 2, y + h / 2 - Math.max(0, hh), bw - 4, Math.abs(hh)); g.ctx.restore(); });
+          g.box(g.W * 0.55, y + h / 2 - 6, g.W * 0.14 * (INF[r] / mxI), 12, { tone: TC[t], r: 3 }); });
+        const sx = g.W * 0.75, sy = 40, sh = g.H - 90, bw2 = g.W * 0.06, mt = Math.max(...tot.map(Math.abs), 0.1);
+        g.text(sx + 1.5 * bw2, 22, "sum (with own features)", { size: 11, bold: true, color: "ink2" });
+        g.line([[sx, sy + sh / 2], [sx + 3 * bw2, sy + sh / 2]], { color: "axis" });
+        tot.forEach((v, k) => { const hh = (v / mt) * (sh / 2) * u; g.box(sx + k * bw2 + 3, sy + sh / 2 - Math.max(0, hh), bw2 - 6, Math.abs(hh), { tone: FC[k], r: 3 }); g.text(sx + (k + 0.5) * bw2, sy + sh + 10, "ABC"[k], { size: 11.5, bold: k === pred }); });
+        g.text(sx + 1.5 * bw2, sy + sh + 30, `says ${FN[pred]} ${pred === yi ? "✓" : "✗"}`, { size: 12, bold: true, color: pred === yi ? "good" : "bad", alpha: g.seg(p, 0.7, 1) });
+      } },
+    { how: 4, title: "Many types, many matrices: what that costs", dur: 4,
+      text: `One matrix per relation needs ${K * D * (1 + R0)} weights here, one translator per type ${K * D * 4 + R0}, ignoring the types ${K * D * 2}. With few labels the extra weights hurt: at 12 labels the lab gets ${L.pct(curves.rgcn[1], 0)} per relation vs ${L.pct(curves.typed[1], 0)} per type; at 384 labels ${L.pct(curves.rgcn[6], 0)} vs ${L.pct(curves.typed[6], 0)}.`,
+      draw(g, p) {
+        const ms = [["ignore", "ignore the types", K * D * 2], ["rgcn", "one matrix per relation", K * D * (1 + R0)], ["typed", "one translator per type", K * D * 4 + R0]], mx = K * D * (1 + R0), x0 = g.W * 0.32, wd = g.W * 0.25;
+        g.text(x0 + wd / 2, 22, "weights to learn", { size: 12, bold: true }); g.text(g.W * 0.8, 22, "accuracy: 12 → 384 labels", { size: 12, bold: true });
+        ms.forEach(([k, nm, c], q) => { const y = 60 + q * (g.H - 110) / 2, u = g.seg(p, 0.1 + 0.2 * q, 0.4 + 0.2 * q), col = MODELS[k][1];
+          g.text(10, y + 10, nm, { size: 12, align: "left", bold: true, color: col, max: x0 - 16 });
+          g.box(x0, y, wd * (c / mx) * u, 20, { tone: col, r: 4 }); g.text(x0 + wd * (c / mx) * u + 6, y + 10, String(c), { size: 11.5, align: "left", alpha: u });
+          const a0 = curves[k][1], a1 = curves[k][6], ax = g.W * 0.66, aw = g.W * 0.3, X = (a) => ax + ((a - 0.3) / 0.7) * aw;
+          g.line([[ax, y + 10], [ax + aw, y + 10]], { color: "grid", lw: 1 }); g.dot(X(a0), y + 10, 5, { tone: col, alpha: u }); g.arrow(X(a0), y + 10, X(a1), y + 10, { p: u, color: col, lw: 2 });
+          g.text(X(a0), y + 26, L.pct(a0, 0), { size: 10.5, alpha: u }); g.text(X(a1), y + 26, L.pct(a1, 0), { size: 10.5, bold: true, alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch a heterogeneous graph network classify one paper", steps, height: (w) => Math.max(340, Math.min(400, w * 0.58)) });
+})();
 </script>
 </body></html>

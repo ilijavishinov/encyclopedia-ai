@@ -118,5 +118,73 @@ function draw() {
 }
 function piece(a) { const seen = new Uint8Array(small.n); let best = 0; for (let s = 0; s < small.n; s++) if (a[s] && !seen[s]) { const q = [s]; seen[s] = 1; for (let h = 0; h < q.length; h++) small.nb[q[h]].forEach((w) => { if (a[w] && !seen[w]) { seen[w] = 1; q.push(w); } }); best = Math.max(best, q.length); } return best; }
 init(); draw();
+// ---- mechanism flow: peeling the karate club network into cores, then attacking it (and the lab's large network) ----
+(() => {
+  const KG = network("karate", 34, 0, null), n = KG.n, deg0 = KG.nb.map((v) => v.length);
+  const R = L.Random(3), q = 1.3 / Math.sqrt(n); let Xp = L.range(n).map(() => [R.n(0, 0.4), R.n(0, 0.4)]);
+  for (let it = 0; it < 200; it++) { const F = Xp.map((p) => [-0.5 * p[0], -0.5 * p[1]]), T = 0.09 * (1 - it / 200) + 0.002; for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) { const x = Xp[i][0] - Xp[j][0], y = Xp[i][1] - Xp[j][1], d2 = x * x + y * y + 1e-5; const s = (q * q) / d2; F[i][0] += x * s; F[i][1] += y * s; F[j][0] -= x * s; F[j][1] -= y * s; } KG.E.forEach(([i, j]) => { const x = Xp[i][0] - Xp[j][0], y = Xp[i][1] - Xp[j][1], s = (Math.hypot(x, y) / q) * 0.6; F[i][0] -= x * s; F[i][1] -= y * s; F[j][0] += x * s; F[j][1] += y * s; }); for (let i = 0; i < n; i++) { const l = Math.hypot(...F[i]) || 1, s = Math.min(l, T) / l; Xp[i] = [Xp[i][0] + F[i][0] * s, Xp[i][1] + F[i][1] * s]; } }
+  const bb = [0, 1].map((d) => [Math.min(...Xp.map((p) => p[d])), Math.max(...Xp.map((p) => p[d]))]), POS = Xp.map((p) => p.map((v, d) => (2 * (v - bb[d][0])) / (bb[d][1] - bb[d][0]) - 1));
+  const peel = (k) => { const alive = new Uint8Array(n).fill(1), rounds = []; for (;;) { const out = L.range(n).filter((i) => alive[i] && KG.nb[i].filter((j) => alive[j]).length < k); if (!out.length) break; out.forEach((i) => (alive[i] = 0)); rounds.push(out); } return rounds; };
+  const P2 = peel(2), P3 = peel(3), P4 = peel(4), KC = P4.length > P3.length ? 4 : 3, PC = KC === 4 ? P4 : P3, CORE = cores(KG, new Uint8Array(n).fill(1)), KM = Math.max(...CORE);
+  const ATK = removal(KG, "deg", L.Random(5)), RND = removal(KG, "rnd", L.Random(5)), GA = giantCurve(KG, ATK), GR = giantCurve(KG, RND);
+  const LG = cache.grnd && cache.gdeg ? [cache.grnd, cache.gdeg] : null, LN = large.n, LNAME = ui.v.net === "hub" ? "network with hubs" : "simulated network";
+  const brk = (gc, N) => { let i = 0; while (i < N && gc[i] > 0.05) i++; return i / N; };
+  const at = (g, i) => { const w = g.W * 0.6 - 20, h = g.H - 30; return [12 + w / 2 + (POS[i][0] * w) / 2.15, 14 + h / 2 - (POS[i][1] * h) / 2.15]; };
+  const SH = (c) => L.rgbStr(L.seq(0.15 + 0.2 * Math.min(4, c)));
+  function net(g, { alive = () => true, tone = () => null, label = null, ring = () => null, lc = () => "surface" } = {}) {
+    KG.E.forEach(([i, j]) => { const a = alive(i) && alive(j); g.line([at(g, i), at(g, j)], { color: "ink2", lw: 1, alpha: a ? 0.45 : 0.07 }); });
+    for (let i = 0; i < n; i++) { const [x, y] = at(g, i), a = alive(i), r = 6.5 + 0.7 * Math.sqrt(deg0[i]);
+      if (!a) { g.line([[x - 4, y - 4], [x + 4, y + 4]], { color: "s8", lw: 1.6, alpha: 0.7 }); g.line([[x - 4, y + 4], [x + 4, y - 4]], { color: "s8", lw: 1.6, alpha: 0.7 }); continue; }
+      const t = tone(i); g.dot(x, y, r, t ? { fill: t, stroke: "ink2", lw: 0.8 } : { tone: "ink2" }); const rg = ring(i); if (rg) g.ring(x, y, r + 3, { tone: rg, lw: 2 });
+      if (label) { const s = label(i); if (s != null) g.text(x, y + 0.5, s, { size: 10, bold: true, color: lc(i) }); } }
+  }
+  const px = (g) => g.W * 0.63, pw = (g) => g.W - px(g) - 8, live = (i) => KG.nb[i].filter((j) => j);
+  function peelStep(g, p, PR, k) {
+    const m = PR.length, r = Math.min(m, Math.floor(p * (m + 0.99))), dead = new Set(PR.slice(0, r).flat()), cur = new Set(PR[r] || []);
+    net(g, { alive: (i) => !dead.has(i), label: (i) => String(KG.nb[i].filter((j) => !dead.has(j)).length), ring: (i) => (cur.has(i) ? "s8" : null), tone: () => null });
+    g.text(px(g), 30, `peeling for the ${k}-core`, { size: 12.5, bold: true, align: "left" });
+    PR.forEach((o, q) => g.text(px(g), 56 + q * 20, `round ${q + 1}: remove ${o.length} (fewer than ${k} links)`, { size: 11.5, align: "left", alpha: q <= r ? 1 : 0.3, color: q === r ? "s8" : "ink", max: pw(g) }));
+    const left = n - dead.size; g.text(px(g), 66 + m * 20, r >= m ? `stable: ${left} nodes form the ${k}-core` : "", { size: 12, bold: true, align: "left", color: "s3", max: pw(g) });
+  }
+  const steps = [
+    { how: 0, title: "Start: count each node's links", dur: 3,
+      text: "The karate club network from the lab (34 members, 78 friendships). The number in each node is its degree, the links it has right now. Peeling only ever looks at these numbers.",
+      draw(g, p) { net(g, { label: (i) => String(deg0[i]) }); g.text(px(g), 30, "34 nodes, 78 links", { size: 12.5, bold: true, align: "left" }); const h = L.range(1, 18).map((d) => deg0.filter((v) => v === d).length);
+        g.text(px(g), 54, "degree counts", { size: 11.5, align: "left", color: "ink2" }); g.bars(px(g), 64, pw(g), 90, h, { tone: "ink2", labels: L.range(1, 18).map((d) => (d % 4 === 1 ? String(d) : "")) }); } },
+    { how: 0, title: "Peel for the 2-core", dur: 3.5,
+      text: `Remove every node with fewer than 2 links (red ring). ${P2.flat().length === 1 ? "Only one member has a single friend" : `${P2.flat().length} members go`}; nobody else drops below 2, so the peeling stops after ${P2.length} round${P2.length > 1 ? "s" : ""}.`,
+      draw(g, p) { peelStep(g, p, P2, 2); } },
+    { how: 0, title: `Peel for the ${KC}-core: the cascade`, dur: 5,
+      text: `Now the bar is ${KC} links. Each removal takes links from friends, who may then fall below ${KC} too: ${PC.map((o) => o.length).join(" + ")} removals in ${PC.length} round${PC.length > 1 ? "s" : ""}. What is left, everybody with at least ${KC} friends inside, is the ${KC}-core.`,
+      draw(g, p) { peelStep(g, p, PC, KC); } },
+    { how: 1, title: "Core number: how deep each node survives", dur: 3.5,
+      text: `Repeating for every $k$ gives each node its core number: the largest $k$ whose core still contains it (darker = deeper). Here the deepest core is the ${KM}-core with ${CORE.filter((c) => c === KM).length} members.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8), kk = 1 + Math.floor(u * KM * 0.999); net(g, { tone: (i) => (CORE[i] <= kk ? SH(CORE[i]) : null), label: (i) => (CORE[i] <= kk ? String(CORE[i]) : null), lc: (i) => { const c = L.seq(0.15 + 0.2 * Math.min(4, CORE[i])); return 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] > 140 ? "#111111" : "#ffffff"; } });
+        g.text(px(g), 30, "core numbers", { size: 12.5, bold: true, align: "left" }); L.range(1, KM + 1).forEach((c, q) => { const y = 56 + q * 24; g.dot(px(g) + 8, y, 7, { fill: SH(c) }); g.text(px(g) + 22, y, `core ${c}: ${CORE.filter((v) => v === c).length} nodes`, { size: 11.5, align: "left", alpha: c <= kk ? 1 : 0.3 }); }); } },
+    { how: 2, title: "Choose an order of removal", dur: 3.5,
+      text: `An attacker removes the best-connected nodes first: here nodes ${ATK.slice(0, 5).map((i) => i + 1).join(", ")} … (numbers = position in the order). Random failures pick nodes by chance instead.`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0.1, 0.9) * 8); net(g, { label: (i) => { const r = ATK.indexOf(i); return r < k ? String(r + 1) : null; }, ring: (i) => (ATK.indexOf(i) < k ? "s8" : null) });
+        g.text(px(g), 30, "most links first", { size: 12.5, bold: true, align: "left" }); ATK.slice(0, k).forEach((i, r) => g.text(px(g), 54 + r * 18, `${r + 1}. node ${i + 1} (${deg0[i]} links)`, { size: 11.5, align: "left" })); } },
+    { how: 3, title: "Remove one by one, measure the largest piece", dur: 6,
+      text: `After each removal the largest connected piece (blue) is measured. Taking out the hubs shatters the club fast: below half of the members after ${GA.findIndex((v) => v < 0.5)} removals; random removals need ${GR.findIndex((v) => v < 0.5)}.`,
+      draw(g, p) { const m = Math.floor(g.seg(p, 0, 0.9) * 16), dead = new Set(ATK.slice(0, m)); const comp = new Int32Array(n).fill(-1); let best = -1, bs = 0;
+        for (let s = 0; s < n; s++) { if (dead.has(s) || comp[s] >= 0) continue; const Q = [s]; comp[s] = s; for (let h = 0; h < Q.length; h++) KG.nb[Q[h]].forEach((w) => { if (!dead.has(w) && comp[w] < 0) { comp[w] = s; Q.push(w); } }); if (Q.length > bs) { bs = Q.length; best = s; } }
+        net(g, { alive: (i) => !dead.has(i), tone: (i) => (comp[i] === best ? g.c("s1") : null) });
+        const x0 = px(g), w = pw(g), y0 = 40, h = g.H - 100; g.text(x0, 14, `${m} removed: largest piece ${bs} of 34`, { size: 12, bold: true, align: "left", max: w });
+        g.line([[x0, y0], [x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); const X = (i) => x0 + (i / 16) * w, Y = (v) => y0 + h * (1 - v);
+        g.line(L.range(m + 1).map((i) => [X(i), Y(GA[i])]), { color: "s8", lw: 2.4 }); g.text(x0 + w / 2, y0 + h + 14, "nodes removed (0–16)", { size: 10.5, color: "ink2" }); g.text(x0 - 4, y0, "100%", { size: 10.5, align: "left", color: "ink2", base: "bottom" }); } },
+    { how: 4, title: "Compare: tough against accidents, fragile against attacks", dur: 4.5,
+      text: LG ? `The same measurement on the lab's ${LNAME} of ${LN.toLocaleString("en-US")} nodes: the largest piece falls below 5% after ${L.pct(brk(LG[1], LN), 0)} removed by attack, but only after ${L.pct(brk(LG[0], LN), 0)} for random failures. Hubs hold it together, so hitting them is what breaks it.` : "Random failures against the attack: hubs hold a network together, so hitting them breaks it much sooner.",
+      draw(g, p) { const x0 = 56, y0 = 20, w = g.W - 80, h = g.H - 64, X = (f) => x0 + (f / 0.9) * w, Y = (v) => y0 + h * (1 - v), u = g.seg(p, 0, 0.8);
+        [0, 0.25, 0.5, 0.75, 1].forEach((v) => { g.line([[x0, Y(v)], [x0 + w, Y(v)]], { color: "grid", lw: 1 }); g.text(x0 - 6, Y(v), L.pct(v, 0), { size: 10.5, align: "right", color: "ink2" }); });
+        [0, 0.3, 0.6, 0.9].forEach((f) => g.text(X(f), y0 + h + 12, L.pct(f, 0), { size: 10.5, color: "ink2" })); g.text(x0 + w / 2, y0 + h + 30, "share of nodes removed", { size: 11.5, color: "ink2" });
+        const cv = (gc, N) => L.range(0, 301).map((i) => (i / 300) * 0.9).filter((f) => f <= 0.9 * u + 1e-9).map((f) => [X(f), Y(gc[Math.round(f * N)])]);
+        if (LG) { g.line(cv(LG[0], LN), { color: "s1", lw: 2.6 }); g.line(cv(LG[1], LN), { color: "s8", lw: 2.6 }); }
+        g.line(cv(GR, n), { color: "s1", lw: 1.4, dash: [4, 3], alpha: 0.8 }); g.line(cv(GA, n), { color: "s8", lw: 1.4, dash: [4, 3], alpha: 0.8 });
+        const a = g.seg(p, 0.8, 1); g.chip(x0 + w, y0 + 12, "random failures", { tone: "s1", align: "right", alpha: a }); g.chip(x0 + w, y0 + 38, "most links first", { tone: "s8", align: "right", alpha: a });
+        g.text(x0 + w, y0 + 62, "solid: lab's large network · dashed: karate club", { size: 10.5, align: "right", color: "ink2", alpha: a }); } },
+  ];
+  L.flow({ title: "Watch the peeling into cores, then an attack", steps, height: (w) => Math.max(330, Math.min(390, w * 0.56)) });
+})();
 </script>
 </body></html>

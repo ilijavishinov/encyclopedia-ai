@@ -98,5 +98,75 @@ function draw() {
   const r1 = L.Random(91), fin = MODELS.map(([k]) => L.mean(L.range(ui.v.S >= 12 ? 1 : 5).map(() => acc(te, predict(k, te, sample(te.nb, r1)))))), p1 = predict("gat", te, sample(te.nb, r1)), p2 = predict("gat", te, sample(te.nb, r1)); L.readout("#ro", { "GraphSAGE mean": L.pct(fin[0], 0), GAT: L.pct(fin[1], 0), GATv2: L.pct(fin[2], 0), "GAT answers that change between two samples": L.pct(L.mean(p1.map((v, i) => +(v > 0.5 !== p2[i] > 0.5))), 0), "neighbours read per node": L.fmt(L.mean(te.nb.map((v) => Math.min(v.length, ui.v.S >= 12 ? 99 : ui.v.S))), 1) });
 }
 init(); train(200); draw();
+// ---- mechanism flow: one GAT / GraphSAGE-mean layer on the lab's picked node (snapshot of the models trained at load) ----
+(() => {
+  const T0 = te, v0 = ego, NB = T0.nb[v0], k = NB.length, cp = (p) => Object.fromEntries(Object.entries(p).map(([q, a]) => [q, Float64Array.from(a)]));
+  const PG = cp(M.gat.p), PM = cp(M.mean.p), rg = node("gat", PG, T0, v0, NB), rm = node("mean", PM, T0, v0, NB), H0 = hist.map((h) => h.slice()), S0 = step;
+  const SAMP = new Set(L.Random(7).shuffle(NB.slice()).slice(0, 3)), xv = T0.X[v0], f2 = (v) => (Math.abs(v) < 0.005 ? " 0.00" : (v >= 0 ? " " : "") + v.toFixed(2));
+  const sv = L.sum(PG.a1.map((a, f) => a * xv[f]));
+  const tone = (u) => (T0.ok[u] ? (T0.val[u] > 0 ? "s1" : "s2") : "neutral"), sym = (u) => (T0.ok[u] ? (T0.val[u] > 0 ? "+" : "−") : "?");
+  const ctr = (g) => [g.W * 0.2, g.H * 0.47], rad = (g) => Math.min(g.W * 0.15, g.H * 0.33), spotAt = (g, i) => { const [cx, cy] = ctr(g), r = rad(g), a = Math.PI / 2 - (2 * Math.PI * i) / k; return [cx + r * Math.cos(a), cy - r * Math.sin(a)]; };
+  function hood(g, { w = () => 1.2, col = "ink2", dim = () => false, dash = () => false, egoText = "?" } = {}) {
+    const [cx, cy] = ctr(g);
+    NB.forEach((u, i) => { const [x, y] = spotAt(g, i); g.line([[cx, cy], [x, y]], { color: col, lw: w(i), alpha: dim(i) ? 0.25 : 0.8, dash: dash(i) ? [4, 4] : null }); });
+    NB.forEach((u, i) => { const [x, y] = spotAt(g, i), t = tone(u); if (t === "neutral") g.dot(x, y, 12, { fill: "surface", stroke: "ink2", alpha: dim(i) ? 0.35 : 1 }); else g.dot(x, y, 12, { tone: t, alpha: dim(i) ? 0.35 : 1 }); g.text(x, y + 0.5, sym(u), { size: 14, bold: true, color: t === "neutral" ? "ink" : "#ffffff", alpha: dim(i) ? 0.35 : 1 }); });
+    g.dot(cx, cy, 15, { fill: "surface", stroke: "ink", lw: 2.5 }); g.text(cx, cy + 0.5, egoText, { size: 13, bold: true });
+  }
+  const tx = (g) => g.W * 0.43, rowY = (g, i) => 50 + i * Math.min(26, (g.H - 90) / k);
+  function table(g, cols, u = 1) {
+    const x0 = tx(g), cw = (g.W - x0 - 8) / cols.length;
+    cols.forEach(([h], c) => g.text(x0 + (c + 0.5) * cw, 30, h, { size: 11.5, bold: true, color: "ink2", max: cw }));
+    NB.forEach((nu, i) => cols.forEach(([, f, t], c) => { const s = f(i, nu); if (s != null) g.text(x0 + (c + 0.5) * cw, rowY(g, i), s, { size: 11.5, mono: true, alpha: u, color: t ? t(i) : "ink" }); }));
+  }
+  const cN = ["nbr", (i, u) => sym(u) + (T0.ok[u] ? " reliable" : " noisy"), (i) => (T0.ok[NB[i]] ? "ink" : "ink2")], cX = ["x_u = [flag, value]", (i, u) => `[${T0.X[u][0]}, ${f2(T0.X[u][1])}]`];
+  const cE = ["score e", (i) => f2(rg.e[i])], cA = ["α GAT", (i) => L.pct(rg.al[i], 0), () => "s1"], cMn = ["α mean", () => L.pct(1 / k, 0), () => "s4"];
+  const yTrue = T0.y[v0] ? "+" : "−", say = (r) => (r.p > 0.5 ? "+" : "−");
+  const steps = [
+    { how: 0, title: "Pick the neighbourhood", dur: 3.5,
+      text: `One node of the lab's unseen graph (centre); its own value is noise, so it must listen to its ${k} neighbours. Blue/orange neighbours carry the node's true class, grey ones noise. GraphSAGE with $S=3$ would read only the 3 drawn at random (solid); the lab default reads all.`,
+      draw(g, p) { const u = g.seg(p, 0.3, 0.7); hood(g, { dash: (i) => u > 0 && !SAMP.has(NB[i]), dim: (i) => u > 0 && !SAMP.has(NB[i]), w: (i) => (SAMP.has(NB[i]) && u > 0 ? 3 : 1.2) }); table(g, [cN, cX]);
+        g.text(ctr(g)[0], g.H - 14, u > 0 ? "S = 3 sampled neighbours (solid)" : `all ${k} neighbours`, { size: 11.5, color: "ink2" }); } },
+    { how: 1, title: "GAT scores every link", dur: 4,
+      text: `GAT gives each neighbour a score from both ends: $e_{vu}=\\mathrm{LeakyReLU}(\\mathbf a_1^\\top\\mathbf x_v+\\mathbf a_2^\\top\\mathbf x_u)$ with the weights learned in ${S0} training steps. Reliable neighbours score high, noisy ones low. GraphSAGE-mean has no score.`,
+      draw(g, p) { hood(g); const u = g.seg(p, 0.2, 0.9); table(g, [cN, cX, ["a₂·x_u", (i, nu) => f2(L.sum(PG.a2.map((a, f) => a * T0.X[nu][f])))], cE], 1);
+        g.text(ctr(g)[0], g.H - 14, `a₁·x_v = ${sv.toFixed(2)} (same for all links)`, { size: 11.5, color: "ink2", alpha: u }); } },
+    { how: 2, title: "Softmax: scores become weights", dur: 4,
+      text: `Softmax over the ${k} links: $\\alpha_{vu}=e^{e_{vu}}/\\sum_{w}e^{e_{vw}}$. The weights sum to 1; line width shows them. The mean gives every neighbour $1/${k}$ = ${L.pct(1 / k, 0)}, noise included.`,
+      draw(g, p) { const u = g.seg(p, 0.1, 0.8); hood(g, { col: "s1", w: (i) => 1 + 16 * L.lerp(1 / k, rg.al[i], u) }); table(g, [cN, cE, cA, cMn]);
+        g.text(ctr(g)[0], g.H - 14, "line width = GAT weight α", { size: 11.5, color: "ink2" }); } },
+    { how: 3, title: "Combine: weighted sum of the neighbours' vectors", dur: 4,
+      text: `$\\mathbf m_v=\\sum_u\\alpha_{vu}\\mathbf x_u$ (in this toy $\\mathbf W$ is the identity; the output weights do the rest). GAT: $\\mathbf m_v$ = [${rg.m[0].toFixed(2)}, ${rg.m[1].toFixed(2)}]. Mean: [${rm.m[0].toFixed(2)}, ${rm.m[1].toFixed(2)}]. The second number is the message's vote.`,
+      draw(g, p) {
+        const [cx, cy] = ctr(g); hood(g, { col: "s1", w: (i) => 1 + 16 * rg.al[i], egoText: "" });
+        NB.forEach((u, i) => { const [x, y] = spotAt(g, i), q = g.seg(p, 0.05 * i, 0.4 + 0.05 * i), [px, py] = [g.lerp(x, cx, q), g.lerp(y, cy, q)]; if (q < 1) g.dot(px, py, 3 + 10 * rg.al[i], { tone: tone(u), alpha: 0.9 }); });
+        const x0 = tx(g), u2 = g.seg(p, 0.55, 0.85);
+        g.text(x0, 50, "message for the centre node", { size: 12.5, bold: true, align: "left" });
+        g.box(x0, 68, 230, 26, { tone: "s1", alpha: u2, r: 13 }); g.text(x0 + 12, 81, `GAT   m = [${rg.m[0].toFixed(2)}, ${rg.m[1].toFixed(2)}]`, { size: 12, bold: true, align: "left", mono: true, alpha: u2 });
+        g.box(x0, 100, 230, 26, { tone: "s4", alpha: u2, r: 13 }); g.text(x0 + 12, 113, `mean  m = [${rm.m[0].toFixed(2)}, ${rm.m[1].toFixed(2)}]`, { size: 12, bold: true, align: "left", mono: true, alpha: u2 });
+        g.wrap(x0, 140, "flag = share of reliable voices in the message, value = their average sign", g.W - x0 - 12, { size: 11.5, color: "ink2", alpha: u2 });
+      } },
+    { how: 4, title: "Mix with the node's own vector and squash", dur: 4,
+      text: `The output is $\\sigma(\\mathbf b^\\top\\mathbf x_v+\\mathbf c^\\top\\mathbf m_v+d)$: own vector plus message, then a sigmoid. GAT says ${say(rg)} with ${L.pct(Math.max(rg.p, 1 - rg.p), 0)}, the mean says ${say(rm)} with ${L.pct(Math.max(rm.p, 1 - rm.p), 0)}; the true class is ${yTrue}. A second layer would repeat this one hop further.`,
+      draw(g, p) {
+        const x0 = 20, w = g.W - 40, rows = [["GAT", rg, "s1", PG], ["GraphSAGE mean", rm, "s4", PM]];
+        g.text(g.W / 2, 22, `own vector x_v = [${xv[0]}, ${xv[1].toFixed(2)}] (noisy)`, { size: 12.5, bold: true });
+        rows.forEach(([n, r, t, P], q) => { const y = 60 + q * (g.H - 80) / 2, own = L.sum(P.b.map((b, f) => b * xv[f])), msg = L.sum(P.c.map((c, f) => c * r.m[f])), z = own + msg + P.d[0], u = g.seg(p, 0.1 + 0.35 * q, 0.45 + 0.35 * q);
+          g.text(x0, y, n, { size: 13, bold: true, align: "left", color: t });
+          g.text(x0, y + 26, `own ${f2(own)}  +  message ${f2(msg)}  +  bias ${f2(P.d[0])}  =  ${f2(z)}`, { size: 12, mono: true, align: "left", alpha: u, max: w });
+          const bx = x0, by = y + 46, bw = w * 0.7, ok = (r.p > 0.5) === !!T0.y[v0];
+          g.box(bx, by, bw, 16, { fill: "surface", stroke: "axis", r: 4, alpha: u }); g.box(bx, by, bw * r.p * u, 16, { tone: t, r: 4, alpha: u });
+          g.text(bx + bw + 10, by + 8, `P(+) = ${L.pct(r.p, 0)} → says ${say(r)} ${ok ? "✓" : "✗"}`, { size: 12, bold: true, align: "left", color: ok ? "good" : "bad", alpha: u }); });
+      } },
+    { how: 5, title: "Train on one graph, apply to another", dur: 4,
+      text: `Training adjusts $\\mathbf a$, $\\mathbf b$, $\\mathbf c$, $d$ on the training graph's labelled nodes; this node lives in a different, unseen graph. Accuracy there after ${S0} steps (the lab's starting state; ▶ trains on to 400): mean ${L.pct(H0.at(-1)[1], 0)}, GAT ${L.pct(H0.at(-1)[2], 0)}, GATv2 ${L.pct(H0.at(-1)[3], 0)}.`,
+      draw(g, p) {
+        const x0 = 56, y0 = 20, w = g.W - 90, h = g.H - 70, X = (s) => x0 + (s / S0) * w, Y = (a) => y0 + h * (1 - (a - 0.4) / 0.6), n = Math.max(2, Math.ceil(H0.length * g.seg(p, 0, 0.9)));
+        [0.4, 0.6, 0.8, 1].forEach((a) => { g.line([[x0, Y(a)], [x0 + w, Y(a)]], { color: "grid", lw: 1 }); g.text(x0 - 6, Y(a), L.pct(a, 0), { size: 10.5, align: "right", color: "ink2" }); });
+        MODELS.forEach(([, name, c], q) => { const pts = H0.slice(0, n).map((h) => [X(h[0]), Y(h[q + 1])]); g.line(pts, { color: c, lw: 2.4 }); const e = pts.at(-1); g.text(e[0] - 4, e[1] + (q === 2 ? 12 : -10), name, { size: 11, bold: true, align: "right", color: c }); });
+        g.text(x0 + w / 2, y0 + h + 22, "training step (accuracy on the unseen graph)", { size: 11.5, color: "ink2" });
+      } },
+  ];
+  L.flow({ title: "Watch one attention layer: sample, score, softmax, combine", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

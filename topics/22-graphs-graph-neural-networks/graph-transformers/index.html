@@ -100,5 +100,93 @@ function draw() {
   const f = (v) => (v < 1e-6 ? "0" : v < 0.005 ? "&lt; 0.01" : L.fmt(v, 2)), nw = (k) => f(error(g2, attention(k, g2))); L.readout("#ro", { "no encoding": f(eb), "distance bias: here / new graph": `${f(es)} / ${nw("spd")}`, "Laplacian: here / new graph": `${f(el)} / ${nw("lap")}`, "message passing: here / new graph": `${f(em)} / ${nw("mp")}`, "pairs per layer: attention / edges": `${g.n * g.n} / ${2 * g.E.length}` });
 }
 build(); init(); train(STEPS); draw();
+// ---- mechanism flow: one attention layer with a distance bias on the lab's sensor network (snapshot after training at load) ----
+(() => {
+  const G0 = g, DH = ui.v.d, rc = L.argmax(G0.D.map((r) => r.filter((d) => d === DH).length)), Dr = G0.D[rc], md = Math.max(...Dr), b = W.b.slice(), vb = W.vb, A0 = attention("spd", G0), aw = A0[rc];
+  const nd = L.range(md + 1).map((d) => Dr.filter((x) => x === d).length), Z = L.sum(Dr.map((d) => Math.exp(b[Math.min(d, 15)])));
+  const wd = L.range(md + 1).map((d) => (vb * nd[d] * Math.exp(b[Math.min(d, 15)])) / Z);
+  const R = L.Random(11), X = L.range(G0.n).map(() => Math.round(R.n(0, 1) * 10) / 10), Y = L.sum(aw.map((a, j) => a * X[j])), far = L.range(G0.n).filter((j) => Dr[j] === DH), WANT = L.mean(far.map((j) => X[j]));
+  const E0 = hist[0][1], E1 = hist.at(-1)[1];
+  const box = (gg) => [12, 26, gg.W * 0.56, gg.H - 40], at = (gg, i) => { const [x, y, w, h] = box(gg), s = Math.min(w / 2.7, h / 2); return [x + w / 2 + G0.pos[i][0] * s, y + h / 2 - G0.pos[i][1] * s]; };
+  const TONE = ["ink", "s1", "s3", "s7", "s4", "s2", "s5", "s6", "s8"];
+  function net(gg, { tone = () => "ink2", alpha = () => 1, r = () => 6, label = null } = {}) {
+    G0.E.forEach(([a, c]) => { const p = at(gg, a), q = at(gg, c); gg.line([p, q], { color: "ink2", lw: 1, alpha: 0.35 * Math.min(alpha(a), alpha(c)) + 0.1 }); });
+    for (let i = 0; i < G0.n; i++) { const [x, y] = at(gg, i); gg.dot(x, y, r(i), { tone: tone(i), alpha: alpha(i) }); if (label) { const s = label(i); if (s) gg.text(x, y - r(i) - 7, s, { size: 10.5, bold: true }); } }
+    const [x, y] = at(gg, rc); gg.ring(x, y, 11, { tone: "ink", lw: 2.5 });
+  }
+  const px = (gg) => gg.W * 0.6, pw = (gg) => gg.W * 0.38;
+  const steps = [
+    { how: 0, title: "Encoding 1: hop distances from every node", dur: 4,
+      text: `The lab's sensor network (40 nodes, task: read the nodes ${DH} hops away), seen from the ringed node (it has many nodes ${DH} hops away; the lab starts at another). A breadth-first search gives its hop distance to every node; run from every node, it fills the $n\\times n$ distance table once.`,
+      draw(gg, p) {
+        const k = p * (md + 0.99); net(gg, { tone: (i) => (Dr[i] <= k ? TONE[Math.min(Dr[i], 8)] : "ink2"), alpha: (i) => (Dr[i] <= k ? 1 : 0.25), label: (i) => (Dr[i] <= k && Dr[i] === Math.floor(k) ? String(Dr[i]) : "") });
+        const x0 = px(gg); gg.text(x0, 30, "nodes at each distance", { size: 12.5, bold: true, align: "left" });
+        nd.forEach((c, d) => { if (d > k) return; gg.chip(x0, 56 + d * 24, `${d} hop${d === 1 ? "" : "s"}`, { tone: TONE[Math.min(d, 8)], align: "left" }); gg.text(x0 + 70, 56 + d * 24, `${c} node${c === 1 ? "" : "s"}`, { size: 12, align: "left" }); });
+      } },
+    { how: 0, title: "Encoding 2: Laplacian eigenvectors as map coordinates", dur: 4,
+      text: "The alternative: the smoothest patterns over the graph (eigenvectors of the normalised Laplacian) give each node a few coordinates. Pattern 1 runs from one side of the network to the other, pattern 2 across it. Their signs are arbitrary, which the lab's flip button exposes.",
+      draw(gg, p) {
+        const u = p < 0.5 ? 0 : 1, mx = Math.max(...G0.pe.map((r) => Math.abs(r[u])));
+        net(gg, { tone: (i) => L.rgbStr(L.div(G0.pe[i][u] / mx)), r: () => 7 });
+        const x0 = px(gg); gg.text(x0, 30, `pattern ${u + 1} of 12`, { size: 12.5, bold: true, align: "left" });
+        gg.wrap(x0, 50, "blue = negative, red = positive. Nearby nodes get similar values, so the pattern works like a coordinate.", pw(gg), { size: 12, color: "ink2" });
+        gg.text(x0, 130, `ringed node: (${G0.pe[rc][0].toFixed(2)}, ${G0.pe[rc][1].toFixed(2)}, …)`, { size: 12, align: "left", mono: true, alpha: gg.seg(p, 0.6, 0.9), max: pw(gg) });
+      } },
+    { how: 1, title: "The distance becomes a learned bias on the score", dur: 4,
+      text: `With the distance bias, the score from node $i$ to node $j$ is a learned number $b_{d(i,j)}$, one per hop count. After the lab's 240 training steps the bias for ${DH} hops is far above the rest; that is all the model needs here.`,
+      draw(gg, p) {
+        const x0 = 50, w = gg.W - 80, y0 = 40, h = gg.H - 110, D = Math.min(md, 12), lo = Math.min(0, ...b.slice(0, D + 1)), hi = Math.max(...b.slice(0, D + 1)), Y = (v) => y0 + h * (hi - v) / (hi - lo || 1), bw = w / (D + 1);
+        gg.text(gg.W / 2, 18, "learned bias b_d per hop distance d", { size: 12.5, bold: true });
+        gg.line([[x0, Y(0)], [x0 + w, Y(0)]], { color: "axis" });
+        for (let d = 0; d <= D; d++) { const u = gg.seg(p, d / (D + 2), (d + 2) / (D + 2)), v = b[d] * u, x = x0 + d * bw + bw * 0.15;
+          gg.box(x, Math.min(Y(0), Y(v)), bw * 0.7, Math.abs(Y(v) - Y(0)), { tone: d === DH ? "s4" : "s1", r: 3 });
+          gg.text(x + bw * 0.35, y0 + h + 14, String(d), { size: 11, color: "ink2" }); if (u > 0.9) gg.text(x + bw * 0.35, b[d] >= 0 ? Y(v) - 9 : Y(0) - 9, b[d].toFixed(1), { size: 10.5, bold: d === DH }); }
+        gg.text(gg.W / 2, y0 + h + 32, "hops d", { size: 11.5, color: "ink2" });
+      } },
+    { how: 2, title: "Score and softmax over all 40 nodes", dur: 4,
+      text: `Every node is scored, linked or not. Softmax turns the scores into weights: $a_{ij}=e^{b_{d(i,j)}}/\\sum_k e^{b_{d(i,k)}}$. Summed per distance, the ${nd[DH]} nodes at ${DH} hops get ${L.pct(wd[DH] / vb, 0)} of the weight.`,
+      draw(gg, p) {
+        const x0 = 50, w = gg.W - 80, y0 = 40, h = gg.H - 110, D = Math.min(md, 12), bw = w / (D + 1), u = gg.seg(p, 0.1, 0.8);
+        gg.text(gg.W / 2, 18, "share of the ringed node's attention, per hop distance", { size: 12.5, bold: true });
+        for (let d = 0; d <= D; d++) { const v = (wd[d] / vb) * u, x = x0 + d * bw + bw * 0.15;
+          gg.box(x, y0 + h - v * h, bw * 0.7, v * h, { tone: d === DH ? "s4" : "s1", r: 3 }); gg.text(x + bw * 0.35, y0 + h + 14, String(d), { size: 11, color: "ink2" });
+          gg.text(x + bw * 0.35, y0 + h + 28, `×${nd[d]}`, { size: 10.5, color: "ink2" }); if (wd[d] / vb > 0.02 && u > 0.9) gg.text(x + bw * 0.35, y0 + h - v * h - 9, L.pct(wd[d] / vb, 0), { size: 10.5, bold: true }); }
+        gg.text(gg.W / 2, y0 + h + 44, "hops d (×: number of nodes at that distance)", { size: 11.5, color: "ink2" });
+      } },
+    { how: 2, title: "Weighted sum: the answer arrives in one step", dur: 4,
+      text: `Each node carries a random input value (the lab's task uses random inputs too). The output is $\\sum_j a_{ij}x_j$ = ${Y.toFixed(2)}; the wanted answer, the mean over the ${far.length} yellow-ringed nodes, is ${WANT.toFixed(2)}. No hop-by-hop relay was needed.`,
+      draw(gg, p) {
+        const mx = Math.max(...aw);
+        G0.E.forEach(([a, c]) => gg.line([at(gg, a), at(gg, c)], { color: "ink2", lw: 1, alpha: 0.3 }));
+        const u = gg.seg(p, 0, 0.5); aw.forEach((a, j) => { if (j === rc || a / mx < 0.1) return; const s = at(gg, j), t = at(gg, rc); gg.arrow(s[0], s[1], t[0], t[1], { p: u, color: "s4", lw: 1 + 2.5 * (a / mx), alpha: 0.85, head: 6 }); });
+        for (let i = 0; i < G0.n; i++) { const [x, y] = at(gg, i), f = Dr[i] === DH; gg.dot(x, y, 6, { tone: "ink2", alpha: f ? 1 : 0.35 }); if (f) { gg.ring(x, y, 9, { tone: "s4", lw: 2.5 }); } }
+        const [x, y] = at(gg, rc); gg.ring(x, y, 11, { tone: "ink", lw: 2.5 });
+        const x0 = px(gg), v = gg.seg(p, 0.5, 0.9);
+        gg.text(x0, 40, "output of the ringed node", { size: 12.5, bold: true, align: "left" });
+        gg.chip(x0, 66, `Σ a·x = ${(Y * v).toFixed(2)}`, { tone: "s4", align: "left", mono: true });
+        gg.text(x0, 100, `wanted: mean of ${far.length} values = ${WANT.toFixed(2)}`, { size: 12, align: "left", alpha: gg.seg(p, 0.8, 1), max: pw(gg) });
+        gg.text(x0, 130, `inputs at ${DH} hops:`, { size: 11.5, align: "left", color: "ink2" }); gg.wrap(x0, 142, far.map((j) => X[j].toFixed(1)).join("  "), pw(gg), { size: 11.5, mono: true });
+      } },
+    { how: 3, title: "Message passing next to it: one hop per layer", dur: 4.5,
+      text: `A message passing layer in parallel (the GPS recipe) handles local detail: each layer moves information one hop. With the lab's ${ui.v.L} layers the ringed node hears nodes up to ${ui.v.L} hops away; the ${DH}-hop nodes stay out of reach, which is why attention is added.`,
+      draw(gg, p) {
+        const l = Math.min(ui.v.L, Math.floor(p * (ui.v.L + 1)));
+        net(gg, { tone: (i) => (Dr[i] <= l ? "s2" : Dr[i] === DH ? "s4" : "ink2"), alpha: (i) => (Dr[i] <= l || Dr[i] === DH ? 1 : 0.25) });
+        const x0 = px(gg); gg.text(x0, 40, `after layer ${l}`, { size: 12.5, bold: true, align: "left" });
+        gg.text(x0, 64, `reached: ${L.sum(nd.slice(0, l + 1))} of 40 nodes`, { size: 12, align: "left" });
+        gg.chip(x0, 92, "reached", { tone: "s2", align: "left" }); gg.chip(x0 + 76, 92, `${DH} hops: target`, { tone: "s4", align: "left" });
+      } },
+    { how: 4, title: "Stack layers, train, and pay for all pairs", dur: 4,
+      text: `Training adjusted the 16 biases (and the other models) by gradient descent: error ${E0.toFixed(2)} at the start, ${E1 < 0.01 ? "below 0.01" : E1.toFixed(2)} after 240 steps. The price: full attention computes all ${G0.n * G0.n} pairs per layer (left), message passing only the ${2 * G0.E.length} directed links (right).`,
+      draw(gg, p) {
+        const s = Math.min(gg.W * 0.4, gg.H - 70), y0 = 30, x1 = gg.W * 0.27 - s / 2, x2 = gg.W * 0.73 - s / 2, u = gg.seg(p, 0, 0.6);
+        const Ad = A0.map((r) => r.map((v) => Math.pow(v / vb, 0.5) * u)), Adj = L.range(G0.n).map((i) => L.range(G0.n).map((j) => (G0.D[i][j] === 1 ? 1 : 0)));
+        gg.text(gg.W * 0.27, 16, `attention weights: ${G0.n}×${G0.n} pairs`, { size: 12, bold: true }); gg.matrix(x1, y0, s, s, Ad, { lo: 0, hi: 1, tone: "s4" });
+        gg.text(gg.W * 0.73, 16, `links only: ${2 * G0.E.length} pairs`, { size: 12, bold: true }); gg.matrix(x2, y0, s, s, Adj, { lo: 0, hi: 1, tone: "s2", alpha: gg.seg(p, 0.4, 0.8) });
+        gg.text(gg.W / 2, y0 + s + 18, "cost grows like n² for attention, like the number of links for message passing", { size: 11.5, color: "ink2", max: gg.W - 20 });
+      } },
+  ];
+  L.flow({ title: "Watch a graph transformer layer: encode, score, softmax, sum", steps, height: (w) => Math.max(330, Math.min(400, w * 0.6)) });
+})();
 </script>
 </body></html>
