@@ -146,5 +146,98 @@ function draw() {
 Pa.interact({ down: (x, y) => { const X = x % (S + 4), Y = S - y; sel = L.clamp(Math.floor(Y / 8), 0, 9) * 10 + L.clamp(Math.floor(X / 8), 0, 9); draw(); return true; } });
 function init() { const R = L.Random(1234); train = L.range(NTRAIN).map(() => shapes(R)); compute(); }
 init(); draw();
+// ---- mechanism flow: training pairs, look-up of one patch, averaging the missing detail, stitching, back-projection (lab defaults: 4×, shapes, k = 8) ----
+(() => {
+  const T = TASK.x4, D = dictionary("x4"), TR = truth, BAD = bad, UP = up, OUT0 = out, NL = near.list, SEL = 62, [OX, OY] = PP[SEL], N0 = NL[SEL], K = 8, n = S / 4;
+  const ex = train[0], exBad = addNoise(degrade(ex, T), T.sd, L.Random(3));
+  const key = new Float32Array(D.dim); keyAt(BAD, T, OX, OY, key, 0);
+  const dist = N0.id.slice(0, K).map((q) => Math.sqrt(L.sum(L.range(D.dim).map((i) => (key[i] - D.K[q * D.dim + i]) ** 2))));
+  const P = (f) => L.range(OUT).map((j) => L.range(OUT).map((i) => f(i, j))), at = (a, i, j) => a[cl(OY + j, S) * S + cl(OX + i, S)];
+  const det = N0.id.slice(0, K).map((q) => P((i, j) => N0.s * D.H[q * OUT * OUT + j * OUT + i])), avg = P((i, j) => L.mean(det.map((d) => d[j][i])));
+  const ps = (x) => -10 * Math.log10(L.mean(Array.from(x, (v, i) => (v - TR[i]) ** 2)));
+  const pUp = ps(UP), pOut = ps(OUT0), BACK = restore(K, "mean", true), pBack = ps(BACK);
+  const rms = (x) => { const e = degrade(x, T); return Math.sqrt(L.mean(Array.from(e, (v, i) => (v - BAD[i]) ** 2))); };
+  const cache = new Map();
+  const pic = (name, w, h, f) => { let o = cache.get(name); if (!o) { const cv = document.createElement("canvas"); cv.width = w; cv.height = h; const c = cv.getContext("2d"), im = c.createImageData(w, h); for (let q = 0; q < w * h; q++) { const v = 255 * L.clamp(f(q % w, Math.floor(q / w)), 0, 1); im.data[4 * q] = im.data[4 * q + 1] = im.data[4 * q + 2] = v; im.data[4 * q + 3] = 255; } c.putImageData(im, 0, 0); o = cv; cache.set(name, o); } return o; };
+  const img = (name, a, w) => pic(name, w, w, (x, y) => a[y * w + x]), patch = (name, M) => pic(name, OUT, OUT, (i, j) => M[j][i]);
+  const blit = (g, cv, x, y, w, h, { alpha = 1, label, frac = 1 } = {}) => { const c = g.ctx; c.save(); c.globalAlpha = alpha; c.imageSmoothingEnabled = false; c.beginPath(); c.rect(x, y, w, h * frac); c.clip(); c.drawImage(cv, x, y, w, h); c.restore(); c.save(); c.globalAlpha = alpha; c.strokeStyle = g.c("axis"); c.strokeRect(x, y, w, h); c.restore(); if (label) g.text(x + w / 2, y + h + 11, label, { size: 11, color: "ink2", alpha, max: w + 30 }); };
+  const frame = (g, x, y, s, f = 1) => { g.ctx.save(); g.ctx.strokeStyle = g.c("s2"); g.ctx.lineWidth = 2; g.ctx.strokeRect(x + OX * s / S * f, y + OY * s / S * f, OUT * s / S * f, OUT * s / S * f); g.ctx.restore(); };
+  const sharpP = (q) => P((i, j) => at(UP, i, j) + det[q][j][i]), RES = P((i, j) => at(UP, i, j) + avg[j][i]), TRU = P((i, j) => at(TR, i, j)), UPP = P((i, j) => at(UP, i, j));
+  const steps = [
+    { how: 0, title: "Make training pairs by damaging sharp images", dur: 3.5,
+      text: `Each of the 10 sharp training images is shrunk 4× (80 × 80 → 20 × 20 pixels) and gets a little noise. With 4 turned copies and 400 places each, this gives ${D.n.toLocaleString("en")} pairs of "what the damage looks like" and "what was really there".`,
+      draw(g, p) {
+        const s = Math.min(170, g.H - 70), y = 26;
+        blit(g, img("ex", ex, S), 20, y, s, s, { label: "sharp training image (80 × 80)" });
+        g.arrow(30 + s, y + s / 2, 100 + s, y + s / 2, { p: g.seg(p, 0.1, 0.4), color: "accent" }); g.text(65 + s, y + s / 2 - 12, "shrink 4×", { size: 11, color: "accent-ink", alpha: g.seg(p, 0.1, 0.4) }); g.text(65 + s, y + s / 2 + 14, "+ noise", { size: 11, color: "accent-ink", alpha: g.seg(p, 0.1, 0.4) });
+        blit(g, img("exb", exBad, n), 110 + s, y, s, s, { label: "damaged copy (20 × 20)", alpha: g.seg(p, 0.35, 0.6) });
+        const bx = 140 + 2 * s; if (bx < g.W - 120) { g.text(bx, y + 20, "one training pair =", { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.6, 0.8) }); g.text(bx, y + 44, "4 × 4 damaged pixels", { size: 12, align: "left", alpha: g.seg(p, 0.6, 0.8) }); g.text(bx, y + 64, "→ 10 × 10 sharp patch", { size: 12, align: "left", alpha: g.seg(p, 0.6, 0.8) });
+          g.chip(bx, y + 100, `${D.n.toLocaleString("en")} pairs`, { tone: "s1", align: "left", alpha: g.seg(p, 0.8, 1) }); }
+      } },
+    { how: 1, title: "Read one region of the damaged test image", dur: 4,
+      text: "Now a new image arrives, damaged the same way. Around the orange place, 4 × 4 damaged pixels form a key; mean and spread are removed, so only the pattern counts. Among all training keys, the 8 nearest ones are found.",
+      draw(g, p) {
+        const s = Math.min(150, g.H - 90), y = 22;
+        blit(g, img("bad", BAD, n), 12, y, s, s, { label: "damaged input (20 × 20)" }); frame(g, 12, y, s);
+        const kx = 30 + s, ks = 70; g.text(kx + ks / 2, y + 4, "key", { size: 12, bold: true }); g.matrix(kx, y + 14, ks, ks, L.range(4).map((j) => L.range(4).map((i) => key[j * 4 + i])), { diverge: true, alpha: g.seg(p, 0, 0.3) });
+        const nx = kx + ks + 26, cw = Math.min(62, (g.W - nx - 10) / 4 - 8);
+        g.text(nx, y + 4, "8 nearest training keys (distance)", { size: 12, bold: true, align: "left" });
+        N0.id.slice(0, K).forEach((q, k) => { const u = g.seg(p, 0.25 + 0.08 * k, 0.4 + 0.08 * k), x = nx + (k % 4) * (cw + 8), yy = y + 16 + Math.floor(k / 4) * (cw + 26);
+          g.matrix(x, yy, cw, cw, L.range(4).map((j) => L.range(4).map((i) => D.K[q * D.dim + j * 4 + i])), { diverge: true, alpha: u }); g.text(x + cw / 2, yy + cw + 10, dist[k].toFixed(2), { size: 11, mono: true, alpha: u }); });
+        g.wrap(12, y + s + 30, `Blue = brighter than the key's mean, orange = darker. The search runs over all ${D.n.toLocaleString("en")} keys.`, g.W - 24, { size: 11.5, color: "ink2", maxLines: 2 });
+      } },
+    { how: 2, title: "Average what the 8 examples really showed", dur: 4,
+      text: "Each nearest key comes with the sharp patch that produced it. All contain a thin line, but at different places and slants. Averaging them keeps what they agree on and blurs what they don't: a safe, slightly soft guess.",
+      draw(g, p) {
+        const cw = Math.min(70, (g.W - 40) / 5 - 12), y = 26;
+        g.text(12, 12, "sharp patches of the 8 nearest keys", { size: 12, bold: true, align: "left" });
+        for (let k = 0; k < K; k++) { const x = 12 + (k % 4) * (cw + 10), yy = y + Math.floor(k / 4) * (cw + 14), u = g.seg(p, 0.05 * k, 0.2 + 0.05 * k); blit(g, patch("sh" + k, sharpP(k)), x, yy, cw, cw, { alpha: u }); }
+        const ax = 12 + 4 * (cw + 10) + 30, rs = Math.min(1.5 * cw, g.W - ax - 20), u = g.seg(p, 0.5, 0.8);
+        g.arrow(ax - 26, y + cw, ax - 4, y + cw, { p: u });
+        g.text(ax + rs / 2, 12, "average", { size: 12, bold: true, alpha: u }); blit(g, patch("pr", RES), ax, y + cw - rs / 2 - 10, rs, rs, { alpha: u });
+        g.text(ax + rs / 2, y + cw + rs / 2 + 4, "truth:", { size: 11, color: "ink2", alpha: g.seg(p, 0.8, 1) }); blit(g, patch("pt", TRU), ax + rs / 4, y + cw + rs / 2 + 14, rs / 2, rs / 2, { alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Predict only the missing detail", dur: 4,
+      text: "The examples are stored as detail: sharp patch minus its bicubic enlargement. The patch result is therefore the bicubic first guess plus the average detail, scaled by the spread of the key.",
+      draw(g, p) {
+        const cw = Math.min(110, (g.W - 120) / 4), y = 40, u1 = g.seg(p, 0, 0.3), u2 = g.seg(p, 0.3, 0.6), u3 = g.seg(p, 0.6, 0.9);
+        const x0 = 14, gap = (g.W - 28 - 4 * cw) / 3;
+        blit(g, patch("pu", UPP), x0, y, cw, cw, { label: "bicubic first guess", alpha: u1 });
+        g.text(x0 + cw + gap / 2, y + cw / 2, "+", { size: 22, bold: true, alpha: u2 });
+        g.matrix(x0 + cw + gap, y, cw, cw, avg, { diverge: true, alpha: u2 }); g.text(x0 + 1.5 * cw + gap, y + cw + 11, "average detail", { size: 11, color: "ink2", alpha: u2 });
+        g.text(x0 + 2 * cw + 1.5 * gap, y + cw / 2, "=", { size: 22, bold: true, alpha: u3 });
+        blit(g, patch("pr", RES), x0 + 2 * (cw + gap), y, cw, cw, { label: "restored patch", alpha: u3 });
+        blit(g, patch("pt", TRU), x0 + 3 * (cw + gap), y, cw, cw, { label: "truth", alpha: u3 });
+        g.wrap(14, y + cw + 34, "Blue = add brightness, orange = remove it. The line gets sharper than bicubic can make it, but not as crisp as the truth.", g.W - 28, { size: 11.5, color: "ink2", alpha: u3, maxLines: 2 });
+      } },
+    { how: 3, title: "Do it for all 100 places and blend the overlaps", dur: 4.5,
+      text: `The same look-up runs for a 10 × 10 grid of overlapping patches; overlapping pixels are averaged with soft weights at the patch borders. The restored image reaches ${pOut.toFixed(1)} dB PSNR, against ${pUp.toFixed(1)} dB for bicubic alone.`,
+      draw(g, p) {
+        const s = Math.min((g.W - 60) / 3, g.H - 70), y = 22, k = Math.floor(g.seg(p, 0, 0.8) * 100);
+        blit(g, img("up", UP, S), 12, y, s, s, { label: `bicubic: ${pUp.toFixed(1)} dB` });
+        const x1 = 30 + s, c = g.ctx; blit(g, img("out", OUT0, S), x1, y, s, s, { label: "", alpha: 1 });
+        c.save(); c.globalAlpha = 0.85; c.fillStyle = g.c("surface"); for (let q = k; q < 100; q++) { const [ox, oy] = PP[q], a = Math.max(0, ox + 1), b = Math.max(0, oy + 1); c.fillRect(x1 + a * s / S, y + b * s / S, 8 * s / S, 8 * s / S); } c.restore();
+        if (k < 100) { const [ox, oy] = PP[k]; c.save(); c.strokeStyle = g.c("s2"); c.lineWidth = 2; c.strokeRect(x1 + Math.max(0, ox) * s / S, y + Math.max(0, oy) * s / S, OUT * s / S, OUT * s / S); c.restore(); }
+        g.text(x1 + s / 2, y + s + 11, k < 100 ? `patch ${k + 1} of 100` : `restored: ${pOut.toFixed(1)} dB`, { size: 11, color: "ink2" });
+        blit(g, img("tr", TR, S), 48 + 2 * s, y, s, s, { label: "truth", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 4, title: "Make the result explain the input", dur: 4,
+      text: `Optional: shrink the result again, compare with the input, enlarge the difference with bicubic and add it back; 10 rounds. Afterwards damaging the result gives back the input almost exactly (rms ${rms(OUT0).toFixed(4)} → ${rms(BACK).toFixed(4)}), and PSNR rises to ${pBack.toFixed(1)} dB.`,
+      draw(g, p) {
+        const s = Math.min((g.W - 230) / 4, g.H - 90), y = 30, gap = (g.W - 24 - 4 * s) / 3, X = (k) => 12 + k * (s + gap), u = (k) => g.seg(p, 0.2 * k, 0.2 * k + 0.25);
+        const again = degrade(OUT0, T);
+        blit(g, img("out", OUT0, S), X(0), y, s, s, { label: "result", alpha: u(0) });
+        g.arrow(X(0) + s + 4, y + s / 2, X(1) - 4, y + s / 2, { p: u(1) }); g.text((X(0) + s + X(1)) / 2, y + s / 2 - 12, "shrink", { size: 10.5, color: "ink2", alpha: u(1) });
+        blit(g, img("again", again, n), X(1), y, s, s, { label: "shrunk again", alpha: u(1) });
+        g.arrow(X(1) + s + 4, y + s / 2, X(2) - 4, y + s / 2, { p: u(2) }); g.text((X(1) + s + X(2)) / 2, y + s / 2 - 12, "− input", { size: 10.5, color: "ink2", alpha: u(2) });
+        g.matrix(X(2), y, s, s, L.range(n).map((j) => L.range(n).map((i) => BAD[j * n + i] - again[j * n + i])), { diverge: true, alpha: u(2) }); g.text(X(2) + s / 2, y + s + 11, "what is not explained", { size: 11, color: "ink2", alpha: u(2) });
+        g.arrow(X(2) + s + 4, y + s / 2, X(3) - 4, y + s / 2, { p: u(3) }); g.text((X(2) + s + X(3)) / 2, y + s / 2 - 12, "add, ×10", { size: 10.5, color: "ink2", alpha: u(3) });
+        blit(g, img("back", BACK, S), X(3), y, s, s, { label: `corrected: ${pBack.toFixed(1)} dB`, alpha: u(3) });
+        g.text(12, y + s + 44, `input not explained (rms): ${rms(OUT0).toFixed(4)} before, ${rms(BACK).toFixed(4)} after 10 rounds`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.85, 1), max: g.W - 24 });
+        g.wrap(12, y + s + 66, "This helps when the damage is known exactly. With noisy input it puts the noise back.", g.W - 24, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1), maxLines: 2 });
+      } },
+  ];
+  L.flow({ title: "Watch example-based super-resolution run on the lab's image", steps, height: (w) => Math.max(290, Math.min(330, w * 0.46)) });
+})();
 </script>
 </body></html>

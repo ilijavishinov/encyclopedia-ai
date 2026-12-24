@@ -133,5 +133,82 @@ function draw() {
 }
 function pretrain(n) { record(); for (let i = 1; i <= n; i++) { trainStep(); if (i % 50 === 0) record(); } }
 init(); pretrain(1000); draw();
+// ---- mechanism flow: static look-up, attention weights, mixing, two senses moving apart, the masked-word game, the blind sense test (the model as pretrained at page load) ----
+(() => {
+  const E0 = E.slice(), Q0 = Q.slice(), K0 = K.slice(), V0 = Va.slice(), b0 = b.slice();
+  const vc = (id) => E0.subarray(id * d, id * d + d), mm = (M, x) => { const y = new Float64Array(d); for (let i = 0; i < d; i++) { let s = 0; for (let j = 0; j < d; j++) s += M[i * d + j] * x[j]; y[i] = s; } return y; };
+  function fwd(ws, m, ids = ws.map((x) => ID[x])) { const X = ids.map(vc), q = mm(Q0, X[m]), ks = X.map((x) => mm(K0, x)), vs = X.map((x) => mm(V0, x)), sc = ks.map((k, j) => (j === m ? null : L.dot(Array.from(q), Array.from(k)) / sq)), a = L.softmax(sc.map((s) => (s === null ? -1e9 : s))), c = new Float64Array(d); a.forEach((w, j) => { for (let i = 0; i < d; i++) c[i] += w * vs[j][i]; }); return { X, vs, sc, a, c, h: Array.from(c, (v, i) => v + X[m][i]) }; }
+  const S1 = W("the clerk of the bank counts the cash"), S2 = W("the boat reaches the bank"), f1 = fwd(S1, 4), f2 = fwd(S2, 4);
+  const occ = TEST.bank.map((s) => { const m = s.ws.indexOf("bank"), f = fwd(s.ws, m); return { x: f.X[m], c: f.c, h: f.h, sense: s.sense }; });
+  const mu = L.range(d).map((i) => L.mean(occ.map((o) => o.h[i]))), cov = L.range(d).map((i) => L.range(d).map((j) => L.mean(occ.map((o) => (o.h[i] - mu[i]) * (o.h[j] - mu[j]))))), e = L.eigSym(cov), ord = e.values.map((v, i) => i).sort((a, c) => e.values[c] - e.values[a]), pc = [0, 1].map((k) => e.vectors.map((r) => r[ord[k]]));
+  const pr = (h) => [L.dot(pc[0], Array.from(h, (v, i) => v - mu[i])), L.dot(pc[1], Array.from(h, (v, i) => v - mu[i]))];
+  const mix = (o, t) => Array.from(o.x, (v, i) => v + t * o.c[i]), ST = pr(vc(ID.bank)), P1 = pr(f1.h), P2 = pr(f2.h), PO = occ.map((o) => pr(o.h));
+  const cos = (a, c) => L.dot(Array.from(a), Array.from(c)) / Math.sqrt(L.dot(Array.from(a), Array.from(a)) * L.dot(Array.from(c), Array.from(c)));
+  const ids = S1.map((x) => ID[x]); ids[4] = 0; const gm = fwd(S1, 4, ids), z = L.range(V).map((w) => { let s = b0[w]; for (let i = 0; i < d; i++) s += E0[w * d + i] * gm.h[i]; return w === 0 ? -1e9 : s; }), pg = L.softmax(z);
+  const top = L.range(V).filter((i) => !STOP.has(VOC[i])).sort((a, c) => pg[c] - pg[a]).slice(0, 6), rankBank = L.range(V).filter((i) => i && pg[i] > pg[ID.bank]).length + 1;
+  // blind test: 2-means on the 60 contextual vectors (same procedure as the lab)
+  const H = occ.map((o) => o.h), D2 = (a, c) => L.sum(a.map((v, i) => (v - c[i]) ** 2)); let best = Infinity, grp = null, acc = 0;
+  for (let r = 0; r < 6; r++) { let cen = [H[r * 7], H[(r * 7 + 31) % 60]], g = null; for (let it = 0; it < 12; it++) { g = H.map((h) => +(D2(h, cen[1]) < D2(h, cen[0]))); cen = [0, 1].map((k) => { const q = H.filter((_, i) => g[i] === k); return q.length ? L.range(d).map((i) => L.mean(q.map((h) => h[i]))) : cen[k]; }); }
+    const cost = L.sum(H.map((h, i) => D2(h, cen[g[i]]))), a = L.mean(g.map((v, i) => +(v === occ[i].sense))); if (cost < best) { best = cost; grp = g; acc = Math.max(a, 1 - a); } }
+  const strip = (g, x, y, w, h, v, alpha = 1) => g.matrix(x, y, w, h, Array.from(v, (q) => [q]), { diverge: true, alpha, lo: -0.6, hi: 0.6 });
+  const wordsRow = (g, ws, m, y, alpha = 1) => { const cw = (g.W - 20) / ws.length; ws.forEach((w, j) => g.box(10 + j * cw + 3, y, cw - 6, 26, { tone: j === m ? "s8" : null, text: w, size: 12.5, alpha })); return cw; };
+  function map(g, x0, y0, w, h, pts, { extra = [] } = {}) {
+    const all = [...PO, ST, P1, P2], xs = all.map((p) => p[0]), ys = all.map((p) => p[1]), a = Math.min(...xs), b2 = Math.max(...xs), c = Math.min(...ys), dd = Math.max(...ys), pd = 0.08;
+    const X = (v) => x0 + ((v - a) / (b2 - a) * (1 - 2 * pd) + pd) * w, Y = (v) => y0 + h - ((v - c) / (dd - c) * (1 - 2 * pd) + pd) * h;
+    g.box(x0, y0, w, h, { fill: "surface", stroke: "grid", lw: 1, r: 6 });
+    pts.forEach(([p, tone, r = 4.5]) => g.dot(X(p[0]), Y(p[1]), r, { tone }));
+    g.dot(X(ST[0]), Y(ST[1]), 6, { tone: "ink" }); g.text(X(ST[0]) + 8, Y(ST[1]) + 12, "static vector", { size: 11, align: "left" });
+    extra.forEach(([p, lab]) => { g.ring(X(p[0]), Y(p[1]), 9, { tone: "ink" }); g.dot(X(p[0]), Y(p[1]), 4, { tone: "s8" }); g.text(X(p[0]) + 12, Y(p[1]) - 10, lab, { size: 11, align: "left", bold: true }); });
+    return { X, Y };
+  }
+  const steps = [
+    { how: 0, title: "Look up one static vector per word", dur: 3,
+      text: "Every word of the sentence gets its own 16 numbers from a table, the same numbers in every sentence. So far \u201cbank\u201d in a money sentence and \u201cbank\u201d on a river look exactly alike. (Blue = positive, orange = negative.)",
+      draw(g, p) { const cw = wordsRow(g, S1, 4, 14), h = Math.min(150, g.H - 80);
+        f1.X.forEach((x, j) => strip(g, 10 + j * cw + cw / 2 - 9, 54, 18, h, x, g.seg(p, 0.08 * j, 0.08 * j + 0.3)));
+        g.text(g.W / 2, 64 + h + 10, "16 numbers per word, looked up in the embedding table", { size: 11.5, color: "ink2", alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "Attention: whom should \u201cbank\u201d listen to?", dur: 4.5,
+      text: "\u201cBank\u201d forms a query $q$, every other word a key $k_j$. The score $q\\cdot k_j/\\sqrt{16}$ says how well they fit; a softmax turns the scores into weights that add up to 1. Here the money words win.",
+      draw(g, p) { const cw = wordsRow(g, S1, 4, 14), mx = Math.max(...f1.a), bh = g.H - 150, u = g.seg(p, 0.15, 0.6), v = g.seg(p, 0.55, 0.95);
+        S1.forEach((w, j) => { if (j === 4) return; const cx = 10 + j * cw + cw / 2;
+          g.text(cx, 58, `score ${f1.sc[j].toFixed(2)}`, { size: 10.5, mono: true, alpha: u, max: cw - 4 });
+          const hh = bh * f1.a[j] / mx * v; g.box(cx - cw * 0.3, 88 + bh - hh, cw * 0.6, Math.max(1, hh), { fill: "s2", stroke: "s2", r: 3, alpha: v > 0 ? 0.85 : 0 });
+          g.text(cx, 88 + bh + 12, `${(100 * f1.a[j]).toFixed(0)}%`, { size: 11.5, bold: true, alpha: v }); });
+        g.text(10 + 4.5 * cw, 88 + bh + 12, "weights →", { size: 11, color: "ink2", alpha: v }); } },
+    { how: 2, title: "Mix the values in and add them to the word", dur: 4.5,
+      text: "Each word also offers a value vector $v_j$. Bank collects the weighted sum $c=\\sum_j a_j v_j$ and adds it to its own static vector: $h=x+c$. The lab's toy has one such layer; BERT stacks 12 or 24.",
+      draw(g, p) { const cw = (g.W * 0.62 - 10) / S1.length, sh = Math.min(120, g.H - 90), mx = Math.max(...f1.a);
+        S1.forEach((w, j) => { const x = 10 + j * cw + cw / 2, al = j === 4 ? 0.15 : 0.2 + 0.8 * f1.a[j] / mx; g.text(x, 14, w, { size: 11, bold: j !== 4, alpha: j === 4 ? 0.4 : 1, max: cw }); if (j !== 4) strip(g, x - 7, 28, 14, sh, f1.vs[j], al * g.seg(p, 0, 0.3)); });
+        const cx = g.W * 0.62 + 30, y = 28; g.arrow(10 + S1.length * cw - 4, y + sh / 2, cx - 6, y + sh / 2, { p: g.seg(p, 0.25, 0.45), color: "s2" });
+        [["c", f1.c, 0.4], ["+ x", f1.X[4], 0.6], ["= h", f1.h, 0.8]].forEach(([nm, v, t], k) => { const x = cx + k * 50, u = g.seg(p, t - 0.1, t + 0.1); strip(g, x, y, 16, sh, v, u); g.text(x + 8, y + sh + 12, nm, { size: 12.5, bold: true, alpha: u }); });
+        g.text(10, y + sh + 34, `values weighted by attention (${S1.filter((_, j) => j !== 4).length} words)`, { size: 11.5, align: "left", color: "ink2", max: g.W * 0.6 });
+        g.text(cx, y + sh + 34, `cos(x, h) = ${cos(f1.X[4], f1.h).toFixed(2)}`, { size: 11.5, align: "left", mono: true, alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 2, title: "The same word, pulled two ways", dur: 5,
+      text: `The 60 test sentences with \u201cbank\u201d, mapped onto their two main directions. As the context is mixed in (0 → 1), every dot leaves the static vector and moves to the cloud of its sense. Money and river \u201cbank\u201d end up apart: cosine ${cos(f1.h, f2.h).toFixed(2)} between the two sentences.`,
+      draw(g, p) { const t = g.seg(p, 0.1, 0.85), mw = Math.min(g.W * 0.62, (g.H - 20) * 1.5), mh = g.H - 20;
+        const pts = occ.map((o) => [pr(mix(o, t)), o.sense ? "s1" : "s4"]);
+        map(g, 10, 10, mw, mh, pts, { extra: t > 0.98 ? [[P1, "clerk … counts the cash"], [P2, "the boat reaches the bank"]] : [] });
+        const bx = mw + 30; g.text(bx, 24, `context mixed in: ${t.toFixed(2)}`, { size: 12.5, bold: true, align: "left", mono: true });
+        g.dot(bx + 6, 54, 5, { tone: "s4" }); g.text(bx + 16, 54, "bank: money", { size: 12, align: "left" }); g.dot(bx + 6, 76, 5, { tone: "s1" }); g.text(bx + 16, 76, "bank: river", { size: 12, align: "left" });
+        g.wrap(bx, 100, "Nobody told the model there are two senses: the colours are only for you.", g.W - bx - 10, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.85, 1) }); } },
+    { how: 3, title: "How it learned: guess the hidden word", dur: 4,
+      text: `Training needs no labels. A word is hidden (here \u201cbank\u201d itself) and the model must guess it from the vector $h$ at that place; the loss is $-\\log p(\\text{true word})$. This toy ranks \u201cbank\u201d ${rankBank === 1 ? "first" : "number " + rankBank}: it knows the topic, not the grammar.`,
+      draw(g, p) { const cw = (g.W - 20) / S1.length; S1.forEach((w, j) => g.box(10 + j * cw + 3, 14, cw - 6, 26, { tone: j === 4 ? "s8" : null, text: j === 4 ? "[mask]" : w, size: 12.5 }));
+        const bx = 120, bw = g.W - bx - 80, mx = pg[top[0]];
+        g.text(10, 64, "what fits here?", { size: 12.5, bold: true, align: "left" });
+        top.forEach((i, k) => { const y = 80 + k * 30, u = g.seg(p, 0.1 + 0.1 * k, 0.3 + 0.1 * k); g.text(bx - 8, y + 10, VOC[i], { size: 12.5, align: "right", bold: VOC[i] === "bank" });
+          g.box(bx, y, bw * pg[i] / mx * u, 20, { tone: VOC[i] === "bank" ? "s8" : "s3", r: 3, alpha: u > 0 ? 1 : 0 }); g.text(bx + bw * pg[i] / mx * u + 6, y + 10, `${(100 * pg[i]).toFixed(1)}%`, { size: 11.5, align: "left", mono: true, alpha: u }); });
+        g.text(10, g.H - 14, `loss for this example: −log ${pg[ID.bank].toFixed(3)} = ${(-Math.log(pg[ID.bank])).toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "Use the vectors: a blind sense test", dur: 4,
+      text: `To check what the vectors are good for, the 60 contextual vectors are split into two groups without looking at the senses (2-means). ${Math.round(acc * 60)} of 60 land in the group of their true sense (${L.pct(acc, 0)}); 50% would be guessing. The static vector alone cannot do this.`,
+      draw(g, p) { const mw = Math.min(g.W * 0.62, (g.H - 20) * 1.5), mh = g.H - 20, u = g.seg(p, 0.2, 0.7), G2 = grp.map((v) => v === grp[0] ? 0 : 1);
+        const pts = occ.map((o, i) => [PO[i], u > 0.5 ? (G2[i] ? "s3" : "s7") : o.sense ? "s1" : "s4"]);
+        const { X, Y } = map(g, 10, 10, mw, mh, pts);
+        if (u > 0.5) occ.forEach((o, i) => g.ring(X(PO[i][0]), Y(PO[i][1]), 7, { tone: o.sense ? "s1" : "s4", lw: 1.5 }));
+        const bx = mw + 30; g.text(bx, 24, u > 0.5 ? "fill = group found" : "colour = true sense", { size: 12, bold: true, align: "left" }); g.text(bx, 44, u > 0.5 ? "ring = true sense" : "", { size: 12, align: "left" });
+        g.chip(bx, 80, `${L.pct(acc, 0)} match`, { tone: "s7", align: "left", alpha: g.seg(p, 0.7, 0.9) }); } },
+  ];
+  L.flow({ title: "Watch contextual embeddings form: one word, two meanings", steps, height: (w) => Math.max(300, Math.min(340, w * 0.47)) });
+})();
 </script>
 </body></html>

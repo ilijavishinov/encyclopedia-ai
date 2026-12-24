@@ -154,5 +154,96 @@ const gramDist = (st) => L.mean(st.map((q, l) => { let a = 0, b = 0; for (let i 
 const loop = L.loop(() => { for (let i = 0; i < 2; i++) step(); draw(); if (t >= 150) return false; });
 L.playButton(ui.els.play, loop, ["▶ Optimise the pixels", "⏸ Pause"]);
 init(); draw();
+// ---- mechanism flow: features of the content, Gram matrix of the style, loss, gradient to the pixels, repeated (house + swirls, 60 % style) ----
+(() => {
+  const C0 = cImg, S0 = sImg, sSt = sStat, cSt = cStat, cF = cFeat, NAMES = { 0: "red blob", 2: "blue blob", 3: "vertical bar", 9: "horizontal bar" }, SHOW = [0, 2, 3, 9];
+  const sF0 = features(S0, 0), gd = (st) => L.mean(st.map((q, l) => { let a = 0, b = 0; for (let i = 0; i < NF * NF; i++) { a += (q.G[i] - sSt[l].G[i]) ** 2; b += sSt[l].G[i] ** 2; } return a / b; }));
+  const D0 = gd(cSt), dg = L.range(NF).map((i) => Math.sqrt(sSt[0].G[i * NF + i]) + 1e-9), gn = (st) => L.range(NF).map((r) => L.range(NF).map((k) => L.clamp(st.G[r * NF + k] / dg[r] / dg[k], 0, 1)));
+  const GS = gn(sSt[0]), GC = gn(cSt[0]), PI = 2, PJ = 3; let gij = 0; for (let p = 0; p < S * S; p++) gij += sF0[p * NF + PI] * sF0[p * NF + PJ] / (S * S);
+  const SNAP = [1, 10, 25, 60], RUN = { started: false, done: false, t: 0, snaps: {}, hist: [], grad: null, x1: null };
+  let api = null;
+  function swap(f) { // run the lab's own optimiser on the flow's copy of the state, at the starting settings
+    const keep = { x, m, v, t, hist, last, sStat, cFeat, cImg, mix: ui.v.mix, stat: ui.v.stat };
+    x = RUN.x; m = RUN.m; v = RUN.v; t = RUN.t; hist = RUN.hist; sStat = sSt; cFeat = cF; cImg = C0; ui.v.mix = 60; ui.v.stat = "gram";
+    try { f(); } finally { RUN.t = t; ({ x, m, v, t, hist, last, sStat, cFeat, cImg } = keep); ui.v.mix = keep.mix; ui.v.stat = keep.stat; }
+  }
+  function chunk() {
+    swap(() => { if (!RUN.grad) { RUN.grad = lossAndGrad(x).g; return; } for (let k = 0; k < 2 && t < 60; k++) { step(); if (SNAP.includes(t)) RUN.snaps[t] = x.slice(); if (t === 1) RUN.x1 = x.slice(); } });
+    if (RUN.t >= 60) RUN.done = true; else setTimeout(chunk, 0);
+    if (api && api.step >= 4) api.redraw();
+  }
+  const start = () => { if (RUN.started) return; RUN.started = true; RUN.x = C0.slice(); RUN.m = new Float32Array(C0.length); RUN.v = new Float32Array(C0.length); setTimeout(chunk, 30); };
+  const cache = new Map();
+  const pic = (key, n, f) => { const k = key + L.isDark() + (L.isGray ? L.isGray() : 0); let o = cache.get(key); if (!o || o.k !== k) { const cv = document.createElement("canvas"); cv.width = cv.height = n; const c = cv.getContext("2d"), im = c.createImageData(n, n); for (let q = 0; q < n * n; q++) { const v = f(q); im.data[4 * q] = v[0]; im.data[4 * q + 1] = v[1]; im.data[4 * q + 2] = v[2]; im.data[4 * q + 3] = 255; } c.putImageData(im, 0, 0); o = { k, cv }; cache.set(key, o); } return o.cv; };
+  const rgbP = (key, a) => pic(key, S, (q) => [a[3 * q] * 255, a[3 * q + 1] * 255, a[3 * q + 2] * 255]);
+  const fmap = (key, F, n, i) => { let mx = 1e-9; for (let p = 0; p < n * n; p++) mx = Math.max(mx, F[p * NF + i]); return pic(key, n, (p) => L.seq(F[p * NF + i] / mx)); };
+  const blit = (g, cv, x, y, s, { alpha = 1, label } = {}) => { const c = g.ctx; c.save(); c.globalAlpha = alpha; c.imageSmoothingEnabled = false; c.drawImage(cv, x, y, s, s); c.strokeStyle = g.c("axis"); c.strokeRect(x, y, s, s); c.restore(); if (label) g.text(x + s / 2, y + s + 11, label, { size: 11, color: "ink2", alpha, max: s + 16 }); };
+  const steps = [
+    { how: 0, title: "Content: keep the coarse feature maps", dur: 4,
+      text: "The content image goes through the fixed network: 27 small filters (colour blobs and oriented bars), negative responses set to 0, at three scales. For the content only the coarsest scale, 16 × 16 positions, is stored. Four of its 27 maps are shown.",
+      draw(g, p) {
+        const s = Math.min(150, g.H - 70), y = 30; blit(g, rgbP("c", C0), 12, y, s, { label: "content, 64 × 64" });
+        g.arrow(20 + s, y + s / 2, 60 + s, y + s / 2, { p: g.seg(p, 0, 0.25), color: "accent" }); g.text(40 + s, y + s / 2 - 12, "filters", { size: 11, color: "accent-ink", alpha: g.seg(p, 0, 0.25) });
+        const fs = Math.min((g.W - 90 - s) / 4 - 12, s), x0 = 70 + s;
+        SHOW.forEach((i, k) => blit(g, fmap("cf" + i, cF.F, 16, i), x0 + k * (fs + 12), y + (s - fs) / 2, fs, { alpha: g.seg(p, 0.2 + 0.15 * k, 0.4 + 0.15 * k), label: NAMES[i] }));
+        g.wrap(12, y + s + 34, "Where each filter fires = the layout. The coarse scale keeps big shapes and forgets single pixels.", g.W - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1), maxLines: 2 });
+      } },
+    { how: 1, title: "Style: which filters fire together", dur: 4.5,
+      text: `For the style image the network keeps, at every scale, the Gram matrix: $G_{ij}$ is the product of maps $i$ and $j$, averaged over all positions. Here the blue blob and the vertical bar give $G_{2,3}=${gij.toFixed(4)}$. Where they fire is lost.`,
+      draw(g, p) {
+        const s = Math.min(120, (g.H - 60) / 2), y = 26; blit(g, rgbP("s", S0), 12, y, s, { label: "style" });
+        const fs = s * 0.78; SHOW.forEach((i, k) => blit(g, fmap("sf" + i, sF0, S, i), 30 + s + (k % 2) * (fs + 10), y + Math.floor(k / 2) * (fs + 26), fs, { label: NAMES[i], alpha: i === PI || i === PJ ? 1 : 0.45 }));
+        const gx = 60 + s + 2 * (fs + 10), gs = Math.min(g.W - gx - 14, g.H - 50), u = g.seg(p, 0.2, 0.85), rows = Math.ceil(u * NF);
+        g.text(gx + gs / 2, 12, "Gram matrix of the style (27 × 27, finest scale)", { size: 11.5, bold: true, max: gs + 20 });
+        g.matrix(gx, y, gs, gs, GS.map((r, k) => (k < rows ? r : r.map(() => 0))), { lo: 0, hi: 1, tone: "s1", hl: u >= 1 ? [[PI, PJ]] : [] });
+        g.text(gx + gs / 2, y + gs + 12, `outlined: G(2,3) = ${gij.toFixed(4)}`, { size: 11, alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "Start from the content and measure the same numbers", dur: 4,
+      text: `The picture being optimised starts as a copy of the house. Its feature maps match the content exactly, but its Gram matrix looks nothing like the style's: the relative distance $\\lVert G(\\mathbf x)-G(\\mathbf s)\\rVert^2/\\lVert G(\\mathbf s)\\rVert^2$ is ${D0.toFixed(2)}, averaged over the scales.`,
+      draw(g, p) {
+        const s = Math.min(130, g.H - 80), y = 30, gs = Math.min(s * 1.3, (g.W - s - 70) / 2 - 10);
+        blit(g, rgbP("c", C0), 12, y, s, { label: "x at step 0 = content" });
+        g.text(40 + s + gs / 2, 16, "Gram of x", { size: 12, bold: true }); g.matrix(40 + s, y, gs, gs, GC, { lo: 0, hi: 1, tone: "s1", alpha: g.seg(p, 0, 0.4) });
+        g.text(60 + s + gs * 1.5, 16, "Gram of the style", { size: 12, bold: true }); g.matrix(60 + s + gs, y, gs, gs, GS, { lo: 0, hi: 1, tone: "s1" });
+        g.chip(50 + s + gs, y + gs + 20, `style distance ${D0.toFixed(2)}`, { tone: "s2", alpha: g.seg(p, 0.5, 0.8) });
+      } },
+    { how: 3, title: "One number to minimise", dur: 3.5,
+      text: `The loss mixes both distances with the style weight $w=0.6$: $\\mathcal L=0.4\\cdot 0+0.6\\cdot ${D0.toFixed(2)}=${(0.6 * D0).toFixed(2)}$. At the start the content term is 0, so only the style term pulls.`,
+      draw(g, p) {
+        const x0 = 60, bw = Math.min(110, (g.W - 160) / 3), h = g.H - 110, y = 30, mx = 1;
+        [["content", 0, "s1", 0.4], ["style", D0, "s2", 0.6], ["loss", 0.6 * D0, "accent", 1]].forEach(([nm, v, tone, wt], k) => { const x = x0 + k * (bw + 40), u = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k), bh = (v / mx) * h * u;
+          g.box(x, y + h - bh, bw, Math.max(2, bh), { tone, r: 4, alpha: u > 0 ? 1 : 0 }); g.text(x + bw / 2, y + h + 14, nm, { size: 12, bold: true }); g.text(x + bw / 2, y + h - bh - 10, v.toFixed(3), { size: 12, mono: true, alpha: u });
+          if (k < 2) g.text(x + bw / 2, y + h + 32, `× ${wt}`, { size: 11.5, color: "ink2", mono: true }); });
+        g.line([[x0 - 10, y + h], [x0 + 3 * bw + 90, y + h]], { color: "axis", lw: 1 });
+      } },
+    { how: 4, title: "Backpropagate to the pixels and update them", dur: 4,
+      text: "The gradient flows back through the Gram matrices, the zeroed negatives and the filters down to every pixel. Adam then moves each pixel a little against it. Not a single weight of the network changes: the picture is what is trained.",
+      draw(g, p) {
+        start(); const s = Math.min(175, g.H - 90, (g.W - 110) / 3), y = 30;
+        blit(g, rgbP("c", C0), 12, y, s, { label: "x (step 0)" });
+        if (!RUN.grad) { g.text(40 + s, y + s / 2, "computing the gradient…", { size: 12.5, align: "left", color: "ink2" }); return; }
+        let mx = 1e-12; const G = RUN.grad, a = new Float32Array(S * S); for (let q = 0; q < S * S; q++) { a[q] = Math.hypot(G[3 * q], G[3 * q + 1], G[3 * q + 2]); mx = Math.max(mx, a[q]); }
+        g.arrow(18 + s, y + s / 2, 46 + s, y + s / 2, { p: g.seg(p, 0, 0.2) });
+        blit(g, pic("grad", S, (q) => L.seq(Math.sqrt(a[q] / mx))), 52 + s, y, s, { label: "size of the gradient per pixel", alpha: g.seg(p, 0.1, 0.4) });
+        const a10 = RUN.snaps[10]; g.arrow(58 + 2 * s, y + s / 2, 86 + 2 * s, y + s / 2, { p: g.seg(p, 0.45, 0.6) });
+        if (a10) blit(g, rgbP("x10", a10), 92 + 2 * s, y, s, { label: "after 10 updates", alpha: g.seg(p, 0.5, 0.8) }); else g.box(92 + 2 * s, y, s, s, { fill: "surface", stroke: "axis", dash: [4, 3], text: "computing…", size: 11.5, bold: false });
+        g.text(12, y + s + 34, "x ← x − learning rate · Adam(∂L/∂x),  pixels clipped to [0, 1]", { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.75, 1), max: g.W - 24 });
+      } },
+    { how: 4, title: "Repeat: strokes appear, the house stays", dur: 5,
+      text: "The same update runs again and again; shown are steps 1, 10, 25 and 60 of the flow's own run (same settings as the lab's start; the lab continues to 150). The style distance (orange) falls fast while the content distance (blue) grows only a little.",
+      draw(g, p) {
+        start(); const s = Math.min((g.W - 60) / 4 - 10, g.H * 0.4), y = 22;
+        SNAP.forEach((k, j) => { const a = RUN.snaps[k], x = 12 + j * (s + 14); if (a) blit(g, rgbP("x" + k, a), x, y, s, { label: `step ${k}`, alpha: g.seg(p, 0.1 + 0.2 * j, 0.3 + 0.2 * j) || 0.001 }); else g.box(x, y, s, s, { fill: "surface", stroke: "axis", dash: [4, 3], text: "computing…", size: 11.5, bold: false }); });
+        const h = RUN.hist, cy = y + s + 30, ch = g.H - cy - 24, cx = 56, cw = g.W - cx - 20, X = (q) => cx + (q / 60) * cw, Y = (q) => cy + ch - ((Math.log10(Math.max(1e-3, q)) + 3) / 3.2) * ch;
+        g.line([[cx, cy], [cx, cy + ch], [cx + cw, cy + ch]], { color: "axis", lw: 1 }); [1, 0.1, 0.01, 0.001].forEach((q) => g.text(cx - 6, Y(q), String(q), { size: 10.5, color: "ink2", align: "right" }));
+        g.text(cx + cw / 2, cy + ch + 12, `step ${RUN.t} of 60`, { size: 11, color: "ink2" });
+        const k = Math.round(g.seg(p, 0, 0.9) * h.length);
+        if (h.length > 1) { g.line(h.slice(0, k).map((q) => [X(q[0]), Y(q[1])]), { color: "s1", lw: 2 }); g.line(h.slice(0, k).map((q) => [X(q[0]), Y(q[2])]), { color: "s2", lw: 2 });
+          const e = h[Math.max(0, k - 1)]; g.text(cx + cw, cy + 6, `content ${e[1].toFixed(3)}   style ${e[2].toFixed(3)}`, { size: 11.5, align: "right", mono: true, bold: true }); }
+      } },
+  ];
+  api = L.flow({ title: "Watch style transfer run: the picture itself is optimised", steps, height: (w) => Math.max(300, Math.min(340, w * 0.47)) });
+  api.section.querySelector(".flow-play").addEventListener("click", start); api.section.addEventListener("flowstep", start);
+})();
 </script>
 </body></html>

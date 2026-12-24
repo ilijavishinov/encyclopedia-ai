@@ -141,5 +141,61 @@ function draw() {
   L.readout("#ro", { "accuracy, all words": L.pct(res.acc), [ner ? "F1, whole entities" : "accuracy, ambiguous words"]: L.pct(res.hard), "unseen words in the test": L.pct(res.unknown), "accuracy on those": L.pct(res.unk) });
 }
 draw();
+// ---- mechanism flow: labelled data, counts, the lattice, Viterbi forward pass and backtrace, unseen words, BIO names (320 training sentences) ----
+(() => {
+  const TP = TASK.pos, MP = learn(TP, 320), MN = learn(TASK.ner, 320), WS = W(TP.ex.a), n = WS.length, K = MP.K, TG = TP.tags;
+  const E = WS.map((w) => MP.emit(w)), V = [E[0].map((e, k) => e + MP.trans[K][k])], B = [];
+  for (let i = 1; i < n; i++) { const v = [], b = []; for (let k = 0; k < K; k++) { let best = -Infinity, arg = 0; for (let p = 0; p < K; p++) { const s = V[i - 1][p] + MP.trans[p][k]; if (s > best) { best = s; arg = p; } } v.push(best + E[i][k]); b.push(arg); } V.push(v); B.push(b); }
+  const path = [L.argmax(V[n - 1])]; for (let i = B.length - 1; i >= 0; i--) path.unshift(B[i][path[0]]);
+  const alone = decode(MP, WS, 0).path, can = MP.word.get("can"), canN = L.sum(can), fromP = MP.trans[TG.indexOf("PRON")].map(Math.exp), live = E.map((e) => e.map((v) => v > Math.log(1e-4)));
+  const UNK = ["angers", "repaints", "kindliness"].find((w) => !MP.word.has(w)) || "angers", ue = L.softmax(MP.emit(UNK).map((v, k) => v + MP.prior[k]));
+  const NWS = W(TASK.ner.ex.b), NT = decode(MN, NWS, 1).path.map((k) => TASK.ner.tags[k]), ENT = entities(NT).map((e) => { const [a, b2, t] = e.split(","); return [+a, +b2, t]; });
+  const geo = (g) => { const x0 = 70, cw = (g.W - x0 - 10) / n, rh = (g.H - 46) / K; return { X: (i) => x0 + (i + 0.5) * cw, Y: (k) => 40 + (k + 0.5) * rh, cw, rh }; };
+  function lattice(g, { cols = n, dots = true } = {}) { const { X, Y } = geo(g);
+    TG.forEach((t, k) => { g.line([[60, Y(k)], [g.W - 10, Y(k)]], { color: "grid", lw: 1 }); g.text(56, Y(k), t, { size: 11, align: "right", color: "ink2" }); });
+    WS.forEach((w, i) => g.text(X(i), 16, w, { size: 13, bold: true, alpha: i < cols ? 1 : 0.35 }));
+    return { X, Y }; }
+  const TONE = { PER: "s1", LOC: "s3", ORG: "s2" };
+  const steps = [
+    { how: 0, title: "Start from labelled sentences", dur: 3,
+      text: "People have tagged every word of 320 training sentences (invented by the page, as in the lab). The tagger learns from nothing else.",
+      draw(g, p) { TP.train.slice(0, 5).forEach((s, r) => { const u = g.seg(p, 0.12 * r, 0.12 * r + 0.3), y = 20 + r * 56; let x = 12;
+          s.forEach(([w, t]) => { g.font(12.5, true); const ww = Math.max(g.ctx.measureText(w).width, 44) + 12; if (x + ww > g.W - 8) return; g.text(x + ww / 2, y, w, { size: 12.5, bold: true, alpha: u }); g.chip(x + ww / 2, y + 20, t, { tone: "s1", size: 10, alpha: u }); x += ww + 4; }); }); } },
+    { how: 1, title: "Count words per tag, and tag after tag", dur: 4,
+      text: `Two tables of counts. Left: the ${canN} times \u201ccan\u201d occurred, by tag. Right: after a pronoun, which tag comes next? These counts, turned into probabilities, are the whole model (a hidden Markov model).`,
+      draw(g, p) { const hw = (g.W - 60) / 2, h = g.H - 100, u = g.seg(p, 0.1, 0.6), v = g.seg(p, 0.45, 0.95);
+        g.text(20 + hw / 2, 14, "\u201ccan\u201d was tagged as …", { size: 12.5, bold: true }); g.bars(20, 54, hw, h, can.map((c) => c * u), { max: Math.max(...can), labels: TG, toneOf: () => "s2" });
+        can.forEach((c, k) => c && g.text(20 + (k + 0.5) * hw / K, 54 + h - (c / Math.max(...can)) * h * u - 9, String(c), { size: 10.5, mono: true, alpha: u }));
+        g.text(40 + hw * 1.5, 14, "after PRON comes …", { size: 12.5, bold: true }); g.bars(40 + hw, 54, hw, h, fromP.map((q) => q * v), { max: Math.max(...fromP), labels: TG, toneOf: () => "s1" });
+        fromP.forEach((q, k) => q > 0.02 && g.text(40 + hw + (k + 0.5) * hw / K, 54 + h - (q / Math.max(...fromP)) * h * v - 9, q.toFixed(2), { size: 10.5, mono: true, alpha: v })); } },
+    { how: 2, title: "One column of candidate tags per word", dur: 3.5,
+      text: `For \u201cthey can fish near the old can\u201d every word gets a column with all 8 tags; a dot means the counts allow that tag for that word. Every left-to-right path is one labelling: 8 to the 7th power, about 2 million paths.`,
+      draw(g, p) { const { X, Y } = lattice(g); WS.forEach((_, i) => { const u = g.seg(p, 0.1 * i, 0.1 * i + 0.3); TG.forEach((_, k) => g.dot(X(i), Y(k), live[i][k] ? 6 : 2.5, { tone: live[i][k] ? "s1" : "axis", alpha: u * (live[i][k] ? 1 : 0.5) })); }); } },
+    { how: 3, title: "Viterbi: keep only the best way into each dot", dur: 6,
+      text: "Going left to right, each dot keeps only the best-scoring path that reaches it: previous best score + log of the tag-after-tag probability + log of the word-given-tag probability. The thin lines show where each dot's best path came from. Work: 7 × 8 × 8 sums instead of 2 million paths.",
+      draw(g, p) { const { X, Y } = lattice(g), c = Math.min(n - 1, Math.floor(g.seg(p, 0, 0.95) * n));
+        for (let i = 1; i <= c; i++) TG.forEach((_, k) => { if (!live[i][k]) return; const b = B[i - 1][k]; g.line([[X(i - 1), Y(b)], [X(i), Y(k)]], { color: "s1", lw: 1.2, alpha: i === c ? 0.9 : 0.4 }); });
+        for (let i = 0; i <= c; i++) { const sm = L.softmax(V[i]); TG.forEach((_, k) => { if (!live[i][k]) return; g.dot(X(i), Y(k), 3 + 9 * Math.sqrt(sm[k]), { tone: "s1", alpha: 0.85 }); if (i === c) g.text(X(i) + 14, Y(k), V[i][k].toFixed(1), { size: 10, align: "left", mono: true, color: "ink2" }); }); }
+        for (let i = c + 1; i < n; i++) TG.forEach((_, k) => live[i][k] && g.dot(X(i), Y(k), 3, { tone: "axis", alpha: 0.5 })); } },
+    { how: 3, title: "Trace back the best path", dur: 4,
+      text: `At the last word take the best dot and follow its back-pointers. Result: ${path.map((k) => TG[k]).join(" ")}. Each word alone (dashed) would make \u201cfish\u201d a ${TG[alone[2]]} and the last \u201ccan\u201d a ${TG[alone[6]]}; the neighbours fix both.`,
+      draw(g, p) { const { X, Y } = lattice(g), u = g.seg(p, 0.1, 0.7), k = Math.ceil(u * (n - 1));
+        g.line(alone.map((t, i) => [X(i), Y(t)]), { color: "s2", lw: 2, dash: [5, 4], alpha: g.seg(p, 0.7, 0.9) });
+        const pts = path.map((t, i) => [X(i), Y(t)]).slice(n - 1 - k); g.line(pts, { color: "s1", lw: 3 });
+        path.forEach((t, i) => g.dot(X(i), Y(t), 7, { tone: "s1", alpha: i >= n - 1 - k ? 1 : 0.3 }));
+        [2, 6].forEach((i) => g.chip(X(i), g.H - 10, TG[path[i]], { tone: "s1", size: 10.5, alpha: g.seg(p, 0.8, 1) })); } },
+    { how: 4, title: "Unseen words: guess from the form", dur: 3.5,
+      text: `A word never seen in training, such as \u201c${UNK}\u201d, gets its tag chances from words of the same form: capital or not, and the last two letters (\u201c-${UNK.slice(-2)}\u201d). Rare training words stand in for unknown ones. Here ${TG[L.argmax(ue)]} wins with ${L.pct(Math.max(...ue), 0)}.`,
+      draw(g, p) { const u = g.seg(p, 0.15, 0.7), bw = g.W - 160; g.text(20, 18, `\u201c${UNK}\u201d → form \u201c${form(UNK)}\u201d`, { size: 13, bold: true, align: "left", mono: true });
+        TG.forEach((t, k) => { const y = 44 + k * ((g.H - 60) / K); g.text(100, y + 9, t, { size: 12, align: "right" }); g.box(110, y, bw * ue[k] * u, (g.H - 60) / K - 6, { fill: "s3", stroke: "s3", r: 3, alpha: u > 0 ? 0.85 : 0 }); g.text(116 + bw * ue[k] * u, y + 9, L.pct(ue[k], 0), { size: 11, align: "left", mono: true, alpha: u }); }); } },
+    { how: 5, title: "Names: B- starts one, I- continues it", dur: 4.5,
+      text: `The same machinery tags names with the tag set O, B-PER, I-PER, B-LOC, … For \u201c${NWS.join(" ")}\u201d each B- tag and the I- tags right after it are glued into one name: ${ENT.map(([a, b2, t]) => NWS.slice(a, b2 + 1).join(" ") + " (" + t + ")").join(", ")}.`,
+      draw(g, p) { const cw = (g.W - 20) / NWS.length, X = (i) => 10 + (i + 0.5) * cw, u = g.seg(p, 0.1, 0.5), v = g.seg(p, 0.55, 0.9);
+        NWS.forEach((w, i) => { g.text(X(i), 40, w, { size: 13.5, bold: true }); const t = NT[i]; g.chip(X(i), 72, t, { tone: t === "O" ? "ink2" : TONE[t.slice(2)], size: 10.5, alpha: g.seg(p, 0.06 * i, 0.06 * i + 0.3) }); });
+        ENT.forEach(([a, b2, t]) => { const x1 = X(a) - cw / 2 + 6, x2 = X(b2) + cw / 2 - 6; g.line([[x1, 96], [x1, 104], [x2, 104], [x2, 96]], { color: TONE[t], lw: 2.5, alpha: v }); g.chip((x1 + x2) / 2, 126, `${NWS.slice(a, b2 + 1).join(" ")}: ${t}`, { tone: TONE[t], size: 11.5, alpha: v }); });
+        g.wrap(12, 160, "Same word, different name: the first Jordan and Ford are a person, the second Ford a company, the last Jordan a place. Only the neighbouring tags tell them apart.", g.W - 24, { size: 12, color: "ink2", alpha: g.seg(p, 0.9, 1), maxLines: 3 }); } },
+  ];
+  L.flow({ title: "Watch a tagger run: counts, a lattice and the Viterbi path", steps, height: (w) => Math.max(300, Math.min(340, w * 0.47)) });
+})();
 </script>
 </body></html>
