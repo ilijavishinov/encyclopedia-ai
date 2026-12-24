@@ -142,5 +142,88 @@ function draw() {
   L.readout("#ro", { "facts kept": kept.length, "entities (cards)": N.length, "relation names": new Set(K.triples.map((t) => t.r)).size, ...(q ? { "right / gold": `${q.ok} / ${gold.length}`, precision: L.pct(q.P, 0), recall: L.pct(q.R, 0), F1: L.fmt(q.F, 2) } : {}) });
 }
 draw();
+// ---- mechanism flow: the lab's extractor on six sentences of the Curie text, one stage at a time ----
+(() => {
+  const SUB = "Marie Curie was born in Warsaw. She studied at the University of Paris. Marie Curie married Pierre Curie. M. Curie discovered polonium. Marie Curie is a native of Warsaw. One newspaper claimed that Marie Curie was born in Paris.";
+  const V = { merge: 0.9, conf: 0.5, coref: true, rel: true }, R0 = read(SUB, false), R1 = read(SUB, true), K = assemble(R1, V);
+  const TR = K.triples.slice().sort((a, b) => b.p - a.p), KEEP = TR.filter((t) => t.p >= V.conf);
+  const sMC = sim("M. Curie", "Marie Curie"), sPC = sim("Pierre Curie", "Marie Curie");
+  function sentences(g, { k = 6, marks = 1, coref = 0, hl = null } = {}) {
+    const c = g.ctx, x0 = 12, lh = 21, y0 = 14; g.font(12.5); c.textBaseline = "middle";
+    R0.marks.slice(0, k).forEach(({ s, M }, i) => {
+      const y = y0 + i * lh + 8, on = !hl || hl.includes(i); let x = x0 + 22, p = 0;
+      g.text(x0, y, `s${i + 1}`, { size: 10.5, color: "ink2", align: "left", bold: true });
+      const put = (str, bg) => { g.font(12.5); const w = c.measureText(str).width; if (bg && marks > 0) { c.save(); c.globalAlpha = marks * (on ? 1 : 0.35); c.fillStyle = g.a(bg, 0.25); c.fillRect(x - 1, y - 9, w + 2, 18); c.restore(); } g.text(x, y, str, { size: 12.5, align: "left", alpha: on ? 1 : 0.4 }); x += w; };
+      M.forEach((m) => { if (m.a < p) return; put(s.slice(p, m.a)); put(s.slice(m.a, m.b), m.pro ? "s4" : "s1"); if (m.pro && coref > 0) { g.text(x + 4, y, "→ Marie Curie", { size: 11.5, bold: true, color: "accent-ink", align: "left", alpha: coref }); g.font(11.5, true); x += c.measureText("→ Marie Curie").width + 8; } p = m.b; });
+      put(s.slice(p));
+    });
+    return y0 + 6 * lh + 14;
+  }
+  const lower = (g) => 14 + 6 * 21 + 22;
+  const steps = [
+    { how: 0, title: "Find the mentions", dur: 3.5,
+      text: `Six sentences of the lab's Curie text. The extractor marks every capitalised name and the two element names it knows (blue), and every leading \"She\" or \"He\" (yellow). That gives ${L.sum(R0.marks.map((m) => m.M.length))} mentions; nothing is connected yet.`,
+      draw(g, p) {
+        sentences(g, { marks: g.seg(p, 0.1, 0.8) }); const y = lower(g), u = g.seg(p, 0.6, 1);
+        const names = [...new Set(R0.marks.flatMap((m) => m.M.filter((q) => !q.pro).map((q) => q.t)))];
+        g.text(12, y, "distinct names:", { size: 12, bold: true, align: "left", alpha: u });
+        let x = 12; names.forEach((n, i) => { const w = n.length * 7 + 18; if (x + w > g.W - 10) return; g.box(x, y + 14, w, 24, { tone: "s1", text: n, size: 11.5, alpha: u }); x += w + 8; });
+      } },
+    { how: 1, title: "Resolve \"She\"", dur: 3,
+      text: "\"She\" in s2 is replaced by the last person named at the start of a sentence: Marie Curie. Without this step \"She\" would become a card of its own, and her studies would belong to nobody.",
+      draw(g, p) {
+        sentences(g, { coref: g.seg(p, 0.2, 0.7), hl: [0, 1] }); const y = lower(g), u = g.seg(p, 0.5, 1);
+        g.box(12, y + 4, 120, 28, { tone: "s4", text: "She", size: 12, alpha: 1 - u * 0.6, dash: u > 0.5 ? [4, 3] : null });
+        g.arrow(140, y + 18, 190, y + 18, { p: u }); g.box(198, y + 4, 140, 28, { tone: "s1", text: "Marie Curie", size: 12, alpha: u });
+      } },
+    { how: 2, title: "Extract relations: the words between two names", dur: 4.5,
+      text: "The phrase between two neighbouring names becomes the relation. Each fact gets a reliability: 0.8 for a known pattern, 0.5 for an unknown verb, 0.3 if the sentence hedges (\"claimed\").",
+      draw(g, p) {
+        sentences(g, { marks: 0.6, coref: 1 }); const y = lower(g), h = Math.min(24, (g.H - y - 6) / R1.facts.length), w = g.W - 24;
+        R1.facts.forEach((f, i) => { const u = g.seg(p, 0.1 + 0.12 * i, 0.3 + 0.12 * i), yy = y + i * h;
+          g.text(12, yy + h / 2, `s${f.si + 1}`, { size: 10.5, color: "ink2", align: "left", alpha: u, bold: true });
+          g.text(40, yy + h / 2, `${f.s}  —${f.raw}→  ${f.o}`, { size: 12, align: "left", alpha: u, max: w * 0.75 });
+          g.text(12 + w, yy + h / 2, `p = ${f.p}`, { size: 12, align: "right", mono: true, alpha: u, color: f.p < 0.5 ? "bad" : "ink" }); });
+      } },
+    { how: 3, title: "Canonicalise names and phrases", dur: 4,
+      text: `Names are compared word by word: sim("M. Curie", "Marie Curie") = ${sMC.toFixed(2)}, which reaches the merge threshold of 0.90, so both go on one card. "Pierre Curie" scores only ${sPC.toFixed(2)} and stays apart. The phrase "is a native of" is mapped to "born in".`,
+      draw(g, p) {
+        const u = g.seg(p, 0.15, 0.6), v = g.seg(p, 0.55, 0.95), cx = g.W * 0.25, w = Math.min(150, g.W * 0.24);
+        g.text(cx, 22, "entity cards", { size: 12.5, bold: true });
+        g.box(cx - w / 2, 46, w, 30, { tone: "s1", text: "Marie Curie", size: 12.5, lw: 2.6 });
+        g.box(cx - w / 2 + g.lerp(-w * 0.2, 0, u), g.lerp(140, 84, u), w, 26, { tone: "s1", text: "M. Curie", size: 12, alpha: 1 - 0.4 * u });
+        g.text(cx + w / 2 + 8, g.lerp(153, 97, u), `sim ${sMC.toFixed(2)} ≥ 0.90`, { size: 11.5, align: "left", color: "good", bold: true });
+        g.box(cx - w / 2, 200, w, 28, { tone: "s1", text: "Pierre Curie", size: 12 }); g.text(cx + w / 2 + 8, 214, `sim ${sPC.toFixed(2)}: own card`, { size: 11.5, align: "left", color: "ink2" });
+        const rx = g.W * 0.62; g.text(rx + 60, 22, "relation names", { size: 12.5, bold: true });
+        [["was born in", "born in"], ["is a native of", "born in"], ["married", "married to"], ["studied at", "studied at"], ["discovered", "discovered"]].forEach(([a, b], i) => {
+          const yy = 56 + i * 34; g.text(rx, yy, a, { size: 12, align: "left", mono: true, max: g.W * 0.18 }); g.arrow(rx + g.W * 0.19, yy, rx + g.W * 0.24, yy, { p: v }); g.text(rx + g.W * 0.25, yy, b, { size: 12, align: "left", bold: true, alpha: v, color: a === "is a native of" ? "accent-ink" : "ink" }); });
+      } },
+    { how: 4, title: "Fuse the evidence and filter", dur: 4.5,
+      text: "Equal triples are combined with noisy-or. \"born in Warsaw\" was found twice at 0.8: $1-(1-0.8)(1-0.8)=0.96$. The newspaper's \"born in Paris\" stays at 0.30, below the threshold of 0.50, and is dropped.",
+      draw(g, p) {
+        const h = Math.min(40, (g.H - 40) / TR.length), w = g.W - 24, bx = 12 + w * 0.6, bw = w * 0.32, thx = bx + bw * V.conf;
+        TR.forEach((t, i) => { const yy = 20 + i * h, u = g.seg(p, 0.1 + 0.1 * i, 0.35 + 0.1 * i), out = t.p < V.conf;
+          g.text(12, yy + h / 2, `${t.s} — ${t.r} → ${t.o}`, { size: 12, align: "left", max: w * 0.5, alpha: out && p > 0.8 ? 0.45 : 1, bold: t.n > 1 });
+          g.text(12 + w * 0.56, yy + h / 2, `×${t.n}`, { size: 11.5, align: "right", color: "ink2" });
+          g.box(bx, yy + h * 0.2, bw * t.p * u, h * 0.6, { tone: out ? "bad" : "s3", r: 3 });
+          g.text(bx + bw + 6, yy + h / 2, t.p.toFixed(2), { size: 12, mono: true, align: "left", alpha: u });
+          if (out && p > 0.8) g.line([[12, yy + h / 2], [12 + w * 0.5, yy + h / 2]], { color: "bad", lw: 1.5 }); });
+        g.line([[thx, 12], [thx, 20 + TR.length * h]], { color: "s5", dash: [3, 3], lw: 1.6 }); g.text(thx, 10, "threshold 0.50", { size: 10.5, color: "ink2" });
+      } },
+    { how: 4, title: "The resulting graph, with its sources", dur: 3.5,
+      text: `${KEEP.length} facts on ${new Set(KEEP.flatMap((t) => [t.s, t.o])).size} cards. Every arrow keeps the sentences it came from, so a wrong fact can be traced back. (The lab runs the same steps on the whole text; its settings start naive, without coreference and merging.)`,
+      draw(g, p) {
+        const cx = g.W * 0.45, cy = g.H * 0.5, rx = g.W * 0.33, ry = g.H * 0.36, others = KEEP.map((t) => t.o);
+        g.box(cx - 60, cy - 15, 120, 30, { tone: "s1", text: "Marie Curie", size: 13, lw: 2.4 });
+        KEEP.forEach((t, i) => { const a = [-2.5, -0.64, 0.64, 2.5, -1.57, 1.57][i % 6], x = cx + rx * Math.cos(a), y = cy + ry * Math.sin(a), u = g.seg(p, 0.1 + 0.13 * i, 0.35 + 0.13 * i);
+          const src = R1.facts.filter((f) => K.card[f.s] === t.s && K.card[f.o] === t.o && f.rel === t.r).map((f) => "s" + (f.si + 1)).join(", ");
+          g.arrow(cx + 60 * Math.cos(a), cy + 15 * Math.sin(a), x - 50 * Math.cos(a), y - 14 * Math.sin(a), { p: u, color: "s3", lw: 1 + t.n * 0.7 });
+          g.box(x - 62, y - 13, 124, 26, { tone: "s1", text: t.o, size: 12, alpha: u });
+          const mx = (cx + x) / 2, my = (cy + y) / 2; g.box(mx - 46, my - 15, 92, 30, { fill: "surface", stroke: "grid", lw: 1, r: 5, alpha: u });
+          g.text(mx, my - 6, t.r, { size: 11, bold: true, color: "ink", alpha: u }); g.text(mx, my + 7, src, { size: 10.5, color: "ink2", alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch text become a graph: mentions, pronouns, relations, merging, fusion", steps, height: (w) => Math.max(330, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

@@ -128,5 +128,139 @@ function drawBox() {
   L.readout("#ro2", { "training step": `${it} / ${STEPS}`, "average error of P(A | B)": L.fmt(e, 3), "error at the start": L.fmt(hist[0], 3), "softness now": L.fmt(b, 2) });
 }
 build(); drawTree(); initB(); for (let i = 0; i < 600; i++) stepB(); drawBox(); go();
+// ---- mechanism flow: placing the lab's tree in the disk, learning a toy tree from pairs, then boxes ----
+(() => {
+  const T0 = T, H0 = HP.map((p) => p.slice()), tcol = (i) => (T0.top[i] < 0 ? "ink" : "s" + [1, 2, 3, 7][T0.top[i]]);
+  const leaves = L.range(T0.n).filter((i) => T0.dep[i] === T0.depth), LA = leaves[0], LB = leaves[leaves.length - 1];
+  const dAB = hd(H0[LA], H0[LB]), eAB = Math.hypot(H0[LA][0] - H0[LB][0], H0[LA][1] - H0[LB][1]), dPC = hd(H0[0], H0[1]);
+  const nrm = (p) => Math.hypot(p[0], p[1]);
+  const place = (tau) => { const r = Math.tanh(tau / 2), kids = T0.par.map(() => []), Q = [[0, 0]]; T0.par.forEach((p, i) => p >= 0 && kids[p].push(i));   // the lab's construction, other step length
+    for (let i = 0; i < T0.n; i++) { const p = Q[i], k = kids[i], q = i ? toCentre(Q[T0.par[i]], p) : null, a0 = q ? Math.atan2(q[1], q[0]) : Math.PI / 2, m = k.length + (i ? 1 : 0); k.forEach((c, j) => { const a = a0 + (2 * Math.PI * (j + (i ? 1 : 0))) / m; Q[c] = toCentre([r * Math.cos(a), r * Math.sin(a)], [-p[0], -p[1]]); }); } return Q; };
+  const H3 = place(3), dAB3 = hd(H3[LA], H3[LB]);
+  // toy: 7-node tree learned from "is-a" pairs (Poincaré-embedding loss, Riemannian gradient steps)
+  const par7 = [-1, 0, 0, 1, 1, 2, 2], anc = (i) => { const a = []; while (par7[i] >= 0) a.push((i = par7[i])); return a; };
+  const rel = (i, j) => anc(i).includes(j) || anc(j).includes(i), pairs = []; for (let i = 1; i < 7; i++) anc(i).forEach((a) => pairs.push([i, a]));
+  const R = L.Random(1); let Y = L.range(7).map(() => [(R.u() - 0.5) * 0.2, (R.u() - 0.5) * 0.2]);
+  const loss = () => { let l = 0; for (const [u, v] of pairs) { let z = Math.exp(-hd(Y[u], Y[v])); for (let w = 0; w < 7; w++) if (w !== u && !rel(u, w)) z += Math.exp(-hd(Y[u], Y[w])); l += hd(Y[u], Y[v]) + Math.log(z); } return l; };
+  const FR = [], LS = [];
+  for (let it = 0; it <= 120; it++) {
+    if (it % 3 === 0) { FR.push(Y.map((p) => p.slice())); LS.push(loss()); }
+    const G = Y.map(() => [0, 0]); for (let i = 0; i < 7; i++) for (let d = 0; d < 2; d++) { const o = Y[i][d]; Y[i][d] = o + 1e-5; const a = loss(); Y[i][d] = o - 1e-5; const b = loss(); Y[i][d] = o; G[i][d] = (a - b) / 2e-5; }
+    const lr = it < 40 ? 0.05 : 0.3; Y.forEach((p, i) => { const q = (1 - p[0] ** 2 - p[1] ** 2) ** 2 / 4; p[0] -= lr * q * G[i][0]; p[1] -= lr * q * G[i][1]; const r = nrm(p); if (r > 0.95) { p[0] *= 0.95 / r; p[1] *= 0.95 / r; } });
+  }
+  const N7 = ["animal", "mammal", "bird", "dog", "cat", "eagle", "parrot"], col7 = ["ink", "s1", "s3", "s1", "s1", "s3", "s3"];
+  // boxes: replay the lab's training from its random start (seed 1, β = 0.1) and keep snapshots
+  const keep = { X, mo, ve, it, hist }; initB(); const BF = [], BE = [];
+  for (let s = 0; s <= STEPS; s++) { if (s % 30 === 0) { BF.push(X.map((b) => b.slice())); BE.push(boxErr()); } if (s < STEPS) stepB(); }
+  ({ X, mo, ve, it, hist } = keep);
+  const XF = BF[BF.length - 1], iPet = C.indexOf("pet"), iMam = C.indexOf("mammal"), b0 = 0.1;
+  const ov = (A, B, d) => soft(Math.min(A[2 + d], B[2 + d]) - Math.max(A[d], B[d]), b0), wd = (B, d) => soft(B[2 + d] - B[d], b0);
+  const vPet = wd(XF[iPet], 0) * wd(XF[iPet], 1), vCap = ov(XF[iMam], XF[iPet], 0) * ov(XF[iMam], XF[iPet], 1), shr = share(XF[iMam], XF[iPet], b0);
+  const disk = (g) => { const r = (g.H - 24) / 2; return [12 + r, g.H / 2, r]; };
+  const rim = (g, cx, cy, r) => g.ring(cx, cy, r, { tone: "ink2", lw: 1.4 });
+  const tree = (g, cx, cy, r, { upto = 99, alpha = 1 } = {}) => {
+    for (let i = 1; i < T0.n; i++) if (T0.dep[i] <= upto) { const u = H0[T0.par[i]], v = H0[i], q = toCentre(v, u);
+      g.line(L.linspace(0, 1, 7).map((t) => { const z = toCentre([q[0] * t, q[1] * t], [-u[0], -u[1]]); return [cx + r * z[0], cy - r * z[1]]; }), { color: tcol(i), lw: 1.2, alpha: 0.8 * alpha }); }
+    for (let i = 0; i < T0.n; i++) if (T0.dep[i] <= upto) g.dot(cx + r * H0[i][0], cy - r * H0[i][1], i ? 3 : 4.5, { tone: tcol(i), alpha });
+  };
+  const side = (g) => 2 * disk(g)[2] + 40;
+  const boxes = (g, Xs, { hl = [], dim = false } = {}) => {
+    const x0 = g.W * 0.38, y0 = 14, w = g.W * 0.6, h = g.H - 28, xs = Xs.flatMap((b) => [b[0], b[2]]), ys = Xs.flatMap((b) => [b[1], b[3]]);
+    const lo = [Math.min(...xs), Math.min(...ys)], s = Math.min(w / (Math.max(...xs) - lo[0] || 1), h / (Math.max(...ys) - lo[1] || 1)) * 0.96;
+    const X_ = (v) => x0 + (v - lo[0]) * s, Y_ = (v) => y0 + h - (v - lo[1]) * s;
+    Xs.forEach((b, i) => { if (b[2] <= b[0] || b[3] <= b[1]) return; const leaf = i > 4, on = !hl.length || hl.includes(i), t = hue[C[i]] || (SETS.mammal.includes(C[i]) ? "s1" : "s3");
+      const px = X_(b[0]), py = Y_(b[3]), pw = (b[2] - b[0]) * s, ph = (b[3] - b[1]) * s;
+      g.box(px, py, pw, ph, { fill: g.a(t, leaf ? 0.3 : 0.08), stroke: t, lw: on && hl.length ? 3 : leaf ? 1 : 1.8, r: 1, alpha: on ? 1 : 0.3 });
+      if (leaf) g.text(px + pw / 2, py + ph / 2, C[i], { size: 10.5, bold: true, alpha: on ? 1 : 0.35 });
+      else g.text(px + 4, py + 9, C[i], { size: 11.5, bold: true, align: "left", color: i ? t : "ink2", alpha: on ? 1 : 0.35 }); });
+    return { X_, Y_, s };
+  };
+  const steps = [
+    { how: 0, title: "A disk where the rim is infinitely far away", dur: 3.5,
+      text: "The circles are 1, 2, 3 and 4 hyperbolic units from the centre. On screen they sit at radius 0.46, 0.76, 0.91 and 0.96: each unit step near the rim looks shorter, but there is room for twice as many points.",
+      draw(g, p) {
+        const [cx, cy, r] = disk(g); rim(g, cx, cy, r);
+        [1, 2, 3, 4].forEach((d, k) => { const u = g.seg(p, 0.1 + 0.18 * k, 0.3 + 0.18 * k), rr = r * Math.tanh(d / 2);
+          const an = 0.25 + 0.3 * k; g.ring(cx, cy, rr, { tone: "s1", alpha: u, dash: [4, 3], lw: 1.4 }); g.text(cx + rr * Math.cos(an) - 4, cy - rr * Math.sin(an) - 2, `${d}`, { size: 11, bold: true, color: "s1", alpha: u, align: "left" }); });
+        g.dot(cx, cy, 4.5, { tone: "ink" });
+        const x = side(g), w = g.W - x - 10;
+        g.wrap(x, 24, "screen radius of distance d:", w, { size: 12, bold: true });
+        [1, 2, 3, 4].forEach((d, k) => g.text(x, 52 + 22 * k, `d = ${d}  →  ${Math.tanh(d / 2).toFixed(2)}`, { size: 12, mono: true, align: "left", alpha: g.seg(p, 0.1 + 0.18 * k, 0.3 + 0.18 * k) }));
+        g.wrap(x, 160, "room at distance r grows like 2π sinh r: 7.4, 23, 63, 171", w, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 1, title: "Place the tree, one generation at a time", dur: 5,
+      text: `The lab's tree (2 children, depth 5, ${T0.n} nodes). The root sits in the middle; every child goes exactly one unit (step length 1) further out, in the free directions. The edges curve because straight lines of the disk bend towards the middle.`,
+      draw(g, p) {
+        const [cx, cy, r] = disk(g); rim(g, cx, cy, r); const k = Math.min(T0.depth, Math.floor(g.seg(p, 0, 0.9) * (T0.depth + 1)));
+        tree(g, cx, cy, r, { upto: k });
+        const x = side(g), w = g.W - x - 10, cnt = L.range(T0.n).filter((i) => T0.dep[i] <= k).length;
+        g.text(x, 24, `depth ${k}: ${cnt} nodes`, { size: 13, bold: true, align: "left" });
+        g.wrap(x, 50, `parent → child: d = ${dPC.toFixed(2)} every time`, w, { size: 12 });
+        g.wrap(x, 90, `${2 ** k} nodes on the newest level, still well apart`, w, { size: 12, color: "ink2" });
+      } },
+    { how: 1, title: "Distances follow the tree", dur: 3.5,
+      text: `Two leaves of different branches are 10 tree steps apart. On screen they are ${eAB.toFixed(2)} apart, in the disk ${dAB.toFixed(2)}: the shortest way bends towards the middle, but with step length 1 it still cuts the corner at the root. With step length 3 the same pair measures ${dAB3.toFixed(1)} of 30 tree units.`,
+      draw(g, p) {
+        const [cx, cy, r] = disk(g); rim(g, cx, cy, r); tree(g, cx, cy, r, { alpha: 0.35 });
+        const a = H0[LA], b = H0[LB], q = toCentre(b, a), u = g.seg(p, 0.1, 0.7);
+        const geo = L.linspace(0, u, 30).map((t) => { const z = toCentre([q[0] * t, q[1] * t], [-a[0], -a[1]]); return [cx + r * z[0], cy - r * z[1]]; });
+        g.line(geo, { color: "accent", lw: 3 }); g.line([[cx + r * a[0], cy - r * a[1]], [cx + r * b[0], cy - r * b[1]]], { color: "ink2", dash: [3, 3], lw: 1.4 });
+        [a, b].forEach((z) => g.ring(cx + r * z[0], cy - r * z[1], 7, { tone: "accent" }));
+        const x = side(g), w = g.W - x - 10;
+        g.text(x, 24, "two leaves of different branches", { size: 12.5, bold: true, align: "left", max: w });
+        g.text(x, 52, `gap on screen: ${eAB.toFixed(2)}`, { size: 12, align: "left", mono: true });
+        g.text(x, 76, `disk distance: ${dAB.toFixed(2)}`, { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.6, 0.8) });
+        g.text(x, 100, "tree distance: 10", { size: 12, align: "left", mono: true, alpha: g.seg(p, 0.75, 0.95) });
+        g.wrap(x, 132, `step length 3: ${dAB3.toFixed(1)} vs 30 (${L.pct(dAB3 / 30, 0)})`, w, { size: 12, color: "ink2", alpha: g.seg(p, 0.85, 1) });
+      } },
+    { how: 2, title: "No tree given? Learn the points from pairs", dur: 5,
+      text: `A toy run (7 concepts, ${pairs.length} "is a" pairs, not the lab's tree): start near the middle at random, then take gradient steps that pull each pair together and push unrelated concepts apart. Steps are scaled by $(1-\\lVert\\mathbf u\\rVert^2)^2/4$, the curved space's own gradient.`,
+      draw(g, p) {
+        const [cx, cy, r] = disk(g); rim(g, cx, cy, r); const f = Math.min(FR.length - 1, Math.floor(g.seg(p, 0.05, 0.95) * FR.length)), Z = FR[f];
+        for (let i = 1; i < 7; i++) g.line([[cx + r * Z[i][0], cy - r * Z[i][1]], [cx + r * Z[par7[i]][0], cy - r * Z[par7[i]][1]]], { color: col7[i], lw: 1.3, alpha: 0.6 });
+        Z.forEach((z, i) => { g.dot(cx + r * z[0], cy - r * z[1], 5, { tone: col7[i] }); g.text(cx + r * z[0], cy - r * z[1] - 12, N7[i], { size: 10.5, bold: true, alpha: f > FR.length * 0.5 ? 1 : 0.5 }); });
+        const x = side(g), w = g.W - x - 10;
+        g.text(x, 24, `gradient step ${f * 3} of 120`, { size: 13, bold: true, align: "left" });
+        g.text(x, 50, `loss ${LS[f].toFixed(2)}`, { size: 12, mono: true, align: "left" });
+        g.wrap(x, 80, "root ends near the middle, the leaves near the rim, each next to its parent", w, { size: 12, color: "ink2", alpha: g.seg(p, 0.8, 1) });
+      } },
+    { how: 3, title: "Boxes: the share of B that lies in A", dur: 4.5,
+      text: `Now each concept is a box (the lab's boxes after its 1500 training steps, β = 0.1). The overlap of "mammal" and "pet" is again a box; its volume divided by the volume of "pet" gives $P(\\text{mammal}\\mid\\text{pet})=${L.pct(shr, 0).replace("%", "\\%")}$, the data says 75%.`,
+      draw(g, p) {
+        const m = boxes(g, XF, { hl: [iPet, iMam] }), A = XF[iMam], B = XF[iPet], lo0 = Math.max(A[0], B[0]), lo1 = Math.max(A[1], B[1]), hi0 = Math.min(A[2], B[2]), hi1 = Math.min(A[3], B[3]), u = g.seg(p, 0.2, 0.5);
+        if (hi0 > lo0 && hi1 > lo1) g.box(m.X_(lo0), m.Y_(hi1), (hi0 - lo0) * m.s, (hi1 - lo1) * m.s, { fill: g.a("s4", 0.4 * u), stroke: "s4", lw: 2.5, r: 1, alpha: u, dash: [5, 3] });
+        const w = g.W * 0.36 - 16;
+        g.text(10, 26, "Vol(pet)", { size: 12, bold: true, align: "left" }); g.text(10, 46, `${wd(B, 0).toFixed(2)} × ${wd(B, 1).toFixed(2)} = ${vPet.toFixed(3)}`, { size: 12, mono: true, align: "left", max: w });
+        g.text(10, 80, "Vol(mammal ∩ pet)", { size: 12, bold: true, align: "left", alpha: u, max: w }); g.text(10, 100, `${ov(A, B, 0).toFixed(2)} × ${ov(A, B, 1).toFixed(2)} = ${vCap.toFixed(3)}`, { size: 12, mono: true, align: "left", alpha: u, max: w });
+        const v = g.seg(p, 0.6, 0.9); g.text(10, 136, `share = ${L.pct(shr, 0)}`, { size: 14, bold: true, align: "left", color: "accent-ink", alpha: v });
+        g.wrap(10, 160, "data: 3 dogs + 3 cats of 8 pets = 75%", w, { size: 11.5, color: "ink2", alpha: v });
+      } },
+    { how: 4, title: "Move the corners until the shares match", dur: 5,
+      text: `The lab's boxes start as small random squares and take 1500 gradient steps on all ${nC * (nC - 1)} shares $P(A\\mid B)$. Containment appears: dog and cat move inside mammal, eagle and penguin inside bird. The average error falls from ${BE[0].toFixed(2)} to ${BE[BE.length - 1].toFixed(2)}.`,
+      draw(g, p) {
+        const f = Math.min(BF.length - 1, Math.floor(g.seg(p, 0.05, 0.95) * BF.length)); boxes(g, BF[f]);
+        g.text(10, 26, `step ${f * 30} of ${STEPS}`, { size: 13, bold: true, align: "left" });
+        g.text(10, 50, `error ${BE[f].toFixed(3)}`, { size: 12, mono: true, align: "left" });
+        g.bars(10, 70, g.W * 0.3, 70, BE.slice(0, f + 1).concat(new Array(BF.length - 1 - f).fill(0)), { tone: "s2", max: BE[0], gap: 0.5 });
+      } },
+    { how: 4, title: "Why the walls are blurred", dur: 4,
+      text: "Overlap length is wall minus wall, never below zero. With hard walls (grey) two boxes that miss each other get 0 and a slope of 0: no hint where to move. The soft version $\\beta\\log(1+e^{x/\\beta})$ (β = 0.1) stays a little above zero and keeps a slope, so the boxes still feel a pull.",
+      draw(g, p) {
+        const x0 = 60, y0 = 24, w = g.W - 90, h = g.H - 70, X_ = (x) => x0 + ((x + 0.5) / 1) * w, Y_ = (y) => y0 + h - (y / 0.5) * h;
+        g.line([[x0, Y_(0)], [x0 + w, Y_(0)]], { color: "axis" }); g.line([[X_(0), y0], [X_(0), y0 + h]], { color: "grid", dash: [3, 3] });
+        g.text(x0 + w / 2, y0 + h + 22, "wall minus wall x (negative: the boxes miss)", { size: 11.5, color: "ink2" });
+        g.text(x0 - 8, Y_(0.5), "0.5", { size: 10.5, align: "right", color: "ink2" }); g.text(x0 - 8, Y_(0), "0", { size: 10.5, align: "right", color: "ink2" });
+        const xs = L.linspace(-0.5, 0.5, 80);
+        g.line(xs.map((x) => [X_(x), Y_(Math.max(0, x))]), { color: "ink2", lw: 2.5 });
+        const u = g.seg(p, 0.2, 0.7); g.line(xs.filter((x) => x <= -0.5 + u).map((x) => [X_(x), Y_(soft(x, 0.1))]), { color: "s1", lw: 2.5 });
+        const xm = -0.2, v = g.seg(p, 0.7, 1), ys = soft(xm, 0.1), sl = slope(xm, 0.1);
+        g.line([[X_(xm), y0 + 66], [X_(xm), Y_(0)]], { color: "accent", dash: [3, 3], alpha: v }); g.dot(X_(xm), Y_(ys), 5, { tone: "s1", alpha: v });
+        g.text(x0 + 6, y0 + 10, `at x = ${xm}:`, { size: 12, bold: true, align: "left", alpha: v });
+        g.text(x0 + 6, y0 + 30, `soft ${ys.toFixed(3)}, slope ${sl.toFixed(2)}`, { size: 12, bold: true, color: "s1", align: "left", alpha: v });
+        g.text(x0 + 6, y0 + 50, "hard 0, slope 0", { size: 12, bold: true, color: "ink2", align: "left", alpha: v });
+      } },
+  ];
+  L.flow({ title: "Watch both embeddings get built: a tree in the disk, concepts as boxes", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

@@ -128,5 +128,72 @@ function draw() {
   const me = R[model].filter(Boolean); L.readout("#ro", { "training round": `${epoch} / ${EPOCHS}`, [`${m.name}: average MRR`]: L.fmt(L.mean(me.map((x) => x.mrr)), 2), "first guess right": L.pct(L.mean(me.map((x) => x.hit)), 0), "numbers learned": m.params, "hidden facts": W.test.length });
 }
 init(100); draw(); loop.start(); ui.els.play.textContent = "⏸ Pause";
+// ---- mechanism flow: TransE in 2 numbers on a toy line of 6 stations, from random start to a recovered hidden fact ----
+(() => {
+  const n = 6, D = 2, RN = ["next", "two on"], ALL = [];
+  for (let i = 0; i < n - 1; i++) ALL.push([i, 0, i + 1]); for (let i = 0; i < n - 2; i++) ALL.push([i, 1, i + 2]);
+  const HID = [2, 0, 3], TR = ALL.filter((f) => f.join() !== HID.join());   // S3 next S4 is hidden
+  const Rg = L.Random(4), E = L.range(n).map(() => [Rg.n(), Rg.n()]), Q = [[0.3 * Rg.n(), 0.3 * Rg.n()], [0.3 * Rg.n(), 0.3 * Rg.n()]];
+  const cp = () => ({ E: E.map((p) => p.slice()), Q: Q.map((p) => p.slice()) });
+  const sc = (S, h, r, inv) => { const v = inv ? [S.E[h][0] - S.Q[r][0], S.E[h][1] - S.Q[r][1]] : [S.E[h][0] + S.Q[r][0], S.E[h][1] + S.Q[r][1]]; return { v, s: S.E.map((e) => -((v[0] - e[0]) ** 2 + (v[1] - e[1]) ** 2)) }; };
+  function grads(S) { // softmax loss over all 6 stations, both directions of every training fact
+    const GE = S.E.map(() => [0, 0]), GQ = S.Q.map(() => [0, 0]); let loss = 0;
+    for (const [h, r, t] of TR) for (let inv = 0; inv < 2; inv++) { const a = inv ? t : h, y = inv ? h : t, { v, s } = sc(S, a, r, inv), p = L.softmax(s); loss -= Math.log(p[y]) / (2 * TR.length);
+      for (let e = 0; e < n; e++) { const w = (p[e] - (e === y ? 1 : 0)) / (2 * TR.length); for (let k = 0; k < 2; k++) { const d = 2 * w * (v[k] - S.E[e][k]); GE[a][k] -= d; GQ[r][k] -= inv ? -d : d; GE[e][k] += d; } } }
+    return { GE, GQ, loss };
+  }
+  const S0 = cp(), G0 = grads(S0), FR = [], LS = []; const m = [E, Q].map((P) => P.map(() => [0, 0])), vv = [E, Q].map((P) => P.map(() => [0, 0]));
+  for (let t = 1; t <= 200; t++) { const S = { E, Q }, G = grads(S); if ((t - 1) % 4 === 0) { FR.push(cp()); LS.push(G.loss); }
+    [[E, G.GE], [Q, G.GQ]].forEach(([P, Gr], i) => P.forEach((p, j) => { for (let k = 0; k < 2; k++) { m[i][j][k] = 0.9 * m[i][j][k] + 0.1 * Gr[j][k]; vv[i][j][k] = 0.99 * vv[i][j][k] + 0.01 * Gr[j][k] ** 2; p[k] -= (0.05 * m[i][j][k] / (1 - 0.9 ** t)) / (Math.sqrt(vv[i][j][k] / (1 - 0.99 ** t)) + 1e-8); } })); }
+  const SF = cp(), q0 = sc(S0, 2, 0, 0), qF = sc(SF, 2, 0, 0), p0 = L.softmax(q0.s), pF = L.softmax(qF.s);
+  const rank = (s, y) => 1 + s.filter((z, e) => e !== y && z > s[y]).length, best0 = L.argmax(q0.s), bestF = L.argmax(qF.s);
+  // one fixed frame for all pictures
+  let B = [0, 1, 0, 1];
+  const frame = (S, extra = []) => { const pts = S.E.concat(extra), xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]); B = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)]; };
+  const box = (g) => { const w = g.W * 0.58, h = g.H - 30, s = Math.min((w - 30) / (B[1] - B[0]), (h - 30) / (B[3] - B[2])); return { P: ([x, y]) => [15 + (x - B[0]) * s + (w - 30 - (B[1] - B[0]) * s) / 2, 20 + h - 15 - (y - B[2]) * s], s }; };
+  function world(g, S, { facts = false, q = null, ring = false, grad = null, ga = 0 } = {}) {
+    frame(S, q ? [q.v] : []); const { P } = box(g);
+    if (facts) TR.forEach(([h, r, t]) => { const a = P(S.E[h]), b = P(S.E[t]); g.arrow(a[0], a[1], b[0], b[1], { color: r ? "s7" : "ink2", alpha: 0.4, lw: 1, head: 5, bend: r ? 0.12 : 0 }); });
+    if (q) { const a = P(S.E[2]), b = P(q.v); g.arrow(a[0], a[1], b[0], b[1], { color: "s2", lw: 2.6, head: 9, p: q.p }); if (q.p >= 1) g.dot(b[0], b[1], 4, { tone: "s2" }); }
+    S.E.forEach((e, i) => { const [x, y] = P(e); g.dot(x, y, 7, { tone: "s1" }); g.text(x, y - 15, "S" + (i + 1), { size: 11.5, bold: true }); });
+    if (grad) S.E.forEach((e, i) => { const [x, y] = P(e), d = grad[i], l = Math.hypot(...d) || 1, L2 = 40 * ga * Math.min(1, l * 6); g.arrow(x, y, x - (d[0] / l) * L2, y + (d[1] / l) * L2, { color: "s8", lw: 2, head: 6, p: ga > 0 ? 1 : 0, alpha: L2 > 4 ? 1 : 0 }); });
+    if (ring) { const [x, y] = P(S.E[3]); g.ring(x, y, 13, { tone: "ink" }); }
+  }
+  const side = (g) => g.W * 0.6 + 10;
+  const bars = (g, y0, s, pr, hiY, u) => { const x = side(g), w = g.W - x - 12, h = Math.min(22, (g.H - y0 - 10) / n);
+    L.range(n).forEach((e) => { const yy = y0 + e * h; g.text(x, yy + h / 2, "S" + (e + 1), { size: 11.5, align: "left", bold: e === hiY });
+      g.box(x + 28, yy + 3, (w - 80) * pr[e] * u, h - 6, { tone: e === 3 ? "s3" : "s1", r: 3 }); g.text(x + w, yy + h / 2, `${L.pct(pr[e], 0)}`, { size: 11.5, align: "right", mono: true, alpha: u }); }); };
+  const steps = [
+    { how: 0, title: "Random vectors to start", dur: 3,
+      text: `A toy railway of ${n} stations in a line (not the lab's 24) with two relations, "next" and "two on". Every station and every relation gets 2 random numbers. ${TR.length} facts are known; "S3 next S4" is hidden and must be guessed later.`,
+      draw(g, p) { world(g, S0); const x = side(g), w = g.W - x - 10;
+        g.text(x, 26, "relation vectors (random):", { size: 12, bold: true, align: "left", max: w });
+        RN.forEach((r, k) => g.text(x, 52 + 22 * k, `${r}: (${S0.Q[k][0].toFixed(2)}, ${S0.Q[k][1].toFixed(2)})`, { size: 12, mono: true, align: "left", max: w }));
+        g.wrap(x, 110, "known: S1→S2, S2→S3, S4→S5, S5→S6 (next) and 4 facts \"two on\"", w, { size: 11.5, color: "ink2", alpha: g.seg(p, 0.4, 0.9) }); } },
+    { how: 1, title: "Ask (S3, next, ?): move the start point", dur: 3,
+      text: "TransE moves the start point by the relation vector: $\\mathbf v=\\mathbf h+\\mathbf r$. With random numbers the orange arrow lands anywhere.",
+      draw(g, p) { world(g, S0, { q: { v: q0.v, p: g.seg(p, 0.1, 0.8) } }); const x = side(g);
+        g.text(x, 26, "v = S3 + next", { size: 13, bold: true, align: "left" }); g.text(x, 50, `= (${q0.v[0].toFixed(2)}, ${q0.v[1].toFixed(2)})`, { size: 12, mono: true, align: "left", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Score every station", dur: 3.5,
+      text: `Each station scores $-\\lVert \\mathbf v-\\mathbf t\\rVert^2$; a softmax turns the scores into shares. Untrained, the best guess is S${best0 + 1} and the right answer S4 is only at rank ${rank(q0.s, 3)}.`,
+      draw(g, p) { world(g, S0, { q: { v: q0.v, p: 1 }, ring: true }); const { P } = box(g), [vx, vy] = P(q0.v);
+        S0.E.forEach((e, i) => { const [x, y] = P(e); g.line([[vx, vy], [x, y]], { color: "s2", dash: [3, 3], alpha: 0.6 * g.seg(p, 0, 0.4) }); });
+        g.text(side(g), 22, "softmax of the scores", { size: 12, bold: true, align: "left" }); bars(g, 36, q0.s, p0, 3, g.seg(p, 0.3, 0.8)); } },
+    { how: 3, title: "One training push", dur: 3.5,
+      text: "The loss asks every known fact, in both directions, to raise the true answer's share and lower all others. Summed over the 8 facts this gives each station a push (red arrows, longer = stronger), and each relation vector too.",
+      draw(g, p) { world(g, S0, { facts: true, grad: G0.GE, ga: g.seg(p, 0.2, 0.7) }); const x = side(g), w = g.W - x - 10;
+        g.text(x, 26, `loss ${G0.loss.toFixed(2)}`, { size: 13, bold: true, align: "left", mono: true });
+        g.wrap(x, 50, "grey and purple arrows: the known next / two on facts. Red arrows: where the gradient moves each station", w, { size: 11.5, color: "ink2" }); } },
+    { how: 3, title: "Train: 200 rounds over all known facts", dur: 5,
+      text: `Repeating the push 200 times lines the stations up like beads on a string: "next" becomes one fixed shift and "two on" twice that shift. The loss falls from ${LS[0].toFixed(2)} to ${LS[LS.length - 1].toFixed(2)}.`,
+      draw(g, p) { const f = Math.min(FR.length - 1, Math.floor(g.seg(p, 0.02, 0.95) * FR.length)); world(g, FR[f], { facts: true }); const x = side(g), w = g.W - x - 12;
+        g.text(x, 26, `round ${f * 4 + 1} of 200`, { size: 13, bold: true, align: "left" }); g.text(x, 50, `loss ${LS[f].toFixed(3)}`, { size: 12, mono: true, align: "left" });
+        const hh = 70; g.line(LS.slice(0, f + 1).map((l, k) => [x + (k / (LS.length - 1)) * w, 70 + hh - (l / LS[0]) * hh]), { color: "s2", lw: 2 }); g.line([[x, 70 + hh], [x + w, 70 + hh]], { color: "axis" }); } },
+    { how: 4, title: "Use: rank the stations for the hidden fact", dur: 4,
+      text: `Ask (S3, next, ?) again. Now $\\mathbf v$ lands closer to S4 than to any other station, and S4 gets ${L.pct(pF[3], 0)} of the share and rank ${rank(qF.s, 3)}: the hidden fact is recovered. It is still only a candidate; the model has no proof.`,
+      draw(g, p) { world(g, SF, { q: { v: qF.v, p: g.seg(p, 0.05, 0.5) }, ring: true }); g.text(side(g), 22, "softmax of the scores", { size: 12, bold: true, align: "left" }); bars(g, 36, qF.s, pF, 3, g.seg(p, 0.4, 0.9)); } },
+  ];
+  L.flow({ title: "Watch TransE learn: random vectors, a shift, scores, training, a guess", steps, height: (w) => Math.max(320, Math.min(380, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -96,5 +96,51 @@ function draw() {
   L.readout("#ro", { "trained rule": L.pct(now.r, 0), "digits right": L.pct(now.c, 0), "new rule (a > b)": L.pct(now.b, 0), "readings that fit the rule": fits(), "start number": start });
 }
 init(); train(STEPS); draw(); if (location.hash === "#autoplay") setTimeout(() => ui.els.play.click(), 200);
+// ---- mechanism flow: one pair labelled only by its sum, the 4x4 table, the rule's soft label, then training (replay of the lab's start 1) ----
+(() => {
+  const rule0 = ui.v.rule; if (rule0 !== "sum") return;
+  const keep = { W, m1, m2, t, pairs, hist }, FR = []; init(); FR.push(Float64Array.from(W)); for (let s = 1; s <= STEPS; s++) { step(); if (s % 10 === 0) FR.push(Float64Array.from(W)); }
+  ({ W, m1, m2, t, pairs, hist } = keep);
+  const pw = (Wx, x) => L.softmax(L.range(K).map((k) => Wx[k] * x[0] + Wx[K + k] * x[1] + Wx[2 * K + k]));
+  const [IA, IB] = [5, 95], ya = D.y[IA], yb = D.y[IB], Y = ya + yb, W0 = FR[0], WF = FR[FR.length - 1];
+  const pa0 = pw(W0, D.X[IA]), pb0 = pw(W0, D.X[IB]), o0 = post(pa0, pb0, Y), paF = pw(WF, D.X[IA]), pbF = pw(WF, D.X[IB]), oF = post(paF, pbF, Y);
+  const accF = L.mean(D.X.map((x, i) => +(L.argmax(pw(WF, x)) === D.y[i])));
+  const gtB = (() => { const h = D.X.map((x) => L.argmax(pw(WF, x))); return L.mean(TEST.map(([i, j]) => +((h[i] > h[j]) === (D.y[i] > D.y[j])))); })();
+  function plane(g, Wx, { pair = true } = {}) { const s = Math.min(g.W * 0.44, g.H - 16), x0 = 8, y0 = (g.H - s) / 2, P = ([x, y]) => [x0 + ((x + 2.1) / 4.2) * s, y0 + ((2.1 - y) / 4.2) * s], G = 24, c = g.ctx;
+    for (let a = 0; a < G; a++) for (let b = 0; b < G; b++) { const x = -2.1 + (a + 0.5) * 4.2 / G, y = -2.1 + (b + 0.5) * 4.2 / G, p = pw(Wx, [x, y]), k = L.argmax(p), [X, Yp] = P([x - 2.1 / G, y + 2.1 / G]); c.fillStyle = g.a(COL[k], 0.06 + 0.3 * Math.max(0, (p[k] - 0.25) / 0.75)); c.fillRect(X, Yp, s / G + 0.5, s / G + 0.5); }
+    D.X.forEach((x, i) => { const [X, Yp] = P(x); g.text(X, Yp, String(D.y[i]), { size: 10.5, bold: true, color: COL[D.y[i]] }); });
+    if (pair) { const A = P(D.X[IA]), B = P(D.X[IB]); g.line([A, B], { color: "ink", lw: 2 }); [[A, "a"], [B, "b"]].forEach(([q, l]) => { g.dot(q[0], q[1], 9, { tone: "ink" }); g.text(q[0], q[1], l, { size: 12, bold: true, color: "surface" }); }); }
+    return x0 + s + 14; }
+  const probBars = (g, x, y, w, h, pv, label, q = null, u = 1) => { const bw = w / K; g.text(x, y - 8, label, { size: 12, bold: true, align: "left" });
+    pv.forEach((v, k) => { g.box(x + k * bw + 3, y + h * (1 - v * u), bw - 6, h * v * u, { tone: COL[k], r: 2 }); g.text(x + (k + 0.5) * bw, y + h + 10, String(k), { size: 11, color: "ink2" }); if (q) g.line([[x + k * bw + 1, y + h * (1 - q[k])], [x + (k + 1) * bw - 1, y + h * (1 - q[k])]], { color: "ink", lw: 2.5 }); }); };
+  function table(g, x, y, w, pa, pb, { mark = 0, sum = 0 } = {}) { const c = w / K;
+    for (let a = 0; a < K; a++) { g.text(x - 10, y + (a + 0.5) * c, String(a), { size: 12, bold: true, color: COL[a] }); g.text(x + (a + 0.5) * c, y - 10, String(a), { size: 12, bold: true, color: COL[a] });
+      for (let b = 0; b < K; b++) { const p = pa[a] * pb[b], ok = a + b === Y && mark > 0; g.box(x + b * c + 2, y + a * c + 2, c - 4, c - 4, { fill: g.a(ok ? "s3" : "s1", 0.08 + 0.8 * p), stroke: ok ? "s3" : "grid", lw: ok ? 2.6 * mark : 0.8, r: 3, text: (100 * p).toFixed(0), size: 11.5, bold: ok }); } }
+    g.text(x - 22, y + w / 2, "a", { size: 12, bold: true }); g.text(x + w / 2, y - 26, "b", { size: 12, bold: true });
+    if (sum > 0) g.text(x + w / 2, y + w + 18, `green cells: ${L.pct(post(pa, pb, Y).s, 0)}`, { size: 13, bold: true, alpha: sum }); }
+  const steps = [
+    { how: 0, title: "The network reads each input", dur: 3.5,
+      text: `The lab's 160 points (printed digit = truth, never shown to the network) and one pair: a is a ${ya}, b is a ${yb}. The only label is "the sum is ${Y}". At the random start the softmax layer gives both points nearly flat probabilities.`,
+      draw(g, p) { const x = plane(g, W0), w = g.W - x - 16, h = (g.H - 90) / 2; probBars(g, x, 26, w, h, pa0, "p(a)", null, g.seg(p, 0.2, 0.6)); probBars(g, x, 62 + h, w, h, pb0, "p(b)", null, g.seg(p, 0.4, 0.8)); } },
+    { how: 1, title: "Multiply: a probability for every combination", dur: 3,
+      text: "Each cell of the 4 × 4 table is $p_a(x_1)\\,p_b(x_2)$, in percent: the chance that a is the row digit and b the column digit at the same time.",
+      draw(g, p) { const x = plane(g, W0), w = Math.min(g.W - x - 40, g.H - 80); table(g, x + 26, 40, w * g.seg(p, 0, 0.5) + 1, pa0, pb0); } },
+    { how: 2, title: `The rule marks the cells with a + b = ${Y}`, dur: 3.5,
+      text: `Only (0, 2), (1, 1) and (2, 0) give the sum ${Y}. Their probabilities add up to $P(y=${Y}\\mid x_1,x_2)=${(100 * o0.s).toFixed(0)}\\%$ at the start. This sum is a smooth function of the network's outputs.`,
+      draw(g, p) { const x = plane(g, W0), w = Math.min(g.W - x - 40, g.H - 80); table(g, x + 26, 40, w, pa0, pb0, { mark: g.seg(p, 0.1, 0.5), sum: g.seg(p, 0.5, 0.9) }); } },
+    { how: 3, title: "The gradient: a soft label from the rule", dur: 4,
+      text: `The loss $-\\log P(y)$ = ${(-Math.log(o0.s)).toFixed(2)}. Its gradient is $p-q$: q is the network's own belief after crossing out the digits that cannot give the sum ${Y} (black lines). For a, digit 3 is crossed out; the step moves p towards q.`,
+      draw(g, p) { const x = plane(g, W0), w = g.W - x - 16, h = (g.H - 90) / 2, u = g.seg(p, 0.2, 0.7); probBars(g, x, 26, w, h, pa0, "p(a) and q(a)", u > 0 ? o0.qa.map((v, k) => pa0[k] + (v - pa0[k]) * u) : null); probBars(g, x, 62 + h, w, h, pb0, "p(b) and q(b)", u > 0 ? o0.qb.map((v, k) => pb0[k] + (v - pb0[k]) * u) : null); } },
+    { how: 3, title: `Train on ${ui.v.m} pairs: ${STEPS} steps`, dur: 5,
+      text: `Repeated over all ${ui.v.m} pairs, each labelled only with its sum, the soft labels sharpen and the four clouds get names. This replays the lab's first start: the digits end ${L.pct(accF, 0)} right, though not one was ever labelled.`,
+      draw(g, p) { const f = Math.min(FR.length - 1, Math.floor(g.seg(p, 0, 0.9) * FR.length)), Wx = FR[f], x = plane(g, Wx, { pair: false }), acc = L.mean(D.X.map((q, i) => +(L.argmax(pw(Wx, q)) === D.y[i])));
+        g.text(x, 26, `step ${f * 10} of ${STEPS}`, { size: 13, bold: true, align: "left" }); g.text(x, 50, `digits right: ${L.pct(acc, 0)}`, { size: 12.5, align: "left" });
+        g.wrap(x, 80, "background: the digit the network would say there", g.W - x - 12, { size: 11.5, color: "ink2" }); } },
+    { how: 4, title: "Use the learned digits in a new rule", dur: 4,
+      text: `After training the same pair puts ${L.pct(oF.s, 0)} on the green cells. The digits are now real concepts, so a different rule can use them without new training: "is a larger than b?" is answered correctly for ${L.pct(gtB, 0)} of 2,000 test pairs.`,
+      draw(g, p) { const x = plane(g, WF), w = Math.min(g.W - x - 40, g.H - 80); table(g, x + 26, 40, w, paF, pbF, { mark: 1, sum: 1 }); } },
+  ];
+  L.flow({ title: "Watch a network learn digits from sums alone", steps, height: (w) => Math.max(320, Math.min(380, w * 0.55)) });
+})();
 </script>
 </body></html>
