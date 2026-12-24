@@ -133,5 +133,88 @@ function draw() {
   L.readout("#ro", { "edit distance": L.fmt(d, 1), "bands × rows": `${B} × ${r}`, "LSH threshold": L.fmt(last.thr, 2), "typical MinHash error": L.fmt(last.rms, 3), "similar pairs (J ≥ 0.7) missed": `${hi.filter((p) => !p.cand).length} of ${hi.length}`, "dissimilar (J < 0.4) compared": `${lo.filter((p) => p.cand).length} of ${lo.length}` });
 }
 draw();
+
+// ---- mechanism flow: the edit table for kitten / sitting, then letter-pair sets, MinHash and LSH bands ----
+(() => {
+  const A = "kitten", B = "sitting", { D, path } = editTable(A, B, 1, false), na = A.length, nb = B.length, mx = Math.max(...D.flat());
+  const opc = { keep: "s3", replace: "s2", insert: "s4", delete: "s8" }, cells = [];
+  for (let i = 1; i <= na; i++) for (let j = 1; j <= nb; j++) cells.push([i, j]);
+  const geo = (g) => { const cs = Math.min((g.H - 20) / (na + 2), (g.W * 0.56) / (nb + 2)); return { cs, x0: 8 + cs, y0: 6 + cs, xr: 8 + cs * (nb + 2) + 18 }; };
+  function table(g, { upto = Infinity, border = 1, cur = null, pth = [] } = {}) {
+    const { cs, x0, y0 } = geo(g), fs = Math.min(14, cs * 0.38);
+    [...A].forEach((ch, i) => g.text(x0 - cs / 2, y0 + (i + 1.5) * cs, ch, { size: 15, bold: true }));
+    [...B].forEach((ch, j) => g.text(x0 + (j + 1.5) * cs, y0 - cs / 2, ch, { size: 15, bold: true }));
+    for (let i = 0; i <= na; i++) for (let j = 0; j <= nb; j++) {
+      const inner = i && j, on = inner ? (i - 1) * nb + (j - 1) < upto : border > (i + j) / (na + nb + 1), x = x0 + j * cs, y = y0 + i * cs, pp = pth.find((q) => q.i === i && q.j === j);
+      g.box(x + 1, y + 1, cs - 2, cs - 2, { fill: on ? g.a("s1", 0.06 + (0.4 * D[i][j]) / mx) : "surface", stroke: pp ? opc[pp.op] : "grid", lw: pp ? 2.5 : 1, r: 3 });
+      if (on) g.text(x + cs / 2, y + cs / 2, String(D[i][j]), { size: fs, mono: true, bold: !!pp });
+    }
+    if (cur) { const [i, j] = cur; [[i - 1, j], [i, j - 1], [i - 1, j - 1]].forEach(([a, b]) => g.box(x0 + b * cs + 2, y0 + a * cs + 2, cs - 4, cs - 4, { fill: g.a("accent", 0.12), stroke: "accent", lw: 2, r: 3 }));
+      g.box(x0 + j * cs + 1, y0 + i * cs + 1, cs - 2, cs - 2, { fill: "surface", stroke: "ink", lw: 2.5, r: 3 }); g.text(x0 + j * cs + cs / 2, y0 + i * cs + cs / 2, String(D[i][j]), { size: fs, mono: true, bold: true }); }
+  }
+  // letter-pair sets, MinHash values and LSH bands
+  const GA = [...new Set(grams(A, 2))], GB = [...new Set(grams(B, 2))], both = GA.filter((x) => GB.includes(x)), uni = [...new Set([...GA, ...GB])], J = both.length / uni.length;
+  const K = 16, R = 2, NB = K / R, sh = (s) => { let h = 7; for (const ch of s) h = (Math.imul(h, 31) + ch.charCodeAt(0)) | 0; return h; };
+  const SEEDS = L.range(K).map((k) => hash(k + 1, 2024)), hv = (s, k) => hash(sh(s), SEEDS[k]) % 1000, vis = (s) => s.replace(/ /g, "␣");
+  const sig = (G) => L.range(K).map((k) => Math.min(...G.map((s) => hv(s, k))));
+  const pair = (a, b) => { const ga = [...new Set(grams(a, 2))], gb = [...new Set(grams(b, 2))], sa = sig(ga), sb = sig(gb), eq = sa.map((v, k) => v === sb[k]);
+    return { a, b, sa, sb, eq, est: eq.filter(Boolean).length / K, J: jaccard(ga, gb), band: L.range(NB).map((q) => eq[q * R] && eq[q * R + 1]) }; };
+  const P1 = pair(A, B), P2 = pair("recieve", "receive");
+  const steps = [
+    { how: 0, title: "Set up the table", dur: 3,
+      text: "\"kitten\" goes down the side, \"sitting\" along the top. The first row and column are free to fill: turning $i$ letters into nothing takes $i$ deletions, and nothing into $j$ letters takes $j$ insertions.",
+      draw(g, p) { const { xr } = geo(g); table(g, { upto: 0, border: g.seg(p, 0.1, 0.8) * 1.05 });
+        g.wrap(xr, 30, "cell (i, j) = cheapest repair of the first i letters of kitten into the first j letters of sitting", g.W - xr - 10, { size: 12.5, alpha: g.seg(p, 0.5, 0.9) }); } },
+    { how: 1, title: "Fill cell by cell, row by row", dur: 5.5,
+      text: "Each cell takes the cheapest of three neighbours: above + 1 (delete), left + 1 (insert), diagonal + 0 if the two letters match, + 1 if not (replace). The first cell, k vs s: $\\min(1+1,\\ 1+1,\\ 0+1)=1$.",
+      draw(g, p) { const k = Math.min(cells.length - 1, Math.floor(g.seg(p, 0, 0.95) * cells.length)), [i, j] = cells[k], { xr } = geo(g);
+        table(g, { upto: k + 1, cur: [i, j] }); const same = A[i - 1] === B[j - 1], w = g.W - xr - 10;
+        g.text(xr, 24, `cell (${i}, ${j}):  ${A[i - 1]} vs ${B[j - 1]}`, { size: 14, bold: true, align: "left" });
+        [["above + 1", D[i - 1][j] + 1, "delete"], ["left + 1", D[i][j - 1] + 1, "insert"], [`diag + ${same ? 0 : 1}`, D[i - 1][j - 1] + (same ? 0 : 1), same ? "keep" : "replace"]].forEach(([s, v, op], q) => {
+          const best = v === D[i][j]; g.box(xr, 46 + q * 36, w, 30, { tone: best ? opc[op] : null, stroke: best ? opc[op] : "grid", r: 5 });
+          g.text(xr + 8, 61 + q * 36, `${s} = ${v}`, { size: 12.5, align: "left", mono: true, bold: best }); g.text(xr + w - 8, 61 + q * 36, op, { size: 11.5, align: "right", color: "ink2" }); });
+        g.text(xr, 168, `min = ${D[i][j]}`, { size: 15, bold: true, align: "left" });
+        g.text(xr, 196, `${k + 1} of ${cells.length} cells`, { size: 11.5, align: "left", color: "ink2" }); } },
+    { how: 2, title: "Read the answer and walk back", dur: 4.5,
+      text: `The bottom-right cell says ${D[na][nb]}. Walking back from it, always to the neighbour that explains the value, gives the repairs: replace k by s, keep "itt", replace e by i, keep n, insert g.`,
+      draw(g, p) { const rev = path.slice().reverse(), k = Math.ceil(g.seg(p, 0.1, 0.75) * rev.length), { xr } = geo(g); table(g, { pth: rev.slice(0, k) });
+        g.text(xr, 24, `distance = ${D[na][nb]}`, { size: 16, bold: true, align: "left" });
+        const u = g.seg(p, 0.75, 0.95), cw = Math.min(24, (g.W - xr - 10) / path.length);
+        path.forEach((q, n) => { const x = xr + n * cw + cw / 2; g.text(x, 70, q.op === "insert" ? "·" : A[q.i - 1], { size: 14, bold: true, mono: true, alpha: u });
+          g.text(x, 92, { keep: "|", replace: "×", insert: "+", delete: "−" }[q.op], { size: 14, bold: true, color: opc[q.op], alpha: u }); g.text(x, 114, q.op === "delete" ? "·" : B[q.j - 1], { size: 14, bold: true, mono: true, alpha: u }); });
+        ["keep", "replace", "insert"].forEach((o, n) => g.chip(xr, 150 + n * 26, o, { tone: opc[o], align: "left", alpha: u })); } },
+    { how: 3, title: "Sets: cut both words into letter pairs", dur: 4.5,
+      text: `With a space added at each end, kitten has ${GA.length} letter pairs and sitting ${GB.length}. Only ${both.length} are shared, out of ${uni.length} different ones: Jaccard $= ${both.length}/${uni.length} = ${J.toFixed(2)}$. Order plays no part.`,
+      draw(g, p) { const cols = [["only kitten", GA.filter((x) => !both.includes(x)), "s1"], ["in both", both, "accent"], ["only sitting", GB.filter((x) => !both.includes(x)), "s2"]], cw = (g.W - 20) / 3;
+        cols.forEach(([t, xs, tn], c) => { const x = 10 + c * cw + cw / 2; g.text(x, 18, t, { size: 12.5, bold: true, color: "ink2" });
+          xs.forEach((s, k) => { const u = g.seg(p, 0.05 + 0.05 * k + 0.15 * c, 0.2 + 0.05 * k + 0.15 * c); g.chip(x, 50 + k * 34, vis(s), { tone: tn, mono: true, size: 12.5, alpha: u }); }); });
+        g.text(g.W / 2, g.H - 22, `J = ${both.length} / ${uni.length} = ${J.toFixed(2)}`, { size: 15, bold: true, alpha: g.seg(p, 0.8, 1) }); } },
+    { how: 4, title: "MinHash: keep only the smallest hash value", dur: 5.5,
+      text: `Hash function 1 gives every pair a random-looking number; each word keeps its smallest. Repeating with ${K} functions gives two signatures of ${K} numbers. They agree in ${P1.eq.filter(Boolean).length} of ${K} places: estimate ${P1.est.toFixed(2)} for the true ${J.toFixed(2)}.`,
+      draw(g, p) { const rows = [[A, GA, "s1"], [B, GB, "s2"]], bw = Math.min(64, (g.W - 90) / 8);
+        rows.forEach(([w, G, tn], r) => { const y = 14 + r * 62, vals = G.map((s) => hv(s, 0)), mn = Math.min(...vals); g.text(10, y + 22, w, { size: 12.5, bold: true, align: "left" });
+          G.forEach((s, k) => { const x = 74 + k * bw, u = g.seg(p, 0.03 * k + 0.1 * r, 0.12 + 0.03 * k + 0.1 * r), isMin = vals[k] === mn && p > 0.35;
+            g.box(x, y, bw - 4, 44, { tone: isMin ? tn : null, stroke: isMin ? tn : "grid", lw: isMin ? 2.5 : 1, r: 4, alpha: u });
+            g.text(x + bw / 2 - 2, y + 13, vis(s), { size: 12, mono: true, alpha: u }); g.text(x + bw / 2 - 2, y + 32, String(vals[k]), { size: 11.5, mono: true, bold: isMin, color: "ink2", alpha: u }); }); });
+        const y0 = 172, cw = (g.W - 80) / K, k = Math.ceil(g.seg(p, 0.4, 0.9) * K);
+        g.text(10, y0 + 12, "sig kitten", { size: 11, align: "left", bold: true }); g.text(10, y0 + 40, "sig sitting", { size: 11, align: "left", bold: true });
+        L.range(k).forEach((q) => { const x = 74 + q * cw, e = P1.eq[q]; g.box(x, y0, cw - 2, 52, { fill: e ? g.a("good", 0.2) : "surface", stroke: e ? "good" : "grid", r: 3, lw: 1 });
+          g.text(x + cw / 2 - 1, y0 + 12, String(P1.sa[q]), { size: 10.5, mono: true }); g.text(x + cw / 2 - 1, y0 + 40, String(P1.sb[q]), { size: 10.5, mono: true });
+          g.text(x + cw / 2 - 1, y0 + 66, `h${q + 1}`, { size: 10.5, color: "ink2" }); });
+        g.text(g.W / 2, y0 + 100, `equal in ${P1.eq.filter(Boolean).length} of ${K}  →  estimate ${P1.est.toFixed(2)}  (true J = ${J.toFixed(2)})`, { size: 13.5, bold: true, alpha: g.seg(p, 0.9, 1) }); } },
+    { how: 5, title: "LSH: compare only pairs that share a whole band", dur: 5,
+      text: `The ${K} values are cut into ${NB} bands of ${R}. A pair becomes a candidate if one band agrees completely. kitten / sitting (J ${P1.J.toFixed(2)}) ${P1.band.some(Boolean) ? "shares a band" : "shares none and is never compared"}; recieve / receive (J ${P2.J.toFixed(2)}) ${P2.band.some(Boolean) ? "shares a band and is compared" : "shares none"}.`,
+      draw(g, p) { const bw = (g.W - 150) / NB;
+        [P1, P2].forEach((P, r) => { const y = 20 + r * ((g.H - 40) / 2), cand = P.band.some(Boolean), u = g.seg(p, 0.1 + 0.35 * r, 0.4 + 0.35 * r);
+          g.text(10, y + 10, `${P.a} / ${P.b}`, { size: 13, bold: true, align: "left" });
+          L.range(NB).forEach((q) => { const x = 140 + q * bw, ok = P.band[q];
+            g.box(x, y + 26, bw - 6, 40, { fill: ok && u > 0.9 ? g.a("good", 0.25) : "surface", stroke: ok && u > 0.9 ? "good" : "grid", r: 4 });
+            [0, 1].forEach((t) => g.dot(x + (bw - 6) * (0.33 + 0.34 * t), y + 46, 5, { tone: P.eq[q * R + t] ? "good" : "ink2", alpha: P.eq[q * R + t] ? u : 0.35 * u }));
+            g.text(x + (bw - 6) / 2, y + 76, `band ${q + 1}`, { size: 10.5, color: "ink2" }); });
+          g.chip(10, y + 46, cand ? "candidate" : "skipped", { tone: cand ? "good" : "ink2", align: "left", alpha: g.seg(p, 0.35 + 0.35 * r, 0.45 + 0.35 * r) });
+          g.text(140, y + 98, `${P.eq.filter(Boolean).length} of ${K} values equal`, { size: 11.5, align: "left", color: "ink2", alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch edit distance and MinHash run on kitten / sitting", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

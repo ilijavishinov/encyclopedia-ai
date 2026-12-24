@@ -125,5 +125,64 @@ function draw() {
   const p = guess[sel][c], hit = o.slice(0, k).filter((e) => inHouse(sel, g.edges[e])).length; L.readout("#ro", { prediction: `${ROLE[c]} (${L.pct(p, 0)})`, "true role": ROLE[role[sel]], "links within 3 hops": o.length, "p with only these k": L.pct(cur.keep[k], 0), "p without these k": L.pct(cur.drop[k], 0), "Fid⁺ / Fid⁻": `${L.fmt(p - cur.drop[k], 2)} / ${L.fmt(p - cur.keep[k], 2)}`, "of them in the house": house[sel] < 0 ? "–" : `${hit} of ${k}`, ...(ui.v.m === "gx" ? { "switches above 0.5": s.filter((x) => x > 0.5).length } : {}), "network accuracy (held out)": L.pct(L.mean(L.range(n).filter((i) => !isTrain[i]).map((i) => +(L.argmax(guess[i]) === role[i]))), 0) });
 }
 prepare(); reset(); explain(); draw();
+
+// ---- mechanism flow: GNNExplainer on the lab's default node (62) and trained network, price 0.05 (the 150 mask steps take about 25 ms) ----
+(() => {
+  const V = 62, W0 = W, G0 = guess, g = local(V), c = L.argmax(G0[V]), ne = g.edges.length, LAM = 0.05, KT = 6, one = new Float64Array(ne).fill(1);
+  const R = L.Random(8), M0 = Array.from(L.range(ne), () => R.n(1, 0.1)), w0 = M0.map(L.sigmoid);
+  let T = null; const traj = () => { if (T) return T; const keep = W; W = W0; try {        // same loop as score("gx"), with snapshots
+      const M = Float64Array.from(M0), m = new Float64Array(ne), v = new Float64Array(ne), w = new Float64Array(ne), snaps = [];
+      for (let t = 1; t <= 151; t++) { for (let e = 0; e < ne; e++) w[e] = L.sigmoid(M[e]); if (t === 1 || (t - 1) % 5 === 0) snaps.push({ t: t - 1, w: Array.from(w), p: prob(g, w, c), on: L.sum(w) }); if (t === 151) break;
+        const gr = edgeGrad(g, w, c); for (let e = 0; e < ne; e++) { const x = (gr[e] + LAM - (0.1 * M[e]) / ne) * w[e] * (1 - w[e]); m[e] += 0.1 * (x - m[e]); v[e] += 0.001 * (x * x - v[e]); M[e] -= (0.1 * m[e] / (1 - 0.9 ** t)) / (Math.sqrt(v[e] / (1 - 0.999 ** t)) + 1e-8); } }
+      const fin = snaps[snaps.length - 1].w, o = rank(fin), wk = new Float64Array(ne), wd = one.slice(); o.slice(0, KT).forEach((e) => { wk[e] = 1; wd[e] = 0; });
+      T = { snaps, fin, o, top: new Set(o.slice(0, KT)), pFull: prob(g, one, c), pKeep: prob(g, wk, c), pDrop: prob(g, wd, c), hit: o.slice(0, KT).filter((e) => inHouse(V, g.edges[e])).length };
+    } finally { W = keep; } return T; };
+  const LP = (() => { const N = g.n, ix = new Map(g.ids.map((v, k) => [v, k])), LE = g.edges.map((ge) => E[ge].map((v) => ix.get(v))), Q = L.Random(3), k = 1 / Math.sqrt(N); let X = L.range(N).map(() => [Q.u(), Q.u()]);   // own small force layout
+    for (let it = 0; it < 300; it++) { const F = X.map(() => [0, 0]), T = 0.08 * (1 - it / 300) + 0.002; for (let i = 0; i < N; i++) for (let j = 0; j < i; j++) { const dx = X[i][0] - X[j][0], dy = X[i][1] - X[j][1], q = (k * k) / (dx * dx + dy * dy + 1e-6); F[i][0] += dx * q; F[i][1] += dy * q; F[j][0] -= dx * q; F[j][1] -= dy * q; }
+      LE.forEach(([i, j]) => { const dx = X[i][0] - X[j][0], dy = X[i][1] - X[j][1], q = Math.hypot(dx, dy) / k; F[i][0] -= dx * q; F[i][1] -= dy * q; F[j][0] += dx * q; F[j][1] += dy * q; }); X = X.map((p, i) => { const l = Math.hypot(...F[i]) || 1, s = Math.min(l, T) / l; return [p[0] + F[i][0] * s, p[1] + F[i][1] * s]; }); }
+    const b = [0, 1].map((d) => [Math.min(...X.map((p) => p[d])), Math.max(...X.map((p) => p[d]))]); return new Map(g.ids.map((v, i) => [v, X[i].map((x, d) => (x - b[d][0]) / (b[d][1] - b[d][0] || 1))])); })();
+  const gw = (g2) => g2.W * 0.58, at = (g2, i) => { const q = LP.get(i); return [22 + q[0] * (gw(g2) - 44), 22 + q[1] * (g2.H - 44)]; };
+  function graph(g2, w, { top = null, houseOn = false, grow = 1 } = {}) {
+    g.edges.forEach((ge, e) => { const [a, b] = E[ge], A = at(g2, a), B = at(g2, b), x = w ? w[e] : 1;
+      g2.line([A, [g2.lerp(A[0], B[0], grow), g2.lerp(A[1], B[1], grow)]], { color: w ? "s2" : "ink2", lw: w ? 0.6 + 5 * x : 1.5, alpha: w ? 0.12 + 0.88 * x : 0.8 });
+      if (top && top.has(e)) g2.line([A, B], { color: "s2", lw: 6 }); if (houseOn && inHouse(V, ge)) g2.line([A, B], { color: "ink", lw: 1.6, dash: [3, 3] }); });
+    g.ids.forEach((i) => { const [x, y] = at(g2, i); g2.dot(x, y, i === V ? 8 : 5.5, { tone: RC[L.argmax(G0[i])] }); });
+    const [x, y] = at(g2, V); g2.ring(x, y, 13, { tone: "ink", lw: 2.4 });
+  }
+  function plot(g2, upto) { const S = traj().snaps, x0 = gw(g2) + 30, w = g2.W - x0 - 12, y0 = 30, h = g2.H * 0.5, X = (t) => x0 + (t / 150) * w, Y = (v) => y0 + h - v * h, k = S.findIndex((q) => q.t >= upto), sl = S.slice(0, k < 0 ? S.length : k + 1);
+    g2.line([[x0, y0 + h], [x0 + w, y0 + h]], { color: "axis" }); g2.line([[x0, y0], [x0, y0 + h]], { color: "axis" }); g2.text(x0 - 4, y0, "1", { size: 10.5, color: "ink2", align: "right" }); g2.text(x0 - 4, y0 + h, "0", { size: 10.5, color: "ink2", align: "right" });
+    g2.line(sl.map((q) => [X(q.t), Y(q.p)]), { color: "s1", lw: 2.4 }); g2.line(sl.map((q) => [X(q.t), Y(q.on / ne)]), { color: "s2", lw: 2.4 });
+    g2.text(x0 + w / 2, y0 + h + 14, "gradient steps", { size: 10.5, color: "ink2" }); const q = sl[sl.length - 1];
+    g2.text(x0, y0 + h + 40, `step ${q.t}`, { size: 12.5, bold: true, align: "left" }); g2.text(x0, y0 + h + 62, `p(${ROLE[c]}) = ${q.p.toFixed(2)}`, { size: 12, bold: true, align: "left", color: "s1" });
+    g2.text(x0, y0 + h + 82, `lights on: ${q.on.toFixed(1)} of ${ne}`, { size: 12, bold: true, align: "left", color: "s2" }); return q; }
+  const snapAt = (t) => { const S = traj().snaps; return S[Math.min(S.length - 1, Math.round(t / 5))]; };
+  const steps = [
+    { how: 0, title: "Collect the computation graph", dur: 3.5,
+      text: `The lab's node ${V + 1}, which the trained network calls a ${ROLE[c]} (${L.pct(G0[V][c], 0)}). With 3 layers only links within 3 hops can matter: ${ne} links, ${g.n} nodes. Colours are the network's guesses.`,
+      draw(g2, p) { graph(g2, null, { grow: g2.seg(p, 0.1, 0.8) }); const x0 = gw(g2) + 20; ROLE.forEach((r, k) => g2.chip(x0, 30 + k * 28, r, { tone: RC[k], align: "left", alpha: g2.seg(p, 0.5, 0.9) })); } },
+    { how: 1, title: "A dimmer on every link, all lights on", dur: 3,
+      text: `Each link gets a free number $M$, squeezed to a dimmer $\\sigma(M)$ between 0 and 1. They start near $\\sigma(1)=0.73$, so the network sees nearly the whole graph: orange width = dimmer.`,
+      draw(g2, p) { graph(g2, w0.map((x) => x * g2.seg(p, 0, 0.6))); const x0 = gw(g2) + 20; g2.text(x0, 30, `${ne} dimmers`, { size: 13, bold: true, align: "left" }); g2.text(x0, 54, `start: ${Math.min(...w0).toFixed(2)} to ${Math.max(...w0).toFixed(2)}`, { size: 12, align: "left", color: "ink2" }); } },
+    { how: 2, title: "Frozen network, gradient steps on the dimmers", dur: 5,
+      text: "The trained weights never change. Each step runs the network on the dimmed graph and moves every dimmer so that the answer gets more likely: links that support it brighten (blue line: probability of the answer).",
+      draw(g2, p) { const t = Math.round(g2.seg(p, 0, 0.95) * 30); graph(g2, snapAt(t).w); plot(g2, t); } },
+    { how: 3, title: "Every light costs a fee", dur: 5.5,
+      text: `Each dimmer that is on costs $\\lambda=${LAM}$ (the lab's default) in the loss. Links that do not help lose more to the fee than they gain, and go dark (orange line: lights on). After 150 steps: p = ${traj().snaps[30].p.toFixed(2)} with ${traj().snaps[30].on.toFixed(1)} of ${ne} lights on.`,
+      draw(g2, p) { const t = 30 + Math.round(g2.seg(p, 0, 0.95) * 120); graph(g2, snapAt(t).w); plot(g2, t); } },
+    { how: 4, title: `Rank the dimmers, keep the top ${KT}`, dur: 4,
+      text: `The ${KT} brightest links (thick orange) are the explanation. The true house of node ${V + 1} is dashed. The lab shows the same ranking.`,
+      draw(g2, p) { const D = traj(), u = g2.seg(p, 0.3, 0.7); graph(g2, D.fin.map((x) => x * 0.6), { top: u > 0.5 ? D.top : null, houseOn: p > 0.7 }); const x0 = gw(g2) + 20, w = g2.W - x0 - 100;
+        D.o.slice(0, 10).forEach((e, k) => { const y = 24 + k * 24, [a, b] = E[g.edges[e]], tp = k < KT; g2.text(x0, y, `${a + 1}–${b + 1}`, { size: 11.5, mono: true, align: "left", bold: tp });
+          g2.box(x0 + 54, y - 7, w * D.fin[e], 14, { fill: tp && u > 0.5 ? "s2" : g2.a("s2", 0.35), stroke: "s2", r: 2, lw: 0.5 }); g2.text(x0 + 58 + w * D.fin[e], y, D.fin[e].toFixed(2), { size: 10.5, mono: true, align: "left" }); });
+        g2.text(x0, 24 + 10 * 24 + 6, `${D.hit} of ${KT} lie in the true house`, { size: 12, bold: true, align: "left", alpha: g2.seg(p, 0.7, 1) }); } },
+    { how: 5, title: "Check: keep only them, remove only them", dur: 4.5,
+      text: `Probability of "${ROLE[c]}": ${traj().pFull.toFixed(2)} with the whole graph, ${traj().pKeep.toFixed(2)} with only the ${KT} links (sufficient?), ${traj().pDrop.toFixed(2)} without them (necessary?). So $\\mathrm{Fid}^-=${(traj().pFull - traj().pKeep).toFixed(2)}$ and $\\mathrm{Fid}^+=${(traj().pFull - traj().pDrop).toFixed(2)}$.`,
+      draw(g2, p) { const D = traj(), x0 = gw(g2) + 30, w = g2.W - x0 - 56, ph = p < 0.5 ? 0 : 1;
+        const wk = D.fin.map((_, e) => (ph ? (D.top.has(e) ? 0 : 1) : D.top.has(e) ? 1 : 0)); graph(g2, wk);
+        [["whole graph", D.pFull, "ink2"], [`only top ${KT}`, D.pKeep, "s1"], [`without top ${KT}`, D.pDrop, "s8"]].forEach(([t, v, tn], k) => { const y = 40 + k * 56, u = k === 0 ? 1 : k === 1 ? g2.seg(p, 0.1, 0.4) : g2.seg(p, 0.6, 0.9);
+          g2.text(x0, y, t, { size: 12, bold: true, align: "left" }); g2.box(x0, y + 10, w * v * u, 18, { fill: tn, stroke: tn, r: 3 }); g2.text(x0 + w * v * u + 6, y + 19, u > 0.95 ? v.toFixed(2) : "", { size: 12, bold: true, align: "left" }); }); } },
+  ];
+  L.flow({ title: "Watch GNNExplainer dim the links of one prediction", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

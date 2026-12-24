@@ -113,5 +113,55 @@ function draw() {
   L.readout("#ro", { "vocabulary size": vocab, "training tokens": nt, "chars / token": (nc / nt).toFixed(2), "test tokens": L.sum(te.map((w) => w.length)) });
 }
 learn(); draw();
+
+// ---- mechanism flow: BPE learning its first 8 merges on the default corpus, then tokenizing the test text ----
+(() => {
+  const WC = {}; words(TRAIN).forEach((w) => (WC[w] = (WC[w] || 0) + 1));
+  const ENT = Object.entries(WC), NM = 8, ST = [ENT.map(([w]) => Array.from(w))], MER = [], PC = [];
+  for (let m = 0; m < NM; m++) { const P = {}; ST[m].forEach((sq, k) => { for (let i = 0; i < sq.length - 1; i++) { const key = sq[i] + "\u0000" + sq[i + 1]; P[key] = (P[key] || 0) + ENT[k][1]; } });
+    const srt = Object.entries(P).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)); PC.push(srt.slice(0, 6).map(([k, c]) => [k.split("\u0000"), c]));
+    const [a, b] = srt[0][0].split("\u0000"); MER.push({ a, b, c: srt[0][1] }); ST.push(ST[m].map((sq) => apply1(sq, a, b))); }
+  const DEEP = MER.findIndex((q) => q.a.length > 1 || q.b.length > 1), ntok = (m) => L.sum(ST[m].map((sq, k) => sq.length * ENT[k][1]));
+  const TEST = words("the newest slowness is unlowered"), TS = [TEST.map((w) => Array.from(w))]; MER.forEach((q, m) => TS.push(TS[m].map((sq) => apply1(sq, q.a, q.b))));
+  const tw = (t) => 8 + 7.8 * Array.from(t).length;
+  function tiles(g, x, y, sq, { hl = null, glow = null, alpha = 1, h = 20 } = {}) {   // hl = [a, b]: outline the pair; glow = token to mark as new
+    let cx = x; sq.forEach((t, i) => { const w = tw(t), pair = hl && ((t === hl[0] && sq[i + 1] === hl[1]) || (t === hl[1] && sq[i - 1] === hl[0]));
+      const nw = glow != null && t === glow; g.box(cx, y - h / 2, w, h, { tone: nw ? "s2" : pair ? "accent" : null, fill: nw || pair ? undefined : g.a("s1", 0.1), stroke: nw ? "s2" : pair ? "accent" : g.a("s1", 0.45), lw: nw || pair ? 2 : 1, r: 4, alpha, glow: nw ? 0.6 : 0 });
+      g.text(cx + w / 2, y + 0.5, t, { size: 13, mono: true, alpha }); cx += w + 2; }); return cx;
+  }
+  function corpus(g, m, opt = {}) {
+    const cw = (g.W * 0.62 - 16) / 2, rows = Math.ceil(ENT.length / 2), rh = Math.min(46, (g.H - 50) / rows);
+    ENT.forEach(([w, c], k) => { const x = 10 + Math.floor(k / rows) * cw, y = 18 + (k % rows) * rh; g.text(x, y, `${c}×`, { size: 11, color: "ink2", align: "left" }); tiles(g, x + 24, y, (opt.seqs || ST[m])[k], { ...opt, h: Math.min(28, rh - 8) }); });
+    g.text(10, g.H - 14, `tokens in the corpus: ${ntok(m)}`, { size: 12, bold: true, align: "left" });
+  }
+  const px = (g) => g.W * 0.64;
+  function pairs(g, m, u) { const x0 = px(g), w = g.W - x0 - 12, top = PC[m], mx = top[0][1];
+    g.text(x0, 16, "most frequent pairs", { size: 12, bold: true, align: "left" });
+    top.forEach(([[a, b], c], k) => { const y = 42 + k * 28, uu = g.seg(u, 0.08 * k, 0.3 + 0.08 * k), x1 = tiles(g, x0, y, [a, b], { hl: k === 0 ? [a, b] : null, alpha: uu }), bw = (w - (x1 - x0) - 30) * (c / mx);
+      g.box(x1 + 4, y - 6, bw * uu, 12, { fill: k === 0 ? "accent" : "s1", stroke: k === 0 ? "accent" : "s1", r: 2, lw: 1, alpha: 0.7 }); g.text(x1 + 8 + bw * uu, y, String(c), { size: 11, mono: true, align: "left", alpha: uu }); }); }
+  function list(g, m, cur) { const x0 = px(g); g.text(x0, 16, "merges learned", { size: 12, bold: true, align: "left" });
+    MER.slice(0, m).forEach((q, k) => g.text(x0, 40 + k * 24, `${k + 1}. ${q.a} + ${q.b} → ${q.a + q.b}  ×${q.c}`, { size: 12, mono: true, align: "left", bold: k === cur, color: k === cur ? "accent-ink" : "ink", max: g.W - x0 - 8 })); }
+  const steps = [
+    { how: 0, title: "Split the training text into characters", dur: 3,
+      text: `The lab's corpus has ${ENT.length} different words, each counted once with its frequency. ▁ marks the start of a word. Every character is a token: ${ntok(0)} tokens in all.`,
+      draw(g, p) { corpus(g, 0, { alpha: g.seg(p, 0, 0.5) }); const x0 = px(g); g.wrap(x0, 20, "vocabulary = the single characters", g.W - x0 - 10, { size: 12.5, bold: true, alpha: g.seg(p, 0.5, 0.8) }); } },
+    { how: 1, title: "Count every adjacent pair", dur: 4,
+      text: `Each pair inside a word is counted, times the word's frequency. <span style="font-family:monospace">${MER[0].a} ${MER[0].b}</span> occurs ${MER[0].c} times, more than any other pair (ties go to the alphabetically first).`,
+      draw(g, p) { corpus(g, 0, { hl: p > 0.5 ? [MER[0].a, MER[0].b] : null }); pairs(g, 0, p); } },
+    { how: 1, title: "Merge the winner into a new token", dur: 3.5,
+      text: `Every <span style="font-family:monospace">${MER[0].a} ${MER[0].b}</span> becomes the single token <span style="font-family:monospace">${MER[0].a + MER[0].b}</span> (orange), and it joins the vocabulary. The corpus shrinks from ${ntok(0)} to ${ntok(1)} tokens.`,
+      draw(g, p) { const u = g.seg(p, 0.2, 0.6); if (u < 1) corpus(g, 0, { hl: [MER[0].a, MER[0].b], alpha: 1 - u }); if (u > 0) corpus(g, 1, { glow: MER[0].a + MER[0].b, alpha: u }); list(g, 1, 0); } },
+    { how: 2, title: "Repeat: count again, merge again", dur: 6,
+      text: `The pairs are counted again on the new tokens, so merged tokens can be merged further (merge ${DEEP + 1}: <span style="font-family:monospace">${MER[DEEP].a} + ${MER[DEEP].b}</span>). After ${NM} merges the corpus has ${ntok(NM)} tokens instead of ${ntok(0)}: the lab's default setting.`,
+      draw(g, p) { const m = Math.min(NM, 2 + Math.floor(g.seg(p, 0, 0.9) * (NM - 1))); corpus(g, m, { glow: MER[m - 1].a + MER[m - 1].b }); list(g, m, m - 1); } },
+    { how: 3, title: "Tokenize new text: replay the merges in order", dur: 6,
+      text: "The test text is first split into characters, then merge 1 is applied everywhere, then merge 2, and so on. <i>▁unlowered</i> never occurred in training, yet it comes out as a few known pieces.",
+      draw(g, p) { const m = Math.min(NM, Math.floor(g.seg(p, 0.05, 0.9) * (NM + 1))), rh = Math.min(48, (g.H - 30) / TEST.length);
+        g.text(10, 14, m ? `after merge ${m}: ${MER[m - 1].a} + ${MER[m - 1].b}` : "characters only", { size: 12.5, bold: true, align: "left", color: "accent-ink" });
+        TS[m].forEach((sq, k) => tiles(g, 10, 44 + k * rh, sq, { glow: m ? MER[m - 1].a + MER[m - 1].b : null, h: 22 }));
+        list(g, NM, m - 1); g.text(10, g.H - 12, `${L.sum(TS[m].map((s) => s.length))} tokens`, { size: 12, bold: true, align: "left" }); } },
+  ];
+  L.flow({ title: "Watch byte-pair encoding learn its merges", steps, height: (w) => Math.max(320, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>
