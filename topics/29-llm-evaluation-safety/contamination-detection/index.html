@@ -111,5 +111,54 @@ function draw() {
   L.readout("#ro", { [`AUROC Min-${k}%`]: L.fmt(aNow, 3), "AUROC perplexity (k = 100%)": L.fmt(aPpl, 3), "best k": KS[L.argmax(au)] + "%", "hard tokens per document": "≈ " + Math.round(0.2 * T) });
 }
 init(); compute(); draw();
+// ---- mechanism flow: 13-gram search, token log-probs, Min-K% score, threshold calibration, fresh-question check (lab's documents at start settings; steps 1 and 5 are toys) ----
+(() => {
+  const TEST = "Question 4 : A train leaves the station at 3 pm and travels at 60 miles per hour toward a town 240 miles away . When does it arrive ?".split(" ");
+  const TRAIN = "forum post : here is today's puzzle : a train leaves the station at 3 pm and travels at 60 miles per hour toward a town 240 miles away . answer : 7 pm".split(" ");
+  const low = (w) => w.toLowerCase(), NG = 13; let hitT = -1, hitR = -1;
+  for (let i = 0; i + NG <= TEST.length && hitT < 0; i++) for (let j = 0; j + NG <= TRAIN.length; j++) if (L.range(NG).every((q) => low(TEST[i + q]) === low(TRAIN[j + q]))) { hitT = i; hitR = j; break; }
+  const K = 20, T0 = ui.v.T, raw = (d) => { const { vr, dup } = ui.v, md = Math.exp(vr * 1.5 * (2 * d.uh - 1)), a = d.seen ? 1 - 1 / (1 + 0.1 * dup) : 0; return L.range(T0).map((i) => (d.tu[i] < 0.2 ? -(1.5 + 4 * d.te[i]) * (1 - a) : -(0.05 + Math.abs(0.4 * d.tz[i])) * md * (1 - a / 3))); };
+  const DS = [docs[0], docs[EX1]].map(raw), NSH = 32, kk = Math.max(1, Math.round(T0 * K / 100)), SC = [minK(sc[0], K), minK(sc[EX1], K)], mean = DS.map((t) => L.mean(t));
+  const sS = sc.filter((s) => s.seen).map((s) => minK(s, K)), sU = sc.filter((s) => !s.seen).map((s) => minK(s, K)), thr = L.quantile(sU.slice().sort((a, b) => a - b), 0.95), tpr = L.mean(sS.map((v) => +(v > thr))), AU = auroc(K);
+  const NQ = 50; let pub, fresh, aP, aF; for (let s = 1; s < 300; s++) { const RB = L.Random(20 + s); pub = L.range(NQ).map(() => (RB.u() < 0.5 ? 2 : RB.u() < 0.64 ? 1 : 0)); fresh = L.range(NQ).map(() => (RB.u() < 0.64 ? 1 : 0)); aP = L.mean(pub.map((v) => +(v > 0))); aF = L.mean(fresh); if (Math.abs(aP - 0.82) < 0.03 && Math.abs(aF - 0.64) < 0.03) break; }
+  function chips(g, x, y, w, toks, hl, tone) { let cx = x, cy = y; g.font(11.5); toks.forEach((t, i) => { const tw = g.ctx.measureText(t).width + 8; if (cx + tw > x + w) { cx = x; cy += 22; } const on = hl(i); g.box(cx, cy, tw, 18, { tone: on ? tone : null, fill: on ? undefined : "surface", stroke: on ? undefined : "grid", r: 3, lw: 1 }); g.text(cx + tw / 2, cy + 9, t, { size: 11.5, color: on ? "ink" : "ink2" }); cx += tw + 3; }); return cy + 22; }
+  function strip(g, x, y, w, h, t, { sorted = false, cut = 0, tone = "s1", n = NSH } = {}) { const v = sorted ? t.slice().sort((a, b) => a - b) : t.slice(0, n), bw = w / v.length, lo = -12;
+    g.line([[x, y], [x + w, y]], { color: "axis", lw: 1 }); v.forEach((q, i) => { const hh = (Math.max(lo, q) / lo) * h; g.ctx.fillStyle = g.a(tone, cut && i >= cut ? 0.25 : 0.85); g.ctx.fillRect(x + i * bw + 0.5, y, Math.max(0.8, bw - 1), hh); }); }
+  const steps = [
+    { how: 0, title: "With the training data: search for long shared n-grams", dur: 4.5,
+      text: `A toy test item and a scraped forum post. A window of ${NG} words slides along the test item; at word ${hitT + 1} the same ${NG} words appear in the post (case ignored), so the item is flagged as contaminated.`,
+      draw(g, p) { const w = g.W - 24, u = g.seg(p, 0, 0.7), pos = Math.min(hitT, Math.floor(u * (hitT + 1))), done = p > 0.72;
+        g.text(12, 14, "test item", { size: 11.5, align: "left", bold: true, color: "ink2" }); const y2 = chips(g, 12, 26, w, TEST, (i) => i >= pos && i < pos + NG, done ? "s8" : "s4") + 14;
+        g.text(12, y2, "training document (forum post)", { size: 11.5, align: "left", bold: true, color: "ink2" }); const y3 = chips(g, 12, y2 + 12, w, TRAIN, (i) => done && i >= hitR && i < hitR + NG, "s8");
+        g.text(12, y3 + 16, done ? `${NG}-gram match → flagged` : `window at word ${pos + 1}: no match yet`, { size: 13, align: "left", bold: true, color: done ? "s8" : "ink2" }); } },
+    { how: 1, title: "With only the model: log-probability of every token", dur: 4,
+      text: `Two of the lab's documents of similar type, one seen in training (3 times), one never seen. Bars are $\\log p$ of the first ${NSH} of ${T0} tokens, pointing down. The tall bars are hard tokens: names, numbers, rare words.`,
+      draw(g, p) { const w = g.W - 120, h = (g.H - 90) / 2, u = g.seg(p, 0, 0.8);
+        [["seen", "s1"], ["unseen", "s2"]].forEach(([l, t], k) => { const y = 24 + k * (h + 40); g.text(100, y - 10, `${l} document: mean log p = ${mean[k].toFixed(2)}`, { size: 12, align: "left", bold: true, color: t, alpha: g.seg(p, 0.6, 0.9) });
+          g.text(90, y + h / 2, l, { size: 11.5, align: "right", color: t, bold: true }); strip(g, 100, y, w, h, DS[k], { tone: t, n: Math.max(1, Math.ceil(u * NSH)) }); }); } },
+    { how: 2, title: `Sort, keep the lowest ${K}%, average`, dur: 4.5,
+      text: `All ${T0} log-probs sorted from most to least surprising. Min-${K}% averages only the ${kk} lowest: ${SC[0].toFixed(2)} for the seen document, ${SC[1].toFixed(2)} for the unseen one. Memorisation lifts exactly these hard tokens; higher = probably seen.`,
+      draw(g, p) { const w = g.W - 120, h = (g.H - 90) / 2, u = g.seg(p, 0.35, 0.7);
+        [["seen", "s1"], ["unseen", "s2"]].forEach(([l, t], k) => { const y = 24 + k * (h + 40); g.text(90, y + h / 2, l, { size: 11.5, align: "right", color: t, bold: true });
+          strip(g, 100, y, w, h, DS[k], { sorted: true, cut: u > 0 ? kk : 0, tone: t }); const x = 100 + (kk / T0) * w; g.line([[x, y - 4], [x, y + h]], { color: "s4", lw: 2, alpha: u });
+          g.text(x + 8, y + h * 0.6, `Min-${K}% = ${SC[k].toFixed(2)}`, { size: 12.5, align: "left", bold: true, alpha: g.seg(p, 0.7, 0.95) }); }); } },
+    { how: 3, title: "Calibrate the threshold on known documents", dur: 4.5,
+      text: `Scores of all 400 lab documents. The threshold is set so that only 5% of documents known to be unseen (say, written after the cutoff) pass it: ${thr.toFixed(2)}. It catches ${L.pct(tpr, 0)} of the seen ones; the AUROC is ${AU.toFixed(2)}.`,
+      draw(g, p) { const all = sS.concat(sU), a0 = Math.min(...all), a1 = Math.max(...all), nb = 26, bw = (a1 - a0) / nb, hS = L.histogram(sS, a0, a1 + 1e-9, nb).counts, hU = L.histogram(sU, a0, a1 + 1e-9, nb).counts, top = Math.max(...hS, ...hU);
+        const x0 = 50, x1 = g.W - 20, y0 = 30, y1 = g.H - 40, X = (v) => x0 + ((v - a0) / (a1 - a0)) * (x1 - x0), u = g.seg(p, 0, 0.5);
+        [[hU, "s2"], [hS, "s1"]].forEach(([hh, t]) => hh.forEach((c, i) => { const H2 = (c / top) * (y1 - y0) * u; g.ctx.fillStyle = g.a(t, 0.5); g.ctx.fillRect(X(a0 + i * bw) + 0.5, y1 - H2, (x1 - x0) / nb - 1, H2); }));
+        g.line([[x0, y1], [x1, y1]], { color: "axis", lw: 1 }); [a0, (a0 + a1) / 2, a1].forEach((v) => g.text(X(v), y1 + 12, v.toFixed(1), { size: 10.5, color: "ink2" })); g.text((x0 + x1) / 2, g.H - 10, `Min-${K}% score (higher = looks seen)`, { size: 11, color: "ink2" });
+        const v = g.seg(p, 0.55, 0.8); g.line([[X(thr), y0 - 10], [X(thr), y1]], { color: "ink", lw: 2, dash: [5, 4], alpha: v }); g.text(X(thr) + 6, y0 - 6, `threshold ${thr.toFixed(2)}: 5% of unseen pass, ${L.pct(tpr, 0)} of seen`, { size: 12, align: X(thr) > g.W * 0.6 ? "right" : "left", bold: true, alpha: v, max: g.W * 0.6 });
+        g.text(x0, y0 + 8, "never seen", { size: 11.5, align: "left", bold: true, color: "s2", alpha: u }); g.text(x1, y0 + 8, "seen in training", { size: 11.5, align: "right", bold: true, color: "s1", alpha: u }); } },
+    { how: 4, title: "Confirm with behaviour: fresh questions", dur: 4.5,
+      text: `A toy model with 64% real skill that memorised half of the public test. Public test: ${L.pct(aP, 0)} right. ${NQ} freshly written questions of the same kind: ${L.pct(aF, 0)}. A gap this large is the clearest sign of contamination.`,
+      draw(g, p) { const c = Math.min(22, (g.W - 160) / 10 / 2.3), x0 = 110;
+        [["public test", pub], ["fresh questions", fresh]].forEach(([l, v], k) => { const xx = x0 + k * (10 * c + 60), u = g.seg(p, k * 0.4, k * 0.4 + 0.4); g.text(xx + 5 * c, 16, l, { size: 12, bold: true });
+          v.forEach((s, i) => { if (i >= u * NQ) return; const x = xx + (i % 10) * c, y = 30 + Math.floor(i / 10) * c; g.box(x + 1, y + 1, c - 2, c - 2, { tone: s === 2 ? "s4" : s ? "s3" : null, fill: s ? undefined : "surface", stroke: s ? undefined : "grid", r: 3, lw: 1 }); });
+          g.text(xx + 5 * c, 30 + 5 * c + 18, `${L.pct(k ? aF : aP, 0)} right`, { size: 14, bold: true, alpha: g.seg(p, k * 0.4 + 0.3, k * 0.4 + 0.45) }); });
+        g.text(x0, 30 + 5 * c + 48, "green = solved, orange = recalled from training, blank = wrong", { size: 11, align: "left", color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch contamination being detected, with and without the training data", steps, height: (w) => Math.max(290, Math.min(340, w * 0.5)) });
+})();
 </script>
 </body></html>

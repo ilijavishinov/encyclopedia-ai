@@ -106,5 +106,57 @@ function draw() {
   L.readout("#ro", { iteration: it, "true pass: eval-driven": L.pct(p, 1), "true pass: vibe checks": L.pct(pass(fv), 1), "changes shipped (eval / vibe)": `${teams.ev.shipped} / ${teams.vb.shipped}`, "shipped with a regression": `${teams.ev.regr} / ${teams.vb.regr}`, "golden-set SE / MDE (unpaired)": `${L.pct(se, 1)} / ${L.pct(2.8 * se, 1)}` });
 }
 init(); L.preview(ui.els.play, () => { while (it < IT) step(); }, init); draw();
+// ---- mechanism flow: the lab's golden set (200 items, seed 27): failures, error analysis, two candidate changes compared per item, accept rule, held-out slice ----
+(() => {
+  const G = golden.slice(), NG = G.length, NC = CAT.length, TONE = ["s1", "s2", "s3", "s4", "s5", "s6"];
+  const failsOf = (f, items) => { const k = new Array(NC).fill(0); items.forEach((g) => { if (g.u < f[g.c]) k[g.c]++; }); return k; };
+  const k0 = failsOf(F0, G), tgt = L.argmax(k0), byC = L.range(NC).map((c) => G.filter((g) => g.c === c).length);
+  const prop = (R, f, target) => { const nf = f.slice(); nf[target] *= 1 - (0.2 + 0.4 * R.u()); let broke = -1; if (R.u() < ui.v.rho) { broke = (target + 1 + R.int(NC - 1)) % NC; nf[broke] = Math.min(0.95, nf[broke] + (0.1 + 0.3 * R.u()) * (1 - nf[broke])); } return { nf, broke }; };
+  const ok = (k, k2) => L.sum(k2) <= L.sum(k) && k2.every((v, c) => v <= k[c] + 1);
+  let CA = null, CB = null;
+  for (let s = 1; s < 500 && !(CA && CB); s++) { const c = prop(L.Random(300 + s), F0, tgt), k2 = failsOf(c.nf, G);
+    if (!CA && c.broke >= 0 && !ok(k0, k2) && L.sum(k2) < L.sum(k0) && k2[c.broke] >= k0[c.broke] + 3) CA = { ...c, k2 }; else if (!CB && c.broke < 0 && ok(k0, k2) && L.sum(k0) - L.sum(k2) >= 8) CB = { ...c, k2 }; }
+  const dk = (C) => C.k2.map((v, c) => v - k0[c]), status = (C) => G.map((g) => { const a = g.u < F0[g.c], b = g.u < C.nf[g.c]; return a && !b ? 1 : !a && b ? -1 : a ? 2 : 0; }); // 1 fixed, -1 broken, 2 still failing, 0 still passing
+  const SA = status(CA), SB = status(CB), fx = (S) => S.filter((v) => v === 1).length, br = (S) => S.filter((v) => v === -1).length;
+  // held-out slice: tune on 150 items for 40 iterations, then score the 50 never used
+  const DEV = G.slice(0, 150), HO = G.slice(150); let f = F0.slice(); { const R = L.Random(91); for (let i = 0; i < IT; i++) { const k = failsOf(f, DEV), c = prop(R, f, L.argmax(k)), k2 = failsOf(c.nf, DEV); if (ok(k, k2)) f = c.nf; } }
+  const mDev = 1 - L.sum(failsOf(f, DEV)) / DEV.length, mHO = 1 - L.sum(failsOf(f, HO)) / HO.length, pTrue = pass(f);
+  const cols = 20, cz = (g) => Math.min(15, (g.W * 0.56) / cols, (g.H - 50) / (NG / cols));
+  function grid(g, { mark = (i) => (G[i].u < F0[G[i].c] ? 2 : 0), alpha = () => 1 } = {}) { const c = cz(g), pos = [];
+    G.forEach((it, i) => { const x = 12 + (i % cols) * c, y = 28 + Math.floor(i / cols) * c, s = mark(i), a = alpha(i); pos.push([x, y]);
+      g.ctx.globalAlpha = a; g.ctx.fillStyle = s === 1 ? g.c("good") : s === -1 ? g.c("bad") : s === 3 ? g.a("ink2", 0.6) : s === 4 ? g.a("ink2", 0.12) : g.a(TONE[it.c], s === 2 ? 0.95 : 0.25); g.ctx.fillRect(x + 1, y + 1, c - 2, c - 2); g.ctx.globalAlpha = 1; });
+    return { c, pos, right: 12 + cols * c + 20 }; }
+  function legend(g, x, y) { CAT.forEach((n, k) => { g.ctx.fillStyle = g.c(TONE[k]); g.ctx.fillRect(x, y + k * 20 - 5, 10, 10); g.text(x + 16, y + k * 20, `${n} (${byC[k]})`, { size: 11.5, align: "left" }); }); }
+  const steps = [
+    { how: 0, title: "A golden set with graders", dur: 4,
+      text: `The lab's golden set: ${NG} real-looking queries in 6 categories, each with a grading rule. The current version fails ${L.sum(k0)} of them (solid squares); pale squares pass. This is the baseline every change is compared with.`,
+      draw(g, p) { const u = g.seg(p, 0, 0.7), { right } = grid(g, { alpha: (i) => (i < u * NG ? 1 : 0.08) }); g.text(12, 14, `golden set: ${NG} items`, { size: 12, align: "left", bold: true }); legend(g, right, 40);
+        g.text(right, 40 + NC * 20 + 10, `solid = failing now: ${L.sum(k0)}`, { size: 12, align: "left", bold: true, alpha: g.seg(p, 0.7, 0.9) }); } },
+    { how: 1, title: "Error analysis: sort the failures into buckets", dur: 4.5,
+      text: `Read each failure and tag its cause, then count the tags. ${CAT[tgt]} is the largest bucket (${k0[tgt]} failures), so the next change goes there.`,
+      draw(g, p) { const c = cz(g), { pos, right } = grid(g, { alpha: (i) => (G[i].u < F0[G[i].c] ? 1 - 0.75 * g.seg(p, 0, 0.6) : 0.35) }), u = g.seg(p, 0, 0.6), bx = right, bw = Math.min(54, (g.W - bx - 10) / NC), base = g.H - 34, cnt = new Array(NC).fill(0);
+        G.forEach((it, i) => { if (!(it.u < F0[it.c])) return; const k = cnt[it.c]++, tx = bx + it.c * bw + (k % 3) * (c - 1), ty = base - Math.floor(k / 3) * (c - 1) - c, [sx, sy] = pos[i]; g.ctx.fillStyle = g.c(TONE[it.c]); g.ctx.fillRect(g.lerp(sx, tx, u) + 1, g.lerp(sy, ty, u) + 1, c - 3, c - 3); });
+        CAT.forEach((n, k) => { g.text(bx + k * bw + 1.5 * c, base + 10, ["format", "refusal", "math", "retriev.", "tone", "halluc."][k], { size: 10.5, color: "ink2", max: bw }); g.text(bx + k * bw + 1.5 * c, base - Math.ceil(k0[k] / 3) * (c - 1) - c - 10, String(k0[k]), { size: 12, bold: true, alpha: g.seg(p, 0.6, 0.8), color: k === tgt ? "accent-ink" : "ink" }); }); } },
+    { how: 2, title: "Run candidate changes on the whole set, item by item", dur: 5,
+      text: `Two candidate fixes for ${CAT[tgt]}. Compared per item with the current version: A fixes ${fx(SA)} items but breaks ${br(SA)} (red), all in ${CAT[CA.broke]}; B fixes ${fx(SB)} and breaks none (gray = unchanged). A vibe check of 5 examples would see none of this.`,
+      draw(g, p) { const half = p < 0.5, S = half ? SA : SB, u = g.seg(p, half ? 0.05 : 0.55, half ? 0.35 : 0.85);
+        const { right } = grid(g, { mark: (i) => (u >= 1 || (i / NG) < u ? [4, 1, 3][S[i]] ?? -1 : G[i].u < F0[G[i].c] ? 3 : 4) }); g.text(12, 14, `candidate ${half ? "A" : "B"} vs current version`, { size: 12, align: "left", bold: true });
+        [["fixed", fx(S), "good"], ["broken", br(S), "bad"]].forEach(([l, v, t], k) => { g.ctx.fillStyle = g.c(t); g.ctx.fillRect(right, 44 + k * 26, 12, 12); g.text(right + 18, 50 + k * 26, `${l}: ${Math.round(v * Math.min(1, u * 1.2))}`, { size: 13, align: "left", bold: true }); }); } },
+    { how: 3, title: "Accept only a real paired gain with no category worse", dur: 4.5,
+      text: `Rule from the lab: total failures must not rise and no category may lose more than one item. A cuts failures by ${L.sum(k0) - L.sum(CA.k2)} overall but ${CAT[CA.broke]} gets ${dk(CA)[CA.broke]} worse: rejected. B is accepted, and today's production failures join the set as regression tests.`,
+      draw(g, p) { const x0 = 120, cw = Math.min(70, (g.W - x0 - 20) / (NC + 1)), rh = 40;
+        CAT.forEach((n, k) => g.text(x0 + (k + 0.5) * cw, 20, n.slice(0, 9), { size: 11, color: "ink2", bold: true, max: cw - 2 })); g.text(x0 + (NC + 0.5) * cw, 20, "total", { size: 11, color: "ink2", bold: true });
+        [["candidate A", CA], ["candidate B", CB]].forEach(([l, C], r) => { const y = 40 + r * (rh + 50), u = g.seg(p, r * 0.4, r * 0.4 + 0.35), d = dk(C), okC = ok(k0, C.k2); g.text(x0 - 10, y + rh / 2, l, { size: 12.5, align: "right", bold: true, alpha: u });
+          [...d, L.sum(d)].forEach((v, k) => { const bad = k < NC && v > 1; g.box(x0 + k * cw + 2, y, cw - 4, rh, { tone: v < 0 ? "good" : bad ? "bad" : null, fill: v < 0 || bad ? undefined : "surface", stroke: v < 0 || bad ? undefined : "grid", text: (v > 0 ? "+" : "") + v, size: 13, alpha: u, r: 5 }); });
+          g.text(x0, y + rh + 18, okC ? "✓ accepted: ship it" : `✗ rejected: ${CAT[C.broke]} +${d[C.broke]}`, { size: 13, align: "left", bold: true, color: okC ? "good" : "bad", alpha: g.seg(p, r * 0.4 + 0.3, r * 0.4 + 0.4) }); });
+        g.text(x0, g.H - 14, "numbers = change in failing items per category (negative is better)", { size: 11, align: "left", color: "ink2" }); } },
+    { how: 4, title: "Keep a held-out slice you never tune on", dur: 4.5,
+      text: `Tune for 40 iterations on 150 items only (own run of the lab's rule) and keep 50 aside. The tuned-on items say ${L.pct(mDev, 0)}, the untouched 50 say ${L.pct(mHO, 0)}; the true pass rate is ${L.pct(pTrue, 0)}. The held-out number keeps you honest.`,
+      draw(g, p) { const x0 = 170, x1 = g.W - 60, rh = 42; g.text(12, 16, "pass rate of the tuned version", { size: 12, align: "left", bold: true });
+        [["150 items tuned on", mDev, "s1"], ["50 held-out items", mHO, "s5"], ["true (all users)", pTrue, "ink2"]].forEach(([l, v, t], k) => { const y = 40 + k * (rh + 14), u = g.seg(p, 0.1 + 0.25 * k, 0.35 + 0.25 * k); g.text(x0 - 10, y + rh / 2, l, { size: 12, align: "right" });
+          g.box(x0, y, Math.max(2, (x1 - x0) * v * u), rh, { tone: t, r: 5 }); g.text(x0 + (x1 - x0) * v * u + 6, y + rh / 2, L.pct(v, 0), { size: 13, align: "left", bold: true, alpha: u }); }); } },
+  ];
+  L.flow({ title: "Watch eval-driven development decide which change ships", steps, height: (w) => Math.max(280, Math.min(330, w * 0.48)) });
+})();
 </script>
 </body></html>

@@ -96,5 +96,78 @@ function draw() {
   L.readout("#ro", { "right answers": L.pct(o.acc, 1), "tokens per question": tok(o.len), "same length for all, same cost": L.pct(sameFor(o.len), 1), "cut off by the budget": L.pct(M >= TM ? 0 : L.mean(L.range(NQ).map((i) => { const q = think(i, a, w, TM); return q.t > M ? 1 : 0; })), 0) });
 }
 walks(); draw();
+// ---- mechanism flow: one question's thinking under the three rules (stop by itself, "Wait", maximum), then measuring (lab's walks, seed 1) ----
+(() => {
+  const A = 2;
+  function run(i, w, M) { // the lab's think(), with the events recorded
+    const k = kindOf(i), mu = KINDS[k][1]; let x = 0, t = 0, waits = w, until = 0, own = 0; const path = [0], ev = [];
+    while (t < M) { x += mu + Z[i * TM + t]; t++; path.push(x); if (t < until) continue; if (Math.abs(x) >= A) { if (!own) own = t; if (waits > 0) { waits--; until = t + WAIT; ev.push(t); } else break; } }
+    return { k, t, x, own: own || t, right: x > 0, path, ev, capped: t >= M && Math.abs(x) < A };
+  }
+  let im = 0, ih = 0;
+  for (let i = 0; i < NQ; i++) { if (kindOf(i) !== 1) continue; const q = run(i, 0, TM), q2 = run(i, 2, TM); if (q.own >= 4 && q.own <= 8 && q.right && q2.right && q2.t <= 18) { im = i; break; } }
+  for (let i = 0; i < NQ; i++) { if (kindOf(i) !== 2) continue; const q = run(i, 0, TM); if (q.own >= 9 && q.own <= 18 && q.right && q.path[4] < 0) { ih = i; break; } }
+  const Q0 = run(im, 0, TM), QW = run(im, 2, TM), QH = run(ih, 0, TM), QC = run(ih, 0, 4);
+  const TX = Math.max(QW.t, QH.own) + 3, ym = Math.max(A + 1.5, ...[QW, QH].flatMap((q) => q.path.map(Math.abs))) * 1.08;
+  const T = [[2, 0, TM, "stops by itself"], [2, 2, TM, "+ 2 × “Wait”"], [2, 0, 4, "maximum 1,000"], [6, 0, TM, "threshold 6"]].map(([a, w, M, l]) => ({ ...tally(a, w, M), l }));
+  const fr = (g) => ({ x0: 54, x1: g.W - 18, y0: 74, y1: g.H - 40 });
+  const X = (g, b) => { const f = fr(g); return f.x0 + (b / TX) * (f.x1 - f.x0); }, Y = (g, v) => { const f = fr(g); return (f.y0 + f.y1) / 2 - (v / ym) * ((f.y1 - f.y0) / 2); };
+  function axes(g) {
+    const f = fr(g);
+    g.ctx.save(); g.ctx.fillStyle = g.a("s3", 0.07); g.ctx.fillRect(f.x0, f.y0, f.x1 - f.x0, Y(g, A) - f.y0); g.ctx.fillStyle = g.a("s8", 0.07); g.ctx.fillRect(f.x0, Y(g, -A), f.x1 - f.x0, f.y1 - Y(g, -A)); g.ctx.restore();
+    g.line([[f.x0, f.y0], [f.x0, f.y1], [f.x1, f.y1]], { color: "axis", lw: 1 }); g.line([[f.x0, Y(g, 0)], [f.x1, Y(g, 0)]], { color: "grid", lw: 1 });
+    [A, -A].forEach((v) => g.line([[f.x0, Y(g, v)], [f.x1, Y(g, v)]], { color: "ink2", lw: 1.2, dash: [5, 4] }));
+    g.text(f.x0 - 6, Y(g, A), "+2", { size: 11, align: "right", color: "ink2" }); g.text(f.x0 - 6, Y(g, -A), "−2", { size: 11, align: "right", color: "ink2" }); g.text(f.x0 - 6, Y(g, 0), "0", { size: 11, align: "right", color: "ink2" });
+    g.text(f.x1 - 4, f.y0 + 9, "sure of the right answer", { size: 11, align: "right", color: "ink2" }); g.text(f.x1 - 4, f.y1 - 9, "sure of a wrong answer", { size: 11, align: "right", color: "ink2" });
+    for (let b = 0; b <= TX; b += 4) g.text(X(g, b), f.y1 + 11, tok(b), { size: 10.5, color: "ink2" });
+    g.text((f.x0 + f.x1) / 2, g.H - 10, "tokens of thinking (one cell = one block of 250 tokens)", { size: 11, color: "ink2" });
+  }
+  function walk(g, q, n, { solidTo = q.own, alpha = 1 } = {}) { // path up to block n (fractional)
+    const pts = []; for (let b = 0; b <= Math.floor(n); b++) pts.push([X(g, b), Y(g, q.path[b])]);
+    if (n % 1 > 0 && n < q.path.length - 1) { const b = Math.floor(n), u = n - b; pts.push([X(g, b + u), Y(g, g.lerp(q.path[b], q.path[b + 1], u))]); }
+    const c = q.right ? "s3" : "s8", s = pts.slice(0, solidTo + 1), d = pts.slice(solidTo);
+    g.line(s, { color: c, lw: 2.2, alpha }); if (d.length > 1) g.line(d, { color: c, lw: 2.2, dash: [4, 3], alpha });
+    pts.forEach(([x, y], k) => k && g.dot(x, y, 2.6, { tone: c, alpha }));
+    return pts[pts.length - 1];
+  }
+  function strip(g, n, { ends = [], waits = [], forced = null } = {}) { // the output: thinking cells, then the end token
+    const y = 30, h = 18;
+    g.text(8, y + h / 2, "output", { size: 11, align: "left", color: "ink2", bold: true });
+    for (let b = 0; b < Math.min(n, TX); b++) g.box(X(g, b) + 1, y, X(g, b + 1) - X(g, b) - 2, h, { tone: "s1", r: 3, lw: 1 });
+    waits.forEach((b) => { const x = X(g, b); g.line([[x - 1, y - 4], [x - 1, y + h + 4]], { color: "accent", lw: 2 }); g.text(x, y - 11, "“Wait”", { size: 11, bold: true, color: "accent-ink" }); });
+    ends.forEach(([b, who]) => { const x = X(g, b); g.box(x + 2, y - 1, 62, h + 2, { tone: who === "program" ? "s2" : "ink2", text: "end", size: 11, r: 4 }); g.text(x + 33, y + h + 11, who === "program" ? "written by the program" : "written by the model", { size: 10.5, color: "ink2" }); });
+  }
+  const verdict = (g, q, b, u) => { const [x, y] = [X(g, b), Y(g, q.path[b])]; g.ring(x, y, 9, { tone: q.right || q.path[b] > 0 ? "s3" : "s8", alpha: u }); };
+  const steps = [
+    { how: 0, title: "Thinking adds evidence, block by block", dur: 4,
+      text: `One medium question from the lab. Every block of 250 thinking tokens adds a hint: a drift of 0.4 toward the right answer plus noise. The evidence wanders; after ${Q0.own - 1} blocks it is not yet sure.`,
+      draw(g, p) { axes(g); const n = g.seg(p, 0, 0.9) * (Q0.own - 1); strip(g, Math.ceil(n)); walk(g, Q0, n); } },
+    { how: 3, title: "The model stops when it feels sure", dur: 3.5,
+      text: `In block ${Q0.own} the evidence crosses +2, so the model writes its own end token and answers: right, after ${tok(Q0.own)} tokens. No budget rule was needed.`,
+      draw(g, p) { axes(g); const u = g.seg(p, 0.45, 0.75); walk(g, Q0, Q0.own - 1 + g.seg(p, 0, 0.4)); strip(g, Q0.own, { ends: u > 0 ? [[Q0.own, "model"]] : [] }); verdict(g, Q0, Q0.own, u);
+        g.text(X(g, Q0.own) + 14, Y(g, Q0.path[Q0.own]) - 14, "answer: right", { size: 12, bold: true, color: "s3", align: "left", alpha: g.seg(p, 0.7, 1) }); } },
+    { how: 2, title: "Minimum: replace the end token by “Wait”", dur: 5,
+      text: `With 2 × “Wait” the program deletes the end token in block ${QW.ev[0]} and appends “Wait”. The model must think ${WAIT} more blocks, wants to stop again, gets a second “Wait”, and ends after ${tok(QW.t)} tokens (dashed).`,
+      draw(g, p) { axes(g); const n = Q0.own + g.seg(p, 0.1, 0.85) * (QW.t - Q0.own); walk(g, QW, n); strip(g, Math.ceil(n), { waits: QW.ev.filter((b) => b <= n), ends: n >= QW.t - 0.01 ? [[QW.t, "model"]] : [] }); if (n >= QW.t - 0.01) verdict(g, QW, QW.t, 1); } },
+    { how: 1, title: "Maximum: the program cuts the thinking off", dur: 4.5,
+      text: `A hard question (drift 0.16) with a maximum of 1,000 tokens. After 4 blocks the program writes the end token; the evidence is ${QC.x.toFixed(1).replace("-", "−")}, so the forced answer is wrong. Left alone, the model would have been sure and right after ${tok(QH.own)} tokens (faint).`,
+      draw(g, p) { axes(g); const f = fr(g), n = g.seg(p, 0, 0.45) * 4; walk(g, QH, n); g.line([[X(g, 4), f.y0], [X(g, 4), f.y1]], { color: "s2", lw: 2 }); g.text(X(g, 4) + 5, f.y0 + 26, "maximum", { size: 11, align: "left", bold: true, color: "s2" });
+        const u = g.seg(p, 0.45, 0.65); strip(g, Math.ceil(n), { ends: u > 0 ? [[4, "program"]] : [] }); g.ring(X(g, 4), Y(g, QC.x), 9, { tone: "s8", alpha: u });
+        g.text(X(g, 4) + 14, Y(g, QC.x) + 16, "forced answer: wrong", { size: 12, bold: true, color: "s8", align: "left", alpha: u });
+        const v = g.seg(p, 0.7, 1); if (v > 0) { walk(g, QH, 4 + v * (QH.own - 4), { solidTo: 99, alpha: 0.3 }); } } },
+    { how: 4, title: "Measure the rules on many questions", dur: 4.5,
+      text: `Each rule is run on all ${num(NQ)} simulated questions (10% trick ones) and scored: share of right answers against tokens per question. These are the lab's numbers at its start settings.`,
+      draw(g, p) {
+        const x0 = 70, x1 = g.W - 30, y0 = 28, y1 = g.H - 52, lx = (v) => x0 + ((Math.log10(v * UNIT) - 2.8) / 1.2) * (x1 - x0), ly = (v) => y1 - ((v - 0.7) / 0.2) * (y1 - y0);
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1 });
+        [0.7, 0.75, 0.8, 0.85, 0.9].forEach((v) => { g.text(x0 - 6, ly(v), L.pct(v, 0), { size: 10.5, align: "right", color: "ink2" }); g.line([[x0, ly(v)], [x1, ly(v)]], { color: "grid", lw: 1 }); });
+        [1000, 2000, 4000, 8000].forEach((v) => g.text(lx(v / UNIT), y1 + 12, num(v), { size: 10.5, color: "ink2" }));
+        g.text((x0 + x1) / 2, g.H - 18, "tokens per question (log)", { size: 11, color: "ink2" }); g.text(x0, y0 - 14, "right answers", { size: 11, color: "ink2", align: "left" });
+        T.forEach((o, k) => { const u = g.seg(p, 0.1 + 0.2 * k, 0.3 + 0.2 * k), x = lx(o.len), y = ly(o.acc); g.dot(x, y, 6, { tone: ["s1", "s5", "s2", "s4"][k], alpha: u });
+          g.text(x + (k === 3 ? -10 : 10), y + (k === 2 ? 14 : -12), `${o.l}: ${L.pct(o.acc, 0)}, ${tok(o.len)} tokens`, { size: 11.5, bold: true, align: k === 3 ? "right" : "left", alpha: u }); });
+      } },
+  ];
+  L.flow({ title: "Watch budget forcing steer one question's thinking", steps, height: (w) => Math.max(300, Math.min(380, w * 0.58)) });
+})();
 </script>
 </body></html>

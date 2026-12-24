@@ -118,5 +118,69 @@ function draw() {
   L.readout("#ro", { [lev === "w" ? "reference words N" : "reference chars N"]: a.N, "hits H": a.c.H, "subs S": a.c.S, "deletions D": a.c.D, "insertions I": a.c.I, [lev === "w" ? "WER" : "CER"]: L.pct(rr.err, 1), MER: L.pct(rr.mer, 1), WIL: L.pct(rr.wil, 1) });
 }
 draw();
+// ---- mechanism flow: normalise, fill the edit-distance table, backtrace, count WER, pool, then MOS (own example; the lab's normaliser and aligner) ----
+(() => {
+  const RAW = ["Send the 2 reports to Dr. Lee by Friday.", "send two report to doctor lee on friday please"];
+  const r = toks(normalize(RAW[0]), "w"), h = toks(normalize(RAW[1]), "w"), A = align(r, h), n = r.length, m = h.length, mx = Math.max(...A.D.flat());
+  const onP = new Set(A.path.map(([i, j]) => i * 100 + j)), E = A.c.S + A.c.D + A.c.I, wer = E / n;
+  const A2 = align(toks(normalize("call mom"), "w"), toks(normalize("call tom"), "w")), E2 = A2.c.S + A2.c.D + A2.c.I, pooled = (E + E2) / (n + A2.N), avg = (wer + E2 / A2.N) / 2;
+  const CI = 4, CJ = 3; // the cell shown in detail: reference "reports" vs hypothesis "report"
+  const RT = L.Random(8), MOS = [0.55, 0.2].map((q) => L.range(16).map(() => L.clamp(Math.round(3.6 + q * 2 + RT.n(0, 0.8)), 1, 5)));
+  const ms = MOS.map((v) => { const mu = L.mean(v), sd = Math.sqrt(L.sum(v.map((x) => (x - mu) ** 2)) / (v.length - 1)); return [mu, 1.96 * sd / Math.sqrt(v.length)]; });
+  function table(g, { fill = 1e9, path = false, hl = null } = {}) {
+    const top = 70, left = 84, sz = Math.min(g.H - top - 10, g.W * 0.52 - left), cw = sz / (m + 1), ch = sz / (n + 1);
+    for (let j = 0; j <= m; j++) { const s = j ? h[j - 1] : "∅", c = g.ctx; c.save(); c.translate(left + (j + 0.5) * cw - 3, top - 6); c.rotate(-Math.PI / 3); g.text(0, 0, s, { size: 11, align: "left", color: j === hl?.[1] ? "accent-ink" : "ink", bold: j === hl?.[1] }); c.restore(); }
+    for (let i = 0; i <= n; i++) g.text(left - 6, top + (i + 0.5) * ch, i ? r[i - 1] : "∅", { size: 11, align: "right", color: i === hl?.[0] ? "accent-ink" : "ink", bold: i === hl?.[0] });
+    for (let i = 0; i <= n; i++) for (let j = 0; j <= m; j++) { const k = i * (m + 1) + j, x = left + j * cw, y = top + i * ch; if (k >= fill) { g.box(x + 1, y + 1, cw - 2, ch - 2, { fill: "surface", stroke: "grid", r: 2, lw: 1 }); continue; }
+      const v = A.D[i][j], p = path && onP.has(i * 100 + j), nb = hl && ((i === hl[0] - 1 && j >= hl[1] - 1 && j <= hl[1]) || (i === hl[0] && j === hl[1] - 1));
+      g.box(x + 1, y + 1, cw - 2, ch - 2, { fill: p ? g.a("s2", 0.45) : g.a("s1", 0.05 + 0.45 * v / mx), stroke: (hl && i === hl[0] && j === hl[1]) || nb ? "ink" : "grid", lw: (hl && i === hl[0] && j === hl[1]) ? 2.5 : nb ? 1.5 : 1, r: 2 });
+      g.text(x + cw / 2, y + ch / 2, String(v), { size: Math.min(12, ch * 0.55), color: "ink", mono: true }); }
+    g.text(left - 6, top - 10, "ref ↓  hyp →", { size: 10.5, align: "right", color: "ink2" });
+    return { left, top, cw, ch, sz, rx: left + sz + 24 };
+  }
+  const pairs = (g, x, y, w, u = 1) => { let cx = x, cy = y; A.ops.forEach(([o, a, b], k) => { const al = Math.min(1, Math.max(0, u * A.ops.length - k)); g.font(11.5, true); const ww = Math.max(g.ctx.measureText(a || "∅").width, g.ctx.measureText(b || "∅").width) + 12;
+    if (cx + ww > x + w) { cx = x; cy += 52; } g.box(cx, cy, ww, 44, { tone: OPC[o], r: 4, lw: 1, alpha: al }); g.text(cx + ww / 2, cy + 12, a || "∅", { size: 11.5, bold: true, alpha: al }); g.text(cx + ww / 2, cy + 30, b || "∅", { size: 11.5, alpha: al, color: "ink2" }); g.text(cx + ww / 2, cy + 52, o, { size: 10, color: "ink2", alpha: al }); cx += ww + 4; }); };
+  const steps = [
+    { how: 0, title: "Normalise both texts the same way", dur: 4,
+      text: "An own example. Lower case, no punctuation, “Dr.” → doctor, digits spelled out. Without this the first word alone (“Send” vs “send”) would count as an error. Then split into words.",
+      draw(g, p) { const w = g.W - 24, u = g.seg(p, 0.3, 0.7), v = g.seg(p, 0.7, 1);
+        [["reference (what was said)", RAW[0], r], ["hypothesis (recogniser output)", RAW[1], h]].forEach(([lab, raw, tk], k) => { const y = 14 + k * ((g.H - 20) / 2);
+          g.text(12, y + 6, lab, { size: 11.5, align: "left", color: "ink2", bold: true }); g.box(12, y + 16, w, 30, { fill: "surface", stroke: "axis", r: 5, lw: 1 }); g.text(22, y + 31, raw, { size: 13, align: "left", mono: true, max: w - 20 });
+          g.arrow(40, y + 50, 40, y + 66, { alpha: u }); g.text(52, y + 58, "normalise", { size: 11, align: "left", color: "ink2", alpha: u });
+          let x = 12; tk.forEach((t, q) => { g.font(12.5, false, true); const tw = g.ctx.measureText(t).width + 12; g.box(x, y + 72, tw, 26, { tone: "s1", r: 4, lw: 1, alpha: u }); g.text(x + tw / 2, y + 85, t, { size: 12.5, mono: true, alpha: u }); x += tw + 5; }); }); } },
+    { how: 1, title: "Fill the edit-distance table", dur: 5,
+      text: `Cell $(i,j)$ is the fewest edits that turn the first $j$ hypothesis words into the first $i$ reference words. The first row and column just count (0, 1, 2, …); every other cell is filled from its three neighbours, row by row.`,
+      draw(g, p) { const k = Math.floor(g.seg(p, 0, 0.95) * (n + 1) * (m + 1)), i = Math.min(n, Math.floor(k / (m + 1))), j = k % (m + 1), T = table(g, { fill: k + 1, hl: i && j ? [i, j] : null });
+        g.wrap(T.rx, T.top, `D[i][j] = min( up + 1 (deletion), left + 1 (insertion), diagonal + 0 if the words match, else + 1 )`, g.W - T.rx - 10, { size: 12, color: "ink2" }); } },
+    { how: 1, title: `One cell in detail: “${r[CI - 1]}” vs “${h[CJ - 1]}”`, dur: 4,
+      text: `Up ${A.D[CI - 1][CJ]} + 1 = ${A.D[CI - 1][CJ] + 1}, left ${A.D[CI][CJ - 1]} + 1 = ${A.D[CI][CJ - 1] + 1}, diagonal ${A.D[CI - 1][CJ - 1]} + 1 = ${A.D[CI - 1][CJ - 1] + 1} (the words differ). The cell gets the minimum, ${A.D[CI][CJ]}.`,
+      draw(g, p) { const T = table(g, { hl: [CI, CJ] }), x = T.rx, u = (a) => g.seg(p, a, a + 0.25);
+        [["up + 1 (delete “" + r[CI - 1] + "”)", A.D[CI - 1][CJ] + 1], ["left + 1 (insert “" + h[CJ - 1] + "”)", A.D[CI][CJ - 1] + 1], ["diagonal + 1 (substitute)", A.D[CI - 1][CJ - 1] + 1]].forEach(([s, v], k) => {
+          g.text(x, T.top + 10 + k * 34, s, { size: 12, align: "left", alpha: u(0.1 + 0.2 * k), max: g.W - x - 40 }); g.text(g.W - 14, T.top + 10 + k * 34, String(v), { size: 13, align: "right", bold: true, mono: true, alpha: u(0.1 + 0.2 * k), color: v === A.D[CI][CJ] ? "s3" : "ink2" }); });
+        g.text(x, T.top + 120, `min = ${A.D[CI][CJ]}`, { size: 14, align: "left", bold: true, alpha: u(0.75) }); } },
+    { how: 2, title: "Trace the cheapest path back", dur: 4.5,
+      text: `From the bottom-right cell (${A.D[n][m]} edits) step back to whichever neighbour produced it. Diagonal = match or substitution, up = deletion, right = insertion. The path gives the alignment.`,
+      draw(g, p) { const T = table(g, { path: g.seg(p, 0, 0.3) > 0.5 }); const pts = A.path.map(([i, j]) => [T.left + (j + 0.5) * T.cw, T.top + (i + 0.5) * T.ch]), u = g.seg(p, 0, 0.6);
+        if (u > 0) g.line(pts.slice(0, Math.max(2, Math.ceil(u * pts.length))), { color: "s2", lw: 2.5 });
+        g.text(T.rx, T.top, "alignment (ref above, hyp below)", { size: 11.5, align: "left", color: "ink2", bold: true, alpha: g.seg(p, 0.5, 0.7) }); pairs(g, T.rx, T.top + 12, g.W - T.rx - 10, g.seg(p, 0.55, 1)); } },
+    { how: 3, title: "Count and divide by the reference length", dur: 4.5,
+      text: `$\\text{WER}=(S+D+I)/N=(${A.c.S}+${A.c.D}+${A.c.I})/${n}$ = ${L.pct(wer, 0)}. Over a test set, pool the counts: with “call mom” → “call tom” added it is ${E + E2}/${n + A2.N} = ${L.pct(pooled, 0)}, not the mean of ${L.pct(wer, 0)} and ${L.pct(E2 / A2.N, 0)} (${L.pct(avg, 0)}).`,
+      draw(g, p) { pairs(g, 12, 14, g.W - 24, 1); const y = 140, u = g.seg(p, 0.15, 0.5);
+        [["H", A.c.H], ["S", A.c.S], ["D", A.c.D], ["I", A.c.I]].forEach(([k, v], q) => { g.box(12 + q * 92, y, 84, 44, { tone: OPC[k], text: String(v), sub: OPN[k], size: 15, alpha: u }); });
+        g.text(12, y + 76, `WER = (${A.c.S} + ${A.c.D} + ${A.c.I}) / ${n} = ${L.pct(wer, 1)}`, { size: 15, align: "left", bold: true, mono: true, alpha: g.seg(p, 0.45, 0.7) });
+        g.text(12, y + 108, `pooled with “call tom” (${E2} error, ${A2.N} words): ${E + E2} / ${n + A2.N} = ${L.pct(pooled, 1)}`, { size: 12.5, align: "left", alpha: g.seg(p, 0.7, 0.95), max: g.W - 24 }); } },
+    { how: 4, title: "For speech synthesis: listeners rate, MOS averages", dur: 4.5,
+      text: `TTS has no single right output, so 16 listeners rate each system from 1 to 5 (toy ratings). MOS is the mean with a 95% interval: system A ${ms[0][0].toFixed(2)} ± ${ms[0][1].toFixed(2)}, system B ${ms[1][0].toFixed(2)} ± ${ms[1][1].toFixed(2)}.`,
+      draw(g, p) { const x0 = 90, x1 = g.W - 30, X = (v) => x0 + ((v - 1) / 4) * (x1 - x0);
+        for (let v = 1; v <= 5; v++) { g.text(X(v), g.H - 20, String(v), { size: 11.5, color: "ink2" }); g.line([[X(v), 20], [X(v), g.H - 34]], { color: "grid", lw: 1 }); }
+        MOS.forEach((rs, s) => { const yc = 50 + s * ((g.H - 80) / 2), cnt = [0, 0, 0, 0, 0, 0], k = Math.ceil(g.seg(p, 0.05 + 0.3 * s, 0.35 + 0.3 * s) * rs.length);
+          g.text(x0 - 12, yc, `system ${"AB"[s]}`, { size: 12.5, align: "right", bold: true, color: s ? "s5" : "s1" });
+          rs.slice(0, k).forEach((v) => { g.dot(X(v) + ((cnt[v] % 4) - 1.5) * 9, yc + 14 - Math.floor(cnt[v] / 4) * 9, 3.8, { tone: s ? "s5" : "s1" }); cnt[v]++; });
+          const u = g.seg(p, 0.7 + 0.1 * s, 0.85 + 0.1 * s), [mu, ci] = ms[s]; g.line([[X(mu - ci), yc + 30], [X(mu + ci), yc + 30]], { color: "ink", lw: 3, alpha: u }); g.dot(X(mu), yc + 30, 5, { tone: "ink", alpha: u });
+          g.text(X(mu), yc + 46, `MOS ${mu.toFixed(2)} ± ${ci.toFixed(2)}`, { size: 12, bold: true, alpha: u }); });
+        g.text((x0 + x1) / 2, g.H - 6, "naturalness rating", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch word error rate being computed, alignment and all", steps, height: (w) => Math.max(320, Math.min(370, w * 0.56)) });
+})();
 </script>
 </body></html>

@@ -102,5 +102,71 @@ function draw() {
   L.readout("#ro", { "single-step tool-call accuracy": L.pct(L.mean(dT.map(pTask)), 1), "task success (pass@1)": L.pct(succ(n, (s) => s), 1), [`pass@${k}`]: L.pct(succ(n, (s) => 1 - (1 - s) ** k), 1), [`pass^${k}`]: L.pct(succ(n, (s) => s ** k), 1), "50% horizon": isFinite(h) ? Math.round(h) + " steps" : "> 10⁵ steps", "episodes shown that succeed": cur >= n ? `${wins} / ${E}` : "…" });
 }
 init(); draw();
+// ---- mechanism flow: one illustrative refund task (sandbox, log, scoring), then k trials and task length with the lab's step model ----
+(() => {
+  const TRJ = [ // illustrative trajectory; state 0 = correct call, 1 = error the agent recovers from
+    ["search_orders", "customer=C-17", "3 orders", 0], ["get_order", "id=1042", "total 59.90, delivered", 0], ["read_policy", "“refunds”", "within 30 days", 0],
+    ["issue_refund", "1042, 599.00", "error: amount > total", 1], ["issue_refund", "1042, 59.90", "ok, refund #88", 0], ["update_status", "1042, refunded", "ok", 0],
+    ["send_message", "C-17, “refund sent”", "ok", 0], ["finish", "", "", 0]];
+  const KT = 4, NTk = 5, NS = 20, R = L.Random(41), C4 = ["s3", "s4", "s8", "neutral"];
+  const trials = L.range(NTk).map((i) => { const p = pTask(dT[i]); return L.range(KT).map(() => { const out = []; let dead = false; for (let s = 0; s < NS; s++) { if (dead) out.push(3); else if (R.u() < p) out.push(0); else if (R.u() < ui.v.r) out.push(1); else { out.push(2); dead = true; } } return out; }); });
+  const okT = trials.map((t) => t.map((o) => !o.includes(2))), p1 = L.mean(okT.flat().map(Number)), pk = L.mean(okT.map((t) => +t.some(Boolean))), pK = L.mean(okT.map((t) => +t.every(Boolean)));
+  const LEN = [5, 10, 20, 50, 100], SUC = LEN.map((n) => succ(n, (s) => s)), HZ = horizon();
+  const DB = [["1041", "C-09", "24.00", "delivered"], ["1042", "C-17", "59.90", "delivered"], ["1043", "C-17", "12.50", "shipped"]];
+  function table(g, x, y, w, done) { // the sandbox's orders table; done = the agent's changes applied
+    const cw = [0.2, 0.2, 0.22, 0.38].map((f) => f * w), rh = 22; let cx = x;
+    ["id", "customer", "total", "status"].forEach((h, k) => { g.text(cx + 6, y, h, { size: 11, align: "left", color: "ink2", bold: true }); cx += cw[k]; });
+    DB.forEach((r, i) => { let c = x; const ch = done && i === 1; if (ch) g.box(x, y + 10 + i * rh, w, rh - 2, { tone: "s3", r: 4, lw: 1 });
+      r.forEach((v, k) => { g.text(c + 6, y + 21 + i * rh, k === 3 && ch ? "refunded" : v, { size: 11.5, align: "left", mono: true, bold: ch && k === 3 }); c += cw[k]; }); });
+  }
+  const steps = [
+    { how: 0, title: "A sandbox, a task and a check on the end state", dur: 4,
+      text: "An illustrative task (not from the lab): a support agent must refund order 1042 in a sandboxed shop database. Success is decided by code on the final state, not by reading the agent's reply.",
+      draw(g, p) { const w = Math.min(330, g.W * 0.48);
+        g.box(10, 10, w, 56, { tone: "s1", r: 6 }); g.wrap(20, 18, "Task: “Customer C-17 wants a refund for order 1042 (59.90).”", w - 20, { size: 12.5, maxLines: 2 });
+        g.text(12, 86, "sandbox: orders table", { size: 11.5, align: "left", bold: true, color: "ink2" }); table(g, 12, 106, w - 10, false);
+        const x = w + 30, u = g.seg(p, 0.35, 0.7); g.box(x, 10, g.W - x - 10, 150, { fill: "surface", stroke: "accent", lw: 2, r: 6, alpha: u });
+        g.text(x + 10, 26, "success check (code)", { size: 12, align: "left", bold: true, color: "accent-ink", alpha: u });
+        ["order 1042 status = refunded", "one refund of exactly 59.90", "no other row changed", "no message to another customer"].forEach((s, k) => g.text(x + 14, 52 + k * 24, "• " + s, { size: 12, align: "left", mono: false, alpha: g.seg(p, 0.45 + 0.1 * k, 0.6 + 0.1 * k), max: g.W - x - 30 })); } },
+    { how: 1, title: "Run the agent and log the whole trajectory", dur: 5,
+      text: "Every tool call is logged with its arguments and its result (real logs also keep cost and time). In step 4 the agent passes the wrong amount; the tool returns an error and the agent corrects itself in step 5.",
+      draw(g, p) { const rh = Math.min(30, (g.H - 40) / TRJ.length), k = g.seg(p, 0, 0.9) * TRJ.length, x1 = 34, x2 = Math.min(190, g.W * 0.27), x3 = g.W * 0.58;
+        g.text(x1, 12, "tool call", { size: 11, align: "left", color: "ink2", bold: true }); g.text(x2, 12, "arguments", { size: 11, align: "left", color: "ink2", bold: true }); g.text(x3, 12, "result", { size: 11, align: "left", color: "ink2", bold: true });
+        TRJ.forEach(([f, a, r, s], i) => { if (i >= Math.ceil(k)) return; const y = 24 + i * rh, al = Math.min(1, k - i);
+          g.box(8, y, g.W - 16, rh - 4, { tone: C4[s], r: 4, lw: 1, alpha: al });
+          g.text(18, y + rh / 2 - 2, String(i + 1), { size: 11, color: "ink2", alpha: al }); g.text(x1, y + rh / 2 - 2, f, { size: 12, align: "left", mono: true, bold: true, alpha: al, max: x2 - x1 - 6 });
+          g.text(x2, y + rh / 2 - 2, a, { size: 11.5, align: "left", mono: true, alpha: al, max: x3 - x2 - 8 }); g.text(x3, y + rh / 2 - 2, r, { size: 11.5, align: "left", alpha: al, max: g.W - x3 - 16, color: s ? "s8" : "ink" }); }); } },
+    { how: 2, title: "Score the outcome, then the process", dur: 4.5,
+      text: "The check reads the final database: 1042 is refunded, one refund of 59.90, nothing else touched, so the task succeeds. Process scores come from the log: 7 of 8 calls correct (88%), one recovered error, no policy violation.",
+      draw(g, p) { const w = Math.min(330, g.W * 0.48); g.text(12, 16, "final state of the sandbox", { size: 11.5, align: "left", bold: true, color: "ink2" }); table(g, 12, 38, w - 10, g.seg(p, 0, 0.3) > 0.5);
+        const x = w + 30, ok = ["status = refunded", "refund 59.90", "others unchanged", "messages ok"];
+        ok.forEach((s, k) => { const u = g.seg(p, 0.15 + 0.1 * k, 0.3 + 0.1 * k); g.text(x, 26 + k * 24, `✓ ${s}`, { size: 12.5, align: "left", color: "s3", bold: true, alpha: u }); });
+        g.box(x, 130, Math.min(200, g.W - x - 10), 30, { tone: "s3", text: "outcome: success = 1", size: 13, alpha: g.seg(p, 0.55, 0.7) });
+        const y = 190, u = g.seg(p, 0.7, 0.95); g.text(12, y, "process, from the log", { size: 11.5, align: "left", bold: true, color: "ink2", alpha: u });
+        [["tool calls correct", "7 / 8 = 88%"], ["errors recovered", "1 of 1"], ["wasted steps", "1"], ["policy violations", "0"]].forEach(([a, b], k) => { g.text(12, y + 22 + k * 21, a, { size: 12, align: "left", alpha: u }); g.text(200, y + 22 + k * 21, b, { size: 12, align: "left", bold: true, mono: true, alpha: u }); }); } },
+    { how: 3, title: `Repeat every task k = ${KT} times`, dur: 5,
+      text: `Now the lab's step model (97% per step, 30% recovery, ${NS} steps) on ${NTk} tasks, ${KT} sampled runs each (own seed). Red ends a run. pass@1 = ${L.pct(p1, 0)} of all runs, pass@${KT} = ${L.pct(pk, 0)} of tasks solved at least once, pass^${KT} = ${L.pct(pK, 0)} solved every time.`,
+      draw(g, p) { const x0 = 58, avail = g.W - x0 - 150, cw = Math.max(2, Math.min(6, (avail - (KT - 1) * 10) / (KT * NS))), sw = cw * NS, rh = Math.min(44, (g.H - 90) / NTk), k = g.seg(p, 0, 0.6) * NS, mx = x0 + KT * (sw + 10) + 6;
+        for (let j = 0; j < KT; j++) g.text(x0 + j * (sw + 10) + sw / 2, 14, `run ${j + 1}`, { size: 11, color: "ink2" });
+        ["@1", `@${KT}`, `^${KT}`].forEach((s, c) => g.text(mx + 20 + c * 40, 14, s, { size: 11, color: "ink2", bold: true, alpha: g.seg(p, 0.65, 0.8) }));
+        trials.forEach((tr, i) => { const y = 28 + i * rh; g.text(x0 - 8, y + rh / 2 - 4, `task ${i + 1}`, { size: 11, align: "right", color: "ink2" });
+          tr.forEach((o, j) => { const x = x0 + j * (sw + 10); o.forEach((c, s) => { if (s >= k) return; g.ctx.fillStyle = g.a(C4[c], c === 3 ? 0.35 : 0.95); g.ctx.fillRect(x + s * cw, y, cw - 0.6, rh - 14); });
+            if (k >= NS) g.text(x + sw / 2, y + rh - 6, okT[i][j] ? "✓" : "✗", { size: 11, bold: true, color: okT[i][j] ? "good" : "bad" }); });
+          const u = g.seg(p, 0.65 + 0.04 * i, 0.8 + 0.04 * i), n = okT[i].filter(Boolean).length;
+          [`${n}/${KT}`, okT[i].some(Boolean) ? "1" : "0", okT[i].every(Boolean) ? "1" : "0"].forEach((s, c) => g.text(mx + 20 + c * 40, y + (rh - 14) / 2, s, { size: 12, mono: true, bold: true, alpha: u })); });
+        const y = 28 + NTk * rh + 14, u = g.seg(p, 0.9, 1);
+        g.text(x0, y, `pass@1 = ${L.pct(p1, 0)}   pass@${KT} = ${L.pct(pk, 0)}   pass^${KT} = ${L.pct(pK, 0)}`, { size: 13, align: "left", bold: true, alpha: u }); } },
+    { how: 4, title: "Group tasks by length, find the 50% horizon", dur: 4.5,
+      text: `Longer tasks are longer chains, so success decays. Over the lab's 400 tasks: ${LEN.map((n, k) => `${n} steps ${L.pct(SUC[k], 0)}`).join(", ")}. Success crosses 50% at about ${Math.round(HZ)} steps.`,
+      draw(g, p) { const x0 = 60, x1 = g.W - 20, y0 = 30, y1 = g.H - 46, bw = (x1 - x0) / LEN.length, Y = (v) => y1 - v * (y1 - y0);
+        g.line([[x0, y0], [x0, y1], [x1, y1]], { color: "axis", lw: 1 }); [0, 0.5, 1].forEach((v) => g.text(x0 - 6, Y(v), L.pct(v, 0), { size: 11, align: "right", color: "ink2" }));
+        LEN.forEach((n, k) => { const u = g.seg(p, 0.1 * k, 0.1 * k + 0.3), x = x0 + k * bw + bw * 0.2, h = SUC[k] * (y1 - y0) * u;
+          g.box(x, y1 - h, bw * 0.6, Math.max(1, h), { tone: "s1", r: 4 }); g.text(x + bw * 0.3, y1 - h - 10, L.pct(SUC[k], 0), { size: 12, bold: true, alpha: u }); g.text(x + bw * 0.3, y1 + 12, `${n} steps`, { size: 11.5, color: "ink2" }); });
+        const u = g.seg(p, 0.65, 0.85); g.line([[x0, Y(0.5)], [x1, Y(0.5)]], { color: "s7", lw: 1.5, dash: [5, 4], alpha: u });
+        g.text(x1, Y(0.5) - 10, `50% horizon ≈ ${Math.round(HZ)} steps`, { size: 12, bold: true, align: "right", color: "s7", alpha: u });
+        g.text((x0 + x1) / 2, g.H - 14, "task length (bars: share of tasks solved in one attempt)", { size: 11, color: "ink2" }); } },
+  ];
+  L.flow({ title: "Watch an agent eval run: sandbox, log, scores, repeats, length", steps, height: (w) => Math.max(290, Math.min(330, w * 0.48)) });
+})();
 </script>
 </body></html>
